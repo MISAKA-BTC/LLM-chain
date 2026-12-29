@@ -11,9 +11,9 @@ use kaspa_consensus_core::{
 // Bound each nested series entry, but compute totals across the full account.
 const DISPLAY: usize = kaspa_consensus_core::palw_gc2::court_v3::upload::DISPLAYED_FILINGS;
 mod dispatch;
-pub use dispatch::{batch::court_failure_display_v3,selected_court_with_payments_v3};
+pub use dispatch::{batch::court_failure_display_v3, court_storage_with_funding_v3, selected_court_with_payments_v3};
 mod filings;
-pub use filings::selected_court_storage_v3;
+pub use filings::{court_storage_page_v3, selected_court_storage_v3};
 mod payments;
 mod sources;
 

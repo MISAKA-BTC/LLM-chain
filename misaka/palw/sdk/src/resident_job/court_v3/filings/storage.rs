@@ -62,26 +62,51 @@ pub fn selected_court_storage_v3(
     if row.claim != claim || row.reservation != reservation || row.original.block != original || Some(row.work) != work {
         return Err(bad("Court storage belongs to a different Original or reservation"));
     }
+    court_storage_page_v3(state, claim, resume)
+}
+
+/// Claim-only inspection. The selected docket reader opens the registration,
+/// original funding and signed journal. Use selected_court_storage_v3 to
+/// additionally bind a previously observed Job. No docket is not a zero total.
+pub fn court_storage_page_v3(state: &PalwChainStateV2, claim: Hash64, resume: Option<(Hash64, Hash64)>) -> io::Result<Option<Value>> {
+    Ok(with_storage_page(state, claim, resume, |_| Ok(()))?.map(|(page, _)| page))
+}
+
+pub(in super::super) fn with_storage_page<T>(
+    state: &PalwChainStateV2,
+    claim: Hash64,
+    resume: Option<(Hash64, Hash64)>,
+    funding: impl FnOnce(&Book) -> io::Result<T>,
+) -> io::Result<Option<(Value, T)>> {
     let mut page = Page::new(resume.map(|r| r.1));
-    let inventory = state.visit_gc2_court_storage_v3(claim, resume.map(|r| r.0), |item| {
-        let e = item.entry;
-        let s = &e.start;
-        let lease = &item.announcement.lease;
-        page.observe(item.reserve_id, item.amount, || {
-            json!({
-                "depositId":item.deposit_id, "releaseId":item.release_id, "lease":item.scope.suppliers,
-                "reserveId":item.reserve_id, "status":"awaitingProviderEvidence",
-                "actor":item.provider.recipient, "reservedBytes":item.provider.bytes.to_string(),
-                "reservedSompi":item.amount.to_string(), "source":s.source, "payer":s.payer, "refundTo":s.refund,
-                "caseDigest":s.case.digest, "slot":s.slot, "generation":s.generation.to_string(),
-                "publicationBlock":item.publication.position().block, "manifest":lease.manifest,
-                "leaseUntilMs":lease.until_ms.to_string(), "retainedUntilMs":lease.retained_until_ms.to_string(),
-                "firstBlock":item.first.position().block, "partCount":e.parts.len(), "storedBytes":e.stored.to_string(),
-                "releaseBlock":item.release.accepted.block
+    let inventory = state.inspect_gc2_court_storage_v3(
+        claim,
+        resume.map(|r| r.0),
+        |item| {
+            let e = item.entry;
+            let s = &e.start;
+            let lease = &item.announcement.lease;
+            let d = item.balance;
+            let others = d.held.checked_sub(item.amount).ok_or_else(|| bad("Court provider share exceeds its source"))?;
+            page.observe(item.reserve_id, item.amount, || {
+                json!({
+                    "depositId":item.deposit_id, "releaseId":item.release_id, "lease":item.scope.suppliers,
+                    "reserveId":item.reserve_id, "status":"awaitingProviderEvidence",
+                    "actor":item.provider.recipient, "reservedBytes":item.provider.bytes.to_string(),
+                    "reservedSompi":item.amount.to_string(), "source":s.source, "payer":s.payer, "refundTo":s.refund,
+                    "sourceDepositSompi":d.opening.to_string(), "sourceBurnSompi":d.burned.to_string(),
+                    "sourceCreditsSompi":d.due.to_string(), "otherProviderReservesSompi":others.to_string(),
+                    "caseDigest":s.case.digest, "slot":s.slot, "generation":s.generation.to_string(),
+                    "publicationBlock":item.publication.position().block, "manifest":lease.manifest,
+                    "leaseUntilMs":lease.until_ms.to_string(), "retainedUntilMs":lease.retained_until_ms.to_string(),
+                    "firstBlock":item.first.position().block, "partCount":e.parts.len(), "storedBytes":e.stored.to_string(),
+                    "releaseBlock":item.release.accepted.block
+                })
             })
-        })
-    })?;
-    inventory.map(|id| page.finish(id)).transpose()
+        },
+        funding,
+    )?;
+    inventory.map(|(id, basis)| Ok((page.finish(id)?, basis))).transpose()
 }
 
 #[cfg(test)]

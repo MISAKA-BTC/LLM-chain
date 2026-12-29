@@ -2666,6 +2666,9 @@ enum PalwCmd {
     /// Review selected GC2 Court records. Funding needs a separate exact grant and journal.
     #[cfg(unix)]
     Gc2Court(paid_submission::gc2_court::Args),
+    /// Inspect one page of pending provider storage reservations on the selected GC2 Court ledger.
+    #[cfg(unix)]
+    Gc2CourtStorage(paid_submission::gc2_court::storage::Args),
     /// Submit a free-prompt commitment built by `misaka-palw-fp-rail` (dry-run unless --yes).
     FpSubmit {
         /// The rail's `*.commitment-tx.borsh`.
@@ -3290,7 +3293,7 @@ enum PalwCmd {
         /// Native payout address payload, not the miner's operator key id.
         #[arg(long)]
         owner: kaspa_consensus_core::Hash64,
-        /// Miner bond txid:index. Inferred from --claim when omitted.
+        /// Optional legacy bond balance (txid:index). Only legacy Claims infer this from --claim.
         #[arg(long)]
         bond: Option<String>,
         #[arg(long)]
@@ -4402,7 +4405,7 @@ async fn run_cli() -> std::process::ExitCode {
                     | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_) | PalwCmd::ServiceReceipt{..} | PalwCmd::RestoreServicePacket{..}
                     | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
                     | PalwCmd::DeliveryReceipt(_) | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionHoldings { .. }
-                    | PalwCmd::TraceCache(_) | PalwCmd::PositionAccount { .. } | PalwCmd::Gc2Sync { .. } | PalwCmd::Gc2Materials { .. }
+                    | PalwCmd::TraceCache(_) | PalwCmd::PositionAccount { .. } | PalwCmd::Gc2Sync { .. } | PalwCmd::Gc2Materials { .. } | PalwCmd::Gc2CourtStorage(_)
                     | PalwCmd::PositionTransfer { .. } | PalwCmd::PositionApprove { .. } | PalwCmd::PositionTransferFrom { .. }
                     | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::PositiveSourcePayment{..} | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::MarketCapacityContract
                     | PalwCmd::PositionResume { .. } | PalwCmd::PositionReceipt { .. } | PalwCmd::OrderReadContract | PalwCmd::OrderSettlement{..} | PalwCmd::AuctionStatus{..} | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
@@ -5458,6 +5461,8 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::MaterialSession(cmd)) => Box::pin(async move { palw_material_session::run(ctx, cmd) }),
         #[cfg(unix)]
         Command::Palw(PalwCmd::Gc2Court(args)) => Box::pin(paid_submission::gc2_court::run(ctx, args)),
+        #[cfg(unix)]
+        Command::Palw(PalwCmd::Gc2CourtStorage(args)) => Box::pin(paid_submission::gc2_court::storage::run(ctx, args)),
         #[cfg(unix)]
         Command::Palw(PalwCmd::Gc2Panel(cmd)) => Box::pin(async move { paid_submission::gc2_panel::run(ctx,cmd).await }),
         #[cfg(unix)]

@@ -8,8 +8,8 @@
 //! witness attempts and Assignment nonces. Settlement and receipt rows use
 //! their disjoint nonce-index allowances to order a single Assignment's or
 //! Case's debits. Neither scratch array survives its own account walk.
-//! A separate carrier sort uses the unused witness allowance on native
-//! funding journal frames and paid assigned Case receipts only.
+//! Carrier and once ID sorts share the unused witness allowance on funding
+//! frames, Assignment settlements and paid assigned Case receipts.
 use super::PositiveRowErrorV2;
 use misaka_palw_positive_contract::{
     ContractError,
@@ -282,7 +282,10 @@ impl Reader<'_> {
             NativeRowBody::AssignmentNonce(row) => self.validate_assignment_nonce_row(row),
             NativeRowBody::AssignmentUse(row) => self.validate_assignment_use_row(row, carriers),
             NativeRowBody::AssignmentFunding(row) => self.validate_assignment_funding_row(row),
-            NativeRowBody::AssignmentSettlement(row) => self.validate_assignment_settlement_row(row),
+            NativeRowBody::AssignmentSettlement(row) => {
+                self.validate_assignment_settlement_row(row)?;
+                carriers.mark(row.once.digest.0)
+            }
             NativeRowBody::AssignmentRole(row) => self.validate_assignment_role_row(row),
             NativeRowBody::AssignmentJournalHead(row) => self.validate_assignment_journal_head_row(row),
             NativeRowBody::AssignmentJournalFrame(row) => self.validate_assignment_journal_frame_row(row),
@@ -461,9 +464,12 @@ impl Reader<'_> {
 /// AcceptedMaterial references and ancestry still require the actual native
 /// backend; cached Matched/usage/union summaries cannot mint any authority here.
 pub fn validate_positive_aux_restore_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveRestoreReportV2, PositiveRowErrorV2> {
-    let first = aux.range((Included((KERNEL_AUX_TABLE, Vec::new())), Unbounded)).next();
-    if first.is_none_or(|((table, _), _)| *table != KERNEL_AUX_TABLE) {
-        return Ok(PositiveRestoreReportV2::default());
+    // Keep the large row decoder off stacks without Positive rows.
+    // An orphaned native marker alone still has to fail restore.
+    if aux.range((KERNEL_AUX_TABLE, Vec::new())..).next().is_none_or(|((table, _), _)| *table != KERNEL_AUX_TABLE) {
+        let mut report = PositiveRestoreReportV2::default();
+        FundingCarriers::default().check_markers(aux, &mut report.reference_reads)?;
+        return Ok(report);
     }
     validate_positive_aux_present_v2(aux)
 }
@@ -504,30 +510,65 @@ impl JoinCarriers {
 // local predecessor alone misses reuse across two separately valid walks.
 // Each A/J spend is represented by one frame, each C spend by one group.
 #[derive(Default)]
-struct FundingCarriers(Vec<AcceptedOrigin>);
+struct FundingCarriers {
+    events: Vec<AcceptedOrigin>,
+    once: Vec<[u8; 64]>,
+}
 
 // At growth even old + new storage fits the disjoint per-row allowance.
+// A C receipt can contribute to both vectors, at most once in each.
 const _: () = assert!(
-    3 * std::mem::size_of::<AcceptedOrigin>() <= crate::palw_native_resource_v1::positive_rows::POSITIVE_ROW_ATTEMPT_INDEX_BYTES_V1
+    3 * (std::mem::size_of::<AcceptedOrigin>() + 64)
+        <= crate::palw_native_resource_v1::positive_rows::POSITIVE_ROW_ATTEMPT_INDEX_BYTES_V1
 );
 
 impl FundingCarriers {
-    fn push(&mut self, at: AcceptedOrigin) -> Result<(), PositiveRowErrorV2> {
-        if self.0.len() == self.0.capacity() {
-            self.0.try_reserve_exact(self.0.len().max(1)).map_err(|_| ContractError::Budget)?;
+    fn append<T>(rows: &mut Vec<T>, item: T) -> Result<(), PositiveRowErrorV2> {
+        if rows.len() == rows.capacity() {
+            rows.try_reserve_exact(rows.len().max(1)).map_err(|_| ContractError::Budget)?;
         }
-        self.0.push(at);
+        rows.push(item);
+        Ok(())
+    }
+
+    fn push(&mut self, at: AcceptedOrigin) -> Result<(), PositiveRowErrorV2> {
+        Self::append(&mut self.events, at)
+    }
+
+    fn mark(&mut self, id: [u8; 64]) -> Result<(), PositiveRowErrorV2> {
+        Self::append(&mut self.once, id)
+    }
+
+    // Forward reads already verify the obligation, origin, amount and
+    // input under the exact key. Merge against the unique ordered keys,
+    // including when *all* payment rows were omitted. A multi-leg spend
+    // names several obligations, so comparing input counts would be wrong.
+    fn check_markers(&mut self, aux: &PositiveAuxRowsV2, reads: &mut u64) -> Result<(), PositiveRowErrorV2> {
+        use crate::palw_settlement_once_v1::{PALW_SETTLEMENT_ONCE_TABLE_V1 as ONCE, PalwSettlementOnceRowV1};
+        self.once.sort_unstable();
+        let mut expected = self.once.iter();
+        let wrong = PositiveRowErrorV2::InconsistentLinks;
+        for ((_, key), bytes) in aux.range((ONCE, Vec::new())..).take_while(|((table, _), _)| *table == ONCE) {
+            add(reads, 1)?;
+            let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).map_err(|_| wrong)?;
+            if marker.assignment_native_v1().map_err(|_| wrong)? && expected.next().map(|id| id.as_slice()) != Some(key.as_slice()) {
+                return inconsistent();
+            }
+        }
+        if expected.next().is_some() {
+            return inconsistent();
+        }
         Ok(())
     }
 
     fn check(mut self) -> Result<(), PositiveRowErrorV2> {
-        self.0.sort_unstable_by_key(|o| o.carrier_transaction.0);
-        if self.0.windows(2).any(|w| w[0].carrier_transaction == w[1].carrier_transaction) {
+        self.events.sort_unstable_by_key(|o| o.carrier_transaction.0);
+        if self.events.windows(2).any(|w| w[0].carrier_transaction == w[1].carrier_transaction) {
             return inconsistent();
         }
-        self.0.sort_unstable_by_key(|o| (o.accepting_block.0, o.accepted_tx_ordinal));
+        self.events.sort_unstable_by_key(|o| (o.accepting_block.0, o.accepted_tx_ordinal));
         if self
-            .0
+            .events
             .windows(2)
             .any(|w| w[0].accepting_block == w[1].accepting_block && w[0].accepted_tx_ordinal == w[1].accepted_tx_ordinal)
         {
@@ -575,6 +616,7 @@ fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveR
         }
         reader.validate_row(&row, &mut attempts, &mut carriers)?;
     }
+    carriers.check_markers(aux, &mut reader.report.reference_reads)?;
     carriers.check()?;
     if !joins.complete() {
         return inconsistent();

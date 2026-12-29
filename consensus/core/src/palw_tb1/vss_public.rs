@@ -207,6 +207,23 @@ pub(super) struct PublicTranscript {
 
 impl PublicTranscript {
     fn apply(&mut self, phase: u8, dealer: usize, roster: PublicRoster<'_>, frame: PublicFrame<'_>) -> Option<()> {
+        self.apply_checked(phase, dealer, roster, frame, || true)
+    }
+
+    fn apply_schedule(&mut self, phase: u8, dealer: usize, roster: Tb1Roster<'_>, frame: PublicFrame<'_>) -> Option<()> {
+        // A malformed or already accepted frame never reaches verification.
+        // A failed signature or a refusal remains charged to the same
+        // operation as enrollment and Ready even when a row is ignored.
+        roster.holder_keys.get(frame.sender)?;
+        self.apply_checked(phase, dealer, PublicRoster::Bootstrap(roster), frame, || {
+            crate::pq_accounts::auth_limits::rechecks::signatures(1).is_ok()
+        })
+    }
+
+    fn apply_checked(
+        &mut self, phase: u8, dealer: usize, roster: PublicRoster<'_>, frame: PublicFrame<'_>, permit: impl Fn() -> bool,
+    ) -> Option<()> {
+        let verify = || permit() && roster.verify(&frame);
         let (n, f) = roster.dimensions();
         if frame.sender >= n {
             return None;
@@ -215,7 +232,7 @@ impl PublicTranscript {
             if frame.body.is_empty()
                 && !self.reveals.contains_key(&frame.sender)
                 && !self.consistent.contains(&frame.sender)
-                && roster.verify(&frame)
+                && verify()
             {
                 self.consistent.insert(frame.sender);
             }
@@ -231,7 +248,7 @@ impl PublicTranscript {
                 let (row, remainder) = fields.split_first_chunk::<FIELD_BYTES>()?;
                 let row = Tb1Field::from_bytes(row)?;
                 let column = Tb1Field::from_bytes(remainder.try_into().ok()?)?;
-                if roster.verify(&frame) {
+                if verify() {
                     self.complaints.insert((frame.sender, slot), (row, column));
                 }
             }
@@ -243,7 +260,7 @@ impl PublicTranscript {
                 if fields.len() != width * FIELD_BYTES {
                     return None;
                 }
-                if roster.verify(&frame) {
+                if verify() {
                     let fields = fields
                         .chunks_exact(FIELD_BYTES)
                         .map(|bytes| Tb1Field::from_bytes(bytes.try_into().ok()?))
@@ -405,7 +422,7 @@ pub(super) fn schedule_phase_transcripts(
                     continue;
                 }
                 if let Some(frame) = decode_frame(public, &tx.payload, round, dealer, phase as u8, cuts[phase]) {
-                    let _ = transcript.apply(phase as u8, dealer, public, frame);
+                    let _ = transcript.apply_schedule(phase as u8, dealer, roster, frame);
                     break;
                 }
             }
@@ -852,4 +869,59 @@ fn phase_history(
         return Err(invalid("VSS phase cuts absent from the selected branch"));
     }
     Ok((cuts, blocks))
+}
+
+#[cfg(test)]
+mod schedule_auth_tests {
+    use super::*;
+    use crate::{
+        palw_tb1::bootstrap::Tb1BootstrapPlan,
+        pq_accounts::auth_limits::{Block, Scheme, rechecks, with_source_preparation},
+    };
+    use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+
+    #[test]
+    fn schedule_vss_counts_all_attempted_phases_but_not_skipped_or_bootstrap_rows() {
+        let coordinates = Tb1BootstrapPlan::coordinates();
+        let keys = std::array::from_fn::<_, 4, _>(|_| MLDSA87VerificationKey::new([0; 2592]));
+        let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
+        let round = [8; 64];
+        let cut = Hash64::from_u64_word(7);
+        let send = |transcript: &mut PublicTranscript, phase, sender, broadcast| {
+            let mut raw = vss_broadcast_message(&round, 0, sender, cut, broadcast);
+            raw.extend_from_slice(&[0; SIGNATURE_BYTES]);
+            let frame = decode_frame(PublicRoster::Bootstrap(roster), &raw, &round, 0, phase, cut).unwrap();
+            let _ = transcript.apply_schedule(phase, 0, roster, frame);
+        };
+        let complaint = || VssBroadcast::Complaint { peer: 2, row_at_peer: coordinates[0], column_at_peer: coordinates[1] };
+        let mut budget = Block::default();
+        let mut transcript = PublicTranscript::default();
+        with_source_preparation(Some(&mut budget), || {
+            send(&mut transcript, 0, 1, complaint());
+            send(&mut transcript, 0, 1, complaint());
+            // Restore a previously accepted complaint. The same sender
+            // and destination are no longer verified in this phase.
+            transcript.complaints.insert((1, 2), (coordinates[0], coordinates[1]));
+            send(&mut transcript, 0, 1, complaint());
+            send(&mut transcript, 1, 0, VssBroadcast::Reveal {
+                holder: 1, row: &coordinates[..2], column: &coordinates[2..],
+            });
+            send(&mut transcript, 2, 3, VssBroadcast::Consistent);
+            send(&mut transcript, 2, 4, VssBroadcast::Consistent);
+            let mut raw = vss_broadcast_message(&round, 0, 3, cut, VssBroadcast::Consistent);
+            raw.extend_from_slice(&[0; SIGNATURE_BYTES]);
+            let view = PublicRoster::Bootstrap(roster);
+            let frame = decode_frame(view, &raw, &round, 0, 2, cut).unwrap();
+            let _ = transcript.apply(2, 0, view, frame);
+        }).unwrap();
+        assert_eq!(budget.used(), Scheme::MlDsa87.cost().times(4).unwrap());
+        let prior = budget.used();
+        // Eight enrollment checks plus nine Ready rows leave one slot.
+        assert!(with_source_preparation(Some(&mut budget), || {
+            rechecks::signatures(17).unwrap();
+            send(&mut transcript, 2, 3, VssBroadcast::Consistent);
+            send(&mut transcript, 2, 3, VssBroadcast::Consistent);
+        }).is_err());
+        assert_eq!(budget.used(), prior);
+    }
 }

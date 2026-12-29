@@ -308,3 +308,44 @@ fn saved_pass_cannot_point_to_foreign_witness_and_signature_failure_is_not_absen
     });
     assert!(matches!(check(&rows), Err(PositiveRowErrorV2::Contract(ContractError::Signature))));
 }
+
+#[test]
+fn restore_requires_exact_native_marker_owners_even_after_the_last_payment_is_detached() {
+    use crate::palw_settlement_once_v1::{
+        PALW_SETTLEMENT_ONCE_ROW_VERSION_V1, PALW_SETTLEMENT_ONCE_TABLE_V1 as ONCE, PalwSettlementConsumerV1 as Consumer,
+        PalwSettlementDebitV1 as Debit, PalwSettlementLegV1 as Leg, PalwSettlementObligationV1 as Obligation,
+        PalwSettlementOnceRowV1 as Marker,
+    };
+    let legacy = Marker {
+        version: PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
+        obligation: Obligation::of(Leg::EscrowFinalReward, [2; 64]),
+        consumer: Consumer::KernelTick,
+        amount: 3,
+        debit: Debit::Escrow { poster: [7; 64], amount: 9 },
+        settled_daa: 100,
+    };
+    let native = Marker {
+        obligation: Obligation::with_party(Leg::AssignmentWorkerPayment, [3; 64], [4; 64], 0),
+        consumer: Consumer::AssignmentNativeUtxo,
+        debit: Debit::NativeUtxo { outpoint: Default::default(), amount: 3 },
+        ..legacy
+    };
+    let key = |row: Marker| (ONCE, row.obligation.id_v1().to_vec());
+    let mut aux = PositiveAuxRowsV2::new();
+    aux.insert(key(legacy), borsh::to_vec(&legacy).unwrap());
+    validate_positive_aux_restore_v2(&aux).unwrap();
+    for row in [native, Marker { consumer: legacy.consumer, ..native }, Marker { debit: legacy.debit, ..native }] {
+        aux.insert(key(row), borsh::to_vec(&row).unwrap());
+        assert_eq!(validate_positive_aux_restore_v2(&aux), Err(PositiveRowErrorV2::InconsistentLinks));
+    }
+    aux.insert(key(native), borsh::to_vec(&native).unwrap());
+    let mut history = FundingCarriers::default();
+    history.mark(native.obligation.id_v1()).unwrap();
+    history.check_markers(&aux, &mut 0).unwrap();
+    history.mark(native.obligation.id_v1()).unwrap();
+    assert!(history.check_markers(&aux, &mut 0).is_err());
+    aux.extend(rows_map(&all_rows()));
+    assert_eq!(validate_positive_aux_restore_v2(&aux), Err(PositiveRowErrorV2::InconsistentLinks));
+    aux.remove(&key(native));
+    validate_positive_aux_restore_v2(&aux).unwrap();
+}

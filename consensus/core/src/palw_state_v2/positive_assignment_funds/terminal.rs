@@ -649,28 +649,27 @@ impl Account<'_> {
         if tx.inputs.first()?.signature_script != template.unlock_script(&signature).ok()? {
             return None;
         }
-        payment.check_outputs(tx, entries, fee)
+        payment.check_outputs(tx, entries, self.refund, fee)
     }
 }
 
 impl Payment {
-    fn check_outputs(&self, tx: &Transaction, entries: &[UtxoEntry], fee: u64) -> Option<()> {
-        if entries.is_empty()
-            || entries.len() != tx.inputs.len()
-            || self.outputs.iter().try_fold(self.burned, |n, (_, amount)| n.checked_add(*amount))? != entries[0].amount
-        {
-            return None;
-        }
-        let n = self.outputs.len();
-        for (out, (to, value)) in tx.outputs.get(..n)?.iter().zip(&self.outputs) {
-            if out.value != *value || out.script_public_key != crate::mldsa87_primitives::p2pkh_mldsa87_spk(&to.0) {
+    fn check_outputs(&self, tx: &Transaction, entries: &[UtxoEntry], owner: Digest, fee: u64) -> Option<()> {
+        let direct = if self.returned == 0 {
+            self.outputs.as_slice()
+        } else {
+            let (last, direct) = self.outputs.split_last()?;
+            if *last != (owner, self.returned) {
                 return None;
             }
+            direct
+        };
+        let mut spend = conditional::Spend::new(tx);
+        for (to, value) in direct {
+            spend.pay(&to.0, *value).ok()?;
         }
-        if tx.outputs[n..].iter().any(|o| o.value == 0) {
-            return None;
-        }
-        (conditional::external_fee(tx, entries.iter().skip(1).map(|e| e.amount), n)? == fee).then_some(())
+        let tail = spend.finish(entries.iter().map(|e| e.amount), &owner.0, self.returned, self.burned).ok()?;
+        (tail.continuation.is_none() && tail.external_fee == fee).then_some(())
     }
 }
 
@@ -1357,18 +1356,21 @@ mod tests {
         let payment = Payment { outputs: vec![(due, 5), (refund, 167)], burned: 3, returned: 167 };
         tx.outputs[1].value = 167;
         tx.outputs.push(crate::tx::TransactionOutput::new(8, entries[1].script_public_key.clone()));
-        payment.check_outputs(&tx, &entries, 2).unwrap();
-        assert!(payment.check_outputs(&tx, &entries, 5).is_none());
-        assert!(payment.check_outputs(&tx, &entries[..1], 2).is_none());
+        payment.check_outputs(&tx, &entries, refund, 2).unwrap();
+        assert!(payment.check_outputs(&tx, &entries, due, 2).is_none());
+        let partial = Payment { outputs: vec![(due, 5)], burned: 3, returned: 0 };
+        assert!(partial.check_outputs(&tx, &entries, refund, 2).is_none());
+        assert!(payment.check_outputs(&tx, &entries, refund, 5).is_none());
+        assert!(payment.check_outputs(&tx, &entries[..1], refund, 2).is_none());
         tx.outputs.swap(0, 1);
-        assert!(payment.check_outputs(&tx, &entries, 2).is_none());
+        assert!(payment.check_outputs(&tx, &entries, refund, 2).is_none());
         tx.outputs.swap(0, 1);
         tx.outputs[2].value = 5;
-        assert!(payment.check_outputs(&tx, &entries, 2).is_none());
+        assert!(payment.check_outputs(&tx, &entries, refund, 2).is_none());
         tx.outputs[2].value = 0;
-        assert!(payment.check_outputs(&tx, &entries, entries[1].amount).is_none());
+        assert!(payment.check_outputs(&tx, &entries, refund, entries[1].amount).is_none());
         tx.outputs[2].value = u64::MAX;
-        assert!(payment.check_outputs(&tx, &entries, 2).is_none());
+        assert!(payment.check_outputs(&tx, &entries, refund, 2).is_none());
     }
 
     #[test]

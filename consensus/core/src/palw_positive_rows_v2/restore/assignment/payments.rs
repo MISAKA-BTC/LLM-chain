@@ -12,7 +12,6 @@ struct Line {
     owner: Owner,
     at: AcceptedOrigin,
     input: NativeOutpoint,
-    once: Digest,
     leg: Leg,
     amount: u64,
 }
@@ -43,15 +42,12 @@ impl Ledger {
     }
 
     pub(super) fn push(&mut self, s: &AssignmentSettlementRow) {
-        self.0.push(Line { owner: s.funding, at: s.origin, input: s.debit, once: s.once.digest, leg: s.leg, amount: s.amount });
+        self.0.push(Line { owner: s.funding, at: s.origin, input: s.debit, leg: s.leg, amount: s.amount });
     }
 
     fn order(&mut self, frames: u64) -> Result<(), PositiveRowErrorV2> {
         let rows = &mut self.0;
-        rows.sort_unstable_by_key(|l| l.once.0);
-        if rows.windows(2).any(|w| w[0].once == w[1].once) {
-            return inconsistent();
-        }
+        // FundingCarriers checks once IDs across A/J and paid C receipts.
         rows.sort_unstable_by_key(|l| point(l.input));
         if rows.windows(2).any(|w| w[0].input == w[1].input && w[0].at != w[1].at) {
             return inconsistent();
@@ -254,7 +250,7 @@ fn check_join(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::palw_positive_rows_v2::tests::{d, origin};
+    use crate::palw_positive_rows_v2::tests::origin;
 
     fn at(n: u8) -> AcceptedOrigin {
         AcceptedOrigin { carrier_transaction: NativeHash64([n; 64]), accepted_tx_ordinal: n.into(), event_ordinal: 0, ..origin() }
@@ -262,8 +258,8 @@ mod tests {
     fn coin(n: u8, index: u32) -> NativeOutpoint {
         NativeOutpoint { transaction: at(n).carrier_transaction, index }
     }
-    fn line(n: u8, input: NativeOutpoint, tag: u8, leg: Leg, amount: u64) -> Line {
-        Line { owner: Owner::Poster, at: at(n), input, once: d(tag), leg, amount }
+    fn line(n: u8, input: NativeOutpoint, leg: Leg, amount: u64) -> Line {
+        Line { owner: Owner::Poster, at: at(n), input, leg, amount }
     }
     fn history() -> (Account, Vec<Line>) {
         // Original 50. A service and two returns leave 38 at position 2.
@@ -271,12 +267,12 @@ mod tests {
         let account =
             Account { funded: at(1), original: coin(1, 3), initial: 50, current: Some(coin(8, 1)), remaining: 22, last: Some(at(8)) };
         let rows = vec![
-            line(8, coin(7, 1), 1, Leg::ServiceFee, 5),
-            line(4, coin(1, 3), 2, Leg::CapitalReturn, 4),
-            line(5, coin(4, 2), 3, Leg::Burn, 3),
-            line(4, coin(1, 3), 4, Leg::ServiceFee, 4),
-            line(7, coin(5, 0), 5, Leg::ServiceFee, 8),
-            line(4, coin(1, 3), 6, Leg::Refund, 4),
+            line(8, coin(7, 1), Leg::ServiceFee, 5),
+            line(4, coin(1, 3), Leg::CapitalReturn, 4),
+            line(5, coin(4, 2), Leg::Burn, 3),
+            line(4, coin(1, 3), Leg::ServiceFee, 4),
+            line(7, coin(5, 0), Leg::ServiceFee, 8),
+            line(4, coin(1, 3), Leg::Refund, 4),
         ];
         (account, rows)
     }
@@ -290,15 +286,15 @@ mod tests {
     fn restore_last_debit_requires_the_previous_coin_and_one_combined_refund_output() {
         let a =
             Account { funded: at(1), original: coin(1, 0), initial: 175, current: Some(coin(4, 1)), remaining: 50, last: Some(at(4)) };
-        let first = line(4, a.original, 1, Leg::Refund, 100);
-        let second = line(4, a.original, 2, Leg::Refund, 25);
+        let first = line(4, a.original, Leg::Refund, 100);
+        let second = line(4, a.original, Leg::Refund, 25);
         let check = |account, other| run(account, vec![first, other], 1);
         assert_eq!(check(a, second).unwrap().last_input, Some((a.original, 175)));
         assert!(check(Account { current: Some(coin(4, 2)), ..a }, second).is_err());
         assert!(check(Account { remaining: 49, ..a }, second).is_err());
         assert!(check(a, Line { input: coin(1, 1), ..second }).is_err());
         let closed = Account { last: Some(at(6)), remaining: 0, current: None, ..a };
-        let close = |input| run(closed, vec![first, second, line(6, input, 3, Leg::Refund, 50)], 2);
+        let close = |input| run(closed, vec![first, second, line(6, input, Leg::Refund, 50)], 2);
         assert_eq!(close(coin(4, 1)).unwrap().last_input, Some((coin(4, 1), 50)));
         assert!(close(a.original).is_err());
     }
@@ -345,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn settlement_census_rejects_a_phantom_frame_mixed_funding_or_repeated_once_marker() {
+    fn settlement_census_rejects_a_phantom_frame_or_mixed_funding() {
         let (account, rows) = history();
         for frames in [0, 3, 5, u64::MAX] {
             assert!(run(account, rows.clone(), frames).is_err());
@@ -353,9 +349,6 @@ mod tests {
         assert!(Ledger(vec![]).order(1).is_err());
         let mut bad = rows.clone();
         bad[1].owner = Owner::Prover(coin(20, 1));
-        assert!(Ledger(bad).order(4).is_err());
-        let mut bad = rows.clone();
-        bad[1].once = bad[5].once;
         assert!(Ledger(bad).order(4).is_err());
         let mut bad = rows.clone();
         bad[0].input = rows[2].input;
@@ -374,8 +367,8 @@ mod tests {
         let (account, mut rows) = history();
         let owner = Owner::Prover(coin(30, 2));
         let join = Account { funded: at(2), original: coin(2, 0), initial: 13, current: None, remaining: 0, last: Some(at(9)) };
-        let first = Line { owner, ..line(3, join.original, 22, Leg::ServiceFee, 8) };
-        let last = Line { owner, ..line(9, coin(3, 1), 23, Leg::CapitalReturn, 5) };
+        let first = Line { owner, ..line(3, join.original, Leg::ServiceFee, 8) };
+        let last = Line { owner, ..line(9, coin(3, 1), Leg::CapitalReturn, 5) };
         rows.extend([last, first]);
         let mut ledger = Ledger(rows);
         ledger.order(6).unwrap();

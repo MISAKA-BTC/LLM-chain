@@ -145,6 +145,24 @@ fn payout_end(len: usize, full: bool, before_bonus: bool) -> io::Result<Option<u
     Ok(Some(u32::try_from(end).map_err(|_|invalid("native payout suffix overflow"))?))
 }
 
+// Under the historical paying block's split, only a positive inclusion
+// bounty to its actual miner may follow the parent queue. When its script
+// cannot be checked, no outpoint may be inferred by dropping the tail.
+fn court_run_end(
+    entries: &[PalwDeltaEntryV2],
+    outputs: &[TransactionOutput],
+    inclusion_bps: u16,
+    pays_miner: impl FnOnce(&TransactionOutput) -> io::Result<bool>,
+) -> io::Result<Option<u32>> {
+    let full = matches_drain(entries, outputs);
+    let before_bonus = if let Some((last, rest)) = outputs.split_last() {
+        inclusion_bps != 0 && last.value != 0 && matches_drain(entries, rest) && pays_miner(last)?
+    } else {
+        false
+    };
+    payout_end(outputs.len(), full, before_bonus)
+}
+
 impl VirtualStateProcessor {
     /// At the award tip the issued UTXO may already be consumed by the
     /// virtual service debit. Open the source against the body first, then
@@ -293,11 +311,20 @@ impl VirtualStateProcessor {
     /// Return the exclusive end of the native payout run only when
     /// unambiguous. The possible bonus is never a second payment.
     pub(super) fn court_payout_end_v3(&self, entries: &[PalwDeltaEntryV2], block: &Block, coinbase: &Transaction) -> io::Result<Option<u32>> {
-        self.check_ordered_outputs_v1(entries, block, coinbase)?;
-        let full = matches_drain(entries, &coinbase.outputs);
-        let before_bonus = self.fee_split_at(block.header.daa_score).is_some()
-            && coinbase.outputs.split_last().is_some_and(|(last, rest)| last.value > 0 && matches_drain(entries, rest));
-        payout_end(coinbase.outputs.len(), full, before_bonus)
+        let _script = reserve_native_requests_v1(2 * 69).map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
+        let bps = self.fee_split_at(block.header.daa_score).map_or(0, |split| split.subsidy_worker_inclusion_bps);
+        court_run_end(entries, &coinbase.outputs, bps, |last| self.payout_to_miner(coinbase, last))
+    }
+
+    fn payout_to_miner(&self, coinbase: &Transaction, last: &TransactionOutput) -> io::Result<bool> {
+        let _payload = self.coinbase_manager.reserve_coinbase_payload_decode_v2(&coinbase.payload)
+            .map_err(|error| match error {
+                NativeDecodeErrorV1::Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
+                NativeDecodeErrorV1::Decode(_) => invalid("payout coinbase payload malformed"),
+            })?;
+        let data = self.coinbase_manager.deserialize_coinbase_payload(&coinbase.payload)
+            .map_err(|_| invalid("payout coinbase miner missing"))?;
+        Ok(last.script_public_key == data.miner_data.script_public_key)
     }
 
     pub(super) fn check_ordered_outputs_v1(&self, entries: &[PalwDeltaEntryV2], block: &Block, coinbase: &Transaction) -> io::Result<()> {
@@ -314,14 +341,7 @@ impl VirtualStateProcessor {
             && let Some((last, rest)) = coinbase.outputs.split_last()
             && last.value > 0
         {
-            let _payload = self.coinbase_manager.reserve_coinbase_payload_decode_v2(&coinbase.payload)
-                .map_err(|error| match error {
-                    NativeDecodeErrorV1::Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
-                    NativeDecodeErrorV1::Decode(_) => invalid("payout coinbase payload malformed"),
-                })?;
-            let data = self.coinbase_manager.deserialize_coinbase_payload(&coinbase.payload)
-                .map_err(|_| invalid("payout coinbase miner missing"))?;
-            if last.script_public_key == data.miner_data.script_public_key && matches_drain(entries, rest) {
+            if self.payout_to_miner(coinbase, last)? && matches_drain(entries, rest) {
                 return Ok(());
             }
         }
@@ -363,6 +383,25 @@ mod tests {
         assert_eq!(end(&outputs).unwrap(),Some(2));
         outputs[1].value += 1;
         assert!(end(&outputs).is_err());
+    }
+
+    #[test]
+    fn court_coinbase_suffix_needs_a_possible_inclusion_bounty_to_its_miner() {
+        let row = PalwPayoutV2 { payload: BlockHash::from_u64_word(7), amount: 23 };
+        let entries = [PalwDeltaEntryV2::Payout { key: BlockHash::from_u64_word(1), old: Some(row), new: None }];
+        let mut outputs = paid().outputs;
+        let miner = |last: &TransactionOutput| Ok(last.script_public_key == output(8, 1).script_public_key);
+        // A duplicate ordinary worker output cannot move the queue run
+        // when no bounty exists or the miner uses another address.
+        assert_eq!(court_run_end(&entries, &outputs, 0, |_| panic!("no pool")).unwrap(), Some(2));
+        assert_eq!(court_run_end(&entries, &outputs, 800, miner).unwrap(), Some(2));
+        assert_eq!(court_run_end(&entries, &outputs, 800, |_| Ok(true)).unwrap(), None);
+        let missing = court_run_end(&entries, &outputs, 800, |_| Err(unavailable("miner missing"))).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::WouldBlock);
+        outputs[1] = output(8, 4);
+        assert_eq!(court_run_end(&entries, &outputs, 800, miner).unwrap(), Some(1));
+        assert!(court_run_end(&entries, &outputs, 0, miner).is_err());
+        assert!(court_run_end(&entries, &outputs, 800, |_| Ok(false)).is_err());
     }
 
     #[test]

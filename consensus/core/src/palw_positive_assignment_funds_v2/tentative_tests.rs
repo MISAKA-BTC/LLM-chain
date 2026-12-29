@@ -131,11 +131,44 @@ fn selected_assignment_cursor_cannot_reappear_as_fee_or_change() {
     assert!(conditional::locked_input(&tx, &entries, current, 175, owner));
     assert!(!conditional::locked_input(&tx, &entries, tx.inputs[1].previous_outpoint, 175, owner));
     assert!(!conditional::locked_input(&tx, &entries, current, 174, owner));
-    assert_eq!(conditional::external_fee(&tx, [10].into_iter(), 2), Some(10));
-    assert_eq!(conditional::external_fee(&tx, [10].into_iter(), 1), None);
-    assert_eq!(conditional::external_fee(&tx, [u64::MAX, 1].into_iter(), 2), None);
     tx.inputs[1].previous_outpoint = current;
     assert!(!conditional::locked_input(&tx, &entries, current, 175, owner));
+}
+
+#[test]
+fn one_source_splits_refund_continuation_burn_and_external_change_in_order() {
+    use crate::palw_native_settlement_v1::conditional::Spend;
+    let (row, mut tx, entries, auth) = fixture(&[17; PUBKEY_BYTES]);
+    let owner = &row.authorization.refund_payload.0;
+    let due = &auth.dues[0].recipient.0;
+    let change = |value| TransactionOutput::new(value, entries[0].script_public_key.clone());
+    tx.outputs[1].value = 12;
+    tx.outputs.extend([change(155), change(8)]);
+    let check = |tx: &Transaction, refund, inputs: &[u64]| {
+        let mut spend = Spend::new(tx);
+        spend.pay(due, 5)?;
+        spend.finish(inputs.iter().copied(), owner, refund, 3)
+    };
+    let inputs = [175, 10];
+    let partial = check(&tx, 12, &inputs).unwrap();
+    assert_eq!((partial.continuation, partial.continued), (Some(2), 155));
+    assert_eq!((partial.external_fee, partial.gross_fee), (2, 5));
+    assert!(check(&tx, 12, &[175, u64::MAX]).is_err());
+    assert!(check(&tx, 12, &[175]).is_err());
+    assert!(check(&tx, 12, &[175, 7]).is_err());
+    assert!(check(&tx, 13, &inputs).is_err());
+    tx.outputs.swap(1, 2);
+    assert!(check(&tx, 12, &inputs).is_err());
+    tx.outputs.swap(1, 2);
+    tx.outputs[2].script_public_key = tx.outputs[0].script_public_key.clone();
+    assert!(check(&tx, 12, &inputs).is_err());
+    tx.outputs.remove(2);
+    tx.outputs[1].value = 167;
+    let closed = check(&tx, 167, &inputs).unwrap();
+    assert_eq!((closed.continuation, closed.continued), (None, 0));
+    assert_eq!((closed.external_fee, closed.gross_fee), (2, 5));
+    tx.outputs[0].value = 0;
+    assert!(Spend::new(&tx).pay(due, 0).is_err());
 }
 
 #[test]
@@ -157,6 +190,11 @@ fn accepted_poster_debit_requires_the_original_lock_and_populated_fee_inputs() {
     changed[0].amount -= 1;
     changed[1].amount += 1;
     assert!(accepted(&changed, 10).is_err());
+    changed = entries.clone();
+    changed[1].amount += 1;
+    assert!(accepted(&changed, 11).is_err());
+    assert!(!preview.matches_populated_spend_v2(&row, &tx, &[175, 11], 20));
+    assert!(qualify_assignment_spend_v2(&row, &auth, &tx, &[175, u64::MAX], 20).is_err());
     let actual = accepted(&entries, 10).unwrap();
     assert!(actual.with_accepted_utxo_v2(parent, carrier, 2, &tx, &entries, 10).is_err());
 }

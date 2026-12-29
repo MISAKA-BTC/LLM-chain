@@ -379,13 +379,25 @@ impl Guard {
     }
 
     fn stop_and_save(&self, save: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
+        self.stop_with_reservation(|| Ok(()), |()| save())
+    }
+
+    fn stop_with_reservation<T>(
+        &self,
+        reserve: impl FnOnce() -> io::Result<T>,
+        save: impl FnOnce(T) -> io::Result<bool>,
+    ) -> io::Result<bool> {
         self.mark_stopped().inspect_err(|_| {
             // A second stop can fail before reserving its own intent. Do
             // not mistake the earlier durable cause for a complete list.
             self.custody_loss.store(true, Ordering::Release);
         })?;
+        // An older, already durable cause cannot cover an authenticated
+        // notice arriving while a local signature is still in flight.
+        // Even a failed reservation must finish draining both writer sets.
+        let reserved = reserve();
         let _exclusive = self.writers.write().unwrap_or_else(|e| e.into_inner());
-        let saved = save();
+        let saved = reserved.and_then(save);
         if self.review.is_some() && !matches!(&saved, Ok(false)) {
             self.reviewing(review::Progress::Originals);
         }
@@ -790,13 +802,8 @@ pub fn stop_notice(params: &Params, notice: &VerifiedNotice<'_>, obligations: Ha
     {
         return Err(invalid("notice outside independently fixed bootstrap scope"));
     }
-    guard.stop_and_save(|| {
-        // Keep the canonical Borsh slice encoding, but do not duplicate an
-        // entire admitted notice before marking custody as stopped.
-        let source = notice.source();
-        let len = u32::try_from(source.len()).map_err(|_| invalid("oversized stop evidence"))?;
-        let header = borsh::to_vec(&(guard.manifest, notice.cause_id(), notice.branch(), notice.position(), obligations, paid, len))?;
-        guard.persist_stop(&format!("notice-{}", notice.cause_id()), &[&header, source])
+    guard.stop_notice_original(notice.cause_id(), notice.source(), |len| {
+        borsh::to_vec(&(guard.manifest, notice.cause_id(), notice.branch(), notice.position(), obligations, paid, len))
     })
 }
 

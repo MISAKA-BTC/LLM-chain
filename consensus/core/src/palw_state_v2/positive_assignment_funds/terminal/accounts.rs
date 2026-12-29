@@ -298,7 +298,7 @@ mod tests {
         let before = poster(&f, contract, close, Outcome::Failure, &units).unwrap();
         let initial = before.distributions(&Issued::new()).unwrap();
         assert_eq!(initial.returned, 170);
-        initial.check_outputs(&tx, &entries, 10).unwrap();
+        initial.check_outputs(&tx, &entries, f.authorization.refund_payload, 10).unwrap();
         let mut partial = tx.clone();
         partial.outputs[0] = crate::tx::TransactionOutput::new(125, entries[0].script_public_key.clone());
         partial.outputs[1].value = 50;
@@ -327,12 +327,12 @@ mod tests {
         assert_eq!(final_legs[2].refunded, 30);
         assert_eq!(final_legs[3].refunded, 25);
         assert!(final_legs.iter().all(|leg| leg.remaining == 0));
-        assert!(payment.check_outputs(&tx, &entries, 10).is_none());
+        assert!(payment.check_outputs(&tx, &entries, f.authorization.refund_payload, 10).is_none());
         tx.inputs[0].previous_outpoint = native_assignment_outpoint_v2(coin);
         tx.outputs[1].value = 45;
         tx.finalize();
         entries[0].amount = partial.outputs[1].value;
-        payment.check_outputs(&tx, &entries, 10).unwrap();
+        payment.check_outputs(&tx, &entries, f.authorization.refund_payload, 10).unwrap();
         let mut last = close;
         last.origin.accepted_tx_ordinal += 1;
         last.origin.carrier_transaction = misaka_palw_positive_contract::rows::NativeHash64(tx.id().as_bytes());
@@ -352,7 +352,7 @@ mod tests {
         assert_eq!([final_row.worker, final_row.fee, final_row.capital, final_row.surplus], final_legs);
         assert_eq!((final_row.worker_reserve, final_row.earned_service_due, final_row.liability_floor), (0, 0, 0));
         tx.outputs[1].value = 46;
-        assert!(payment.check_outputs(&tx, &entries, 9).is_none());
+        assert!(payment.check_outputs(&tx, &entries, f.authorization.refund_payload, 9).is_none());
         f.current_outpoint = None;
         assert!(poster(&f, contract, close, Outcome::Failure, &units).is_none());
     }

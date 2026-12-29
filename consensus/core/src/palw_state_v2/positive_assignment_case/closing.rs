@@ -57,6 +57,21 @@ pub(super) struct ServiceReplayV2 {
 }
 
 impl ServiceReplayV2 {
+    /// check_selected_source_receipts_v2 retains the entire non-catalog
+    /// reserve even after a partial debit. Count work across replacements
+    /// against that reserve alone, never against unrequested source units.
+    pub(super) fn check_reserve(
+        &self,
+        prices: &crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2,
+        reserve: source::CaseFeeReserve,
+    ) -> Result<(), PalwStateV2Error> {
+        let measured = prices.case_service_due(self.checked_relations, self.record_bytes).map_err(refuse)?;
+        if !reserve.covers_services(measured) {
+            return Err(refuse("Case work exceeds its original non-source fee reserve"));
+        }
+        Ok(())
+    }
+
     /// Single pass on the selected Case. Price each holding against its
     /// own original. No repeated Court replay or inferred receipt.
     pub(super) fn source_close(
@@ -636,6 +651,37 @@ impl TransitionBuilder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replayed_case_work_cannot_spend_unused_catalog_or_borrow_on_rotation() {
+        use crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2;
+        use crate::palw_positive_source_geometry_v2::SourceCatalogQuoteV2;
+        let prices = AssignmentCaseFeeScheduleV2 {
+            version: 2,
+            revision: 1,
+            admission: 7,
+            per_source_unit: 9,
+            per_source_opening_byte: 1,
+            per_checked_relation: 5,
+            per_record_byte: 2,
+            capital_per_retained_byte: 1,
+        };
+        let catalog = SourceCatalogQuoteV2 { digest: Digest([1; 64]), units: 2, data_bytes: 10, opening_bytes: 20, max_unit_bytes: 5 };
+        let quote = prices.quote(&catalog, 3, 12, 9).unwrap();
+        assert_eq!((quote.fee, quote.capital), (84, 9));
+        let reserve = source::CaseFeeReserve::new(quote.fee, prices.source_catalog_due(&catalog).unwrap()).unwrap();
+        let mut replay = ServiceReplayV2 { attempts: 2, checked_relations: 3, record_bytes: 12, terminal: None };
+        replay.check_reserve(&prices, reserve).unwrap();
+        replay.record_bytes += 1;
+        assert!(replay.check_reserve(&prices, reserve).is_err());
+        replay.record_bytes -= 1;
+        replay.checked_relations += 1;
+        assert!(replay.check_reserve(&prices, reserve).is_err());
+        replay.checked_relations = u64::MAX;
+        assert!(replay.check_reserve(&prices, reserve).is_err());
+        let admission_only = source::CaseFeeReserve::new(44, 38).unwrap();
+        assert!(ServiceReplayV2::default().check_reserve(&prices, admission_only).is_err());
+    }
     use crate::palw_positive_common_replay_v2::LocalCourtSnapshotV2;
     use crate::palw_positive_court_v2::coordinator::contract::ContractAttemptV2;
     use misaka_palw_positive_contract::{

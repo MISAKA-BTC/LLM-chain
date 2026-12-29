@@ -960,8 +960,9 @@ impl PalwChainStateV2 {
     /// economic release are distinct. No archive, elapsed-time or legacy
     /// maturity evidence is sufficient for finality.
     pub fn moe3_gc2_award_observation(&self, claim: Hash64) -> Result<Option<serde_json::Value>, &'static str> {
-        let Some(source) = self.gc2_original_source(claim).map_err(|_| "invalid GC2 reward Original")? else { return Ok(None) };
-        let Some(award) = self.moe3_award_receipt(claim) else { return Ok(None) };
+        let source = self.gc2_original_source(claim).map_err(|_| "invalid GC2 reward Original")?;
+        let Some(award) = self.confirmation_award(claim).map_err(|_| "invalid or orphaned award receipt")? else { return Ok(None) };
+        let Some(source) = source else { return Ok(None) };
         let job = Moe2AwardReference { claim, close: source.work.execution_anchor, slot: source.work.exec_slot,
             attempt: crate::palw_gc2::container_attempt_label(source.subject.attempt), reservation: source.reservation };
         if award.reservation != job.reservation || !self.moe3_award_owns_consumption(job,award.work)

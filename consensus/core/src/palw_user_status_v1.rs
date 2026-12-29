@@ -906,6 +906,27 @@ pub fn palw_status_view_checked_with_fees_v1(
     state: &PalwChainStateV2, params: &PalwStateParamsV2, view: PalwStatusViewV1,
     clock: &PalwUserViewClockV1, cut: Option<u64>, burn_only: bool,
 ) -> Result<Option<Value>, crate::palw_state_v2::PalwStateV2Error> {
+    match view {
+        PalwStatusViewV1::Moe3Wallet(model, payer) => {
+            let (exists, atoms) = state.moe3_wallet_status(model, payer)?;
+            return Ok(Some(json!({
+                "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Wallet",
+                "selectedBlock": state.last_point().map(|p| p.block), "model": model, "payer": payer,
+                "marketExists": exists, "atoms": atoms.to_string(),
+            })));
+        }
+        PalwStatusViewV1::Moe3Bond(model, bond) => {
+            let (exists, atoms) = state.moe3_bond_status(model, bond)?;
+            return Ok(Some(json!({
+                "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Bond",
+                "selectedBlock": state.last_point().map(|p| p.block), "model": model,
+                "bond": crate::palw_user_views_v1::palw_bond_key_text_v1(&bond),
+                "payoutPayload": state.bond(&bond).map(|b| b.payout_payload),
+                "marketExists": exists, "atoms": atoms.to_string(),
+            })));
+        }
+        _ => {}
+    }
     let custody = match view {
         PalwStatusViewV1::Moe3Award(claim) => state.moe3_deferred_custody_view(claim)?,
         _ => None,
@@ -1027,22 +1048,12 @@ fn palw_status_view_unchecked_with_cut_v1(
                 })),
             }))
         }
-        PalwStatusViewV1::Moe3Wallet(model, payer) => Some(json!({
-            "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Wallet",
-            "selectedBlock": state.last_point().map(|p| p.block), "model": model, "payer": payer,
-            "marketExists": state.moe3_market(model).is_some(), "atoms": state.moe3_wallet_atoms(model, payer).to_string(),
-        })),
+        // Handled by the fallible dispatcher before this compatibility projection.
+        PalwStatusViewV1::Moe3Wallet(..) | PalwStatusViewV1::Moe3Bond(..) => None,
         PalwStatusViewV1::Moe3LegacyPosition(model, owner) => Some(json!({
             "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3LegacyPosition",
             "selectedBlock": state.last_point().map(|p| p.block), "model": model, "legacyOwner": owner,
             "claimable": state.moe3_legacy_market_migrated(model), "whole": state.model_position(&model, &owner).to_string(),
-        })),
-        PalwStatusViewV1::Moe3Bond(model, bond) => Some(json!({
-            "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Bond",
-            "selectedBlock": state.last_point().map(|p| p.block), "model": model,
-            "bond": crate::palw_user_views_v1::palw_bond_key_text_v1(&bond),
-            "payoutPayload": state.bond(&bond).map(|b| b.payout_payload),
-            "marketExists": state.moe3_market(model).is_some(), "atoms": state.moe3_position_atoms(model, bond).to_string(),
         })),
         PalwStatusViewV1::Moe3Award(claim) => {
             let burn = state.moe3_market_burn(claim);

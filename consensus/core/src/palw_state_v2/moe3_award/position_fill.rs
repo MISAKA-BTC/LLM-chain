@@ -371,6 +371,57 @@ mod tests {
     }
 
     #[test]
+    fn wallet_status_distinguishes_missing_positions_from_damaged_replayed_balances() {
+        use crate::{
+            palw_state_v2::moe3_order::wallet_position,
+            palw_user_status_v1::{PalwStatusViewV1 as View, palw_status_view_checked_with_cut_v1},
+            palw_user_views_v1::PalwUserViewClockV1,
+        };
+        let h = Hash64::from_u64_word;
+        let (base, live) = opening();
+        let model = base.model;
+        let owner = h(800);
+        let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let clock = PalwUserViewClockV1 { next_daa: 1, raw_depth: None, objective_offence: false };
+        let read = |state: &PalwChainStateV2, view| palw_status_view_checked_with_cut_v1(state, &params, view, &clock, None);
+        let wallet = View::Moe3Wallet(model, owner);
+        let bond = View::Moe3Bond(model, base.miner);
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = None;
+        assert!(read(&state, wallet.clone()).is_err());
+        state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default()));
+        let empty = read(&state, wallet.clone()).unwrap().unwrap();
+        assert_eq!(empty["marketExists"], false);
+        assert_eq!(empty["atoms"], "0");
+        let market = (TABLE, key(b'n', model.as_byte_slice()));
+        let wallet_key = (TABLE, wallet_position(model, owner));
+        let old = (TABLE, position(model, base.miner));
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.insert(market.clone(), borsh::to_vec(&live).unwrap());
+        route.aux.insert(wallet_key.clone(), borsh::to_vec(&3u128).unwrap());
+        route.aux.insert(old.clone(), borsh::to_vec(&4u128).unwrap());
+        assert_eq!(read(&state, wallet.clone()).unwrap().unwrap()["atoms"], "3");
+        assert_eq!(read(&state, bond.clone()).unwrap().unwrap()["atoms"], "4");
+        assert_eq!(state.moe3_position_view(model, owner, owner, None).unwrap().balance, 3);
+        for bad in [vec![3], borsh::to_vec(&(live.holders + 1)).unwrap()] {
+            state.kernel_route.as_mut().unwrap().aux.insert(wallet_key.clone(), bad);
+            assert!(read(&state, wallet.clone()).is_err());
+            assert!(state.moe3_position_view(model, owner, owner, None).is_err());
+        }
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.insert(old, vec![4]);
+        route.aux.remove(&wallet_key);
+        assert!(read(&state, bond).is_err());
+        assert_eq!(read(&state, wallet.clone()).unwrap().unwrap()["atoms"], "0");
+        let claim = h(801);
+        assert!(state.moe3_gc2_award_observation(claim).unwrap().is_none());
+        state.kernel_route.as_mut().unwrap().aux.insert((TABLE, row(b'r', claim.as_byte_slice())), vec![1]);
+        assert!(read(&state, View::Moe3Award(claim)).is_err());
+        state.kernel_route.as_mut().unwrap().aux.insert(market, vec![]);
+        assert!(read(&state, wallet).is_err());
+    }
+
+    #[test]
     fn direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas() {
         use crate::palw_state_v2::moe3_order::wallet_position;
         let h = Hash64::from_u64_word;

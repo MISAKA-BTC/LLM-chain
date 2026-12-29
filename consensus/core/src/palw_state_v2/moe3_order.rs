@@ -772,6 +772,41 @@ pub struct PositionView {
 }
 
 impl PalwChainStateV2 {
+    // Status can inspect a legacy Bond even after it leaves the roster.
+    // Trading and allowance reads still require position_source authorization.
+    pub(crate) fn moe3_wallet_status(&self, model: Hash64, payer: Hash64) -> Result<(bool, u128), PalwStateV2Error> {
+        self.position_status(model, &wallet_position(model, payer), Some(payer))
+    }
+
+    pub(crate) fn moe3_bond_status(&self, model: Hash64, bond: PalwBondKeyV2) -> Result<(bool, u128), PalwStateV2Error> {
+        self.position_status(model, &position(model, bond), None)
+    }
+
+    fn position_status(&self, model: Hash64, source: &[u8], wallet: Option<Hash64>) -> Result<(bool, u128), PalwStateV2Error> {
+        let market = self.read_moe3_market(model)?;
+        Ok((market.is_some(), self.checked_holdings(model, source, wallet, market.as_ref())?))
+    }
+
+    fn checked_holdings(
+        &self, model: Hash64, source: &[u8], wallet: Option<Hash64>,
+        market: Option<&crate::palw_model_market_v1::moe3::MarketAmounts>,
+    ) -> Result<u128, PalwStateV2Error> {
+        let balance: u128 = self.position_value(source)?;
+        // Open sells were debited from the Wallet. Never report them as
+        // available twice or charge them against the legacy Bond balance.
+        let reserved = match wallet {
+            Some(owner) => batch::reserved_wallet_atoms(self, model, owner)?,
+            None => 0,
+        };
+        let invalid = PalwStateV2Error::DeltaMismatch("POSITION holdings or backing inconsistent with market");
+        let total = balance.checked_add(reserved).ok_or_else(|| invalid.clone())?;
+        match market {
+            Some(m) if m.effective_reserve().is_ok() && total <= m.holders => Ok(balance),
+            None if total == 0 => Ok(0),
+            _ => Err(invalid),
+        }
+    }
+
     pub fn moe3_position_view(
         &self, model: Hash64, owner: Hash64, spender: Hash64, bond: Option<PalwBondKeyV2>,
     ) -> std::io::Result<PositionView> {
@@ -782,13 +817,7 @@ impl PalwChainStateV2 {
             borsh::from_slice(bytes).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
         let source = self.position_source(model, owner, bond).ok_or(ErrorKind::PermissionDenied)?;
         let corrupt = |e: PalwStateV2Error| Error::new(ErrorKind::InvalidData, e.to_string());
-        let balance: u128 = self.position_value(&source).map_err(corrupt)?;
-        // Only released atoms are visible here. Open sells have already been
-        // debited from the wallet, and never encumber a bond's own balance.
-        let reserved = if bond.is_none() { batch::reserved_wallet_atoms(self, model, owner).map_err(corrupt)? } else { 0 };
-        if market.effective_reserve().is_err() || balance.checked_add(reserved).is_none_or(|total| total > market.holders) {
-            return Err(Error::new(ErrorKind::InvalidData, "POSITION holdings or backing inconsistent with market"));
-        }
+        let balance = self.checked_holdings(model, &source, bond.is_none().then_some(owner), Some(&market)).map_err(corrupt)?;
         Ok(PositionView {
             settlement: None,
             market, root: self.state_root(),

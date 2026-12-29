@@ -12,6 +12,29 @@ pub struct DepositHistory {
 }
 
 impl DepositAtCut {
+    /// Project one selected deposit from its original debit and its accepted parts.
+    pub(crate) fn current(opening: u64, e: &Entry, released: Option<&Release>) -> io::Result<Self> {
+        let held = match released {
+            Some(r) => r.fees.storage.values().copied().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?,
+            None => e.remaining,
+        };
+        let burned = e.start.quote.occupation()?;
+        let mut due = e
+            .start
+            .quote
+            .delivery
+            .get(..e.parts.len())
+            .ok_or_else(invalid)?
+            .iter()
+            .copied()
+            .try_fold(0u64, u64::checked_add)
+            .ok_or_else(invalid)?;
+        if let Some(r) = released {
+            due = due.checked_add(r.fees.adjudication).and_then(|n| n.checked_add(r.fees.refund)).ok_or_else(invalid)?;
+        }
+        Ok(Self { opening, burned, due, parts: e.parts.len(), held, released: released.is_some() })
+    }
+
     /// A credit may move from queued to paid without changing its dedicated
     /// balance. A release fixes all fees, including the provider reserve.
     pub fn check_successor(self, next: Self) -> io::Result<()> {
@@ -101,26 +124,7 @@ impl Book {
                 }
                 unresolved = unresolved.checked_sub(1).ok_or_else(invalid)?;
             }
-            let held = match released {
-                Some(r) => r.fees.storage.values().copied().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?,
-                None => e.remaining,
-            };
-            let burned = e.start.quote.occupation()?;
-            let mut due = e
-                .start
-                .quote
-                .delivery
-                .get(..e.parts.len())
-                .ok_or_else(invalid)?
-                .iter()
-                .copied()
-                .try_fold(0u64, u64::checked_add)
-                .ok_or_else(invalid)?;
-            if let Some(r) = released {
-                due = due.checked_add(r.fees.adjudication).and_then(|n| n.checked_add(r.fees.refund)).ok_or_else(invalid)?;
-            }
-            let current =
-                DepositAtCut { opening: grant.opening, burned, due, parts: e.parts.len(), held, released: released.is_some() };
+            let current = DepositAtCut::current(grant.opening, e, released)?;
             initial.unwrap_or(current).check_successor(current)?;
             if locked.is_some_and(|d| d != current || !d.released) {
                 return Err(invalid());

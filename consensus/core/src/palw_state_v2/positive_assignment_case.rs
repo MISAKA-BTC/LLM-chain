@@ -2144,6 +2144,9 @@ fn replay_with_services_v2(
     }
     check_replayed_court_projection_v2(state, &rooted.case, &machine)?;
     machine.check_selected_source_receipts_v2(state, backing.assignment(), rooted)?;
+    if let Some(services) = services {
+        services.check_reserve(&material.native_preimages.case_fees, machine.fee_reserve)?;
+    }
     check_replayed_worker_receipt_v2(state, backing, rooted, machine.accepted_finish)?;
     Ok(machine)
 }

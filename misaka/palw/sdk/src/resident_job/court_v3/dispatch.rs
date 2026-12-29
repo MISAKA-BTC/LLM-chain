@@ -21,6 +21,8 @@ mod credits;
 mod cut;
 mod reporter;
 mod material;
+mod storage;
+pub use storage::court_storage_with_funding_v3;
 
 #[derive(Clone, Copy)]
 struct Expected {
@@ -140,7 +142,7 @@ async fn read(
         }
     };
     if let Some(v) = observed {
-        payments = Some(credits.project(&v.credits)?);
+        payments = Some(credits.project(&v.credits, query)?);
         earlier = match (at_miss, v.missed.as_ref()) {
             (Some(expected), Some(actual)) => Some(expected.reconcile(actual)?),
             (None, None) => None,
@@ -188,12 +190,16 @@ async fn read(
         }
     }
     let (o, visible) = if let Some(ledger) = detailed {
+        if !credits.covers_sources(&ledger) {
+            return None;
+        }
         (ledger.totals, Some(visible_payments(filings, &ledger)?))
     } else {
         let reply = client.get_palw_fence_schedule(request(VIEW)?).await.ok()?;
         (Observation::decode(&reply, genesis, query, root).ok()?, None)
     };
-    if !expected.matches(o.sources, o.paid, o.queued, o.parent_daa, o.generation, o.import_epoch)
+    if !credits.covers_total(o.queued)
+        || !expected.matches(o.sources, o.paid, o.queued, o.parent_daa, o.generation, o.import_epoch)
         || &live_publication(client, params, query.tip).await.ok()? != publication
     {
         return None;
@@ -252,7 +258,7 @@ pub async fn selected_court_with_payments_v3(
                 locked: locked.map(|_| current),
             });
         }
-        credits = Some(credits::ExpectedCredits::new(book)?);
+        credits = Some(credits::ExpectedCredits::new(book, view)?);
         cut = missed.map(|at| cut::ExpectedCut::new(book, at, false)).transpose()?;
         lock = locked.map(|at| cut::ExpectedCut::new(book, at, true)).transpose()?;
         Ok(())

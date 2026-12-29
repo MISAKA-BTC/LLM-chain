@@ -24,18 +24,7 @@ impl AtCut {
     }
 
     pub(super) fn check(&mut self, block: Hash64, edge: u64, actual: &ServiceBalance, remaining: Option<u64>) -> io::Result<()> {
-        let held = actual.retained()?;
-        let d = self.deposit;
-        if self.edge.is_some()
-            || self.block != block
-            || actual.opening != d.opening
-            || actual.occupation_burn != d.burned
-            || actual.delivery.len() != d.parts
-            || actual.refund.is_some() != d.released
-            || held != d.held
-            || actual.checked_due()? != d.due
-            || remaining != Some(d.due)
-        {
+        if self.edge.is_some() || self.block != block || actual.deposit()? != self.deposit || remaining != Some(self.deposit.due) {
             return Err(invalid());
         }
         self.edge = Some(edge);
@@ -98,7 +87,7 @@ impl CourtPaymentAuditV3 {
     pub(super) fn check_miss(&mut self, claim: Hash64, block: Hash64, balances: &Accounts) -> io::Result<()> {
         for (id, actual) in balances {
             let s = self.sources.get_mut(id).filter(|s| s.claim == claim).ok_or_else(invalid)?;
-            let remaining = s.due.checked_sub(s.paid).and_then(|n| n.checked_sub(s.queued));
+            let remaining = s.deposit.due.checked_sub(s.paid).and_then(|n| n.checked_sub(s.queued));
             s.miss.as_mut().ok_or_else(invalid)?.check(block, self.edge, actual, remaining)?;
         }
         // A missing source cannot be retired at its first deposit.

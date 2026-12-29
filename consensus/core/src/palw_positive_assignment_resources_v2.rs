@@ -272,6 +272,17 @@ impl AssignmentCaseFeeScheduleV2 {
             .ok_or(AssignmentResourceErrorV2::Budget)
     }
 
+    /// Use the same tariff for the all-attempt reservation and the observed
+    /// prefix. A measured charge alone never identifies a creditor.
+    pub(crate) fn case_service_due(&self, relations: u64, record_bytes: u64) -> Result<u64, AssignmentResourceErrorV2> {
+        self.validate()?;
+        self.per_checked_relation
+            .checked_mul(relations)
+            .and_then(|n| self.per_record_byte.checked_mul(record_bytes).and_then(|x| n.checked_add(x)))
+            .and_then(|n| n.checked_add(self.admission))
+            .ok_or(AssignmentResourceErrorV2::Budget)
+    }
+
     pub fn quote(
         &self,
         source: &SourceCatalogQuoteV2,
@@ -281,9 +292,7 @@ impl AssignmentCaseFeeScheduleV2 {
     ) -> Result<AssignmentCaseMoneyQuoteV2, AssignmentResourceErrorV2> {
         let fee = self
             .source_catalog_due(source)?
-            .checked_add(self.per_checked_relation.checked_mul(attempt_relations).ok_or(AssignmentResourceErrorV2::Budget)?)
-            .and_then(|n| self.per_record_byte.checked_mul(record_bytes).and_then(|x| n.checked_add(x)))
-            .and_then(|n| n.checked_add(self.admission))
+            .checked_add(self.case_service_due(attempt_relations, record_bytes)?)
             .ok_or(AssignmentResourceErrorV2::Budget)?;
         let capital = retained_bytes.checked_mul(self.capital_per_retained_byte).ok_or(AssignmentResourceErrorV2::Budget)?;
         fee.checked_add(capital).ok_or(AssignmentResourceErrorV2::Budget)?;

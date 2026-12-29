@@ -144,3 +144,7 @@
 第167回 LLMarket `585d235911 b4a564f73f 200a8c53fd a03412955d c7edb73bd5 31dc1c2b28 3fcdf0f9e5`。[原資と選択点の照合、世代別未了数、認可と復旧、直接付与後の売買](t13-implementation-finish92-handoff.md#handoff167)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
 
 第168回 LLMarket `5c45d0c73d 44cac30e9c 566a7660ac b124b89887 a290dcc6c8 b3b09cb65e ee50e8d05a ff634b97d5`、Studio `51e6fdc fbdfcbe`。[A・C・Jの共通復元、提供者別の留保、認可上限、支払停止、売却後の直接付与照合](t13-implementation-finish92-handoff.md#handoff168)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
+
+第169回 LLMarket `eced34900f d03b8511ea fb1308b777 e9ff87ba04 65954c1871`、Studio `59a809a`。[精算原本逆照合、Court支払・保管照会、G14計上、復旧許可とWallet配分](t13-implementation-finish92-handoff.md#handoff169)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
+
+第170回 LLMarket `a2bde2f1e6 fd80b4c598 44cb948785 106808e543 451f87c018 b0aaab5bf5`、Studio `59a809a` 維持。[共通出力検査、C役務枠、Court保管原資、認可・復旧、Wallet残高](t13-implementation-finish92-handoff.md#handoff170)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。

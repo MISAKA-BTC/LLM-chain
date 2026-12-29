@@ -44,6 +44,10 @@
 
 [第168回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff168)で口座横断の一回消費、保管留保、認可・復旧、売却後の元配分を照合。①は[全46項目](docs/maintenance/t13-recovery-closure-drill.md#funds168)を同一会期で実証する。
 
+[第169回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff169)で支払履歴との双方向照合、留保の再取得、G14競合、復旧後の再接続、LP配分を照合。①は[全46項目](docs/maintenance/t13-recovery-closure-drill.md#funds169)を同一会期で実証する。
+
+[第170回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff170)で共通精算とC口の留保、保管原資、SCHEDULE、停止中の通知保存、直接付与後の残高照会を照合。①は[全46項目](docs/maintenance/t13-recovery-closure-drill.md#funds170)を同一会期で実証する。
+
 ## 2026-12-28　T13 通常経路と復元の要件照合　Codex②
 
 `codex/t13-recovery-closure` の分岐元は `8b22eee2546959ab57eea52c2268e6e17d299a8d`。実装基準48bcc796cf・共有資料基準89cde7c3ab・②a9b2e96a7f・④54be88967cを含む。[担当仕様](docs/maintenance/t13-codex2-closure-goal.md)、[共通の20行と判定条件](docs/maintenance/t13-rfc-closure.md)、[共有資料の受入条件](docs/maintenance/t13-codex2-material-retention-goal.md)を適用。T13新規Genesis。T12移行、隔離V2の公開利用、実マージ、ビルド、型検査、試験実行、公開操作は対象外。

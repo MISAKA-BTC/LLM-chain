@@ -70,6 +70,12 @@ struct Pending {
     digest: [u8; 32],
 }
 
+struct Reservation {
+    pending: Pending,
+    intent: Option<File>,
+    staged: Option<File>,
+}
+
 fn regular(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => Ok(true),
@@ -170,21 +176,35 @@ impl Pending {
         Ok(intent)
     }
 
-    fn publish(&self, guard: &Guard, pieces: &[&[u8]]) -> io::Result<()> {
+    fn stage(&self, guard: &Guard, pieces: &[&[u8]]) -> io::Result<File> {
         let staged = if regular(&self.data)? {
             File::options().read(true).append(true).open(&self.data)?
         } else {
             File::options().read(true).write(true).create_new(true).open(&self.data)?
         };
-        self.publish_from(guard, &staged, pieces)
+        self.stage_from(guard, &staged, pieces)?;
+        Ok(staged)
     }
 
-    fn publish_from(&self, guard: &Guard, mut staged: &File, pieces: &[&[u8]]) -> io::Result<()> {
+    fn stage_from(&self, guard: &Guard, mut staged: &File, pieces: &[&[u8]]) -> io::Result<()> {
         private(staged, &self.data)?;
         staged.rewind()?;
         compare(staged, pieces, true)?;
         staged.sync_all()?;
         guard.check_directory()?;
+        private(staged, &self.data)
+    }
+
+    fn publish(&self, guard: &Guard, pieces: &[&[u8]]) -> io::Result<()> {
+        self.link(&self.stage(guard, pieces)?)
+    }
+
+    fn publish_from(&self, guard: &Guard, staged: &File, pieces: &[&[u8]]) -> io::Result<()> {
+        self.stage_from(guard, staged, pieces)?;
+        self.link(staged)
+    }
+
+    fn link(&self, staged: &File) -> io::Result<()> {
         private(staged, &self.data)?;
         // No replacement, including when a second process published first.
         fs::hard_link(&self.data, &self.original)?;
@@ -406,9 +426,7 @@ impl Guard {
         incident.finish(self, &intent, &original)
     }
 
-    pub(super) fn persist_stop(&self, reason: &str, pieces: &[&[u8]]) -> io::Result<bool> {
-        // The custody directory can disappear while an earlier signer
-        // drains, between stopping the marker and declaring this incident.
+    fn reserve_stop(&self, reason: &str, pieces: &[&[u8]]) -> io::Result<Reservation> {
         let prepare = || -> io::Result<(Pending, bool)> {
             self.check_directory()?;
             let pending = Pending::new(&self.evidence, reason, pieces)?;
@@ -426,14 +444,7 @@ impl Guard {
             self.custody_loss.store(true, std::sync::atomic::Ordering::Release);
         })?;
         if already_saved {
-            let original = File::open(&pending.original)?;
-            mounted::same(&original, &pending.original)?;
-            compare(&original, pieces, false)?;
-            original.sync_all()?;
-            File::open(&self.evidence)?.sync_all()?;
-            mounted::same(&original, &pending.original)?;
-            self.check_directory()?;
-            return Ok(false);
+            return Ok(Reservation { pending, intent: None, staged: None });
         }
         let intent = pending.begin(self, false).inspect_err(|_| {
             // If even the intent could not be reserved, the prior incident
@@ -443,8 +454,36 @@ impl Guard {
                 self.custody_loss.store(true, std::sync::atomic::Ordering::Release);
             }
         })?;
+        Ok(Reservation { pending, intent: Some(intent), staged: None })
+    }
+
+    fn finish_stop(&self, reservation: Reservation, pieces: &[&[u8]]) -> io::Result<bool> {
+        self.check_directory()?;
+        let Reservation { pending, intent, staged } = reservation;
+        let Some(mut intent) = intent else {
+            let original = File::open(&pending.original)?;
+            mounted::same(&original, &pending.original)?;
+            compare(&original, pieces, false)?;
+            original.sync_all()?;
+            File::open(&self.evidence)?.sync_all()?;
+            mounted::same(&original, &pending.original)?;
+            self.check_directory()?;
+            return Ok(false);
+        };
+        private(&intent, &pending.intent)?;
         let new = !regular(&pending.original)?;
-        if new {
+        if let Some(mut file) = staged {
+            // A writer drain can take arbitrarily long. Do not resume a
+            // changed stage or open a replacement under the same name.
+            intent.rewind()?;
+            compare(&intent, &[&pending.digest], false)?;
+            private(&file, &pending.data)?;
+            file.rewind()?;
+            compare(&file, pieces, false)?;
+            self.check_directory()?;
+            private(&intent, &pending.intent)?;
+            pending.link(&file)?;
+        } else if new {
             pending.publish(self, pieces)?;
         }
         let original = File::open(&pending.original)?;
@@ -452,6 +491,45 @@ impl Guard {
         compare(&original, pieces, false)?;
         pending.finish(self, &intent, &original)?;
         Ok(new)
+    }
+
+    pub(super) fn persist_stop(&self, reason: &str, pieces: &[&[u8]]) -> io::Result<bool> {
+        self.finish_stop(self.reserve_stop(reason, pieces)?, pieces)
+    }
+
+    // Reserve the exact admitted observation, including the local branch
+    // and paid reference, before waiting on a previous native writer. The
+    // intent lock excludes another save for this cause. The staged bytes
+    // remain ineligible for publication until the normal writer drain.
+    fn reserve_notice(&self, id: super::Hash64, pieces: &[&[u8]]) -> io::Result<Reservation> {
+        let mut reservation = self.reserve_stop(&format!("notice-{id}"), pieces)?;
+        if reservation.intent.is_some() && !regular(&reservation.pending.original)? {
+            if self.review.is_some() {
+                self.reviewing(super::review::Progress::IncompleteOriginal);
+            }
+            let staged = reservation.pending.stage(self, pieces)?;
+            File::open(&self.evidence)?.sync_all()?;
+            private(&staged, &reservation.pending.data)?;
+            reservation.staged = Some(staged);
+        }
+        Ok(reservation)
+    }
+
+    pub(super) fn stop_notice_original(
+        &self,
+        id: super::Hash64,
+        source: &[u8],
+        header: impl FnOnce(u32) -> io::Result<Vec<u8>>,
+    ) -> io::Result<bool> {
+        self.stop_with_reservation(
+            || {
+                let len = u32::try_from(source.len()).map_err(|_| invalid("oversized stop evidence"))?;
+                let header = header(len)?;
+                let reservation = self.reserve_notice(id, &[&header, source])?;
+                Ok((reservation, header))
+            },
+            |(reservation, header)| self.finish_stop(reservation, &[&header, source]),
+        )
     }
 }
 
@@ -519,6 +597,89 @@ mod tests {
         assert!(!save.intent.exists() && !save.data.exists());
         assert!(!g.evidence.join("lost-custody-v1").exists());
         assert!(reader.is_held() && reader.permit().is_err());
+    }
+
+    #[test]
+    fn notice_before_writer_drain_survives_restart_alongside_an_earlier_conflict() {
+        use super::super::{Hash64, ManifestV1};
+        use std::sync::atomic::Ordering;
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let g = local(d.path());
+        g.seal(true).unwrap();
+        g.publish_companion().unwrap();
+        let active = g.permit().unwrap();
+        let prior = g.manifest;
+        let rejected = ManifestV1 { expires_ms: 19, ..prior };
+        let pair = borsh::to_vec(&(prior, rejected)).unwrap();
+        let conflict = format!("conflicting-manifest-{}", rejected.digest().unwrap());
+        g.mark_stopped().unwrap();
+        // First observation already durable, native signature still draining.
+        g.persist_stop(&conflict, &[&pair]).unwrap();
+        let h = Hash64::from_u64_word;
+        let id = h(14);
+        let name = format!("notice-{id}");
+        let body = b"G2FAULT3-local".as_slice();
+        let header =
+            borsh::to_vec(&(prior, id, h(15), None::<(Hash64, u32, u32)>, prior.roots.liabilities, h(16), body.len() as u32)).unwrap();
+        let pieces = [header.as_slice(), body];
+        let pending = Pending::new(&g.evidence, &name, &pieces).unwrap();
+        let reserved = g.reserve_notice(id, &pieces).unwrap();
+        assert!(g.writers.try_write().is_err());
+        assert_eq!(fs::read(&pending.intent).unwrap(), pending.digest);
+        assert_eq!(fs::read(&pending.data).unwrap(), pieces.concat());
+        assert!(!pending.original.exists());
+        assert!(g.reserve_notice(id, &pieces).is_err());
+        drop(reserved);
+        drop(active);
+        drop(g);
+
+        let reader = local(d.path());
+        reader.held.store(true, Ordering::Release);
+        reader.prepare_stopped_reader();
+        reader.published.store(true, Ordering::Release);
+        assert!(reader.permit().is_err());
+        assert_eq!(reader.incident_path(&name).unwrap(), (pending.data.clone(), true));
+        let source = File::open(&pending.data).unwrap();
+        assert!(reader.resume_incident(&name, &source, &[&header, b"other"]).is_err());
+        reader.resume_incident(&name, &source, &pieces).unwrap();
+        assert_eq!(fs::read(&pending.original).unwrap(), pieces.concat());
+        assert!(!pending.data.exists() && !pending.intent.exists());
+        assert_eq!(fs::read(reader.evidence.join(&conflict)).unwrap(), pair);
+        assert!(!reader.stop_notice_original(id, body, |_| Ok(header.clone())).unwrap());
+        assert!(reader.permit().is_err());
+    }
+
+    #[test]
+    fn changed_notice_stage_or_intent_during_drain_cannot_publish_the_original() {
+        use super::super::Hash64;
+        for changed in ["stage", "intent", "body", "none"] {
+            let d = kaspa_database::utils::get_kaspa_tempdir();
+            let g = local(d.path());
+            g.seal(true).unwrap();
+            g.publish_companion().unwrap();
+            let id = Hash64::from_u64_word(31);
+            let pieces: &[&[u8]] = &[b"header", b"body"];
+            let pending = Pending::new(&g.evidence, &format!("notice-{id}"), pieces).unwrap();
+            if changed == "none" {
+                assert!(g.stop_notice_original(id, pieces[1], |_| Ok(pieces[0].to_vec())).unwrap());
+                assert_eq!(fs::read(&pending.original).unwrap(), pieces.concat());
+                assert!(!pending.data.exists() && !pending.intent.exists());
+            } else {
+                g.mark_stopped().unwrap();
+                let reservation = g.reserve_notice(id, pieces).unwrap();
+                match changed {
+                    "stage" => {
+                        fs::rename(&pending.data, g.evidence.join("old-stage")).unwrap();
+                        fs::write(&pending.data, pieces.concat()).unwrap();
+                    }
+                    "intent" => fs::write(&pending.intent, [7; 32]).unwrap(),
+                    _ => fs::write(&pending.data, b"headerBody").unwrap(),
+                }
+                assert!(g.finish_stop(reservation, pieces).is_err());
+                assert!(!pending.original.exists() && pending.intent.exists());
+            }
+            assert!(g.permit().is_err());
+        }
     }
 
     #[test]

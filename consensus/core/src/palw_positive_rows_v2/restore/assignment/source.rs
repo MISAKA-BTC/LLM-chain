@@ -11,12 +11,19 @@ fn literal(m: AcceptedMaterial) -> bool {
     m.origin.event_ordinal == 0 && m.digest.0 == m.origin.carrier_transaction.0
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Paid {
+    input: TransactionOutpoint,
+    amount: u64,
+    id: [u8; 64],
+}
+
 fn payment(
     aux: &PositiveAuxRowsV2,
     assignment: AssignmentId,
     r: &ServiceReceiptRow,
     latest: Option<AcceptedMaterial>,
-) -> Result<Option<(TransactionOutpoint, u64)>, PositiveRowErrorV2> {
+) -> Result<Option<Paid>, PositiveRowErrorV2> {
     let obligation = PalwSettlementObligationV1::assignment_service_v2(assignment, r.response.digest, r.provider);
     let id = obligation.id_v1();
     let bytes = aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, id.to_vec()));
@@ -44,7 +51,7 @@ fn payment(
     {
         return inconsistent();
     }
-    Ok(Some((outpoint, amount)))
+    Ok(Some(Paid { input: outpoint, amount, id }))
 }
 
 // The receipt key is ordered by source and unit. Track the immediately
@@ -156,7 +163,8 @@ impl Reader<'_> {
             }
             events.push((r.duty.origin, Action::Request(r.kind, r.source)));
             events.push((r.response.origin, Action::Response));
-            if let Some((input, amount)) = paid {
+            if let Some(Paid { input, amount, id }) = paid {
+                carriers.mark(id)?;
                 let event = r.settlement.ok_or(PositiveRowErrorV2::MissingRequiredRow)?.origin;
                 events.push((event, Action::Spend));
                 debits.push(chain::Debit { event, response: r.response.digest, input, amount });
@@ -183,7 +191,7 @@ impl Reader<'_> {
         &mut self,
         u: &AssignmentUseRow,
         provider: PrincipalId,
-        mut visit: impl FnMut(&ServiceReceiptRow, Option<(TransactionOutpoint, u64)>) -> Result<(), PositiveRowErrorV2>,
+        mut visit: impl FnMut(&ServiceReceiptRow, Option<Paid>) -> Result<(), PositiveRowErrorV2>,
     ) -> Result<FundingRow, PositiveRowErrorV2> {
         use crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2 as point;
         let NativeRowBody::Funding(f) = self.required(NativeRowKey::Funding(u.case))? else {
@@ -218,7 +226,7 @@ impl Reader<'_> {
                 return inconsistent();
             }
             let paid = payment(aux, u.assignment, &r, f.last_settlement)?;
-            if let Some((input, amount)) = paid {
+            if let Some(Paid { input, amount, .. }) = paid {
                 add(&mut total, amount)?;
                 if total > f.fee.paid || f.current_outpoint.map(point) == Some(input) {
                     return inconsistent();
@@ -260,9 +268,11 @@ pub(crate) fn visit_assigned_sources_v2(
     aux: &PositiveAuxRowsV2,
     u: &AssignmentUseRow,
     provider: PrincipalId,
-    visit: impl FnMut(&ServiceReceiptRow, Option<(TransactionOutpoint, u64)>) -> Result<(), PositiveRowErrorV2>,
+    mut visit: impl FnMut(&ServiceReceiptRow, Option<(TransactionOutpoint, u64)>) -> Result<(), PositiveRowErrorV2>,
 ) -> Result<(), PositiveRowErrorV2> {
-    Reader { aux, report: PositiveRestoreReportV2::default() }.visit_sources(u, provider, visit).map(|_| ())
+    Reader { aux, report: PositiveRestoreReportV2::default() }
+        .visit_sources(u, provider, |r, paid| visit(r, paid.map(|p| (p.input, p.amount))))
+        .map(|_| ())
 }
 
 #[cfg(test)]
@@ -436,7 +446,14 @@ mod tests {
             .unwrap();
         // Five units occupy four transactions. A conflicting A/J frame
         // must be rejected even for a nonterminal two-unit payment.
-        assert_eq!(carriers.0.len(), 4);
+        assert_eq!(carriers.events.len(), 4);
+        assert_eq!(carriers.once.len(), 5);
+        let mut reads = 0;
+        carriers.check_markers(&aux, &mut reads).unwrap();
+        assert_eq!(reads, 5);
+        // Same number and total, but one ID used twice and one unowned.
+        carriers.once[0] = carriers.once[1];
+        assert!(carriers.check_markers(&aux, &mut reads).is_err());
         carriers.push(event(40).origin).unwrap();
         assert!(carriers.check().is_err());
         check(&aux).unwrap();
@@ -511,7 +528,7 @@ mod tests {
         assert_eq!(payment(&aux, id, &unpaid, None).unwrap(), None);
         assert!(payment(&aux, id, &r, r.settlement).is_err());
         aux.insert(key.clone(), borsh::to_vec(&marker).unwrap());
-        assert_eq!(payment(&aux, id, &r, r.settlement).unwrap(), Some((outpoint, 7)));
+        assert_eq!(payment(&aux, id, &r, r.settlement).unwrap(), Some(Paid { input: outpoint, amount: 7, id: obligation.id_v1() }));
         assert!(payment(&aux, id, &unpaid, None).is_err());
         assert!(payment(&aux, id, &r, Some(event(11))).is_err());
         for bad in [

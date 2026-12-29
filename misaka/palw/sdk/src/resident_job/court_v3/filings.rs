@@ -4,7 +4,8 @@ use super::*;
 use kaspa_consensus_core::palw_gc2::court_v3::upload::{Book, DepositHistory, Status};
 use std::collections::BTreeMap;
 mod storage;
-pub use storage::selected_court_storage_v3;
+pub(super) use storage::with_storage_page;
+pub use storage::{court_storage_page_v3, selected_court_storage_v3};
 
 fn sum(values: impl IntoIterator<Item = u64>) -> io::Result<u64> {
     values.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(|| bad("Court charge overflow"))

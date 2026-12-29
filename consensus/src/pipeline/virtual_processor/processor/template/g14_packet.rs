@@ -9,6 +9,7 @@ use kaspa_consensus_core::{
         fast_court_consent::{self, DutyRoleV1},
         panel_reply_carrier, qf1_original_carrier, qf1_work_carrier,
     },
+    pq_accounts::auth_limits::{Block as AuthBlock, TemplateProbes},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
 };
@@ -22,13 +23,49 @@ pub(super) fn consent(tx: &Transaction) -> bool {
         && (tx.payload.starts_with(b"G14LOT01") || fast_court_consent::role(&tx.payload) == Some(DutyRoleV1::Panel))
 }
 
-pub(super) fn retain_complete(
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Trial {
+    Accepted,
+    Rejected,
+    Exhausted,
+}
+
+impl From<bool> for Trial {
+    fn from(valid: bool) -> Self {
+        if valid { Self::Accepted } else { Self::Rejected }
+    }
+}
+
+/// A bad reply never reaches consent verification. Keep its debit and
+/// leave the lot's first reservation available until it is actually read.
+pub(super) fn authenticate(
+    probes: &mut TemplateProbes,
+    prefix: Option<&AuthBlock>,
+    body: &[Transaction],
+    has_consent: bool,
+    check_reply: impl FnOnce() -> bool,
+    check_lot: impl FnOnce() -> bool,
+) -> Trial {
+    if !body.iter().filter(|tx| reply(tx)).all(|tx| probes.permit_g14(prefix, tx)) {
+        return Trial::Exhausted;
+    }
+    if !check_reply() { return Trial::Rejected; }
+    if has_consent {
+        if !body.iter().filter(|tx| consent(tx)).all(|tx| probes.permit_g14(prefix, tx)) {
+            return Trial::Exhausted;
+        }
+        if !check_lot() { return Trial::Rejected; }
+    }
+    Trial::Accepted
+}
+
+pub(super) fn retain_complete<R: Into<Trial>>(
     txs: &mut Vec<Transaction>,
     fees: &mut Vec<u64>,
     primary: impl Fn(&Transaction) -> Option<[u8; 8]>,
     awaiting: impl Fn(Hash64) -> bool,
     requires_consent: impl Fn(Hash64) -> bool,
-    mut eligible: impl FnMut(Moe2AwardReference, bool, &[Transaction]) -> Result<bool, RuleError>,
+    mut eligible: impl FnMut(Moe2AwardReference, bool, &[Transaction]) -> Result<R, RuleError>,
 ) -> Result<(), RuleError> {
     if !txs.iter().any(|tx| reply(tx) || consent(tx) || Moe2AwardReference::is_carrier(tx)) {
         return Ok(());
@@ -38,7 +75,7 @@ pub(super) fn retain_complete(
     if replies == 1 && consents <= 1
         && let Ok(reference) = Moe2AwardReference::from_transactions(txs.iter())
         && requires_consent(reference.claim) == (consents == 1)
-        && eligible(reference, consents == 1, txs)?
+        && let Trial::Accepted = eligible(reference, consents == 1, txs)?.into()
     {
         return Ok(());
     }
@@ -76,10 +113,10 @@ pub(super) fn member(tx: &Transaction) -> bool {
 
 /// Bound repeated signature and physical checks like the funded Original
 /// selector. Exhaustion leaves every ambiguous candidate in the mempool.
-fn select_competing(
+fn select_competing<R: Into<Trial>>(
     txs: &[Transaction],
     requires: impl Fn(Hash64) -> bool,
-    mut eligible: impl FnMut(Moe2AwardReference, bool, &[Transaction]) -> Result<bool, RuleError>,
+    mut eligible: impl FnMut(Moe2AwardReference, bool, &[Transaction]) -> Result<R, RuleError>,
 ) -> Result<Option<Vec<kaspa_consensus_core::tx::TransactionId>>, RuleError> {
     // Index in original fee order. Only consent-bearing draws require a
     // single actor. Legacy draws retain their original reply set encoding.
@@ -119,9 +156,13 @@ fn select_competing(
             let mut ids = vec![source.id(), response.id()];
             if let Some(tx) = lot { ids.push(tx.id()); }
             let body: Vec<_> = txs.iter().filter(|tx| !member(tx) || ids.contains(&tx.id())).cloned().collect();
-            if eligible(reference, needs, &body)? && winner.replace(ids).is_some() {
-                // Two authenticated responses or consents for one duty.
-                return Ok(None);
+            match eligible(reference, needs, &body)?.into() {
+                Trial::Rejected => continue,
+                // A partially checked set cannot prove uniqueness. Drop
+                // even a previous winner if another trial cannot fit.
+                Trial::Exhausted => return Ok(None),
+                Trial::Accepted if winner.is_some() => return Ok(None),
+                Trial::Accepted => winner = Some(ids),
             }
         }
         if winner.is_some() { return Ok(winner); }
@@ -216,6 +257,75 @@ pub(super) mod tests {
             row(&job.encode(), nonce + 1),
             row(&lot, nonce + 2),
         ]
+    }
+
+    #[test]
+    fn competing_g14_keeps_failed_lot_costs_and_never_publishes_a_partial_winner() {
+        use kaspa_consensus_core::pq_accounts::auth_limits::{BLOCK_MAX, Scheme};
+        let unit = Scheme::MlDsa87.cost();
+        let capacity = BLOCK_MAX.auth_bytes / unit.auth_bytes;
+        for wrapped in [false, true] {
+            let lot_cost = if wrapped { 4 } else { 2 };
+            for short in [false, true] {
+                let [first, source, lot] = routed(reference(), 1, 1, wrapped);
+                let [second, _, _] = routed(reference(), 1, 4, wrapped);
+                let [third, _, _] = routed(reference(), 1, 7, wrapped);
+                let mut rows = vec![first, source, lot];
+                let mut prefix = AuthBlock::default();
+                for row in &rows { prefix.reserve_native(row).unwrap(); }
+                // Refill adds two contenders for the same duty.
+                for row in [second, third] {
+                    prefix.reserve_native(&row).unwrap();
+                    rows.push(row);
+                }
+                assert_eq!(prefix.used(), unit.times(3 + lot_cost).unwrap());
+                let remaining = 2 * lot_cost - u64::from(short);
+                for _ in prefix.used().checks..capacity - remaining {
+                    prefix.reserve_native(&rows[0]).unwrap();
+                }
+                let mut fees: Vec<_> = rows.iter().map(|tx| tx.lock_time).collect();
+                let mut probes = TemplateProbes::default();
+                let (mut replies, mut lots) = (0, 0);
+                retain_complete(
+                    &mut rows, &mut fees, |_| None, |_| true, |_| true,
+                    |_, paid, group| Ok(authenticate(
+                        &mut probes, Some(&prefix), group, paid,
+                        || { replies += 1; true },
+                        || { lots += 1; lots == 1 },
+                    )),
+                ).unwrap();
+                // The first group succeeds, the second fails. If the last
+                // consent cannot fit, uniqueness was never established.
+                assert_eq!(replies, 3);
+                if short {
+                    assert_eq!(lots, 2);
+                    assert!(rows.is_empty() && fees.is_empty());
+                } else {
+                    assert_eq!(lots, 3);
+                    assert_eq!(fees, [1, 2, 3]);
+                    assert_eq!(rows.len(), 3);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn g14_bad_reply_does_not_consume_the_first_consent_or_refund_its_own_check() {
+        let [first, source, lot] = routed(reference(), 1, 1, true);
+        let [second, _, _] = routed(reference(), 1, 4, true);
+        let mut prefix = AuthBlock::default();
+        for tx in [&first, &second, &source, &lot] { prefix.reserve_native(tx).unwrap(); }
+        use kaspa_consensus_core::pq_accounts::auth_limits::{BLOCK_MAX, Scheme};
+        let capacity = BLOCK_MAX.auth_bytes / Scheme::MlDsa87.cost().auth_bytes;
+        for _ in prefix.used().checks..capacity { prefix.reserve_native(&first).unwrap(); }
+        let mut probes = TemplateProbes::default();
+        let mut group = [first, source, lot];
+        assert_eq!(authenticate(&mut probes, Some(&prefix), &group, true, || false, || unreachable!()), Trial::Rejected);
+        let failed = std::mem::replace(&mut group[0], second);
+        assert_eq!(authenticate(&mut probes, Some(&prefix), &group, true, || true, || true), Trial::Accepted);
+        group[0] = failed;
+        assert_eq!(authenticate(&mut probes, Some(&prefix), &group, true, || unreachable!(), || unreachable!()), Trial::Exhausted);
+        assert_eq!(authenticate(&mut probes, None, &group, true, || true, || true), Trial::Accepted);
     }
 
     #[test]

@@ -243,6 +243,16 @@ impl PalwSettlementOnceRowV1 {
         if key != self.obligation.id_v1().as_slice() {
             return Err("a settlement-once row under a foreign obligation key");
         }
+        self.assignment_native_v1()?;
+        if self.amount > self.debit.amount() {
+            return Err("a settled leg pays more than its recorded debit");
+        }
+        Ok(())
+    }
+
+    // Also used by the reverse restore walk. Do not let a changed
+    // consumer hide an Assignment debit among unrelated legacy rows.
+    pub(crate) fn assignment_native_v1(&self) -> Result<bool, &'static str> {
         let assignment_leg = matches!(
             self.obligation.leg,
             PalwSettlementLegV1::AssignmentWorkerPayment
@@ -256,10 +266,7 @@ impl PalwSettlementOnceRowV1 {
         if (assignment_leg || assignment_consumer || native_debit) && !(assignment_leg && assignment_consumer && native_debit) {
             return Err("Assignment native UTXO purpose cannot be cast to an old settlement leg/debit/consumer");
         }
-        if self.amount > self.debit.amount() {
-            return Err("a settled leg pays more than its recorded debit");
-        }
-        Ok(())
+        Ok(assignment_leg)
     }
 }
 

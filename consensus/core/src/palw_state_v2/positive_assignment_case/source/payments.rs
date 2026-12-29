@@ -732,7 +732,7 @@ mod tests {
         tx.payload.extend_from_slice(&borsh::to_vec(&body).unwrap());
         let out = crate::tx::TransactionOutput::new(3, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&recipient.0));
         tx.outputs = vec![out.clone(), out];
-        assert_eq!(archive::ordered(&tx, &entries, id, case, recipient).unwrap(), (2, 6));
+        assert_eq!(archive::ordered(&tx, &entries, id, case, recipient).unwrap().paid(), 6);
         entries[..4].rotate_left(2);
         check_group(&entries, id, provider).unwrap();
         assert!(archive::ordered(&tx, &entries, id, case, recipient).is_err());
