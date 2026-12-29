@@ -9399,3 +9399,20 @@ LLMarket 22484895e3 → 78588359f5 → 1b9775a2cf → 60ec533674 → 95d54742b1�
 - 別会期 `recovery91-market-e/` の旧市場TCPは従前の2箇所を通過。IBD・再編の比較4回、GC・圧縮後、再開時の `material_typed_pruned_wire_v1.rs:1070` で `material GC import is incomplete`。B13失敗、B14部分、前提不足44。いずれも `plan.json`、`ready.json`、`verification.json`、`close.json` を個別に保存。
 - 統合版 `4abd28bba0` で試験の再開時に合意workerを起動し、起動前の拒否とguard付きsession取得後の保管義務を分けて照合するよう修正。終了時には停止・joinする。本体のGC保護条件は維持。`check-integrated94/` のテスト対象を含む型検査は終了0。次の固定候補で `registered_market_pruned_node_catches_up_over_tcp` を新規46行の会期で実行し、再開後の保管・物理回収と終了コードを再判定する。通常版の全46項目と公開判定は未完了。
 - GPT API reviewは `../evidence/integrated-devnet90/api-pruned94/`、合成入力SHA256 `be3255c14b63e309bae0b72c28fcaa041e2cfe0845342b9174d570e9a30da7d8`、入力116、出力914（うち推論133）、完了。親の実行結果の照合と旧市場TCP・通常会期の判定分離を採用した。
+
+## 2026-12-29　統合95　再開後のPruned TCPと廃止モデルの復元
+
+対象は `9a41d54c9ff4ff094e196461bcb22355da509461`。`../evidence/recovery91/test-integrated95/` のbuild.exitは0、45分27秒。Cargo.lock、tree、対象ファイル、probe、3実行物のSHA256を `review95.json` に照合した。EVMとprivate-integration-configを使用。合意テスト本体にfull commitを確認し、DB互換・P2PはCargoの出力とハッシュで識別した。合意テストのSHA256は `2580b9b7669cce02de1aad596b691d0eea3cf8e138c11ba30c59e0f5aa1dbe4d`。
+
+同ディレクトリの親に会期別のplan、ready、verification、closeを保存。各46行を開始前と終了時に照合した。個別の診断結果を通常会期の合格には加算しない。
+
+| 会期 | 観測結果 | 46行の判定 |
+|---|---|---|
+| integrated95-market | 旧市場のTCP初期同期、A、B、A再選択、DB再開の5点。前回の保管判定を通過。再開前後の選択先端、状態、全UTXO 36件のdigestが一致。GC区間の保管資料の媒体割当は1,044,480 B減少 | B13・B14部分、44前提不足 |
+| integrated95-retirement | モデル廃止の初期同期、DB再開、撤回、再適用。再開前後の状態と全UTXO 69件が一致。courtCollection、gateCLot、legacyMarket、permanentLpの非ゼロ保有がなく全資産検証は未達 | B13・B14部分、44前提不足 |
+| integrated95-unit | 旧選択名と照合し、合意201、P2P 25、DB v11互換19の計245件成功。親の終了コードと最終集計を使用 | B13部分、45前提不足 |
+| integrated95-coinbase | 上記と重複しないCoinbase回帰12件成功。発行上限、報酬原資と手数料を含む | D05部分、45前提不足 |
+
+次の通常会期は[目標](GOALS.md)と[46行](docs/devnet/verification-46.md)を維持。D05では[RFC-0016 §12](docs/rfc/0016-position-market-and-rewards.md#mdc24-mainnet-v4)の発効前後の原本、予約と実発行を別々に記録し、RateClockの120秒・720周期分散と連続30合意日窓の境界を照合する。試験経過日数、DAA、短縮時計を代用しない。通常運転の最終候補は専用枝の実装と統合後に判定する。
+
+GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力SHA256 `9d48db973a2496caf5b1b2541c2b6f00d0f1eaaf67d7c874d1ab0d2040cd0989`、入力153、出力13,918（推論6,677を含む）、完了。再開前後の照合と物理割当・通常運転の判定分離を採用。提案された模擬DBは使用せず既存Rust回帰を実行した。
