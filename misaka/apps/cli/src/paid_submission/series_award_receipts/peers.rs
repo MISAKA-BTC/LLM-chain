@@ -131,6 +131,45 @@ fn compare_attempts(rows: [&Value; 3]) -> &'static str {
     }
 }
 
+// Full peer agreement at today's tip cannot replace observation of the
+// deposits that existed at the first missed publication. The SDK checks
+// each signed fee and the complete prefix before emitting this section.
+fn cut_rows_complete(account: &Value, cases: &[Value], history: &Value) -> Option<()> {
+    let Some(cut) = history.get("atMiss") else { return account["missed"].is_null().then_some(()) };
+    let block = account["missed"]["block"].as_str()?;
+    let number = |v:&Value| {
+        let s=v.as_str()?;
+        s.parse::<u64>().ok().filter(|n| n.to_string()==s)
+    };
+    let deadline=number(&account["publicationMs"])?;
+    let at=number(&account["missed"]["ms"])?;
+    let rows=cut["visibleSources"].as_array()?;
+    if at<=deadline || cut["block"]!=block || cut["sourceCount"]!=rows.len().to_string() {
+        return None;
+    }
+    let mut rows=rows.iter();
+    let columns=["paidSompi","queuedSompi","heldSompi","reservedSompi"];
+    let mut totals=[0u128;4];
+    for case in cases {
+        let first=number(&case["firstMs"])?;
+        let same=case["firstBlock"].as_str()?==block;
+        if (same && first!=at) || (first>deadline && first<at) {
+            return None;
+        }
+        if first>deadline && !same {continue;}
+        let row=rows.next()?;
+        if row["source"]!=case["source"] {return None;}
+        let mut balance=number(&case["burnSompi"])?;
+        for (key,total) in columns.iter().zip(&mut totals) {
+            let v=number(&row[*key])?;
+            balance=balance.checked_add(v)?;
+            *total=total.checked_add(u128::from(v))?;
+        }
+        if balance!=number(&case["depositSompi"])? {return None;}
+    }
+    (rows.next().is_none() && columns.iter().zip(totals).all(|(key,total)|cut[*key]==total.to_string())).then_some(())
+}
+
 // "complete" on the material account covers coordinates and their fees
 // only. The docket, recovery journal and original funding each have their
 // own display bound. A legacy aggregate cannot confirm source attribution.
@@ -170,6 +209,7 @@ fn court_rows_complete(account: &Value) -> bool {
         && history["sourceCount"] == f["caseCount"]
         && history.get("importEpoch").is_none() && history.get("virtualGeneration").is_none()
         && sources.len() == cases.len()
+        && cut_rows_complete(account, cases, history).is_some()
         && cases.iter().zip(sources).all(|(case, line)| {
             case["source"].is_string() && line["source"] == case["source"]
                 && (case["outcome"].is_null() || all(&case["outcome"], "providerCount", "providers"))
@@ -518,6 +558,24 @@ mod tests {
         assert!(!court_rows_complete(&jump));
         a["publication"]["filings"]["totals"]["history"]["importEpoch"] = json!("1");
         assert!(!court_rows_complete(&a));
+    }
+
+    #[test]
+    fn equal_current_payments_without_the_original_cut_do_not_complete_peer_accounting() {
+        let a=json!({"missed":{"block":"cut","ms":"12"},"publicationMs":"10"});
+        let cases=json!([{"source":"new","firstMs":"12","firstBlock":"later"},
+            {"source":"old","firstMs":"10","firstBlock":"first","burnSompi":"10","depositSompi":"30"}]);
+        let valid=|h:&Value|cut_rows_complete(&a,cases.as_array().unwrap(),h).is_some();
+        assert!(!valid(&json!({})));
+        let mut history=json!({"atMiss":{"block":"cut","sourceCount":"1","paidSompi":"0","queuedSompi":"5",
+            "heldSompi":"15","reservedSompi":"0","visibleSources":[{"source":"old","paidSompi":"0","queuedSompi":"5",
+                "heldSompi":"15","reservedSompi":"0"}]}});
+        assert!(valid(&history));
+        history["atMiss"]["visibleSources"][0]["source"]=json!("new");
+        assert!(!valid(&history));
+        history["atMiss"]["visibleSources"][0]["source"]=json!("old");
+        history["atMiss"]["paidSompi"]=json!("05");
+        assert!(!valid(&history));
     }
 
     #[test]

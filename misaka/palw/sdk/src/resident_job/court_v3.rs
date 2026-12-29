@@ -97,6 +97,17 @@ pub fn selected_court_v3(
     original: Hash64,
     work: Option<Hash64>,
 ) -> io::Result<Option<Value>> {
+    inspect_court_v3(state, claim, reservation, original, work, |_, _| Ok(()))
+}
+
+fn inspect_court_v3(
+    state: &PalwChainStateV2,
+    claim: Hash64,
+    reservation: Hash64,
+    original: Hash64,
+    work: Option<Hash64>,
+    inspect: impl FnOnce(&kaspa_consensus_core::palw_gc2::court_v3::upload::Book, CourtPointV3) -> io::Result<()>,
+) -> io::Result<Option<Value>> {
     let Some(row) = state.gc2_selected_court_v3(claim)? else { return Ok(None) };
     if row.claim != claim || row.reservation != reservation || row.original.block != original || Some(row.work) != work {
         return Err(bad("GC2CRT03 differs from the selected Original or its reservation"));
@@ -125,6 +136,9 @@ pub fn selected_court_v3(
             })
         {
             return Err(bad("publication differs from selected GC2CRT03 approval or certificate"));
+        }
+        if let Some((cut, _)) = row.missed {
+            inspect(book, cut)?;
         }
         Some(json!({"manifest":t.manifest,"lease":t.lease,"g14":window(g14),
             "economic":t.economic.map(window),"maxParts":limits.max_parts()?,"filings":filings::project(book)?}))

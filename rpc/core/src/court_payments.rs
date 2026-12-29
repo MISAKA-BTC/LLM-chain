@@ -9,6 +9,9 @@ use kaspa_consensus_core::{
 use serde::{Deserialize, Serialize};
 use std::io;
 
+mod cut;
+pub use cut::{CUT_VIEW, CutObservation};
+
 pub const VIEW: &str = "gc2-court-service-payments-v3";
 pub const MAX_BYTES: usize = 2048;
 // Preserve the strict aggregate-only reader and its existing response bound.
@@ -200,7 +203,11 @@ impl LedgerObservation {
             return Err(bad());
         }
         let envelope: Envelope = serde_json::from_str(&reply.view_json).map_err(|_| bad())?;
-        let totals = Observation::checked(envelope.totals, SOURCE_VIEW, reply.now_daa, genesis, query, committed_root)?;
+        Self::checked(envelope, SOURCE_VIEW, reply.now_daa, genesis, query, committed_root)
+    }
+
+    fn checked(envelope: Envelope, kind: &str, daa: u64, genesis: Hash64, query: Query, committed_root: Hash64) -> io::Result<Self> {
+        let totals = Observation::checked(envelope.totals, kind, daa, genesis, query, committed_root)?;
         let shown = totals.sources.min(DISPLAYED_FILINGS as u64);
         if envelope.visible.len() as u64 != shown {
             return Err(bad());

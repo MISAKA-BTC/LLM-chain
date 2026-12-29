@@ -8,9 +8,11 @@ use kaspa_consensus_core::{
 };
 use kaspa_rpc_core::{
     GetPalwFenceScheduleRequest,
-    court_payments::{LedgerObservation, Observation, Query, SOURCE_VIEW, VIEW},
+    court_payments::{CUT_VIEW, CutObservation, LedgerObservation, Observation, Query, SOURCE_VIEW, VIEW},
     error::RpcError,
 };
+
+mod cut;
 
 #[derive(Clone, Copy)]
 struct Expected {
@@ -74,6 +76,7 @@ async fn read(
     query: Query,
     root: Hash64,
     expected: Expected,
+    at_miss: Option<&cut::ExpectedCut>,
     filings: &Value,
 ) -> Option<Value> {
     if !publication.matches_params(params) || publication.selected_block() != query.tip {
@@ -81,18 +84,33 @@ async fn read(
     }
     let request = |view: &str| Some(GetPalwFenceScheduleRequest { view: view.into(), key: query.key().ok()? });
     let genesis = params.genesis.hash;
-    let (o, visible) = match client.get_palw_fence_schedule(request(SOURCE_VIEW)?).await {
-        Ok(reply) => {
-            let ledger = LedgerObservation::decode(&reply, genesis, query, root).ok()?;
-            (ledger.totals, Some(visible_payments(filings, &ledger)?))
+    // Never combine history from two reads. Only an explicitly unknown
+    // view may fall back to one older observation, with the cut absent.
+    let mut earlier = None;
+    let mut detailed = None;
+    if let Some(cut) = at_miss {
+        match client.get_palw_fence_schedule(request(CUT_VIEW)?).await {
+            Ok(reply) => {
+                let both = CutObservation::decode(&reply, genesis, query, root).ok()?;
+                earlier = Some(cut.reconcile(&both.earlier)?);
+                detailed = Some(both.current);
+            }
+            Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{CUT_VIEW}' (")) => {}
+            Err(_) => return None,
         }
-        // Only an older endpoint that explicitly lacks this view may supply
-        // aggregate history alone. A short or invalid detailed reply cannot.
-        Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{SOURCE_VIEW}' (")) => {
-            let reply = client.get_palw_fence_schedule(request(VIEW)?).await.ok()?;
-            (Observation::decode(&reply, genesis, query, root).ok()?, None)
+    }
+    if detailed.is_none() {
+        match client.get_palw_fence_schedule(request(SOURCE_VIEW)?).await {
+            Ok(reply) => detailed = Some(LedgerObservation::decode(&reply, genesis, query, root).ok()?),
+            Err(RpcError::General(reason)) if reason.starts_with(&format!("unknown view '{SOURCE_VIEW}' (")) => {}
+            Err(_) => return None,
         }
-        Err(_) => return None,
+    }
+    let (o, visible) = if let Some(ledger) = detailed {
+        (ledger.totals, Some(visible_payments(filings, &ledger)?))
+    } else {
+        let reply = client.get_palw_fence_schedule(request(VIEW)?).await.ok()?;
+        (Observation::decode(&reply, genesis, query, root).ok()?, None)
     };
     if !expected.matches(o.sources, o.paid, o.queued, o.parent_daa, o.generation, o.import_epoch)
         || &live_publication(client, params, query.tip).await.ok()? != publication
@@ -107,6 +125,9 @@ async fn read(
     });
     if let Some(rows) = visible {
         history["visibleSources"] = rows;
+    }
+    if let Some(cut) = earlier {
+        history["atMiss"] = cut;
     }
     Some(history)
 }
@@ -123,12 +144,16 @@ pub async fn selected_court_with_payments_v3(
     original: Hash64,
     work: Option<Hash64>,
 ) -> io::Result<Option<Value>> {
-    let Some(mut report) = selected_court_v3(&view.state, job.claim, job.reservation, original, work)? else { return Ok(None) };
+    let mut cut = None;
+    let Some(mut report) = inspect_court_v3(&view.state, job.claim, job.reservation, original, work, |book, at| {
+        cut = Some(cut::ExpectedCut::new(book, at)?);
+        Ok(())
+    })? else { return Ok(None) };
     if let Some(filings) = report.pointer_mut("/publication/filings")
         && let Some(expected) = Expected::new(filings, view.parent_daa, publication.virtual_generation(), publication.import_epoch())
     {
         let q = Query { tip: publication.selected_block(), parent: view.parent, claim: job.claim };
-        if let Some(history) = read(client, params, publication, q, view.committed_root, expected, filings).await {
+        if let Some(history) = read(client, params, publication, q, view.committed_root, expected, cut.as_ref(), filings).await {
             filings["totals"]["settlement"] = json!("selectedHistory");
             filings["totals"]["history"] = history;
         }

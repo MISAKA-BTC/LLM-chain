@@ -2,10 +2,15 @@
 //! material, raw deltas or signature packages to the client.
 use super::{GetPalwFenceScheduleResponse, RpcCoreService, RpcError, RpcResult};
 use crate::resident_observation::import_epoch;
-use kaspa_rpc_core::court_payments::{LedgerObservation, Observation, Query};
+use kaspa_rpc_core::court_payments::{CutObservation, LedgerObservation, Observation, Query};
 
 impl RpcCoreService {
-    pub(super) async fn court_payments_view(&self, key: &str, source_view: bool) -> RpcResult<GetPalwFenceScheduleResponse> {
+    pub(super) async fn court_payments_view(
+        &self,
+        key: &str,
+        source_view: bool,
+        cut_view: bool,
+    ) -> RpcResult<GetPalwFenceScheduleResponse> {
         if !self.config.unsafe_rpc {
             return Err(RpcError::General("Court payment history requires operator RPC".into()));
         }
@@ -33,9 +38,14 @@ impl RpcCoreService {
                     Some((generation, epoch))
                 };
                 let (generation, epoch) = stamp().ok_or("Court payment publication unavailable")?;
-                let cut = if source_view {
-                    api.gc2_court_service_ledger_v3(q.tip, q.parent, q.claim)
-                        .map(|ledger| LedgerObservation::encode(genesis, q, generation, epoch, ledger))
+                let cut = if source_view || cut_view {
+                    api.gc2_court_service_ledger_v3(q.tip, q.parent, q.claim).map(|ledger| {
+                        if cut_view {
+                            CutObservation::encode(genesis, q, generation, epoch, ledger)
+                        } else {
+                            LedgerObservation::encode(genesis, q, generation, epoch, ledger)
+                        }
+                    })
                 } else {
                     api.gc2_court_service_payments_v3(q.tip, q.parent, q.claim)
                         .map(|summary| Observation::encode(genesis, q, generation, epoch, summary))
