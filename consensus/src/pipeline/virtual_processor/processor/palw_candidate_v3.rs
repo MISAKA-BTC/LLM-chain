@@ -821,7 +821,18 @@ impl VirtualStateProcessor {
             use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
             let body=if let Some(input)=template_state.as_ref(){input.candidate.transactions.clone()}
                 else{self.block_transactions_store.get(current).map_err(|_|PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?};
-            match self.minimal_source_from_body_v1(state,point.daa_score,&body){
+            let quote = || self.minimal_source_from_body_v1(state, point.daa_score, &body);
+            let result = if let Some(meter) = chunk_auth.as_ref() {
+                let Ok(result) = meter.source_preparation(|| state.with_final_reads(quote)) else {
+                    return Ok(PalwCandidateResultV3::Refused {
+                        stage: "AUTH_LIMITS_V1", why: "minimal source declaration exceeds authorization capacity".into(),
+                    });
+                };
+                result
+            } else {
+                quote()
+            };
+            match result {
                 Ok(Some(_))=>{
                     if !projecting&&!matches!(&own_attempt_admission,PalwOwnAttemptAdmissionV2::Attempt(envelope)
                         if envelope.attempt.class_id==state_params.base_class_id()){
@@ -1719,10 +1730,19 @@ impl VirtualStateProcessor {
         }
         let mut selected_auth = chunk_auth.map(ChunkBudget::into_meter);
         let moe3 = if projecting { None } else {
-            let award = if let Some(input) = template_state.as_ref() {
-                self.prepare_moe3_award_from_body_v1(ctx, state, header, merged_non_daa, &input.candidate.transactions)
-            } else {
-                self.prepare_moe3_award(ctx, state, header, merged_non_daa)
+            let preparing = kaspa_consensus_core::pq_accounts::auth_limits::with_award_preparation(
+                selected_auth.as_mut(), || state.with_final_reads(|| {
+                    if let Some(input) = template_state.as_ref() {
+                        self.prepare_moe3_award_from_body_v1(ctx, state, header, merged_non_daa, &input.candidate.transactions)
+                    } else {
+                        self.prepare_moe3_award(ctx, state, header, merged_non_daa)
+                    }
+                }),
+            );
+            let Ok(award) = preparing else {
+                return Ok(PalwCandidateResultV3::Refused {
+                    stage: "AUTH_LIMITS_V1", why: "MOE3 preparation exceeds the transaction or block budget".into(),
+                });
             };
             match award {
                 Ok(award) => award,

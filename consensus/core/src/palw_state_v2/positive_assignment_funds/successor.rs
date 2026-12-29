@@ -4,12 +4,14 @@
 //! The native fold supplies bounded projections of its selected prefix; none
 //! of the types below are wire inputs, persisted flags or spend authorities.
 
+mod catalogue;
 use super::super::positive_assignment::CheckedInitialFundingRelayV2;
 use super::terminal::FixedTariff;
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
     AssignmentFeeScheduleV2, check_join_owner_v2, qualify_assignment_prover_funding_output_v2, relay_origin_precedes_v2,
 };
+use crate::palw_positive_assignment_material_v2::{AssignmentFixedCatalogueV2 as Fixed, AssignmentJoinInventoryV2};
 use misaka_palw_positive_contract::{
     ContractError,
     assignment::{
@@ -279,18 +281,20 @@ pub(super) struct OriginalJoin<'a> {
     pub bundle: Digest,
     pub limits: Addition,
     pub catalogues: &'a [Digest],
+    // Authenticated A followed by every possible J in the signed order.
+    pub fixed: &'a [Fixed<'a>],
     pub refund_before: u64,
     pub worker_key: &'a [u8; PUBKEY_BYTES],
 }
 
 // Check the unused suffix too. Sorting a borrowed index preserves every
 // original ordinal and never reorders the digests used by a new payer.
-fn check_catalogues(poster: Digest, list: &[Digest], bound: u32, heap: u64, controls: u64) -> Result<(), PalwStateV2Error> {
+fn check_catalogues(poster: Digest, list: &[Digest], bound: u32, heap: u64, controls: u64) -> Result<u64, PalwStateV2Error> {
     if poster.0 == [0; 64] || list.len() > bound as usize {
         return Err(bad());
     }
     if list.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let count = u64::try_from(list.len()).map_err(refused)?;
     let bytes = count.checked_mul(std::mem::size_of::<&Digest>() as u64).ok_or_else(bad)?;
@@ -317,7 +321,7 @@ fn check_catalogues(poster: Digest, list: &[Digest], bound: u32, heap: u64, cont
     if index.iter().any(|d| d.0 == [0; 64] || **d == poster) || index.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(bad());
     }
-    Ok(())
+    Ok(work)
 }
 
 impl OriginalJoin<'_> {
@@ -327,6 +331,7 @@ impl OriginalJoin<'_> {
     pub(super) fn check_open(
         &self,
         row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+        rows: &PositiveRowsV2<'_>,
     ) -> Result<(), PalwStateV2Error> {
         let m = self.material;
         if !m.funding_relay.requires_relay()
@@ -338,10 +343,35 @@ impl OriginalJoin<'_> {
             return Err(bad());
         }
         m.check_row(row).map_err(refused)?;
-        let plan = m.terminal_reservation_v2(self.terminal_bytes, self.limits).ok_or_else(bad)?;
-        let controls = m.custody.replay_work.checked_div(m.native_preimages.source_policy.work.per_control).ok_or_else(bad)?;
-        let heap = m.custody.heap_bytes.min(m.assignment_policy.max_heap_bytes).min(m.native_preimages.physical.max_heap_bytes);
-        check_catalogues(self.poster_manifest, self.catalogues, plan.accounts.checked_sub(2).ok_or_else(bad)?, heap, controls)
+        // A new preflight cannot shrink the reservation that actually
+        // belongs to this selected contract.
+        m.terminal_reservation_v2(self.terminal_bytes, self.limits).ok_or_else(bad)?;
+        let key = NativeRowKey::AssignmentJournalFrame { assignment: row.id(), ordinal: 0 };
+        let Some(NativeRowBody::AssignmentJournalFrame(frame)) = rows.read(key).map_err(refused)?.map(|v| v.body) else {
+            return Err(bad());
+        };
+        let header = misaka_palw_positive_contract::assignment::journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
+        let first = header.checked_add(u64::from(frame.header.payload_bytes)).ok_or_else(bad)?;
+        let allocation = m.native_join_inventory_v2(
+            first,
+            &AssignmentJoinInventoryV2 {
+                poster_manifest: self.poster_manifest,
+                catalogues: self.catalogues,
+                fixed: self.fixed,
+                additional_retained: self.limits.retained_bytes,
+                additional_reserved: self.limits.reserved,
+                additional_replay: self.limits.replay,
+                terminal_bytes: self.terminal_bytes,
+            },
+        )?;
+        if frame.header.kind != AssignmentJournalEventKindV2::Open
+            || frame.header.origin != row.origin
+            || allocation.ordinary_retained_bytes < m.custody.retained_bytes
+            || allocation.ordinary_replay_bytes < m.custody.replay_bytes
+        {
+            return Err(bad());
+        }
+        Ok(())
     }
 }
 pub(super) struct SignedJoin<'a> {
@@ -350,6 +380,7 @@ pub(super) struct SignedJoin<'a> {
     pub join: &'a AssignmentProverJoinV2,
     pub signature: &'a [u8; SIGNATURE_BYTES],
     pub catalogue: Digest,
+    pub presented: Fixed<'a>,
 }
 /// An earlier admission's exact incremental reservation. It must belong
 /// to this seat and the original ordinal, not just have an equal price.
@@ -635,7 +666,7 @@ impl TransitionBuilder<'_> {
         let rooted = rows.assignment(join.assignment).map_err(refused)?;
         let row = &rooted.assignment;
         let (_, joins) = self.assignment_role_accounts_v2(row, policy.max_role_candidates, policy.max_prover_joins)?;
-        open.check_open(row)?;
+        open.check_open(row, &rows)?;
         if row.assignment_policy != policy.id()
             || prefix.seats.len() != usize::try_from(joins).ok().and_then(|n| n.checked_add(1)).ok_or_else(bad)?
             || prefix.earlier.len() != joins as usize
@@ -709,6 +740,7 @@ impl TransitionBuilder<'_> {
                 };
                 selected_join_capital(&rows, row, &role, &prior).ok_or_else(bad)?;
                 let original = prefix.earlier[i - 1];
+                open.incremental(i, original.catalogue, original.measured).ok_or_else(bad)?;
                 if original.lease != prior.reservation
                     || original.liability != prior.liability
                     || original.measured.reserved > prior.consent.max_retained_bytes
@@ -762,7 +794,20 @@ impl TransitionBuilder<'_> {
             return Err(bad());
         }
         let catalogue = open.catalogues.get(joins as usize).ok_or_else(bad)?;
-        if *catalogue != signed.catalogue || signed.catalogue != prefix.catalogue || prefix.measured.reserved > join.max_retained_bytes
+        let ordinal = next.ordinal as usize;
+        let presented = signed.presented;
+        open.incremental(ordinal, signed.catalogue, prefix.measured).ok_or_else(bad)?;
+        let admission = action.transaction().payload.strip_prefix(&[1, 0, 176]).ok_or_else(bad)?;
+        if *catalogue != signed.catalogue
+            || signed.catalogue != prefix.catalogue
+            || !open.fixed.get(ordinal).ok_or_else(bad)?.matches(
+                presented.manifest,
+                presented.items,
+                presented.split,
+                presented.retained_bytes,
+            )
+            || prefix.measured.bytes != u64::try_from(admission.len()).map_err(refused)?
+            || prefix.measured.reserved > join.max_retained_bytes
         {
             return Err(bad());
         }
@@ -971,6 +1016,52 @@ mod tests {
             moved.validate().unwrap();
             assert!(!protected_capital(moved, 8));
         }
+    }
+
+    #[test]
+    fn personal_funding_requires_a_positive_output_to_the_exact_registered_payer() {
+        use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
+        use crate::tx::{TransactionOutput, UtxoEntry};
+        use misaka_palw_positive_contract::identity::principal;
+        let (row, _, mut tx, _) = journal_fixture();
+        let key = [39; PUBKEY_BYTES];
+        let now = row.origin.accepted_daa;
+        let join = AssignmentProverJoinV2 {
+            version: 2,
+            revision: 1,
+            assignment: row.id(),
+            original_bundle: row.bundle.id(),
+            case: None,
+            prover: point(42),
+            payer: principal(&key),
+            funding_output_index: 0,
+            max_fee: 4,
+            max_capital: 5,
+            max_locked: 10,
+            max_attempts: 1,
+            max_build_work: 1,
+            max_submitted_bytes: 1,
+            max_retained_bytes: 1,
+            admission_before_daa: now + 1,
+            service_before_daa: now + 2,
+            retention_until_daa: now + 3,
+            cancellation_policy: row.bundle.cancellation_policy,
+        };
+        let mut qualifies = |value, owner: &[u8; PUBKEY_BYTES], fee, capital| {
+            let recipient = kaspa_hashes::blake2b_512_address_payload(owner);
+            let script = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&recipient.as_bytes());
+            tx.outputs[0] = TransactionOutput::new(value, script.clone());
+            tx.finalize();
+            let entry = UtxoEntry::new(value, script, now, false);
+            qualify_assignment_prover_funding_output_v2(&row.bundle, &join, &key, &tx, Some(&entry), fee, capital, now)
+        };
+        let actual = qualifies(10, &key, 4, 5).unwrap();
+        assert_eq!(actual.initial_legs().map(|leg| leg.initial), [0, 4, 5, 1]);
+        assert!(qualifies(10, &row.worker_key, 4, 5).is_err());
+        assert!(qualifies(0, &key, 0, 0).is_err());
+        assert!(qualifies(8, &key, 4, 5).is_err());
+        assert!(qualifies(11, &key, 4, 5).is_err());
+        assert!(qualifies(10, &key, 5, 4).is_err());
     }
 
     #[test]

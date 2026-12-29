@@ -48,6 +48,9 @@ fn unpack(k: &[u8]) -> io::Result<Option<(u8, Hash64)>> {
 }
 
 pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<()> {
+    if rows(route, CLAIM).next().is_some() {
+        crate::palw_state_v2::bmr1::qf1::check_supplier_expiries(route, |claim| tracks_supplier(route, claim))?;
+    }
     let mut expected_supply = 0usize;
     let mut actual_supply = 0usize;
     let mut spent = supply::Spent::default();
@@ -220,6 +223,9 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
             .any(|e| matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,..} if supply::is_row(k) || k.len()==73 && k.starts_with(court::TAG)))
     {
         return Ok(());
+    }
+    if rows(route, CLAIM).next().is_some() || rows(route, RESPONSE).next().is_some() {
+        crate::palw_state_v2::bmr1::qf1::check_supplier_edges(state, delta)?;
     }
     for entry in &delta.entries {
         if let Entry::KernelRouteRow { table: TABLE, key: k, new: Some(raw), old: None } = entry

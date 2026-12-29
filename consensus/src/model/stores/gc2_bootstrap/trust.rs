@@ -531,13 +531,14 @@ pub fn current_anchor(params: &Params) -> io::Result<Option<ManifestV1>> {
     Ok(Some(guard.manifest))
 }
 
-pub(crate) fn published(params: &Params) -> io::Result<()> {
+// Only the native reader which completed startup may publish an issuer.
+fn published(params: &Params, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     if let Some(guard) = guard(params)? {
         if !guard.is_held() {
             guard.seal(false)?;
         }
         if !guard.is_held() {
-            guard.publish_companion().inspect_err(|_| {
+            guard.publish_checked_companion(confirm).inspect_err(|_| {
                 guard.held.store(true, Ordering::Release);
                 guard.withdraw_companion();
             })?;

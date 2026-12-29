@@ -626,6 +626,28 @@ fn unallocated_history(retained: u64, replay: u64, allocated: u64, reads: u64) -
     Some((retained.checked_sub(allocated)?, replay.checked_sub(reads)?))
 }
 
+/// Borrowed, local §11 capacity inputs. The issuer must separately
+/// authenticate the manifest, item order, contents and presentation split.
+/// No signature or storage permission can be obtained from these views.
+#[derive(Clone, Copy)]
+pub struct AssignmentFixedCatalogueV2<'a> {
+    pub manifest: Digest,
+    pub items: &'a [&'a [u8]],
+    pub split: &'a [&'a [u8]],
+    pub retained_bytes: u64,
+}
+
+pub struct AssignmentJoinInventoryV2<'a> {
+    pub poster_manifest: Digest,
+    pub catalogues: &'a [Digest],
+    /// Poster first, then the complete finite sequence of additions.
+    pub fixed: &'a [AssignmentFixedCatalogueV2<'a>],
+    pub additional_retained: u64,
+    pub additional_reserved: u64,
+    pub additional_replay: u64,
+    pub terminal_bytes: u64,
+}
+
 /// Local worst-case extents for the current closure and Full projections.
 /// These values have no wire representation and confer no payment rights.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -651,6 +673,9 @@ pub struct AssignmentOpenInventoryV2 {
     /// None means the worst case is not representable. In particular,
     /// neither a value nor available space activates terminal storage on r1.
     pub terminal_estimate: Option<AssignmentTerminalEstimateV2>,
+    /// Counterfactual ordinary capacity with the terminal images reserved
+    /// first and no incremental J material. Never changes a selected quote.
+    pub history_after_terminal: Option<crate::palw_positive_assignment_funds_v2::AssignmentHistoryAllocationV2>,
 }
 
 fn measure_open(open: &AssignmentOpenViewV2<'_>, encoded: u64, payload: u64) -> Result<AssignmentOpenInventoryV2, ContractError> {
@@ -667,6 +692,7 @@ fn measure_open(open: &AssignmentOpenViewV2<'_>, encoded: u64, payload: u64) -> 
         liability_bytes: len(open.preimage(AssignmentOpenPreimageKindV2::LiabilityCustody))?,
         record_bytes: payload.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64).ok_or(ContractError::Budget)?,
         terminal_estimate: None,
+        history_after_terminal: None,
     })
 }
 
@@ -731,6 +757,9 @@ impl<'a> AssignmentAdmissionMaterialViewV2<'a> {
             return Err(ContractError::Identity);
         }
         inventory.terminal_estimate = self.material.native_terminal_estimate_v2();
+        inventory.history_after_terminal = inventory
+            .terminal_estimate
+            .and_then(|plan| plan.reserved_history(&self.material, inventory.record_bytes, plan.total_bytes, 0, 0));
         Ok(inventory)
     }
 

@@ -287,6 +287,10 @@ impl ChunkBudget {
         self.exceeded.get()
     }
 
+    pub fn source_preparation<T>(&self, prepare: impl FnOnce() -> T) -> io::Result<T> {
+        super::super::with_source_preparation(Some(&mut *self.meter.borrow_mut()), prepare)
+    }
+
     pub fn into_meter(self) -> Block {
         self.meter.into_inner()
     }

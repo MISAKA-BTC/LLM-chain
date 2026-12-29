@@ -284,12 +284,18 @@ impl Block {
         // share the transaction ceiling with the reopened Original.
         let subtotal = native_static(trigger)?.add_checked(extra)?.add_checked(super::palw::qf1::overlapping_all(trigger))?;
         let preparing_final = trigger.payload.as_slice() == crate::palw_tb1::qf1_work_carrier::FINAL_TAG;
-        if !subtotal.fits(super::TX_MAX) || (preparing_final && self.final_source.is_some()) {
+        let preparing_award = trigger.payload.as_slice() == crate::palw_state_v2::moe3_award::TAG;
+        if !subtotal.fits(super::TX_MAX)
+            || (preparing_final && self.final_source.is_some())
+            || (preparing_award && self.award_source.is_some())
+        {
             return Err(invalid());
         }
         self.reserve(extra, Declaration::default())?.finish()?;
         if preparing_final {
             self.final_source = Some(subtotal);
+        } else if preparing_award {
+            self.award_source = Some(subtotal);
         }
         Ok(())
     }

@@ -453,26 +453,43 @@ impl<'a> Reader<'a> {
 }
 
 fn publication(reader: Reader<'_>) -> io::Result<Publication> {
-    let native = reader.api();
-    let generation = native.palw_producer_read_generation_v1().ok_or_else(|| super::unavailable("missing selected generation"))?;
-    let (import, stable) = native.pruning_import_status().map_err(|_| super::unavailable("missing import owner"))?;
-    let tip = native.get_checked_sink_v1().map_err(|_| super::unavailable("missing selected tip"))?;
-    match reader {
+    observe_publication(reader.api(), |generation| match reader {
         Reader::Online(live) if live.is_consensus_in_transitional_ibd_state() => {
-            return Err(super::unavailable("online recovery reader is not ready"));
+            Err(super::unavailable("online recovery reader is not ready"))
         }
-        Reader::Opening(cold) => cold.gc2_cold_review_ready(generation)?,
-        Reader::Online(_) => (),
-    }
-    if !stable
-        || import.active.is_some()
-        || import.utxos_started
-        || import.utxos_imported
-        || native.palw_producer_read_generation_v1() != Some(generation)
-    {
+        Reader::Opening(cold) => cold.gc2_cold_review_ready(generation),
+        Reader::Online(_) => Ok(()),
+    })
+}
+
+// A generation comparison alone cannot detect replacement of the import
+// session. Sample it again after the selected read and readiness check.
+fn observe_publication(native: &dyn ConsensusApi, ready: impl FnOnce(u64) -> io::Result<()>) -> io::Result<Publication> {
+    let generation = native.palw_producer_read_generation_v1().ok_or_else(|| super::unavailable("missing selected generation"))?;
+    let before = native.pruning_import_status().map_err(|_| super::unavailable("missing import owner"))?;
+    let tip = native.get_checked_sink_v1().map_err(|_| super::unavailable("missing selected tip"))?;
+    ready(generation)?;
+    let after = native.pruning_import_status().map_err(|_| super::unavailable("missing import owner"))?;
+    let import_epoch = checked_import_epoch(before, after)?;
+    if native.palw_producer_read_generation_v1() != Some(generation) {
         return Err(super::unavailable("recovery generation in transition"));
     }
-    Ok(Publication { tip, generation, import_epoch: import.epoch })
+    Ok(Publication { tip, generation, import_epoch })
+}
+
+fn checked_import_epoch(
+    before: (kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool),
+    after: (kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool),
+) -> io::Result<u64> {
+    if before.0.epoch != after.0.epoch {
+        return Err(super::unavailable("recovery import changed during publication read"));
+    }
+    for (session, stable) in [&before, &after] {
+        if !*stable || session.active.is_some() || session.utxos_started || session.utxos_imported {
+            return Err(super::unavailable("recovery import in transition"));
+        }
+    }
+    Ok(before.0.epoch)
 }
 
 fn continuity<const N: usize>(points: [Hash64; N], mut ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>) -> io::Result<()> {
@@ -1044,6 +1061,29 @@ mod tests {
         }
         assert_eq!(continuity(points, |_, _| Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         continuity([h(3); 4], |_, _| panic!()).unwrap();
+    }
+
+    #[test]
+    fn selected_read_rejects_import_turnover_during_the_same_generation() {
+        use kaspa_consensus_core::pruning::{PruningImportSessionStateV1, PruningImportSessionV1};
+        let clear = (PruningImportSessionStateV1 { epoch: 7, ..Default::default() }, true);
+        assert_eq!(checked_import_epoch(clear.clone(), clear.clone()).unwrap(), 7);
+        for transition in [
+            (clear.0.clone(), false),
+            (PruningImportSessionStateV1 { epoch: 8, ..clear.0.clone() }, true),
+            (PruningImportSessionStateV1 { utxos_started: true, ..clear.0.clone() }, true),
+            (PruningImportSessionStateV1 { utxos_imported: true, ..clear.0.clone() }, true),
+            (
+                PruningImportSessionStateV1 {
+                    active: Some(PruningImportSessionV1 { point: Hash64::from_u64_word(7), epoch: 7 }),
+                    ..clear.0.clone()
+                },
+                true,
+            ),
+        ] {
+            assert!(checked_import_epoch(clear.clone(), transition.clone()).is_err());
+            assert!(checked_import_epoch(transition, clear.clone()).is_err());
+        }
     }
 
     #[test]

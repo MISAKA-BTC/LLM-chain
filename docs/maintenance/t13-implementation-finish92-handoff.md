@@ -955,3 +955,38 @@ T13新規Genesis。LLMarket実装枝 `99f104164d`、復元専用枝 `9a7836a2a2`
 [99行](t13-implementation-finish92.md)の21行を追補。実装確認77、要修正19、検証のみR66、承認・外部入力待ちR19・R63。[全20 RFCと担当5本の780 ID](t13-recovery-closure-matrix.md)と[全46項目](t13-recovery-closure-drill.md)は参照とIDを照合。完了判定と実測は未取得。[合成API](t13-recovery-closure-api.md)は3件完了、5件は共通予約上限で送信前に停止。独立監査は別判定。
 
 累積の構文確認はLLMarket `dd1427441d` 以降のRust 785、Python 40、TOML 7、lock 1、JSON 3、復元専用枝 `5665d4a95e` 以降のRust 21、Studio `4ea180a` 以降のRust 29、TS/TSX 28。差分検査、統合先LLMarket `ae40e06ac5`、Studio `9f81758` への仮マージ成功。復元専用枝と実装枝の仮マージ結果は実装枝のtreeと同じ。④基準 `1196ed0017` は双方の履歴に存在。公開設定、T12移行、実マージ、push、配備は変更対象外。
+
+<a id="handoff161"></a>
+## 161　供給者の担保と手数料、交代目録、受賞準備、書込再開
+
+T13新規Genesis。LLMarket実装 `ed32a225f9`、復元専用枝 `84193b6da2`、Studio `85cf2c8`（前回から変更なし）。①に型検査・ビルドと以下の回帰実行を引き継ぐ。実動・DB操作・署名・公開操作は行っていない。
+
+### Courtと資料供給（R06〜10・13・14・26）
+
+RFC-0009 §§15.1・15.5、0012 §12。実装 `2ad183a429`、復元 `477f34e917`。GC2CRT03の供給者について、DAAの期限掃引が選択RateClockのLを観測する前に担保と現手数料2入力を解放し得た。元のDAA期限を保留表に残し、最初のL観測時に当該供給者だけを再検査する。まだDAA期限前なら元の予定を維持し、他の未決責任があれば保留を継続する。未応答は個別の終端記録で照合し、不履行と推定しない。既存のBMR1、手数料割当、選択履歴の差分を利用し、新しい支出権限を作らない。
+
+①は A05・08、B09〜11・13、C06、D08・11。 `supplier_schedule_retains_one_original_retry_until_both_cuts`、`supplier_release_replays_height_first_lock_first_and_coincident_cuts`、既存の `response_handoff_reopens_the_prior_pair_fees_and_release_on_the_same_edge`、`contested_expiry_retains_the_lot_and_other_releases_continue`。DAA先行、L先行、同時飛越と別件保留を分け、予定と保留の重複、元期限違い、片方だけの解除を拒否すること。撤回・再適用、再起動、Pruned／Archival復元で担当者、lot、2入力、残額と再試行位置が一致すること。個別の保管役務成立、供給障害と事件の対応、全原資の未払い・返金の実支払は引き続き要修正。
+
+### Assignment（R01・02・20〜25・30）
+
+`559a86e39a`。RFC-0010 §11。Openと復元の見積で閉鎖分を先に確保。交代目録の未充填分、重複、保管と二回の再読、本人資金の実出力と上限を照合。現行r1の予約は縮小しない。新版の署名対象と搬送形式の割当は未確認。現行受付と新版の後継準備・初回保存の版条件は別で、交代の受付からJ口支払・全口精算への接続は未完。
+
+①は A05・08、B08・10・13、C06、D08・11。 `dedicated_assignment_storage_precedes_ordinary_history_and_preserves_both_reads`、`fixed_inventory_checks_the_unfilled_suffix_without_charging_the_poster_twice`、`personal_funding_requires_a_positive_output_to_the_exact_registered_payer`、`fixed_metadata_close_reprices_each_original_before_deducting_paid_units`。容量不足、別順序、同長の異なる資料、本人以外とゼロ額を拒否し、旧担当への二重計上がないこと。
+
+### 認可上限（R03・04）
+
+`8b1d776174`。source宣言とMOE3受賞準備の費用を通常候補・テンプレート・再生で合算。同じ親・root・DAAのページ再開時だけ前の合計を引き継ぎ、履歴アンカーのキャッシュ有無で料金を変えない。過去ブロック復元の作業量は別に制限。MinimalGC2本人・同方式の確認者・履歴Finalが各2候補の場合は計21検査、151,599 B、84単位。既存上限131,072 Bを超えるため保留。報酬成熟側の合算、旧契約との共存、各搬送種別の最大構成と未価格方式を継続。発効表は変更していない。
+
+①は A13、B05・12・14、D07・11。 `warm_anchor_and_cold_opening_pay_the_same_three_dimensions`、`continued_reward_pages_replay_the_full_prefix_and_keep_award_subtotal`、`detached_restore_does_not_change_candidate_debit_or_clear_refusal`、`metered_minimal_witness_cannot_reset_the_operation_for_a_nested_quote`、`metered_history_only_resumes_an_accounted_page_at_the_exact_parent_root_and_daa`、`release_accounts_for_minimal_source_confirmer_and_historical_final`。再生・再編・IBD後も同じ費用と拒否条件を維持し、別親への引継ぎを拒否すること。
+
+### 独立復旧（R05・17）
+
+`8c731207e2`。通常起動時は履歴検査、同期昇格時は旧世代退役と管理台帳再読の後に実体DBを照合。選択tip・世代・import epochを再試行と最終マーカーの排他下でも照合し、不一致中は書込を許可しない。停止原因の解消・独立承認・支払原本確認と全writerの復帰は残る。
+
+①は A12・13、B08・12、D07・10・11。 `writer_publication_waits_for_retirement_and_the_exact_reopened_management_image`、`selected_read_rejects_import_turnover_during_the_same_generation`、`changed_selection_before_unlock_never_grants_a_local_or_companion_writer`。旧DB退役前、同世代内のimport変更、解放直前の選択変更でローカル・付随writerともに停止すること。
+
+### 静的確認と引継ぎ
+
+[99行](t13-implementation-finish92.md)の21行に追記。実装確認77、要修正19、検証のみR66、承認・外部入力待ちR19・R63。全20 RFC・担当5本780 ID・46試験IDの台帳件数を照合。実測と合格は未判定。[合成API](t13-recovery-closure-api.md)は5件完了、3件は共通予約上限で送信前停止。独立監査は別途必要。
+
+累積の構文検査はLLMarket Rust 788、Python 40、TOML 7、lock 1、JSON 3、復元専用枝 Rust 26、Studio Rust 29、TS/TSX 28。統合先更新後の仮マージで復旧側の3ファイルに競合があり、実装側 `baa89a000c`・`ed32a225f9`、復元側 `a3b99c7956`・`84193b6da2` で解消。差分検査と統合先LLMarket `08199a80af`・Studio `85cf2c8` への再仮マージ成功。復旧側を実装側へ仮マージしたtreeも実装側と一致。④基準 `1196ed0017` を確認。T12移行、実マージ、push、配備、公開発効は対象外。

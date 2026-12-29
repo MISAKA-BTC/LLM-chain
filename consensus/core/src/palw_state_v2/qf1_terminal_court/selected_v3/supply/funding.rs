@@ -108,6 +108,7 @@ fn original(route: &Route, row: &Selected) -> io::Result<(Frozen, Hash64, bool, 
     }
     let end = clock.liability_until.checked_add(1).ok_or_else(invalid)?;
     let (offence, held) = crate::palw_state_v2::bmr1::qf1::supplier_origin(route, claim, block, end, terms)?;
+    crate::palw_state_v2::bmr1::qf1::check_supplier_schedule(route, claim, end, held, row.locked.is_some())?;
     Ok(((block, key, terms, grant), offence, held, turns))
 }
 
