@@ -139,10 +139,21 @@ pub fn authority_static(raw: &[u8]) -> io::Result<Usage> {
     if let Some(body) = raw.strip_prefix(super::FREEZE_MAGIC) {
         let (_, votes) = body.split_first_chunk::<8>().ok_or_else(invalid)?;
         let rows = votes.chunks_exact(1 + 29_792);
-        if !rows.remainder().is_empty() || rows.len() > 64 {
+        // All valid freeze rosters have 3f+1 seats with f >= 1. Check the
+        // roster-independent floor and canonical seat order without a Vec.
+        // The selected parent still determines actual membership and quorum.
+        if !rows.remainder().is_empty() || !(3..=64).contains(&rows.len()) {
             return Err(invalid());
         }
-        return Scheme::SlhShake256s.cost().times(rows.len() as u64);
+        let cost = Scheme::SlhShake256s.cost().times(rows.len() as u64)?;
+        let mut previous = None;
+        for row in rows {
+            if row[0] >= 64 || previous.is_some_and(|seat| seat >= row[0]) {
+                return Err(invalid());
+            }
+            previous = Some(row[0]);
+        }
+        return Ok(cost);
     }
     Err(invalid())
 }
@@ -238,6 +249,26 @@ impl Execution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn freeze_requires_distinct_canonical_seats_before_roster_allocation() {
+        let certificate = |seats: &[u8]| {
+            let mut raw = crate::pq_accounts::FREEZE_MAGIC.to_vec();
+            raw.extend_from_slice(&1u64.to_be_bytes());
+            for seat in seats {
+                raw.push(*seat);
+                raw.resize(raw.len() + 29_792, 0);
+            }
+            raw
+        };
+        for seats in [&[][..], &[0, 1], &[0, 1, 1], &[2, 1, 0], &[0, 1, 64]] {
+            assert!(authority_static(&certificate(seats)).is_err());
+        }
+        let mut raw = certificate(&[0, 2, 3]);
+        assert_eq!(authority_static(&raw).unwrap(), usage(3, 89_568, 96));
+        raw.pop();
+        assert!(authority_static(&raw).is_err());
+    }
 
     #[test]
     fn three_dual_seats_and_distinct_rotation_approvals_count_each_key() {
