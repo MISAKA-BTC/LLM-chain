@@ -184,7 +184,7 @@ pub(super) fn measure(
     trace: &mut Trace<'_>,
     network: &Params,
     evidence: &Evidence,
-    original_root: &Value,
+    observation: &Value,
 ) -> Result<Value, &'static str> {
     let (target, close) = evidence.target();
     let (model, opening) = (trace.model, trace.opening);
@@ -192,7 +192,10 @@ pub(super) fn measure(
     let resolve = trace.resolve;
     let (p, j) = (resolve(target).ok_or("preparationHeaderUnavailable")?, resolve(close).ok_or("registrationHeaderUnavailable")?);
     let first = resolve(start).ok_or("openingHeaderUnavailable")?;
-    if !delayed_order(start, first, target, p, close, j, trace.tip) {
+    if !same_point(&observation["A"], start, first)
+        || !same_point(&observation["J"], close, j)
+        || !delayed_order(start, first, target, p, close, j, trace.tip)
+    {
         return Err("inconsistentPreparationOrder");
     }
     if let Evidence::Ordinary(source) = evidence
@@ -205,7 +208,10 @@ pub(super) fn measure(
     let mut skipped = 0usize;
     loop {
         let (step, stamp, child) = trace.visit(block, prior, |at, point, next| {
-            if block == start && ((point.daa_score, point.blue_score) != first || *original_root != at.state_root().to_string()) {
+            if block == start
+                && ((point.daa_score, point.blue_score) != first
+                    || observation["openingBudget"]["stateRoot"] != at.state_root().to_string())
+            {
                 return Err(InvalidData.into());
             }
             if block == target {

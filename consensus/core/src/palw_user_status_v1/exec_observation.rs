@@ -145,6 +145,10 @@ fn registration(
     ))
 }
 
+fn same_point(point: &Value, block: Hash64, stamp: Header) -> bool {
+    point["block"] == block.to_string() && point["daa"] == stamp.0 && point["blueScore"] == stamp.1
+}
+
 fn ordered(opened: Hash64, first: Option<Header>, block: Hash64, daa: u64, blue: Option<u64>, tip: &PalwBlockContextV2) -> bool {
     opened != block
         && daa <= tip.daa_score
@@ -154,6 +158,58 @@ fn ordered(opened: Hash64, first: Option<Header>, block: Hash64, daa: u64, blue:
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn read(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    model: Hash64,
+    debits: Option<SelectedDebits<'_>>,
+    header: &impl Fn(Hash64) -> Option<Header>,
+    slot_body: &impl Fn(Hash64, u64, Hash64) -> Option<ObservedExecSlot>,
+    intake: &Value,
+    history: Option<&FirstExecHistoryV1<'_>>,
+    network: Option<&crate::config::params::Params>,
+    ready_at_opening: impl FnOnce(u64) -> Option<bool>,
+) -> Value {
+    let mut measurement = observe(state, params, model, debits, header, slot_body, intake, history, network, ready_at_opening);
+    if let Some(tip) = state.last_point()
+        && matches!(params.first_exec_at(tip.daa_score), Some(Schedule::Genesis(..)))
+    {
+        measurement["assessment"] = assessment(&measurement, tip, history.is_some());
+    }
+    measurement
+}
+
+// Report only what the selected branch establishes. A measured sequence
+// alone does not attest readiness of private resources, approval or payout.
+fn assessment(m: &Value, tip: &PalwBlockContextV2, selected: bool) -> Value {
+    let opening = &m["openingBudget"];
+    let budget = match (opening["miningAuthorized"].as_bool(), opening["jointReady"].as_bool(), opening["budgetReady"].as_bool()) {
+        (Some(true), Some(true), Some(true)) if m["additionalBudgetDaa"] == 0 => "availableAtListing",
+        (Some(false), _, Some(false)) => "miningAuthorizationUnavailable",
+        (Some(true), Some(false), Some(false)) => "jointServiceUnavailable",
+        (Some(true), Some(true), Some(false)) => "budgetUnavailableAtListing",
+        _ => "unobserved",
+    };
+    let points = if !selected {
+        "requestSingleModelHistory"
+    } else if m["A"]["blueScore"].as_u64().is_none() || !opening["stateRoot"].is_string() {
+        "openingUnconfirmed"
+    } else if m["J"]["blueScore"].as_u64().is_none() {
+        "registrationUnconfirmed"
+    } else if !m["P"].is_object() {
+        "preparationUnconfirmed"
+    } else if m["P"]["block"] == m["A"]["block"] {
+        "measuredAtListing"
+    } else {
+        "measuredAfterListing"
+    };
+    json!({
+        "selectedTip":tip.block, "selectedDaa":tip.daa_score, "selectedBlueScore":tip.blue_score,
+        "points":points, "openingBudget":budget,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn observe(
     state: &PalwChainStateV2,
     params: &PalwStateParamsV2,
     model: Hash64,
@@ -272,7 +328,7 @@ pub(super) fn read(
                 }
                 Accepted::Ordinary(slot) => later::Evidence::Ordinary(slot),
             };
-            match later::measure(&mut trace, network, &evidence, &observation["openingBudget"]["stateRoot"]) {
+            match later::measure(&mut trace, network, &evidence, &observation) {
                 Ok(point) => {
                     observation["P"] = point;
                     observation["preparationReason"] = Value::Null;
@@ -466,6 +522,35 @@ fn record_registration(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_replacement_withdraws_a_measured_preparation_without_losing_a_proven_registration() {
+        let h = Hash64::from_u64_word;
+        let tip = PalwBlockContextV2 { block: h(4), daa_score: 9, blue_score: 40, subsidy: 0 };
+        let mut m = json!({
+           "A":{"block":h(1),"daa":9,"blueScore":10},
+           "P":{"block":h(2),"daa":9,"blueScore":20},
+           "J":{"block":h(3),"daa":9,"blueScore":30},
+           "openingBudget":{"miningAuthorized":true,"jointReady":true,"budgetReady":true,"stateRoot":h(9)},
+           "additionalBudgetDaa":0,
+        });
+        assert_eq!(assessment(&m, &tip, false)["points"], "requestSingleModelHistory");
+        assert_eq!(assessment(&m, &tip, true)["points"], "measuredAfterListing");
+        assert_eq!(assessment(&m, &tip, true)["openingBudget"], "availableAtListing");
+        assert!(same_point(&m["J"], h(3), (9, 30)));
+        assert!(!same_point(&m["J"], h(7), (9, 30)));
+        assert!(!same_point(&m["J"], h(3), (9, 31)));
+        m["P"] = Value::Null;
+        let replacement = PalwBlockContextV2 { block: h(6), ..tip };
+        let held = assessment(&m, &replacement, true);
+        assert_eq!(held["points"], "preparationUnconfirmed");
+        assert_eq!(held["selectedTip"], h(6).to_string());
+        m["J"] = Value::Null;
+        assert_eq!(assessment(&m, &replacement, true)["points"], "registrationUnconfirmed");
+        m["openingBudget"] = Value::Null;
+        assert_eq!(assessment(&m, &replacement, true)["openingBudget"], "unobserved");
+        assert_eq!(assessment(&m, &replacement, true)["points"], "openingUnconfirmed");
+    }
     #[test]
     fn expired_ordinary_debit_uses_one_authenticated_child_without_inferring_readiness() {
         let empty = json!({"J":null,"P":null,"registrationReason":"ordinaryHistoryIncomplete"});

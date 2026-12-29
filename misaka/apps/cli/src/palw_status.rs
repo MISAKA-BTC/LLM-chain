@@ -303,6 +303,21 @@ mod tests {
     use clap::Parser;
 
     #[test]
+    fn budget_display_keeps_unconfirmed_preparation_and_original_service_window_separate() {
+        let row = serde_json::json!({"kind":"palwModelAllocation","firstExecPool":{"models":[{"measurement":{
+            "assessment":{"points":"preparationUnconfirmed","openingBudget":"availableAtListing","selectedTip":"new"},
+            "additionalBudgetDaa":0,"P":null,"preparationReason":"earlierServiceWindowUnconfirmed",
+            "J":{"block":"registration","serviceWindow":{"releaseFromDaa":55}}
+        }}]}});
+        let display = render_flat(&row);
+        for field in ["preparationUnconfirmed", "availableAtListing", "earlierServiceWindowUnconfirmed",
+            "additionalBudgetDaa: 0", "releaseFromDaa: 55", "selectedTip: new", "block: registration"] {
+            assert!(display.contains(field), "{display}");
+        }
+        assert!(!display.contains("measuredAfterListing"));
+    }
+
+    #[test]
     fn historical_model_tier_is_separate_from_current_allocation() {
         let text = render_model_tier(&serde_json::json!({
             "fence": {"fromDaa": 18400, "active": true, "registeredCPermille": 300, "kappaPermille": 1000},
