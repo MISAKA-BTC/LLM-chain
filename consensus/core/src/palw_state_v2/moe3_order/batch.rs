@@ -1232,6 +1232,7 @@ mod tests {
         let tick = crate::palw_model_market_v1::moe3::mdc24::TICK;
         advance_at(&mut resumed, &mature, profile, 127 + PERIOD_MS + tick).unwrap();
         let mdc = resumed.state.mdc_trial().unwrap().unwrap();
+        assert_eq!(resumed.state.mdc_trial_with_terms().unwrap(), Some((profile.mdc.unwrap(), mdc)));
         mdc::pending::check(&resumed.state, mature, &resumed.entries).unwrap();
         assert!(mdc::pending::check(&resumed.state, PalwBlockContextV2 { daa_score: 13, ..mature }, &resumed.entries).is_err());
         assert_eq!(mdc.credit().0, 780);
@@ -1268,6 +1269,7 @@ mod tests {
         }
         assert_eq!(resumed.state.state_root(), builder.state.state_root());
         assert_eq!(resumed.state.mdc_trial().unwrap().unwrap().credit().0, 0);
+        assert_eq!(resumed.state.mdc_trial_with_terms().unwrap(), builder.state.mdc_trial_with_terms().unwrap());
         for e in &journal {
             apply_delta_entry(&mut resumed.state, e, false).unwrap()
         }

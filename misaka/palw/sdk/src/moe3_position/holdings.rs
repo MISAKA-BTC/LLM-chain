@@ -12,7 +12,7 @@ use kaspa_consensus_core::{
     palw_state_v2::{
         PalwBondKeyV2, PalwChainStateV2,
         moe3_award::AwardReceipt,
-        moe3_order::{PositionView, batch::reserved_wallet_atoms},
+        moe3_order::{PositionView, batch::{mdc::Trial, reserved_wallet_atoms}},
     },
 };
 use kaspa_rpc_core::{GetMoe3PositionRequest, GetMoe3PositionResponse, api::rpc::RpcApi};
@@ -78,14 +78,26 @@ pub fn award_allocation(state: &PalwChainStateV2, claim: Hash64, model: Hash64, 
     Ok(doc)
 }
 
-fn monetary(state: &PalwChainStateV2) -> Result<Value, String> {
-    let Some(v) = state.mdc_trial().map_err(reason)? else { return Ok(Value::Null) };
+fn committed_terms(expected: Option<Trial>, observed: Option<Trial>) -> Result<(), String> {
+    if expected != observed {
+        return Err("committed monetary ledger and activated market profile differ".into());
+    }
+    Ok(())
+}
+
+fn monetary(state: &PalwChainStateV2, expected: Option<Trial>) -> Result<Value, String> {
+    let pair = state.mdc_trial_with_terms().map_err(reason)?;
+    committed_terms(expected, pair.map(|(trial, _)| trial))?;
+    let Some((trial, v)) = pair else { return Ok(Value::Null) };
+    let cap = trial.base_7_days.checked_mul(5).ok_or("invalid MDC window limit")?;
     let (reserved, issued) = v.balances();
     let (held, paid) = v.windows();
     let (generated, consumed, expired, remainder) = v.credit();
     Ok(json!({
         "reservedSompi":reserved.to_string(),"issuedSompi":issued.to_string(),
         "reserved7dSompi":held.to_string(),"issued7dSompi":paid.to_string(),
+        "base7dSompi":trial.base_7_days.to_string(),"windowLimitSompi":cap.to_string(),
+        "supplyLimitSompi":trial.supply_limit.to_string(),
         "baseSompi":v.base().to_string(),"extraSompi":v.extra().to_string(),"availableSompi":v.available().to_string(),
         "burnCreditGenerated":generated.to_string(),"burnCreditConsumed":consumed.to_string(),
         "burnCreditExpired":expired.to_string(),"burnCreditRemainder":remainder
@@ -209,11 +221,8 @@ pub async fn read_holdings(
     {
         return Err("selected wallet and bond exceed issued holdings".into());
     }
-    let mdc = monetary(state)?;
     let committed_book = params.palw_market_book_at(view.parent_daa);
-    if committed_book.and_then(|book| book.mdc).is_some() != !mdc.is_null() {
-        return Err("committed monetary ledger and activated market profile differ".into());
-    }
+    let mdc = monetary(state, committed_book.and_then(|book| book.mdc))?;
     let listing = if committed_book.is_some_and(|book| book.listing.is_some()) {
         if let Some((period, elapsed, limits, cancels)) = state.market_phase(model).map_err(reason)? {
             // A round number can repeat after a replacement of the opening.
@@ -357,6 +366,23 @@ mod tests {
         assert_eq!(book_capacity(u128::MAX, 10, 3).unwrap()["walletBackedAtomsPerNewSell"], "30");
         assert_eq!(book_capacity(9, 10, 8).unwrap()["walletBackedAtomsPerNewSell"], "0");
         assert!(book_capacity(20, 0, 8).is_err());
+    }
+
+    #[test]
+    fn selected_weekly_budget_and_maturity_must_match_the_committed_market() {
+        let t = Trial::MAINNET_V4;
+        committed_terms(None, None).unwrap();
+        committed_terms(Some(t), Some(t)).unwrap();
+        for stale in [
+            None,
+            Some(Trial { maturity_daa: t.maturity_daa + 1, ..t }),
+            Some(Trial { base_7_days: t.base_7_days - 1, ..t }),
+            Some(Trial { supply_limit: t.supply_limit - 1, ..t }),
+            Some(Trial { max_events: 1, ..t }),
+        ] {
+            assert!(committed_terms(Some(t), stale).is_err());
+            assert!(committed_terms(stale, Some(t)).is_err());
+        }
     }
 
     #[test]
