@@ -170,14 +170,11 @@ fn common_joint_capacity(roles: Option<u64>, recovery: Option<u64>) -> Result<()
     Ok(())
 }
 
-// The first selected child of a SCHEDULE reservation runs checked_cut
-// even without a new transaction. It calls roster_keys directly and
-// again through prepare_on_branch. Each pass re-verifies four pairs of
-// seat and channel signatures. resolve_set then needs at least three
-// Ready votes for each of three qualified dealers. An invalid cut can
-// be skipped by the carrier reader, so failing *during* that reader
-// would silently change eligibility under an existing contract.
-const SCHEDULE_CUT_MIN_CHECKS: u64 = 2 * (4 * 2) + 3 * 3;
+// The first child authenticates the four seat/channel pairs once.
+// Nine Ready records suffice for a quorum, but a legal four-dealer cut
+// can include every holder for every dealer. checked_opening requires
+// max_ready >= 16. The entire cut must fit one operation even before VSS.
+const SCHEDULE_CUT_REQUIRED_CAPACITY: u64 = 4 * 2 + 4 * 4;
 
 fn schedule_capacity(
     policy: Option<&crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
@@ -187,7 +184,7 @@ fn schedule_capacity(
     if policy.is_none() {
         return Ok(());
     }
-    if !super::Scheme::MlDsa87.cost().times(SCHEDULE_CUT_MIN_CHECKS).is_ok_and(|u| u.fits(super::TX_MAX)) {
+    if !super::Scheme::MlDsa87.cost().times(SCHEDULE_CUT_REQUIRED_CAPACITY).is_ok_and(|u| u.fits(super::TX_MAX)) {
         return Err("SCHEDULE first-child qualification exceeds AUTH_LIMITS_V1 before VSS rechecks");
     }
     // A larger operations limit alone cannot establish the maximum for
@@ -352,13 +349,15 @@ mod tests {
         use super::super::{BLOCK_MAX, Scheme, TX_MAX};
         use crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlan;
         let (mut policy, plans) = SchedulePlan::two_publication_plans_for_tests();
-        assert!(plans.iter().all(|plan| plan.limits().max_ready >= 9));
+        assert!(plans.iter().all(|plan| plan.limits().max_ready >= 16));
         let signature = Scheme::MlDsa87.cost();
         let roster = signature.times(8).unwrap();
         let ready = signature.times(9).unwrap();
         assert!(roster.add_checked(ready).unwrap().fits(TX_MAX));
-        let cut = roster.add_checked(roster).unwrap().add_checked(ready).unwrap();
-        assert_eq!(cut, signature.times(SCHEDULE_CUT_MIN_CHECKS).unwrap());
+        // The old double-read would reject even the smallest quorum.
+        assert!(!roster.add_checked(roster).unwrap().add_checked(ready).unwrap().fits(TX_MAX));
+        let cut = roster.add_checked(signature.times(16).unwrap()).unwrap();
+        assert_eq!(cut, signature.times(SCHEDULE_CUT_REQUIRED_CAPACITY).unwrap());
         assert!(cut.fits(BLOCK_MAX));
         assert!(cut.checks <= TX_MAX.checks && cut.units <= TX_MAX.units && cut.auth_bytes > TX_MAX.auth_bytes);
         assert_eq!(schedule_capacity(None), Ok(()));

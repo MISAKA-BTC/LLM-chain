@@ -1,6 +1,7 @@
 //! RFC-0045 native money qualification. Assignment funds are a separate purpose
 //! from TFO1 and from the fresh, output-dependent Case funds. These calculations
 //! never replace the ordinary transaction scripts or an atomic native writer.
+mod restore;
 use crate::palw_native_settlement_v1::conditional;
 use crate::{
     Hash64,
@@ -409,41 +410,61 @@ impl SelectedFundingV2 {
 
     fn scan(state: &crate::palw_state_v2::PalwChainStateV2, through: Through) -> Result<Self, AssignmentFundsErrorV2> {
         let mut locks = Self::default();
-        let Some(route) = state.kernel_route_state_v1() else { return Ok(locks) };
-        for ((table, key), bytes) in &route.aux {
-            if *table != KERNEL_AUX_TABLE {
-                continue;
-            }
-            let row = NativeRowValue::decode(key, bytes)?;
-            // A current coin still belongs to its original op13, including
-            // after retirement. Never relabel a detached account by whatever
-            // bond happens to be active at the tip. Native admission and
-            // restore separately authenticate the literal signatures.
-            if through != Through::Case
-                && let NativeRowBody::AssignmentProverFunding(funds) = &row.body
-            {
-                use misaka_palw_positive_contract::{assignment::AssignmentRoleV2, native::NativeRowKey};
-                let read = |key: NativeRowKey| {
-                    let key = key.encode();
-                    let raw = route.aux.get(&(KERNEL_AUX_TABLE, key.clone())).ok_or(ContractError::Identity)?;
-                    NativeRowValue::decode(&key, raw).map(|value| value.body)
-                };
-                let assignment = funds.assignment;
-                let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(assignment))? else {
-                    return Err(AssignmentFundsErrorV2::Payer);
-                };
-                let NativeRowBody::AssignmentRole(role) =
-                    read(NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Prover, bond: funds.consent.prover })?
-                else {
-                    return Err(AssignmentFundsErrorV2::Payer);
-                };
-                check_join_owner_v2(&a, &role, funds)?;
-            }
-            locks.record(row.body, through, |point| {
+        for row in Self::rows(state, through) {
+            locks.record(row?, through, |point| {
                 state.funded_escrows_v1().values().any(|old| old.settled_by.is_none() && old.funding_outpoint == point)
             })?;
         }
         Ok(locks)
+    }
+
+    // Cold reconciliation needs closed originals too. Stream the same rows
+    // without making a second copy of every payer key and signature.
+    fn rows(
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        through: Through,
+    ) -> impl Iterator<Item = Result<NativeRowBody, AssignmentFundsErrorV2>> + '_ {
+        state.kernel_route_state_v1().into_iter().flat_map(move |route| {
+            route
+                .aux
+                .range((KERNEL_AUX_TABLE, Vec::new())..)
+                .take_while(|((table, _), _)| *table == KERNEL_AUX_TABLE)
+                .map(move |((_, key), bytes)| Self::decode(route, key, bytes, through))
+        })
+    }
+
+    fn decode(
+        route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+        key: &[u8],
+        bytes: &[u8],
+        through: Through,
+    ) -> Result<NativeRowBody, AssignmentFundsErrorV2> {
+        let row = NativeRowValue::decode(key, bytes)?;
+        // A current coin still belongs to its original op13, including
+        // after retirement. Never relabel a detached account by whatever
+        // bond happens to be active at the tip. Native admission and
+        // restore separately authenticate the literal signatures.
+        if through != Through::Case
+            && let NativeRowBody::AssignmentProverFunding(funds) = &row.body
+        {
+            use misaka_palw_positive_contract::{assignment::AssignmentRoleV2, native::NativeRowKey};
+            let read = |key: NativeRowKey| {
+                let key = key.encode();
+                let raw = route.aux.get(&(KERNEL_AUX_TABLE, key.clone())).ok_or(ContractError::Identity)?;
+                NativeRowValue::decode(&key, raw).map(|value| value.body)
+            };
+            let assignment = funds.assignment;
+            let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(assignment))? else {
+                return Err(AssignmentFundsErrorV2::Payer);
+            };
+            let NativeRowBody::AssignmentRole(role) =
+                read(NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Prover, bond: funds.consent.prover })?
+            else {
+                return Err(AssignmentFundsErrorV2::Payer);
+            };
+            check_join_owner_v2(&a, &role, funds)?;
+        }
+        Ok(row.body)
     }
 
     fn record(

@@ -13,6 +13,7 @@ mod palw;
 pub use palw::chunks::ChunkBudget;
 pub use palw::manifest_request_shape;
 pub use palw::fast_cycle::minimal_review_rechecks;
+pub use palw::qf1::SupplierProbes;
 pub(crate) use palw::qf1::court_approvals;
 mod source;
 pub use activation::scheduled;
@@ -199,8 +200,10 @@ impl Declaration {
 
 #[derive(Clone, Default, Debug)]
 pub struct Block {
-    // Charged at source. Final preparation inherits only the operation subtotal.
-    final_source: Option<Usage>,
+    // Paid by the accepting source. Delayed members do not prepare a marker.
+    court_source: Option<Usage>,
+    material_source: Option<Usage>,
+    review_source: Option<(Usage, rechecks::minimal::Admission)>,
     award_source: Option<Usage>,
     used: Usage,
     f003: Usage,

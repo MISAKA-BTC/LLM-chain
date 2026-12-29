@@ -76,6 +76,30 @@ fn projection(entries: u64, bodies: &[&SchedulePlanBody]) -> ScheduleAcceptance 
 }
 
 #[test]
+fn enrollment_trials_keep_both_signatures_and_share_the_ready_operation_limit() {
+    use crate::pq_accounts::auth_limits::{Block, Scheme, rechecks, with_source_preparation};
+    let (_, body) = fixture();
+    let key = MLDSA87VerificationKey::new([9; 2592]);
+    let invalid = vec![0; 8 * SIGNATURE_BYTES];
+    let mut meter = Block::default();
+    // The invalid seat signature short-circuits channel verification, but
+    // both signatures remain reserved. Four pairs plus ten Ready fit.
+    with_source_preparation(Some(&mut meter), || {
+        for seat in 0..4 {
+            assert!(!body.has_enrollment(seat, &key, &invalid));
+        }
+        rechecks::signatures(10)
+    }).unwrap().unwrap();
+    assert_eq!(meter.used(), Scheme::MlDsa87.cost().times(18).unwrap());
+    let both = [invalid.as_slice(), invalid.as_slice()].concat();
+    let exceeds = with_source_preparation(Some(&mut meter), || {
+        rechecks::signatures(15).unwrap();
+        assert!(!body.has_enrollment(0, &key, &both));
+    });
+    assert!(exceeds.is_err());
+}
+
+#[test]
 fn cold_and_live_plans_share_intrinsic_limits_even_without_an_anchor_score() {
     let (policy, body) = fixture();
     let live = |plan: &SchedulePlanBody| SchedulePlan::from_body(plan.clone(), Vec::new(), BLUE, &policy);

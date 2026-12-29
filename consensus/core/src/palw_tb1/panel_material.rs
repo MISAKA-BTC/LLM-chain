@@ -806,7 +806,18 @@ impl ScheduledSupplierPair {
 pub fn scheduled_supplier_reply<'a>(
     params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2,
     daa: u64, transactions: impl Iterator<Item = &'a crate::tx::Transaction> + Clone,
+    lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>,
+) -> Option<ScheduledSupplierPair> {
+    scheduled_supplier_reply_with_checks(params, state, daa, transactions, lookup, |_| true)
+}
+
+/// Template selection reserves the exact reference or reply before
+/// authenticating it. A rejected attempt may still have paid for a check.
+pub fn scheduled_supplier_reply_with_checks<'a>(
+    params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2,
+    daa: u64, transactions: impl Iterator<Item = &'a crate::tx::Transaction> + Clone,
     mut lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>,
+    mut permit: impl FnMut(&crate::tx::Transaction) -> bool,
 ) -> Option<ScheduledSupplierPair> {
     let (claim, actor) = state.qf1_reserved_material_turn_at(daa)?;
     let reservation = state.staged_claim_reservation(claim)?;
@@ -821,6 +832,7 @@ pub fn scheduled_supplier_reply<'a>(
         let ([input], [change]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else { return None };
         if input.previous_outpoint != funding.inputs[i] || amounts[i].checked_sub(change.value)? != funding.fees[i] { return None; }
         let entry = lookup(&input.previous_outpoint)?;
+        if !permit(tx) { return None; }
         super::qf1_terminal_carrier::Qf1FilingSource::from_transaction(tx, |_| Some(entry.clone())).funding?;
         let storage = calc.calc_contextual_masses(&crate::tx::PopulatedTransaction::new(tx, vec![entry]))?.storage_mass;
         let mass = calc.calc_non_contextual_masses(tx).max().max(storage);

@@ -283,17 +283,20 @@ impl Block {
         // ALL checks were separately reserved on this block. They also
         // share the transaction ceiling with the reopened Original.
         let subtotal = native_static(trigger)?.add_checked(extra)?.add_checked(super::palw::qf1::overlapping_all(trigger))?;
-        let preparing_final = trigger.payload.as_slice() == crate::palw_tb1::qf1_work_carrier::FINAL_TAG;
+        use crate::palw_tb1::{qf1_terminal_carrier as court, qf1_work_carrier as work, split_filing};
+        let preparing_court = matches!(trigger.payload.first_chunk::<8>(), Some(
+            work::FINAL_TAG | court::TAG | court::PARAMETER_TAG | split_filing::TAG
+        ));
         let preparing_award = trigger.payload.as_slice() == crate::palw_state_v2::moe3_award::TAG;
         if !subtotal.fits(super::TX_MAX)
-            || (preparing_final && self.final_source.is_some())
+            || (preparing_court && self.court_source.is_some())
             || (preparing_award && self.award_source.is_some())
         {
             return Err(invalid());
         }
         self.reserve(extra, Declaration::default())?.finish()?;
-        if preparing_final {
-            self.final_source = Some(subtotal);
+        if preparing_court {
+            self.court_source = Some(subtotal);
         } else if preparing_award {
             self.award_source = Some(subtotal);
         }

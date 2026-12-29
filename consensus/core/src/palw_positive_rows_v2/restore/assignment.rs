@@ -16,80 +16,14 @@ fn observe_debit(last: &mut Option<AcceptedOrigin>, event: AcceptedOrigin) -> Re
     Ok(())
 }
 
-// The last spend may contain several refunds sharing one output. Rebuild
-// the input and output position without enumerating the full payment graph.
-#[derive(Default)]
-struct LastDebit {
-    previous: Option<AcceptedOrigin>,
-    input: Option<NativeOutpoint>,
-    amount: u64,
-    outputs: u32,
-    returns: bool,
-}
-
-impl LastDebit {
-    fn observe(&mut self, last: Option<AcceptedMaterial>, s: &AssignmentSettlementRow) -> Result<(), PositiveRowErrorV2> {
-        let event = last.ok_or(PositiveRowErrorV2::InconsistentLinks)?.origin;
-        if event != s.origin {
-            if !relay_origin_precedes_v2(s.origin, event) || s.debit.transaction == event.carrier_transaction {
-                return inconsistent();
-            }
-            return observe_debit(&mut self.previous, s.origin);
-        }
-        if self.input.replace(s.debit).is_some_and(|old| old != s.debit) {
-            return inconsistent();
-        }
-        add(&mut self.amount, s.amount)?;
-        match s.leg {
-            AssignmentSettlementLegV2::WorkerPayment | AssignmentSettlementLegV2::ServiceFee => {
-                self.outputs = self.outputs.checked_add(1).ok_or(ContractError::Budget)?;
-            }
-            AssignmentSettlementLegV2::Refund | AssignmentSettlementLegV2::CapitalReturn => self.returns = true,
-            AssignmentSettlementLegV2::Burn => {}
-        }
-        Ok(())
-    }
-
-    fn check(
-        &self,
-        original: NativeOutpoint,
-        initial: u64,
-        current: Option<NativeOutpoint>,
-        remaining: u64,
-        last: Option<AcceptedMaterial>,
-    ) -> Result<(), PositiveRowErrorV2> {
-        let Some(event) = last else {
-            return if self.input.is_none() && current == Some(original) && initial == remaining { Ok(()) } else { inconsistent() };
-        };
-        let Some(input) = self.input else { return inconsistent() };
-        let position = self.outputs.checked_add(u32::from(self.returns)).ok_or(ContractError::Budget)?;
-        let before = remaining.checked_add(self.amount).ok_or(ContractError::Budget)?;
-        if self.amount == 0
-            || input.transaction == event.origin.carrier_transaction
-            || current.is_some_and(|c| c.index != position || c.transaction != event.origin.carrier_transaction)
-            || match self.previous {
-                None => input != original || before != initial,
-                Some(previous) => input.transaction != previous.carrier_transaction || before >= initial,
-            }
-        {
-            return inconsistent();
-        }
-        Ok(())
-    }
-}
-
 impl Reader<'_> {
-    fn check_current_poster_debit(&mut self, account: &AssignmentFundingRow, debit: &LastDebit) -> Result<(), PositiveRowErrorV2> {
+    fn check_last_poster_relay(
+        &mut self,
+        account: &AssignmentFundingRow,
+        input: NativeOutpoint,
+        before: u64,
+    ) -> Result<(), PositiveRowErrorV2> {
         use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA;
-        let remaining = account.remaining()?;
-        debit.check(
-            account.original_outpoint,
-            account.initial_locked,
-            account.current_outpoint,
-            remaining,
-            account.last_settlement,
-        )?;
-        let Some(input) = debit.input else { return Ok(()) };
         let aux = self.aux;
         // Earlier profiles have no R. A retained R must name this precise
         // input and balance, even if another coin has the same value.
@@ -100,9 +34,7 @@ impl Reader<'_> {
         };
         if let Some(row) = read(NativeRowKey::FundingRelayAuthorization { funding: input, purpose: PosterA })? {
             let NativeRowBody::FundingRelayAuthorization(auth) = row else { return inconsistent() };
-            if auth.terms.assignment != account.assignment
-                || auth.terms.expected_amount != remaining.checked_add(debit.amount).ok_or(ContractError::Budget)?
-            {
+            if auth.terms.assignment != account.assignment || auth.terms.expected_amount != before {
                 return inconsistent();
             }
         }
@@ -327,9 +259,7 @@ impl Reader<'_> {
             }
         }
         let mut ledger = payments::Ledger::reserve(self, &prefix)?;
-        let mut last_poster = LastDebit::default();
         let mut failed_return = crate::palw_positive_assignment_funds_v2::FailedPosterReturnV2::default();
-        let (mut worker, mut service, mut returned, mut burned) = (0u64, 0u64, 0u64, 0u64);
         for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
             if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
                 break;
@@ -375,13 +305,6 @@ impl Reader<'_> {
             } else if binding.is_some() && settlement.leg == AssignmentSettlementLegV2::WorkerPayment {
                 self.check_worker_decision(a, &settlement)?;
             }
-            last_poster.observe(funds.last_settlement, &settlement)?;
-            match settlement.leg {
-                AssignmentSettlementLegV2::WorkerPayment => add(&mut worker, settlement.amount)?,
-                AssignmentSettlementLegV2::ServiceFee => add(&mut service, settlement.amount)?,
-                AssignmentSettlementLegV2::CapitalReturn | AssignmentSettlementLegV2::Refund => add(&mut returned, settlement.amount)?,
-                AssignmentSettlementLegV2::Burn => add(&mut burned, settlement.amount)?,
-            }
         }
         if binding.is_some() {
             if let Some(debit) = failed_return.complete(funds)? {
@@ -389,18 +312,7 @@ impl Reader<'_> {
             }
         }
         let legs = [funds.worker, funds.fee, funds.capital, funds.surplus];
-        let sum =
-            |get: fn(&BalanceLeg) -> u64| legs.iter().try_fold(0u64, |n, leg| n.checked_add(get(leg)).ok_or(ContractError::Budget));
         ledger.reconcile(self, funds, settlement_frames, paid_joins)?;
-        self.check_current_poster_debit(funds, &last_poster)?;
-        if worker != funds.worker.paid
-            || service != funds.fee.paid
-            || sum(|l| l.paid)? != worker.checked_add(service).ok_or(ContractError::Budget)?
-            || returned != sum(|l| l.refunded)?
-            || burned != sum(|l| l.burned)?
-        {
-            return inconsistent();
-        }
         self.check_assignment_returns(
             a.id(),
             AssignmentSettlementFundingV2::Poster,
@@ -470,7 +382,11 @@ impl Reader<'_> {
         Ok(())
     }
     #[inline(never)]
-    pub(super) fn validate_assignment_use_row(&mut self, row: &AssignmentUseRow) -> Result<(), PositiveRowErrorV2> {
+    pub(super) fn validate_assignment_use_row(
+        &mut self,
+        row: &AssignmentUseRow,
+        carriers: &mut FundingCarriers,
+    ) -> Result<(), PositiveRowErrorV2> {
         let assignment = self.assignment(row.assignment)?;
         if assignment.status != (AssignmentStatusV2::Consumed { case: row.case, result: row.result })
             || row.origin.accepted_daa >= assignment.bundle.terms.result_before_daa
@@ -503,6 +419,7 @@ impl Reader<'_> {
             principal(&assignment.worker_key),
             case.usage.fee,
             case.service.deadline.min(assignment.source_consent.service_before_daa),
+            carriers,
         )?;
         let prefix = NativeRowKey::AssignmentJournalFrame { assignment: row.assignment, ordinal: 0 }.encode();
         let prefix = &prefix[..prefix.len() - 8];
@@ -893,52 +810,6 @@ mod tests {
         }
         assert_eq!(last, Some(at(3)));
         assert!(observe_debit(&mut last, sibling).is_err());
-    }
-
-    #[test]
-    fn restore_last_debit_requires_the_previous_coin_and_one_combined_refund_output() {
-        use crate::palw_positive_assignment_funds_v2::tentative_tests::fixture;
-        let (funds, _, _, _) = fixture(&[17; PUBKEY_BYTES]);
-        let original = funds.original_outpoint;
-        let mut accepted = material();
-        accepted.origin.carrier_transaction = NativeHash64([73; 64]);
-        let current = NativeOutpoint { transaction: accepted.origin.carrier_transaction, index: 1 };
-        let row = AssignmentSettlementRow {
-            assignment: funds.assignment,
-            funding: AssignmentSettlementFundingV2::Poster,
-            leg: AssignmentSettlementLegV2::Refund,
-            party: funds.authorization.payer,
-            ordinal: 0,
-            debit: original,
-            recipient: funds.authorization.refund_payload,
-            amount: 100,
-            receipt: material(),
-            once: accepted,
-            origin: accepted.origin,
-        };
-        let mut debit = LastDebit::default();
-        debit.observe(Some(accepted), &row).unwrap();
-        debit.observe(Some(accepted), &AssignmentSettlementRow { ordinal: 1, amount: 25, ..row }).unwrap();
-        let check = |debit: &LastDebit, output, left| debit.check(original, 175, Some(output), left, Some(accepted));
-        check(&debit, current, 50).unwrap();
-        assert!(check(&debit, NativeOutpoint { index: 2, ..current }, 50).is_err());
-        assert!(check(&debit, current, 49).is_err());
-        let other = NativeOutpoint { index: 1, ..original };
-        assert!(debit.observe(Some(accepted), &AssignmentSettlementRow { debit: other, ..row }).is_err());
-        let mut again = LastDebit::default();
-        let next = AcceptedMaterial {
-            origin: AcceptedOrigin {
-                carrier_transaction: NativeHash64([74; 64]),
-                accepted_tx_ordinal: accepted.origin.accepted_tx_ordinal + 1,
-                ..accepted.origin
-            },
-            ..accepted
-        };
-        again.observe(Some(next), &row).unwrap();
-        again.observe(Some(next), &AssignmentSettlementRow { origin: next.origin, debit: current, amount: 50, ..row }).unwrap();
-        again.check(original, 175, None, 0, Some(next)).unwrap();
-        again.input = Some(original);
-        assert!(again.check(original, 175, None, 0, Some(next)).is_err());
     }
 
     #[test]

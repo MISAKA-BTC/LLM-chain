@@ -127,11 +127,6 @@ impl Guard {
         if self.is_held() {
             return Err(unavailable("issuer is stopped"));
         }
-        if let Some(publication) = gate.as_ref() {
-            publication.confirm()?;
-            self.remember_issuer(&publication.owner)?;
-            return confirm();
-        }
         // Exclude leaf calls during an independently approved update.
         let marker = File::open(self.evidence.join(HEALTHY))?;
         marker.try_lock().map_err(io::Error::from)?;
@@ -140,6 +135,56 @@ impl Guard {
         if !self.same_marker(&marker_path)? {
             return Err(unavailable("bootstrap signing marker changed"));
         }
+        // Keep the actual lease local until every check succeeds. Even
+        // rechecking a live publication excludes leaf calls. On failure the
+        // lease must drop before the marker unlocks.
+        let publication = match gate.take() {
+            Some(current) => current,
+            None => self.install_publication()?,
+        };
+        let custody = || -> io::Result<()> {
+            if !self.inspect_marker_files(false, false)? {
+                return Err(unavailable("bootstrap custody changed during publication"));
+            }
+            self.remember_issuer(&publication.owner)?;
+            publication.confirm()?;
+            super::mounted::same(&marker, &marker_path)
+        };
+        let verified = custody().and_then(|()| {
+            // A selected read can wait on the database. Never let a stale
+            // selection hide simultaneous loss of a required original.
+            let selection = confirm();
+            custody()?;
+            Ok(selection)
+        });
+        match verified {
+            Ok(selection) => selection?,
+            Err(error) => {
+                self.held.store(true, super::Ordering::Release);
+                self.custody_loss.store(true, super::Ordering::Release);
+                drop(publication);
+                drop(gate);
+                // The factory can hold management locks. Revoke first and
+                // never wait for a writer here. Keep the existing retry latch
+                // if the stop record cannot yet be made durable.
+                self.mark_stopped()?;
+                self.record_publication_loss()?;
+                return Err(error);
+            }
+        }
+        if self.is_held() {
+            return Err(unavailable("issuer stopped during selected history check"));
+        }
+        *gate = Some(publication);
+        // An external writer can observe the lease as soon as the marker
+        // unlocks. Publish the matching local reader before that boundary.
+        self.published.store(true, super::Ordering::Release);
+        drop(marker);
+        Ok(())
+    }
+
+    // Caller holds the exclusive marker and the local companion gate.
+    fn install_publication(&self) -> io::Result<Publication> {
         let path = self.evidence.join(companion::OWNER);
         let prior = match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() && self.check_companion(&path, true)? => {
@@ -173,26 +218,7 @@ impl Guard {
             return Err(unavailable("issuer generation changed during publication"));
         }
         self.remember_issuer(&owner)?;
-        super::mounted::same(&marker, &marker_path)?;
-        let publication = self.publication(owner)?;
-        self.remember_issuer(&publication.owner)?;
-        publication.confirm()?;
-        super::mounted::same(&marker, &marker_path)?;
-        if self.is_held() {
-            return Err(unavailable("issuer stopped during publication"));
-        }
-        // A switch may have waited on filesystem operations. Check while
-        // the marker still excludes companions and before native permits.
-        confirm()?;
-        if self.is_held() {
-            return Err(unavailable("issuer stopped during selected history check"));
-        }
-        *gate = Some(publication);
-        // An external writer can observe the lease as soon as the marker
-        // unlocks. Publish the matching local reader before that boundary.
-        self.published.store(true, super::Ordering::Release);
-        drop(marker);
-        Ok(())
+        self.publication(owner)
     }
 }
 
@@ -232,6 +258,86 @@ fn changed_selection_before_unlock_never_grants_a_local_or_companion_writer() {
         .unwrap();
     assert!(File::open(&path).unwrap().try_lock_shared().is_err());
     drop(reopened.permit().unwrap());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn changed_custody_during_selection_blocks_both_first_publication_and_live_recheck_after_restart() {
+    use super::tests::local;
+    for live in [false, true] {
+        for name in [HEALTHY, companion::OWNER, "another-stop"] {
+            let dir = kaspa_database::utils::get_kaspa_tempdir();
+            let root = dir.path().join("active");
+            fs::create_dir(&root).unwrap();
+            let guard = local(&root);
+            guard.seal(true).unwrap();
+            if live {
+                guard.publish_companion().unwrap();
+            }
+            let marker = File::open(root.join(HEALTHY)).unwrap();
+            let changed = root.join(name);
+            let mut checked = false;
+            let result = guard.publish_checked_companion(|| {
+                checked = true;
+                assert!(marker.try_lock_shared().is_err());
+                if name == "another-stop" {
+                    fs::write(&changed, b"retained")?;
+                    // A simultaneous selection failure cannot hide the new cause.
+                    return Err(unavailable("selected history changed"));
+                }
+                let displaced = dir.path().join("displaced");
+                fs::rename(&changed, &displaced)?;
+                fs::copy(displaced, &changed)?;
+                Ok(())
+            });
+            assert!(checked && result.is_err());
+            assert!(guard.is_held() && guard.companion.lock().unwrap().is_none());
+            assert!(!root.join(HEALTHY).exists());
+            assert!(root.join("stopped-v1").is_file());
+            assert_eq!(fs::read(root.join("lost-custody-v1")).unwrap(), borsh::to_vec(&guard.manifest).unwrap());
+            if name == "another-stop" {
+                assert_eq!(fs::read(&changed).unwrap(), b"retained");
+            }
+            assert!(guard.permit().is_err());
+            assert!(!local(&root).healthy(true).unwrap());
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn active_writer_defers_only_the_custody_record_and_never_the_stop() {
+    use super::{Ordering, tests::local};
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let q = local(dir.path());
+    q.seal(true).unwrap();
+    q.publish_companion().unwrap();
+    let marker = File::open(q.evidence.join(HEALTHY)).unwrap();
+    q.publish_checked_companion(|| {
+        assert!(marker.try_lock_shared().is_err());
+        Ok(())
+    })
+    .unwrap();
+    let active = q.permit().unwrap();
+    let other = q.evidence.join("another-stop");
+    assert!(q.publish_checked_companion(|| fs::write(&other, b"retained")).is_err());
+    assert!(q.is_held() && q.custody_loss.load(Ordering::Acquire));
+    assert!(q.evidence.join("stopped-v1").is_file());
+    File::open(q.evidence.join(companion::OWNER)).unwrap().try_lock().unwrap();
+    assert!(q.interrupted_custody_loss().unwrap());
+    drop(active);
+    drop(q);
+    // A restart must recover this cause even with a different stop
+    // already present and no in-memory latch remaining.
+    let q = local(dir.path());
+    q.held.store(true, Ordering::Release);
+    q.prepare_stopped_reader();
+    q.published.store(true, Ordering::Release);
+    q.check_custody().unwrap();
+    assert_eq!(fs::read(other).unwrap(), b"retained");
+    assert_eq!(fs::read(q.evidence.join("lost-custody-v1")).unwrap(), borsh::to_vec(&q.manifest).unwrap());
+    assert!(!q.interrupted_custody_loss().unwrap());
+    assert!(q.permit().is_err());
 }
 
 #[cfg(all(test, unix))]
@@ -302,6 +408,92 @@ fn publisher_refuses_a_copied_retained_issuer_or_an_extra_stop_before_creating_t
     assert!(reader.try_lock_shared().is_err());
     drop(published);
     reader.try_lock_shared().unwrap();
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn losing_the_paid_original_inside_the_native_recheck_revokes_the_recovered_lease_before_unlock() {
+    use super::tests::local;
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let root = d.path().canonicalize().unwrap();
+    let (q, records) = recovered_fixture(&root);
+    let active = root.join("current");
+    let owner = File::open(active.join(companion::OWNER)).unwrap();
+    let marker = File::open(active.join(HEALTHY)).unwrap();
+    marker.try_lock().unwrap();
+    owner.try_lock().unwrap();
+    *q.companion.lock().unwrap() = Some(Publication::recovered(owner, &active, q.release, &records).unwrap());
+    marker.unlock().unwrap();
+    let watch = companion::recovery::Watch::for_writer(&active, q.release, &records).unwrap();
+    let observer = File::open(watch.path()).unwrap();
+    let result = q.publish_checked_companion(|| {
+        assert!(observer.try_lock_shared().is_err());
+        assert!(marker.try_lock_shared().is_err());
+        fs::rename(root.join("paid"), root.join("missing"))
+    });
+    assert!(result.is_err());
+    observer.try_lock_shared().unwrap();
+    fs::rename(root.join("missing"), root.join("paid")).unwrap();
+    assert!(q.is_held() && q.permit().is_err());
+    assert!(active.join("lost-custody-v1").is_file());
+    assert!(!local(&active).healthy(true).unwrap());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn paid_original_loss_before_or_during_replay_or_final_permit_survives_restoration_and_restart() {
+    use super::tests::local;
+    for stage in ["before", "during", "seal", "permit", "busy", "busy-entry", "companion"] {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let root = d.path().canonicalize().unwrap();
+        let (q, records) = recovered_fixture(&root);
+        let active = root.join("current");
+        let marker = File::open(active.join(HEALTHY)).unwrap();
+        marker.try_lock().unwrap();
+        let owner = File::open(active.join(companion::OWNER)).unwrap();
+        owner.try_lock().unwrap();
+        *q.companion.lock().unwrap() = Some(Publication::recovered(owner, &active, q.release, &records).unwrap());
+        drop(marker);
+        let watch = companion::recovery::Watch::for_writer(&active, q.release, &records).unwrap();
+        let observer = File::open(watch.path()).unwrap();
+        assert!(observer.try_lock_shared().is_err());
+        let busy = stage.starts_with("busy").then(|| q.permit().unwrap());
+        let companion = (stage == "companion").then(|| {
+            let file = File::open(active.join(HEALTHY)).unwrap();
+            file.try_lock_shared().unwrap();
+            file
+        });
+        q.ready(false, u64::MAX, None).unwrap();
+        let lose = || fs::rename(root.join("paid"), root.join("missing"));
+        if stage != "during" {
+            lose().unwrap();
+        }
+        let result = match stage {
+            "before" => q.review_with_custody(|| panic!("missing payment original reached selected replay")),
+            "during" => q.review_with_custody(|| {
+                lose()?;
+                Err(unavailable("selection changed"))
+            }),
+            "seal" => q.seal(false),
+            "busy-entry" => q.permit().map(drop),
+            _ => q.final_permit().map(drop),
+        };
+        assert!(result.is_err());
+        observer.try_lock_shared().unwrap();
+        fs::rename(root.join("missing"), root.join("paid")).unwrap();
+        assert!(q.is_held() && active.join("stopped-v1").is_file());
+        assert_eq!(q.interrupted_custody_loss().unwrap(), busy.is_some());
+        assert_eq!(q.custody_loss.load(super::Ordering::Acquire), busy.is_some() || companion.is_some());
+        assert!(q.permit().is_err());
+        drop(busy);
+        drop(companion);
+        q.check_custody().unwrap();
+        assert!(!q.custody_loss.load(super::Ordering::Acquire));
+        assert_eq!(fs::read(active.join("lost-custody-v1")).unwrap(), borsh::to_vec(&q.manifest).unwrap());
+        assert!(q.permit().is_err());
+        drop(q);
+        assert!(!local(&active).healthy(true).unwrap());
+    }
 }
 
 #[cfg(all(test, unix))]

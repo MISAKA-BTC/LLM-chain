@@ -2,8 +2,10 @@
 //! admission. The original keys here are fixture keys, not signatures.
 use super::*;
 use crate::{
+    mldsa87_primitives::p2pkh_mldsa87_spk,
     palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
-    palw_positive_assignment_funds_v2::tentative_tests::journal_fixture,
+    palw_positive_assignment_funds_v2::{SelectedFundingV2, native_assignment_outpoint_v2, tentative_tests::journal_fixture},
+    tx::UtxoEntry,
 };
 use misaka_palw_positive_contract::{
     assignment::{
@@ -283,7 +285,7 @@ fn worker(a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow) ->
 #[test]
 fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_receipts() {
     let (a, ..) = journal_fixture();
-    let (_, _, case, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+    let (_, _, case, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle_with_refund(10, true);
     f.last_settlement = None;
     let id = a.id();
     let params = params();
@@ -365,7 +367,9 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
     assert_eq!(changes.responses.iter().map(|(r, _)| r.unit).collect::<Vec<_>>(), [2, 1]);
     let prior = b.state.state_root();
     let from = b.entries.len();
+    check_original(&b.state, f.funding_origin, &account, true);
     changes.write(&mut b, &slot).unwrap();
+    check_original(&b.state, slot.origin, &account, false);
     reopen_delta(&b, from, &account, &slot, &changes);
     let forward = b.entries[from..].to_vec();
     let mut swapped = forward.clone();
@@ -373,6 +377,7 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
     assert!(changes.undo(&mut b, &slot, &swapped).is_err());
     changes.undo(&mut b, &slot, &forward).unwrap();
     assert_eq!(prior, b.state.state_root());
+    check_original(&b.state, f.funding_origin, &account, true);
     assert!(account.changes(&b.state, &slot).is_some());
 }
 
@@ -485,7 +490,9 @@ fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_origin
     assert!(wrong.project(&b.state, &prepare(&wrong, party), key()).is_none());
     let prior = b.state.state_root();
     let from = b.entries.len();
+    check_original(&b.state, f.funding_origin, &account, true);
     changes.write(&mut b, &slot).unwrap();
+    check_original(&b.state, slot.origin, &account, false);
     reopen_delta(&b, from, &account, &slot, &changes);
     let forward = b.entries[from..].to_vec();
     // A standalone J cursor mutation is never an r1 settlement.
@@ -502,4 +509,130 @@ fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_origin
     assert!(settlement::check_prefix(&b.state, delta.point, &delta.entries).is_err());
     changes.undo(&mut b, &slot, &forward).unwrap();
     assert_eq!(prior, b.state.state_root());
+    check_original(&b.state, f.funding_origin, &account, true);
+}
+
+fn selected_at(state: &PalwChainStateV2, origin: AcceptedOrigin) -> PalwChainStateV2 {
+    let mut restored = state.clone();
+    restored.last_point = Some(PalwBlockContextV2 {
+        block: Hash64::from_bytes(origin.accepting_block.0),
+        daa_score: origin.accepted_daa,
+        blue_score: origin.accepted_blue_score,
+        subsidy: 0,
+    });
+    restored
+}
+
+fn check_original(state: &PalwChainStateV2, origin: AcceptedOrigin, account: &Account<'_>, live: bool) {
+    let restored = selected_at(state, origin);
+    let point = native_assignment_outpoint_v2(account.original);
+    let entry = UtxoEntry::new(account.initial, p2pkh_mldsa87_spk(&account.refund.0), origin.accepted_daa, false);
+    for present in [false, true] {
+        let result = SelectedFundingV2::check_restored_utxos_v2(&restored, |p| {
+            assert_eq!(*p, point);
+            Ok(present.then(|| entry.clone()))
+        });
+        assert_eq!(result.is_ok(), live == present, "{result:?}");
+    }
+}
+
+#[test]
+fn selected_assignment_coin_requires_the_original_or_exact_paid_continuation_at_the_same_cut() {
+    use crate::palw_positive_assignment_funds_v2::{qualify_assignment_spend_v2, tentative_tests::fixture};
+    use misaka_palw_positive_contract::{
+        assignment::{
+            control_material::{ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2, encode_assignment_control_v2},
+            journal::{AssignmentJournalEventKindV2, assignment_frame_v2},
+        },
+        identity::PUBKEY_BYTES,
+    };
+    use std::io;
+    let (a, tx, entries, auth) = fixture(&[2; PUBKEY_BYTES]);
+    let original = tx.inputs[0].previous_outpoint;
+    let params = params();
+    let extras = PalwTransitionExtrasV1::default();
+    let mut b = TransitionBuilder::new(&state(), &params, false, false, false, false, &extras);
+    b.write_assignment_aux_v2(NativeRowBody::AssignmentFunding(a.clone())).unwrap();
+    let before = selected_at(&b.state, a.funding_origin);
+    let check = |s: &PalwChainStateV2, coin: Option<UtxoEntry>| {
+        SelectedFundingV2::check_restored_utxos_v2(s, |p| Ok(if *p == original { coin.clone() } else { None }))
+    };
+    let first = entries[0].clone();
+    check(&before, Some(first.clone())).unwrap();
+    assert!(check(&before, None).is_err());
+    for wrong in [
+        UtxoEntry { amount: 174, ..first.clone() },
+        UtxoEntry { is_coinbase: true, ..first.clone() },
+        UtxoEntry { block_daa_score: 11, ..first.clone() },
+        UtxoEntry { script_public_key: p2pkh_mldsa87_spk(&[11; 64]), ..first.clone() },
+    ] {
+        assert_eq!(check(&before, Some(wrong)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+    let blocked = SelectedFundingV2::check_restored_utxos_v2(&before, |_| Err(io::ErrorKind::WouldBlock.into()));
+    assert_eq!(blocked.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    let mut fork = before.clone();
+    fork.last_point.as_mut().unwrap().block = Hash64::from_u64_word(333);
+    assert!(check(&fork, Some(first.clone())).is_err());
+
+    let plan = qualify_assignment_spend_v2(&a, &auth, &tx, &[175, 10], 20).unwrap();
+    let event = AcceptedOrigin {
+        accepting_block: NativeHash64([23; 64]),
+        carrier_transaction: NativeHash64(tx.id().as_bytes()),
+        accepted_daa: 20,
+        accepted_blue_score: 20,
+        ..a.funding_origin
+    };
+    let cap = auth.max_frame_bytes;
+    let payload = encode_assignment_control_v2(&[9; ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2], &tx.payload[3..], cap).unwrap();
+    let frame =
+        assignment_frame_v2(a.assignment, 1, Digest([8; 64]), AssignmentJournalEventKindV2::Settlement, event, &payload, cap).unwrap();
+    let paid = plan.accepted_funding_row_v2(&frame, &payload).unwrap();
+    let intermediate = paid.current_outpoint.unwrap();
+    let next = native_assignment_outpoint_v2(intermediate);
+    let continuation = UtxoEntry::new(170, first.script_public_key.clone(), event.accepted_daa, false);
+    let read = |s: &PalwChainStateV2, stale: bool| {
+        SelectedFundingV2::check_restored_utxos_v2(s, |p| {
+            Ok(if *p == next {
+                Some(continuation.clone())
+            } else if stale && *p == original {
+                Some(first.clone())
+            } else {
+                None
+            })
+        })
+    };
+    let checkpoint = b.try_checkpoint().unwrap();
+    b.write_assignment_aux_v2(NativeRowBody::AssignmentFunding(paid.clone())).unwrap();
+    assert!(read(&selected_at(&b.state, event), false).is_err(), "missing original debit");
+    let due = &auth.dues[0];
+    let obligation = PalwSettlementObligationV1::assignment_service_v2(a.assignment, due.receipt.digest, due.party);
+    b.write_assignment_once_v2(obligation, a.original_outpoint, due.amount, event.accepted_daa).unwrap();
+    let after = selected_at(&b.state, event);
+    read(&after, false).unwrap();
+    assert!(read(&after, true).is_err());
+    assert!(check(&after, None).is_err());
+
+    // A second debit must not resurrect the first continuation even
+    // when the original is absent and the latest balance is zero.
+    let closed = at(event, 22);
+    let mut terminal = paid;
+    for (index, leg) in [&mut terminal.worker, &mut terminal.fee, &mut terminal.capital, &mut terminal.surplus].into_iter().enumerate()
+    {
+        let refund =
+            PalwSettlementObligationV1::assignment_return_v2(a.assignment, a.original_outpoint, index as u8, a.authorization.payer, 0);
+        b.write_assignment_once_v2(refund, intermediate, leg.remaining, event.accepted_daa).unwrap();
+        leg.refunded = leg.remaining;
+        leg.remaining = 0;
+    }
+    terminal.worker_reserve = 0;
+    terminal.liability_floor = 0;
+    terminal.last_settlement = Some(closed);
+    terminal.current_outpoint = None;
+    b.write_assignment_aux_v2(NativeRowBody::AssignmentFunding(terminal)).unwrap();
+    let final_state = selected_at(&b.state, closed.origin);
+    check(&final_state, None).unwrap();
+    assert!(read(&final_state, false).is_err());
+    b.restore(checkpoint);
+    check(&selected_at(&b.state, event), Some(first.clone())).unwrap();
+    assert!(read(&selected_at(&b.state, event), false).is_err());
 }

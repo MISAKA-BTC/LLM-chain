@@ -1,5 +1,6 @@
 //! Reconstruct the actual op12 spends of A and all J, including retired J.
-//! No new rights or persisted indexes. The Case writer has a separate journal.
+//! The C journal supplies its own validated debits to the same cursor walk.
+//! No new rights or persisted indexes.
 use super::*;
 use crate::palw_positive_rows_v2::restore::funding_relay::retained_rotation;
 use AssignmentSettlementFundingV2 as Owner;
@@ -89,21 +90,20 @@ impl Ledger {
         paid_joins: u64,
     ) -> Result<(), PositiveRowErrorV2> {
         self.order(frames)?;
-        let mut found_poster = false;
+        let mut poster_totals = Totals::default();
         let mut joined = 0;
         for lines in self.0.chunk_by(|a, b| a.owner == b.owner) {
             match lines[0].owner {
                 Owner::Poster => {
-                    found_poster = true;
                     let account = Account {
                         funded: poster.funding_origin,
                         original: poster.original_outpoint,
                         initial: poster.initial_locked,
                         current: poster.current_outpoint,
                         remaining: poster.remaining()?,
-                        last: poster.last_settlement.ok_or(PositiveRowErrorV2::MissingRequiredRow)?.origin,
+                        last: poster.last_settlement.map(|m| m.origin),
                     };
-                    account.check(lines, |output, previous, event, left| {
+                    poster_totals = account.check(lines, |output, previous, event, left| {
                         retained_rotation(reader, poster.assignment, output, previous, event, left, RelayFundingPurposeV2::PosterA)
                     })?;
                 }
@@ -113,67 +113,105 @@ impl Ledger {
                 }
             }
         }
-        if found_poster != poster.last_settlement.is_some() || joined != paid_joins {
+        if joined != paid_joins {
+            return inconsistent();
+        }
+        match (poster_totals.last_input, poster.last_settlement) {
+            (Some((input, before)), Some(_)) => reader.check_last_poster_relay(poster, input, before)?,
+            (None, None)
+                if poster.current_outpoint == Some(poster.original_outpoint) && poster.remaining()? == poster.initial_locked => {}
+            _ => return inconsistent(),
+        }
+        poster_totals.check_legs(&[poster.worker, poster.fee, poster.capital, poster.surplus], poster.worker.paid, poster.fee.paid)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Account {
+    pub funded: AcceptedOrigin,
+    pub original: NativeOutpoint,
+    pub initial: u64,
+    pub current: Option<NativeOutpoint>,
+    pub remaining: u64,
+    pub last: Option<AcceptedOrigin>,
+}
+
+#[derive(Default)]
+pub(super) struct Totals {
+    worker: u64,
+    pub service: u64,
+    returned: u64,
+    burned: u64,
+    last_input: Option<(NativeOutpoint, u64)>,
+}
+
+impl Totals {
+    fn check_legs(&self, legs: &[BalanceLeg], worker: u64, fee: u64) -> Result<(), PositiveRowErrorV2> {
+        let sum = |get: fn(&BalanceLeg) -> u64| legs.iter().try_fold(0u64, |n, l| n.checked_add(get(l)).ok_or(ContractError::Budget));
+        if self.worker != worker
+            || self.service != fee
+            || sum(|l| l.paid)? != worker.checked_add(fee).ok_or(ContractError::Budget)?
+            || self.returned != sum(|l| l.refunded)?
+            || self.burned != sum(|l| l.burned)?
+        {
             return inconsistent();
         }
         Ok(())
     }
 }
 
-#[derive(Clone, Copy)]
-struct Account {
-    funded: AcceptedOrigin,
-    original: NativeOutpoint,
-    initial: u64,
-    current: Option<NativeOutpoint>,
-    remaining: u64,
-    last: AcceptedOrigin,
-}
-
-#[derive(Default)]
-struct Totals {
-    service: u64,
-    returned: u64,
-    burned: u64,
-}
-
 impl Account {
     fn check(
         self,
         lines: &[Line],
+        observe: impl FnMut(NativeOutpoint, (NativeOutpoint, AcceptedOrigin), AcceptedOrigin, u64) -> Result<(), PositiveRowErrorV2>,
+    ) -> Result<Totals, PositiveRowErrorV2> {
+        if lines.is_empty() || lines.iter().any(|l| l.leg == Leg::WorkerPayment && l.owner != Owner::Poster) {
+            return inconsistent();
+        }
+        self.replay(lines, |l| l.at, |l| (l.input, l.leg, l.amount), observe)
+    }
+
+    // Callers validate one-use identities and sort by accepted order.
+    // A single op12 may pay several units but consumes only input zero.
+    pub(super) fn replay<T>(
+        self,
+        lines: &[T],
+        event: impl Fn(&T) -> AcceptedOrigin,
+        debit: impl Fn(&T) -> (NativeOutpoint, Leg, u64),
         mut observe: impl FnMut(NativeOutpoint, (NativeOutpoint, AcceptedOrigin), AcceptedOrigin, u64) -> Result<(), PositiveRowErrorV2>,
     ) -> Result<Totals, PositiveRowErrorV2> {
-        let mut previous = self.funded;
+        let mut last = None;
         let mut cursor = Some(self.original);
         let mut remaining = self.initial;
         let mut totals = Totals::default();
-        for group in lines.chunk_by(|a, b| a.at == b.at) {
-            let at = group[0].at;
+        for group in lines.chunk_by(|a, b| event(a) == event(b)) {
+            let at = event(&group[0]);
             let input = cursor.ok_or(PositiveRowErrorV2::InconsistentLinks)?;
-            if !relay_origin_precedes_v2(previous, at) || at.carrier_transaction == self.original.transaction {
+            let previous = last.unwrap_or(self.funded);
+            if at.event_ordinal != 0 || !relay_origin_precedes_v2(previous, at) || at.carrier_transaction == self.original.transaction
+            {
                 return inconsistent();
             }
+            totals.last_input = Some((input, remaining));
             let mut direct = 0u32;
             let mut refund = false;
             for line in group {
-                if line.input != input {
+                let (spent, leg, amount) = debit(line);
+                if spent != input || amount == 0 {
                     return inconsistent();
                 }
-                remaining = remaining.checked_sub(line.amount).ok_or(ContractError::Budget)?;
-                match line.leg {
+                remaining = remaining.checked_sub(amount).ok_or(ContractError::Budget)?;
+                match leg {
                     Leg::WorkerPayment | Leg::ServiceFee => {
-                        if line.leg == Leg::ServiceFee {
-                            add(&mut totals.service, line.amount)?;
-                        } else if line.owner != Owner::Poster {
-                            return inconsistent();
-                        }
+                        add(if leg == Leg::ServiceFee { &mut totals.service } else { &mut totals.worker }, amount)?;
                         direct = direct.checked_add(1).ok_or(ContractError::Budget)?;
                     }
                     Leg::Refund | Leg::CapitalReturn => {
-                        add(&mut totals.returned, line.amount)?;
+                        add(&mut totals.returned, amount)?;
                         refund = true;
                     }
-                    Leg::Burn => add(&mut totals.burned, line.amount)?,
+                    Leg::Burn => add(&mut totals.burned, amount)?,
                 }
             }
             let index = direct.checked_add(u32::from(refund)).ok_or(ContractError::Budget)?;
@@ -181,9 +219,9 @@ impl Account {
             if let Some(output) = cursor {
                 observe(output, (input, previous), at, remaining)?;
             }
-            previous = at;
+            last = Some(at);
         }
-        if lines.is_empty() || previous != self.last || cursor != self.current || remaining != self.remaining {
+        if last != self.last || cursor != self.current || remaining != self.remaining {
             return inconsistent();
         }
         Ok(totals)
@@ -207,20 +245,10 @@ fn check_join(
         initial: row.initial_locked,
         current: row.current_outpoint,
         remaining: row.remaining()?,
-        last: row.last_settlement.ok_or(PositiveRowErrorV2::MissingRequiredRow)?.origin,
+        last: row.last_settlement.map(|m| m.origin),
     };
     let totals = account.check(lines, |_, _, _, _| Ok(()))?;
-    let sum = |get: fn(&BalanceLeg) -> u64| {
-        [row.fee, row.capital, row.surplus].iter().try_fold(0u64, |n, l| n.checked_add(get(l)).ok_or(ContractError::Budget))
-    };
-    if totals.service != row.fee.paid
-        || totals.service != sum(|l| l.paid)?
-        || totals.returned != sum(|l| l.refunded)?
-        || totals.burned != sum(|l| l.burned)?
-    {
-        return inconsistent();
-    }
-    Ok(())
+    totals.check_legs(&[row.fee, row.capital, row.surplus], 0, row.fee.paid)
 }
 
 #[cfg(test)]
@@ -241,7 +269,7 @@ mod tests {
         // Original 50. A service and two returns leave 38 at position 2.
         // A burn leaves 35 at position 0. Two subsequent fees leave 22.
         let account =
-            Account { funded: at(1), original: coin(1, 3), initial: 50, current: Some(coin(8, 1)), remaining: 22, last: at(8) };
+            Account { funded: at(1), original: coin(1, 3), initial: 50, current: Some(coin(8, 1)), remaining: 22, last: Some(at(8)) };
         let rows = vec![
             line(8, coin(7, 1), 1, Leg::ServiceFee, 5),
             line(4, coin(1, 3), 2, Leg::CapitalReturn, 4),
@@ -256,6 +284,30 @@ mod tests {
         let mut ledger = Ledger(rows);
         ledger.order(frames)?;
         account.check(&ledger.0, |_, _, _, _| Ok(()))
+    }
+
+    #[test]
+    fn restore_last_debit_requires_the_previous_coin_and_one_combined_refund_output() {
+        let a =
+            Account { funded: at(1), original: coin(1, 0), initial: 175, current: Some(coin(4, 1)), remaining: 50, last: Some(at(4)) };
+        let first = line(4, a.original, 1, Leg::Refund, 100);
+        let second = line(4, a.original, 2, Leg::Refund, 25);
+        let check = |account, other| run(account, vec![first, other], 1);
+        assert_eq!(check(a, second).unwrap().last_input, Some((a.original, 175)));
+        assert!(check(Account { current: Some(coin(4, 2)), ..a }, second).is_err());
+        assert!(check(Account { remaining: 49, ..a }, second).is_err());
+        assert!(check(a, Line { input: coin(1, 1), ..second }).is_err());
+        let closed = Account { last: Some(at(6)), remaining: 0, current: None, ..a };
+        let close = |input| run(closed, vec![first, second, line(6, input, 3, Leg::Refund, 50)], 2);
+        assert_eq!(close(coin(4, 1)).unwrap().last_input, Some((coin(4, 1), 50)));
+        assert!(close(a.original).is_err());
+    }
+
+    #[test]
+    fn restore_rejects_a_second_event_even_when_all_debits_and_the_final_cursor_match() {
+        let (account, mut rows) = history();
+        rows[2].at.event_ordinal = 1;
+        assert!(run(account, rows, 4).is_err());
     }
 
     #[test]
@@ -321,7 +373,7 @@ mod tests {
     fn retired_join_keeps_its_own_chain_even_with_interleaved_equal_value_spends() {
         let (account, mut rows) = history();
         let owner = Owner::Prover(coin(30, 2));
-        let join = Account { funded: at(2), original: coin(2, 0), initial: 13, current: None, remaining: 0, last: at(9) };
+        let join = Account { funded: at(2), original: coin(2, 0), initial: 13, current: None, remaining: 0, last: Some(at(9)) };
         let first = Line { owner, ..line(3, join.original, 22, Leg::ServiceFee, 8) };
         let last = Line { owner, ..line(9, coin(3, 1), 23, Leg::CapitalReturn, 5) };
         rows.extend([last, first]);

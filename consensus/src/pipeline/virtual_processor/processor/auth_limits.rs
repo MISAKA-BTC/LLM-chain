@@ -39,6 +39,23 @@ pub(super) fn retry_single_parent(why: RuleError, parents: usize) -> Result<(), 
     Ok(())
 }
 
+// Parent construction may reorder level zero. The captured virtual
+// contains distinct parents; match all of them and reject a repeated
+// replacement, without assuming the header uses their local ordering.
+fn same_verdict_parents(captured: &[BlockHash], header: &[BlockHash]) -> bool {
+    captured.len() == header.len() && captured.iter().all(|parent| header.contains(parent))
+}
+
+/// check_reply_group and BMR1 consent read the lifecycle payloads.
+/// This comparison is local to one call with an immutable state, draw
+/// and DAA. Check the actual signed bytes, including FastCourt wrappers.
+pub(super) fn same_g14_payloads(checked: &[Transaction], projected: &[Transaction]) -> bool {
+    fn payloads(rows: &[Transaction]) -> impl Iterator<Item = &[u8]> {
+        rows.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).map(|tx| tx.payload.as_slice())
+    }
+    payloads(checked).eq(payloads(projected))
+}
+
 fn reserve_member(
     meter: &mut AuthBlock,
     native: &[Transaction],
@@ -301,13 +318,13 @@ impl VirtualStateProcessor {
             return Err(RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit));
         }
         if self.native_redemption_params_v33.palw_fast_final600_at(daa).is_some() {
-            let checks = AuthBlock::minimal_review_tx_rechecks(state, tx)
-                .map_err(|_| unavailable())?;
-            if checks != 0 {
-                meter
-                    .reserve_ml_recheck(tx, checks)
-                    .map_err(|_| RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit))?;
-            }
+            meter.reserve_minimal_review_tx(state, tx).map_err(|why| {
+                if why.kind() == std::io::ErrorKind::WouldBlock {
+                    unavailable()
+                } else {
+                    RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit)
+                }
+            })?;
         }
         let exec = tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG);
         if !(exec || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::panel_policy::PANEL_CLOSE_TAG))
@@ -506,11 +523,20 @@ impl VirtualStateProcessor {
         warm: &VirtualState,
         parent: Option<(BlockHash, &PalwChainStateV2)>,
     ) -> Result<Option<AuthBlock>, RuleError> {
+        self.template_auth_prefix_for(warm, parent, &warm.parents)
+    }
+
+    fn template_auth_prefix_for(
+        &self,
+        warm: &VirtualState,
+        parent: Option<(BlockHash, &PalwChainStateV2)>,
+        direct_parents: &[BlockHash],
+    ) -> Result<Option<AuthBlock>, RuleError> {
         let daa = warm.daa_score;
         let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) else { return Ok(None) };
         let (tip, ordered, court) = if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(daa) {
             let tip = self.gc2_virtual_ledger_tip_v1(warm).map_err(RuleError::LocalNativeCapacityUnavailable)?;
-            let order = self.gc2_effective_order(profile, tip, &warm.parents).map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            let order = self.gc2_effective_order(profile, tip, direct_parents).map_err(RuleError::LocalNativeCapacityUnavailable)?;
             let court =
                 kaspa_consensus_core::palw_gc2::court_v3::registration::release(profile, daa).map_err(|_| unavailable())?.is_some();
             (tip, order.blocks().to_vec(), court)
@@ -530,6 +556,53 @@ impl VirtualStateProcessor {
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             .flatten();
         self.reserve_delayed_auth(&mut meter, ordered, daa, rounds.as_ref(), state, court)?;
+        Ok(Some(meter))
+    }
+
+    /// A heartbeat's Court/Final preparation and idle verdict scan use the
+    /// same physical prefix as admission, rebuilt for this trial.
+    /// Neither the local scan order nor its cursor is a consensus input.
+    pub(in crate::pipeline::virtual_processor) fn heartbeat_marker_meter(
+        &self,
+        warm: &VirtualState,
+        state: &PalwChainStateV2,
+        template: &kaspa_consensus_core::block::BlockTemplate,
+    ) -> Result<Option<AuthBlock>, RuleError> {
+        let header = &template.block.header;
+        let daa = header.daa_score;
+        if self.transaction_validator.source_auth_meter(daa).is_none() {
+            return Ok(None);
+        }
+        let parent = template.selected_parent_hash;
+        let bound = state.last_point().map_or(parent == self.genesis.hash, |point| point.block == parent);
+        if daa != warm.daa_score || !same_verdict_parents(&warm.parents, header.direct_parents()) || !bound {
+            return Err(unavailable());
+        }
+        let mut meter = self.template_auth_prefix_for(warm, Some((parent, state)), header.direct_parents())?.ok_or_else(unavailable)?;
+        // The ordinary SCHEDULE producer runs just before an attempt is
+        // drawn. Reserve its mandatory signer now. The finished header
+        // (including any material provider signatures) still pays in full.
+        let header_budget = if kaspa_consensus_core::pow_layer0::is_palw_attempt_algo_id(header.pow_algo_id)
+            && header.palw_commitment.is_empty()
+        {
+            use kaspa_consensus_core::pq_accounts::auth_limits::{Declaration, Scheme};
+            meter.reserve(Scheme::MlDsa87.cost(), Declaration::default()).and_then(|row| row.finish()).map(drop)
+        } else {
+            meter.reserve_header(header)
+        };
+        header_budget.map_err(|why| RuleError::BadPalwCarriageAdmission {
+            algo_id: header.pow_algo_id, reason: why.to_string(),
+        })?;
+        let evm = &template.block.evm_payload;
+        for (index, op) in evm.system_ops.iter().enumerate() {
+            meter.reserve_system(op).map_err(|why| RuleError::EvmPayloadTxInadmissible(index, why.to_string()))?;
+        }
+        let txs = &template.block.transactions;
+        reserve_member(&mut meter, txs, evm, false, (self.genesis.hash, daa, daa))?;
+        for tx in txs {
+            self.reserve_exec_panel_at(&mut meter, Some(state), tx, daa)?;
+        }
+        self.reserve_qf1_recheck(&mut meter, Some(state), txs)?;
         Ok(Some(meter))
     }
 
@@ -641,6 +714,30 @@ mod tests {
 
     fn tx(payload: Vec<u8>) -> Transaction {
         Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
+    }
+
+    #[test]
+    fn g14_projection_preserves_every_signed_payload_and_its_order() {
+        let payment = Transaction::new(0, vec![], vec![], 0, kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE, 0, vec![]);
+        let rows = [tx(b"approval".to_vec()), payment, tx(b"G14LOT01".to_vec())];
+        let mut kept = [rows[0].clone(), rows[2].clone()];
+        assert!(same_g14_payloads(&rows, &kept));
+        assert!(!same_g14_payloads(&rows, &kept[..1]));
+        kept.swap(0, 1);
+        assert!(!same_g14_payloads(&rows, &kept));
+        kept.swap(0, 1);
+        kept[1].payload[7] ^= 1;
+        assert!(!same_g14_payloads(&rows, &kept));
+    }
+
+    #[test]
+    fn verdict_preview_accepts_reordered_parents_but_never_another_mergeset() {
+        let h = kaspa_consensus_core::Hash64::from_u64_word;
+        let captured = [h(1), h(2)];
+        assert!(same_verdict_parents(&captured, &[h(2), h(1)]));
+        assert!(!same_verdict_parents(&captured, &[h(1), h(3)]));
+        assert!(!same_verdict_parents(&captured, &[h(1), h(1)]));
+        assert!(!same_verdict_parents(&captured, &[h(1)]));
     }
 
     #[test]

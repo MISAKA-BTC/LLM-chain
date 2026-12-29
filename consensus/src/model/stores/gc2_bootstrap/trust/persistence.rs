@@ -255,6 +255,25 @@ pub(super) fn staged_conflict(dir: &Path, prior: super::ManifestV1, rejected: su
 }
 
 impl Guard {
+    // The factory already revoked the companion and stopped the marker.
+    // A local writer may still be draining. Never wait under management
+    // locks, but retain the exact intent even alongside an earlier cause.
+    pub(super) fn record_publication_loss(&self) -> io::Result<()> {
+        let raw = borsh::to_vec(&self.manifest)?;
+        let Ok(_writer) = self.writers.try_write() else {
+            self.check_directory()?;
+            let pending = Pending::new(&self.evidence, "lost-custody-v1", &[&raw])?;
+            // Never manufacture a missing intent for an existing stage.
+            if !regular(&pending.original)? && !regular(&pending.data)? && !regular(&pending.intent)? {
+                drop(pending.begin(self, false)?);
+            }
+            return Err(unavailable("writer active during custody stop"));
+        };
+        self.persist_stop("lost-custody-v1", &[&raw])?;
+        self.custody_loss.store(false, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
     // After restart only the authenticated old owner can reconstruct a
     // local custody-loss original. Its exact bytes still have to match the
     // pending digest in persist_stop. Never reconstruct a missing notice.

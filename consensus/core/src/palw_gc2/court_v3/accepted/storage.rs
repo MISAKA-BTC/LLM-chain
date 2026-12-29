@@ -1,0 +1,181 @@
+//! Pending custody assignments on the selected branch. The payer's
+//! First signature and a provider's publication signature cover different
+//! statements. Neither certifies that a particular part was stored.
+use super::*;
+
+/// Borrow the original terms and the exact accepted prefix without
+/// cloning part bodies. A caller may retrieve the corresponding physical
+/// inputs with the existing Carrier reader. Reacquire by reserve_id after
+/// a restart. Never carry these references into a different selection.
+pub struct StorageOriginals<'a> {
+    pub scope: Scope,
+    pub deposit_id: Hash64,
+    pub release_id: Hash64,
+    pub reserve_id: Hash64,
+    pub amount: u64,
+    pub provider: settlement::Provider,
+    pub publication: &'a Carrier,
+    pub announcement: &'a Announcement,
+    pub approval: &'a Approval,
+    pub first: &'a Carrier,
+    pub filing_approvals: &'a [Approval],
+    pub entry: &'a upload::Entry,
+    pub release: &'a upload::Release,
+}
+
+impl<'a> StorageOriginals<'a> {
+    /// The selected journal reader has authenticated all publications,
+    /// signatures, canonical parts and deposits. Walk First records in
+    /// acceptance order, pairing the actual G14 or economic announcement
+    /// with its own approvals. Never infer a provider from a fee recipient.
+    pub(crate) fn visit(
+        book: &'a upload::Book,
+        records: &'a [Carrier],
+        resume_inventory: Option<Hash64>,
+        mut visit: impl FnMut(Self) -> io::Result<()>,
+    ) -> io::Result<Hash64> {
+        let inventory = book.service_inventory_id(None)?;
+        if resume_inventory.is_some_and(|id| id != inventory) {
+            return Err(invalid());
+        }
+        let mut announcements = [None, None];
+        let mut closed = 0usize;
+        for first in records {
+            let (s, filing_approvals) = match &first.record {
+                Record::Publish(a, signatures) => {
+                    let i = usize::from(a.economic.is_some());
+                    if announcements[i].replace((first, a, signatures)).is_some() {
+                        return Err(invalid());
+                    }
+                    continue;
+                }
+                Record::Next { .. } => continue,
+                Record::First(s, signatures, _) => (s, signatures),
+            };
+            let Some(release) = book.releases.get(&s.case) else { continue };
+            let entry = book.entries.get(&s.case).ok_or_else(invalid)?;
+            let (publication, announcement, signatures) = announcements[usize::from(s.economic)].ok_or_else(invalid)?;
+            if first.locked != Some((s.source, s.quote.total()?))
+                || entry.origin != first.at
+                || entry.start != *s
+                || signatures.len() != s.quote.providers.len()
+                || !release.failed.is_empty()
+            {
+                return Err(invalid());
+            }
+            let service = book.service_records(s.case)?;
+            let ids = service.ids();
+            for (&provider, approval) in s.quote.providers.iter().zip(signatures) {
+                if approval.actor != provider.recipient {
+                    return Err(invalid());
+                }
+                let amount = *release.fees.storage.get(&provider.recipient).ok_or_else(invalid)?;
+                if amount == 0 {
+                    continue;
+                }
+                visit(Self {
+                    scope: book.scope,
+                    deposit_id: ids.deposit,
+                    release_id: ids.terminal.ok_or_else(invalid)?,
+                    reserve_id: service.storage_id(provider.recipient, amount)?,
+                    amount,
+                    provider,
+                    publication,
+                    announcement,
+                    approval,
+                    first,
+                    filing_approvals,
+                    entry,
+                    release,
+                })?;
+            }
+            closed = closed.checked_add(1).ok_or_else(invalid)?;
+        }
+        if closed != book.releases.len() {
+            return Err(invalid());
+        }
+        Ok(inventory)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Exercise the join after the signature boundary. These markers are
+    // never input to native admission, signature validation or payment.
+    #[test]
+    fn storage_reopen_requires_the_original_publication_and_held_first_after_release() {
+        let h = Hash64::from_u64_word;
+        let (mut book, last) = upload::test_filing_prefix();
+        let id = last.case;
+        let e = &book.entries[&id];
+        let s = &e.start;
+        let mut announcement = Announcement {
+            claim: book.times.claim,
+            original: book.times.original,
+            g14: h(45),
+            lease: Lease {
+                manifest: book.times.manifest,
+                until_ms: book.times.limits.lease_until_ms,
+                retained_until_ms: book.times.limits.retained_until_ms,
+                currency: h(26),
+                burn: h(29),
+                providers: vec![h(31)],
+                quotes: vec![(s.bytes, s.quote.clone())],
+            },
+            economic: None,
+        };
+        let first = Carrier {
+            profile: book.scope.profile,
+            source_daa: 1,
+            source_block: h(67),
+            at: e.origin,
+            tx: h(68),
+            actor: s.payer,
+            ordinary: e.ordinary_source,
+            receiver: e.parts[0].fee_recipient,
+            locked: Some((s.source, s.quote.total().unwrap())),
+            record: Record::First(s.clone(), vec![], e.parts[0].data.clone()),
+            authenticated_input: None,
+        };
+        let publish = |a, at, n| Carrier {
+            at,
+            tx: h(n),
+            locked: None,
+            record: Record::Publish(a, vec![Approval { actor: h(31), signature: vec![n as u8] }]),
+            ..first.clone()
+        };
+        let g14 = publish(announcement.clone(), book.times.g14.unwrap().origin, 70);
+        announcement.economic = Some((h(24), g14.at));
+        let economic = publish(announcement, book.times.economic.unwrap().origin, 71);
+        let mut records = [g14, economic, first];
+        let prior = StorageOriginals::visit(&book, &records, None, |_| panic!("unreleased deposit")).unwrap();
+        let at = Position { block: h(98), ms: last.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
+        book.sweep(at, &[(id, BTreeSet::new())].into()).unwrap();
+        let restored: upload::Book = borsh::from_slice(&borsh::to_vec(&book).unwrap()).unwrap();
+        let mut held = Vec::new();
+        assert!(StorageOriginals::visit(&restored, &records, Some(prior), |_| panic!("stale inventory")).is_err());
+        let inventory = book.service_inventory_id(None).unwrap();
+        StorageOriginals::visit(&restored, &records, Some(inventory), |item| {
+            assert_eq!(item.publication.tx, h(71));
+            assert_eq!(item.approval.signature, vec![71]);
+            assert_eq!(item.entry.stored, 10);
+            assert_eq!(item.entry.parts.len(), 1);
+            assert_eq!(item.release.fees.refund, 10);
+            held.push((item.reserve_id, item.amount));
+            Ok(())
+        })
+        .unwrap();
+        let reserve = book.service_records(id).unwrap().storage_id(h(31), 5).unwrap();
+        assert_eq!(held, [(reserve, 5)]);
+        assert!(StorageOriginals::visit(&restored, &records[2..], None, |_| Ok(())).is_err());
+        assert!(StorageOriginals::visit(&restored, &records[..2], None, |_| Ok(())).is_err());
+        let mut wrong = records.clone();
+        let Record::Publish(_, approvals) = &mut wrong[1].record else { unreachable!() };
+        approvals[0].actor = h(99);
+        assert!(StorageOriginals::visit(&restored, &wrong, None, |_| Ok(())).is_err());
+        records[2].locked = Some((h(99), 30));
+        assert!(StorageOriginals::visit(&restored, &records, None, |_| Ok(())).is_err());
+    }
+}

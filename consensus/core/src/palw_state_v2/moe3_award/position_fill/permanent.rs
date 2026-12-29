@@ -73,6 +73,24 @@ pub(super) fn check_wallet_award(route: &Route, award: &AwardReceipt, credit: Wa
     Ok(())
 }
 
+fn before_fill(award: &AwardReceipt) -> AwardReceipt {
+    AwardReceipt { market_terminal: None, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0, ..award.clone() }
+}
+
+// Forward deltas are checked in the same direction before undo and after
+// redo. A later BFT release cannot replace a filled award or reopen it.
+fn follows(mut prior: AwardReceipt, next: &AwardReceipt) -> bool {
+    if prior.bft_paid && !next.bft_paid {
+        return false;
+    }
+    prior.bft_paid = next.bft_paid;
+    if prior.gross_atoms == 0 {
+        prior == before_fill(next)
+    } else {
+        &prior == next
+    }
+}
+
 fn reopen_for(route: &Route, award: &AwardReceipt, raw: &[u8], wallet: Option<WalletCredit>) -> io::Result<Fill> {
     let (before, binding): Opening = borsh::from_slice(raw)?;
     let block = award.market_terminal.ok_or(InvalidData)?;
@@ -90,7 +108,7 @@ fn reopen_for(route: &Route, award: &AwardReceipt, raw: &[u8], wallet: Option<Wa
         ..before
     };
     let quote = MarketQuote { gross_atoms: award.gross_atoms, lp_atoms: award.lp_atoms, miner_atoms: award.miner_atoms, after };
-    let opening = AwardReceipt { market_terminal: None, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0, ..award.clone() };
+    let opening = before_fill(award);
     let (filled, _) = opening.checked_fill(block, before, 0, &quote).map_err(|_| InvalidData)?;
     if &filled != award || digest(route, award, before, after, wallet)? != binding {
         return Err(InvalidData.into());
@@ -198,21 +216,32 @@ pub(crate) fn check_replay(
         if k.starts_with(b"MOE3r") && k.len() == 69 {
             // A BFT-only payment can rewrite an already filled award. Pair
             // only the transition from unfilled to filled with an LP row.
-            if let Some(value) = new {
-                let award: AwardReceipt = borsh::from_slice(value).map_err(|_| BAD)?;
-                if award.gross_atoms > 0
-                    && old.as_deref().map(borsh::from_slice::<AwardReceipt>).transpose().map_err(|_| BAD)?
-                        .is_none_or(|prior| prior.gross_atoms == 0)
+            let prior = old.as_deref().map(borsh::from_slice::<AwardReceipt>).transpose().map_err(|_| BAD)?;
+            let next = new.as_deref().map(borsh::from_slice::<AwardReceipt>).transpose().map_err(|_| BAD)?;
+            let claim = Hash64::from_bytes(k[5..].try_into().map_err(|_| BAD)?);
+            if let Some(previous) = prior.as_ref().filter(|r| r.gross_atoms > 0) {
+                if let Some(route) = state.kernel_route.as_ref()
+                    && (route.aux.contains_key(&(TABLE, id(previous.source)))
+                        || next.as_ref().is_some_and(|r| route.aux.contains_key(&(TABLE, id(r.source)))))
                 {
-                    let route = state.kernel_route.as_ref().ok_or(BAD)?;
-                    let claim = Hash64::from_bytes(k[5..].try_into().map_err(|_| BAD)?);
-                    if award.market_terminal == Some(point.block) && route.aux.contains_key(&(TABLE, id(award.source))) {
-                        if owner(route, award.source).map_err(|_| BAD)?.0 != claim || !filled.insert(award.source) {
-                            return Err(BAD);
-                        }
-                    } else if destination(route, claim, &award).map_err(|_| BAD)?.is_some() {
+                    let award = next.ok_or(BAD)?;
+                    let (actual, selected) = owner(route, previous.source).map_err(|_| BAD)?;
+                    if actual != claim || !follows(previous.clone(), &award) || !follows(award, &selected) {
                         return Err(BAD);
                     }
+                }
+                continue;
+            }
+            if let Some(award) = next.filter(|r| r.gross_atoms > 0) {
+                let route = state.kernel_route.as_ref().ok_or(BAD)?;
+                if award.market_terminal == Some(point.block) && route.aux.contains_key(&(TABLE, id(award.source))) {
+                    let (actual, selected) = owner(route, award.source).map_err(|_| BAD)?;
+                    if actual != claim || prior.is_some_and(|r| !follows(r, &award))
+                        || !follows(award.clone(), &selected) || !filled.insert(award.source) {
+                        return Err(BAD);
+                    }
+                } else if destination(route, claim, &award).map_err(|_| BAD)?.is_some() {
+                    return Err(BAD);
                 }
             }
             continue;

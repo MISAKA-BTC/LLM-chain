@@ -122,7 +122,11 @@ impl SchedulePlan {
         let round_ref = round.round_ref();
         let bytes = round_ref.as_bytes();
         let coordinates = Tb1BootstrapPlan::coordinates();
-        let keys = self.roster_keys(state)?;
+        // Build the borrowed roster from the four immutable duty bindings.
+        // prepare_on_branch authenticates these same keys, enrollments,
+        // anchor and roster root against this state before reading Ready.
+        let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
+        let keys = self.retained_keys(state)?;
         let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
         let verified = self.prepare_on_branch(native, block, state, roster, &bytes)?;
         let freeze = &verified.freeze;
@@ -369,6 +373,9 @@ impl Publication {
         cut: &Cut,
         lead: u64,
     ) -> io::Result<PublicationTiming> {
+        // A retained publication reopens both packets as one operation.
+        // Nested reads keep the caller's subtotal.
+        let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
         let timing = self.checked_window(freeze, cut, lead)?;
         let p = self;
         let mut keys = Vec::with_capacity(4);

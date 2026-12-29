@@ -629,6 +629,22 @@ impl State {
         Ok(())
     }
 
+    /// Reopen the signed reservations and all selected deposits, even
+    /// after slot reuse. The returned inventory fences multi-page reads.
+    /// Missing evidence or a changed branch invalidates the caller's
+    /// scratch projection. This grants no right to spend a held share.
+    pub fn visit_gc2_court_storage_v3(
+        &self,
+        claim: Hash64,
+        resume_inventory: Option<Hash64>,
+        visit: impl FnMut(court::accepted::StorageOriginals<'_>) -> io::Result<()>,
+    ) -> io::Result<Option<Hash64>> {
+        let Some((j, _)) = self.checked_docket_v3(claim)? else {
+            return if resume_inventory.is_some() { Err(invalid()) } else { Ok(None) };
+        };
+        court::accepted::StorageOriginals::visit(&j.book, &j.accepted, resume_inventory, visit).map(Some)
+    }
+
     pub fn gc2_court_publications_v3(&self, claim: Hash64) -> io::Result<Option<Publications>> {
         Ok(self.checked_docket_v3(claim)?.map(|(j, _)| j.book.times))
     }

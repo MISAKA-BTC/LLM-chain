@@ -189,10 +189,18 @@ impl SchedulePlanBody {
 
     pub(crate) fn has_enrollment(&self, seat: usize, key: &MLDSA87VerificationKey, packets: &[u8]) -> bool {
         let start = seat * 2 * SIGNATURE_BYTES;
-        packets.chunks_exact(8 * SIGNATURE_BYTES).any(|batch| {
+        for batch in packets.chunks_exact(8 * SIGNATURE_BYTES) {
+            // One attempted pair per seat, including failed earlier copies.
+            // A budget refusal remains sticky even if a plan is skipped.
+            if crate::pq_accounts::auth_limits::rechecks::signatures(2).is_err() {
+                return false;
+            }
             let (seat_vote, channel_vote) = batch[start..start + 2 * SIGNATURE_BYTES].split_at(SIGNATURE_BYTES);
-            self.verify_enrollment(seat as u8, key, seat_vote, channel_vote).is_ok()
-        })
+            if self.verify_enrollment(seat as u8, key, seat_vote, channel_vote).is_ok() {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn encode(&self, seat_signatures: [&[u8]; 4], channel_signatures: [&[u8]; 4]) -> io::Result<Vec<u8>> {

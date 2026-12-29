@@ -3009,7 +3009,7 @@ impl ConsensusApi for Consensus {
         let Ok((generation, parent, state)) = self.checked_sink_generation_v1() else { return };
         if template.selected_parent_hash != parent || template.block.header.daa_score != state.daa_score
             || self.is_consensus_in_transitional_ibd_state() { return; }
-        self.virtual_processor.prepare_schedule_attempt_v1(template, || {
+        self.virtual_processor.prepare_schedule_attempt_v1(template, &state, || {
             self.checked_sink_generation_v1().is_ok_and(|(now, tip, _)| now == generation && tip == parent)
                 && !self.is_consensus_in_transitional_ibd_state()
         });

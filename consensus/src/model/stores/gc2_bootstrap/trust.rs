@@ -241,13 +241,20 @@ impl Guard {
     }
 
     fn inspect_marker(&self, initial: bool) -> io::Result<bool> {
+        Ok(self.inspect_marker_files(initial, !self.published.load(Ordering::Acquire))? && self.companion_present()?)
+    }
+
+    // Publication already owns the companion mutex. Share all on-disk
+    // checks without recursively locking that mutex or accepting a prior
+    // owner after installing the new generation.
+    fn inspect_marker_files(&self, initial: bool, allow_prior: bool) -> io::Result<bool> {
         self.check_directory()?;
         self.confirm_archives()?;
         let mut found = false;
         for entry in fs::read_dir(&self.evidence)? {
             let file = entry?;
             if file.file_name() == companion::OWNER
-                && self.check_companion(&file.path(), !self.published.load(Ordering::Acquire)).unwrap_or(false)
+                && self.check_companion(&file.path(), allow_prior).unwrap_or(false)
             {
                 continue;
             }
@@ -261,7 +268,7 @@ impl Guard {
             found = true;
         }
         self.check_directory()?;
-        Ok((found || initial && self.live_marker.get().is_none()) && self.companion_present()?)
+        Ok(found || initial && self.live_marker.get().is_none())
     }
 
     // A byte-identical recreated marker is a different lock domain. Readers
@@ -279,7 +286,55 @@ impl Guard {
         Ok(true)
     }
 
+    // A live issuer can lose its payment originals while a replacement
+    // generation is being examined. Refusing the replacement alone would
+    // leave the old writer lease usable again if those files reappear.
+    fn recheck_live_custody(&self) -> io::Result<()> {
+        if self.is_held() {
+            return Err(unavailable("issuer already stopped"));
+        }
+        if self.published.load(Ordering::Acquire) && !self.healthy(false).unwrap_or(false) {
+            self.save_detected_loss()?;
+            return Err(unavailable("live issuer custody lost"));
+        }
+        Ok(())
+    }
+
+    fn review_with_custody<T>(&self, inspect: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        self.recheck_live_custody()?;
+        let result = inspect();
+        self.recheck_live_custody()?;
+        result
+    }
+
+    fn save_detected_loss(&self) -> io::Result<()> {
+        // healthy() distinguishes a newly observed loss from a concurrent
+        // ordinary stop. Do not introduce an extra cause for the latter.
+        if self.custody_loss.load(Ordering::Acquire) {
+            self.mark_stopped()?;
+            // A companion may still own a read lease. Never wait for it
+            // under the factory lock. Keep the ordinary idle drain armed
+            // even when the original itself can already be persisted.
+            let drained = (|| -> io::Result<File> {
+                let path = self.evidence.join("stopped-v1");
+                let marker = File::open(&path)?;
+                marker.try_lock().map_err(io::Error::from)?;
+                mounted::same(&marker, &path)?;
+                if let Some(original) = self.live_marker.get() {
+                    mounted::same(original, &path)?;
+                }
+                Ok(marker)
+            })();
+            self.record_publication_loss()?;
+            drained.inspect_err(|_| self.custody_loss.store(true, Ordering::Release))?;
+        }
+        Ok(())
+    }
+
     fn seal(&self, first: bool) -> io::Result<()> {
+        if !first && self.published.load(Ordering::Acquire) {
+            return self.recheck_live_custody();
+        }
         if self.is_held() || !self.inspect_marker(first)? {
             return Err(unavailable("bootstrap safety evidence is missing or held"));
         }
@@ -349,15 +404,20 @@ impl Guard {
         // ledger contract. Do check daily distribution conflicts here even
         // on a continuously running node which has not started another IBD.
         self.ready(false, u64::MAX, None)?;
+        self.final_permit()
+    }
+
+    fn final_permit(&self) -> io::Result<std::sync::RwLockReadGuard<'_, ()>> {
         if !self.published.load(Ordering::Acquire) {
             return Err(unavailable("unpublished bootstrap cannot sign"));
         }
-        let _lease = self.writers.read().map_err(|_| unavailable("bootstrap signer lock unavailable"))?;
+        let lease = self.writers.read().map_err(|_| unavailable("bootstrap signer lock unavailable"))?;
         if self.is_held() || !self.healthy(false).unwrap_or(false) {
-            self.held.store(true, Ordering::Release);
+            drop(lease);
+            self.save_detected_loss()?;
             return Err(unavailable("local evidence lost or signing stopped"));
         }
-        Ok(_lease)
+        Ok(lease)
     }
 
     fn ready(&self, bootstrap: bool, original_end: u64, observed: Option<u64>) -> io::Result<()> {
@@ -365,6 +425,9 @@ impl Guard {
             self.held.store(true, Ordering::Release);
         }
         if self.is_held() {
+            // A different in-flight permit can still own the read lock.
+            // Sync the stop or its intent before attempting a cold retry.
+            self.save_detected_loss()?;
             self.persist_custody_loss()?;
             return Err(unavailable("local bootstrap protection stop"));
         }

@@ -72,6 +72,11 @@ impl Book {
                 return Err(invalid());
             }
         }
+        // FailureRecord also counts unanswered material requests. Only
+        // consume the filing portion here, once per dedicated source,
+        // including any generation no longer visible in the live slots.
+        let mut pending = fixed.pending_at_cut;
+        let mut unresolved = fixed.inconclusive_at_lock;
         let mut deposits = BTreeMap::new();
         for grant in original {
             let Some((id, e)) = selected.remove(&grant.id) else { continue };
@@ -84,6 +89,18 @@ impl Book {
             // Both cut readers have already replayed every accepted part,
             // including any release after a missed publication.
             let released = self.releases.get(&id);
+            let inconclusive = released.filter(|r| r.status == Status::Inconclusive);
+            // A single selected step may cross both deadlines. Its
+            // inconclusive release frees a slot but resolves no dispute.
+            if initial.is_some_and(|d| !d.released || inconclusive.is_some()) {
+                pending = pending.checked_sub(1).ok_or_else(invalid)?;
+            }
+            if let Some(r) = inconclusive {
+                if lock.map(|l| (l.block, l.ms)) != Some((r.accepted.block, r.accepted.ms)) {
+                    return Err(invalid());
+                }
+                unresolved = unresolved.checked_sub(1).ok_or_else(invalid)?;
+            }
             let held = match released {
                 Some(r) => r.fees.storage.values().copied().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?,
                 None => e.remaining,
@@ -110,7 +127,14 @@ impl Book {
             }
             deposits.insert(grant.id, DepositHistory { at_failure: initial, at_lock: locked, current });
         }
-        if !selected.is_empty() || deposits.len() != self.spent.len() {
+        // A published claim can be inconclusive solely because a
+        // material request is outstanding. Only unresolved filings set
+        // the book's own failure marker after successful publication.
+        let held_cases = unresolved != fixed.inconclusive_at_lock;
+        if !selected.is_empty()
+            || deposits.len() != self.spent.len()
+            || at_lock && self.times.failure != held_cases.then_some(Failure::Inconclusive)
+        {
             return Err(invalid());
         }
         Ok(deposits)

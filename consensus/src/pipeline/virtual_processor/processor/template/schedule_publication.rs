@@ -44,7 +44,9 @@ fn with_marker(payload: &[u8], marker: &[u8; 64], active: bool) -> Option<Vec<u8
 }
 
 impl VirtualStateProcessor {
-    pub(crate) fn prepare_schedule_attempt_v1(&self, template: &mut BlockTemplate, current: impl FnOnce() -> bool) {
+    pub(crate) fn prepare_schedule_attempt_v1(
+        &self, template: &mut BlockTemplate, warm: &crate::model::stores::virtual_state::VirtualState, current: impl FnOnce() -> bool,
+    ) {
         let header = &template.block.header;
         let Some(policy) = self.exec_schedule_policy_at(header.daa_score) else { return };
         let Some((coinbase, rest)) = template.block.transactions.split_first() else { return };
@@ -55,12 +57,7 @@ impl VirtualStateProcessor {
         {
             return;
         }
-        let marker = match self.schedule_certificate_template_marker(
-            template.selected_parent_hash,
-            header.blue_score,
-            header.daa_score,
-            &policy,
-        ) {
+        let marker = match self.schedule_certificate_template_marker(template, warm, &policy, Default::default()) {
             Ok(Some(marker)) => marker,
             Ok(None) => return,
             Err(reason) => {

@@ -32,6 +32,16 @@ use kaspa_consensus_core::{
 };
 use std::sync::Arc;
 
+/// Local fallback from a Court marker to SCHEDULE on the same template.
+/// An exhausted Court scan cannot start a second block allowance.
+#[derive(Default)]
+pub(super) enum MarkerPreview {
+    #[default]
+    Fresh,
+    Charged(kaspa_consensus_core::pq_accounts::auth_limits::Block),
+    Exhausted,
+}
+
 pub(super) struct SelectedReleaseBatch {
     pub(super) selected: SelectedHolderFreeze,
     event: bool,
@@ -586,7 +596,26 @@ impl VirtualStateProcessor {
     /// share holders and spend validators. It can progress on a heartbeat
     /// before there is any scheduled permit to spend.
     pub(super) fn schedule_certificate_template_marker(
-        &self, parent: Hash64, blue: u64, daa: u64,
+        &self, template: &kaspa_consensus_core::block::BlockTemplate, warm: &crate::model::stores::virtual_state::VirtualState,
+        policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
+        prior: MarkerPreview,
+    ) -> Result<Option<[u8; 64]>, RuleError> {
+        let parent = template.selected_parent_hash;
+        let header = &template.block.header;
+        let state = self.tb1_template_parent_state(parent)?;
+        if !state.has_schedule_anchor(policy.plan_anchor) { return Ok(None); }
+        let mut meter = match prior {
+            MarkerPreview::Charged(meter) => Some(meter),
+            MarkerPreview::Fresh => self.heartbeat_marker_meter(warm, &state, template)?,
+            MarkerPreview::Exhausted => return Ok(None),
+        };
+        kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation(meter.as_mut(), || {
+            self.find_schedule_marker(&state, parent, header.blue_score, header.daa_score, policy)
+        }).unwrap_or(Ok(None))
+    }
+
+    fn find_schedule_marker(
+        &self, parent_state: &PalwChainStateV2, parent: Hash64, blue: u64, daa: u64,
         policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
     ) -> Result<Option<[u8; 64]>, RuleError> {
         use kaspa_consensus_core::{
@@ -600,21 +629,19 @@ impl VirtualStateProcessor {
                 _ => RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable),
             }
         };
-        let parent_state = self.tb1_template_parent_state(parent)?;
-        if !parent_state.has_schedule_anchor(policy.plan_anchor) { return Ok(None); }
-        let native = CloseHistory(self, Some(&parent_state));
+        let native = CloseHistory(self, Some(parent_state));
         let plans = SchedulePlan::read_all(&native, policy, parent).map_err(history_error)?;
         let elapsed = self.exec_rate_clock_ms(parent, policy)
             .map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?;
-        for index in policy.publication_order(&plans, &parent_state, parent, elapsed, blue, daa).map_err(history_error)? {
+        for index in policy.publication_order(&plans, parent_state, parent, elapsed, blue, daa).map_err(history_error)? {
             let plan = &plans[index];
             let round = plan.round();
             let timing = plan.timing();
-            let keys = plan.retained_keys(&parent_state).map_err(history_error)?;
+            let keys = plan.retained_keys(parent_state).map_err(history_error)?;
             let coordinates = Tb1BootstrapPlan::coordinates();
             let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
             let round_ref = round.round_ref().as_bytes();
-            let Some(prepared) = plan.retained_preparation(&parent_state, roster, &round_ref).map_err(history_error)? else { continue };
+            let Some(prepared) = plan.retained_preparation(parent_state, roster, &round_ref).map_err(history_error)? else { continue };
             let limits = plan.limits();
             // Same per-round exclusion as checkpoint capture: a rejected
             // batch is local to its round. Never turn a store fault into absence.
@@ -629,7 +656,12 @@ impl VirtualStateProcessor {
         Ok(None)
     }
 
-    pub(super) fn set_tb1_heartbeat_marker(&self, template: &mut kaspa_consensus_core::block::BlockTemplate) -> Result<(), RuleError> {
+    pub(super) fn set_tb1_heartbeat_marker(
+        &self,
+        template: &mut kaspa_consensus_core::block::BlockTemplate,
+        warm: &crate::model::stores::virtual_state::VirtualState,
+        preview: &mut MarkerPreview,
+    ) -> Result<(), RuleError> {
         let daa = template.block.header.daa_score;
         use kaspa_consensus_core::palw_tb1::{release_batch_carrier, split_contract};
         if split_contract::active(&self.native_redemption_params_v33, daa) && release_batch_carrier::has_timed_service(&template.block.transactions) {
@@ -764,13 +796,23 @@ impl VirtualStateProcessor {
                     if self.tb1_role_occupies_marker(template) { return Ok(()); }
                     let requested = kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::requested_verdict(&template.block.transactions);
                     let state = self.tb1_template_parent_state(template.selected_parent_hash)?;
-                    let marker = match requested {
-                        Some(marker) => state.qf1_terminal_verdict_pending(&marker, daa).then_some(marker),
-                        None => state.next_winner_verdict(daa, &mut self.qf1_template_verdict_cursor.lock())
-                            .map_err(|_| RuleError::LocalNativeStateContextUnavailable(
-                                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
-                            ))?,
+                    let mut meter = self.heartbeat_marker_meter(warm, &state, template)?;
+                    let search = kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation(
+                        meter.as_mut(), || state.with_final_reads(|| match requested {
+                            Some(marker) => Ok(state.qf1_terminal_verdict_pending(&marker, daa).then_some(marker)),
+                            None => state.next_winner_verdict(daa, &mut self.qf1_template_verdict_cursor.lock()),
+                        }),
+                    );
+                    // Optional work may be deferred. A corrupt retained
+                    // ruling still stops the template instead of looking idle.
+                    let Ok(found) = search else {
+                        *preview = MarkerPreview::Exhausted;
+                        return Ok(());
                     };
+                    if let Some(meter) = meter { *preview = MarkerPreview::Charged(meter); }
+                    let marker = found.map_err(|_| RuleError::LocalNativeStateContextUnavailable(
+                        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+                    ))?;
                     if let Some(marker) = marker {
                         template.miner_data.extra_data.extend_from_slice(&marker);
                     }
@@ -920,7 +962,7 @@ impl VirtualStateProcessor {
                 | EXEC_CERTIFICATE_TAG
                 | PANEL_CERTIFICATE_TAG
         ) {
-            return self.set_tb1_publication_marker(template, &tag);
+            return self.set_tb1_publication_marker(template, &tag, warm, preview);
         }
         let Some(plan_id) = bootstrap_plan else { return Ok(()) };
         match bootstrap::bootstrap_template_commitment(
@@ -953,6 +995,8 @@ impl VirtualStateProcessor {
         &self,
         template: &mut kaspa_consensus_core::block::BlockTemplate,
         tag: &[u8; 8],
+        warm: &crate::model::stores::virtual_state::VirtualState,
+        preview_budget: &mut MarkerPreview,
     ) -> Result<(), RuleError> {
         let parent = template.selected_parent_hash;
         let parent_state = || self.tb1_template_parent_state(parent);
@@ -1070,123 +1114,22 @@ impl VirtualStateProcessor {
             None
         };
         let state = parent_state()?;
-        if tag == kaspa_consensus_core::palw_tb1::qf1_work_carrier::FINAL_TAG {
-            if let Some((marker, _)) = self.prepare_fow1_success_final(&state, parent, &candidate)
-                .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
-            {
-                template.miner_data.extra_data.extend_from_slice(&marker);
-            }
-            return Ok(());
-        }
-        if tag == kaspa_consensus_core::palw_tb1::split_filing::TAG {
-            use kaspa_consensus_core::{palw_tb1::split_filing, utxo::utxo_view::UtxoView,
-                palw_model_market_v1::moe2::award_reference::Moe2AwardReference};
-            let Ok(reference) = Moe2AwardReference::from_transactions(candidate.transactions.iter()) else { return Ok(()) };
-            let Some((origin, _)) = state.qf1_original_receipt(reference.claim) else { return Ok(()) };
-            let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1();
-            let origin = self.qf1_source_block_at(&state, origin).map_err(unavailable)?;
-            let close = self.qf1_source_block_at(&state, reference.close).map_err(unavailable)?;
-            use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
-            match split_filing::prepare_native_v1(&self.native_redemption_params_v33, self.palw_network_domain_v2().as_bytes(), &state, parent,
-                &candidate, &origin, &close, |out| self.virtual_stores.read().utxo_set.get(out)) {
-                Ok(Some((_, marker))) => template.miner_data.extra_data.extend_from_slice(&marker),
-                Ok(None) | Err(NativeDecodeErrorV1::Decode(_)) => {},
-                Err(NativeDecodeErrorV1::Resource(why)) => return Err(PalwLocalTransitionFaultV1::Resource(why).into_rule_error_v1()),
-            }
-            return Ok(());
-        }
-        if tag == kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::PARAMETER_TAG {
-            use kaspa_consensus_core::{palw_tb1::qf1_terminal_carrier::ParameterPiece, utxo::utxo_view::UtxoView,
-                palw_model_market_v1::moe2::award_reference::Moe2AwardReference};
-            let Ok(reference) = Moe2AwardReference::from_transactions(candidate.transactions.iter()) else { return Ok(()) };
-            let Some((origin, _)) = state.qf1_original_receipt(reference.claim) else { return Ok(()) };
-            let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1();
-            let origin = self.qf1_source_block_at(&state, origin).map_err(unavailable)?;
-            let close = self.qf1_source_block_at(&state, reference.close).map_err(unavailable)?;
-            use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
-            match ParameterPiece::prepare_native_v1(&self.native_redemption_params_v33, self.palw_network_domain_v2().as_bytes(), &state, parent,
-                &candidate, &origin, &close, |point| self.virtual_stores.read().utxo_set.get(point)) {
-                Ok(Some((_, marker))) => template.miner_data.extra_data.extend_from_slice(&marker),
-                Ok(None) | Err(NativeDecodeErrorV1::Decode(_)) => {},
-                Err(NativeDecodeErrorV1::Resource(why)) => return Err(PalwLocalTransitionFaultV1::Resource(why).into_rule_error_v1()),
-            }
-            return Ok(());
-        }
-        if tag == kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG {
-            use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
-            use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{Qf1FilingSource, Qf1TerminalCarrier, Qf1TerminalRuling};
-            let Ok(source) = Moe2AwardSource::from_transactions(candidate.transactions.iter()) else { return Ok(()) };
-            let Ok((case, filing_tx)) = Qf1TerminalCarrier::filing_from_block(&candidate) else { return Ok(()) };
-            let reference = source.reference;
-            let Some((origin, deadline)) = state.qf1_original_receipt(reference.claim) else { return Ok(()) };
-            if self.palw_tb1_panel_policy_at(candidate.header.daa_score).is_none()
-                || state.execution_certificate_block(reference.close)
-                    .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1())?.is_none()
-                || origin != case.original_block || candidate.header.daa_score >= deadline
-            {
-                return Ok(());
-            }
-            let history = CloseHistory(self, Some(&state));
-            let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1();
-            if reference.close == origin
-                || match state.qf1_source_close(reference.claim) {
-                    Some(bound) => bound != reference.close,
-                    None => !history.is_chain_ancestor_of(reference.close, origin).map_err(unavailable)?
-                        || !history.is_chain_ancestor_of(origin, parent).map_err(unavailable)?,
-                }
-                || state.qf1_court_outcome(reference.claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted)
-            {
-                return Ok(());
-            }
-            let fetch = |hash| self.qf1_source_block_at(&state, hash).map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1());
-            let origin = fetch(origin)?;
-            let close = fetch(reference.close)?;
-            if state.qf1_deadlines(reference.claim).is_some() {
-                use kaspa_consensus_core::utxo::utxo_view::UtxoView;
-                if Qf1FilingSource::from_transaction(filing_tx, |point| self.virtual_stores.read().utxo_set.get(point)).funding.is_none() {
-                    return Ok(());
-                }
-            }
-            use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
-            match Qf1TerminalRuling::public_refutation_marker_native_v1(
-                &self.native_redemption_params_v33, self.palw_network_domain_v2().as_bytes(), &state, source, &close, &origin, &candidate,
-            ) {
-                Ok(Some(marker)) => template.miner_data.extra_data.extend_from_slice(&marker),
-                Ok(None) | Err(NativeDecodeErrorV1::Decode(_)) => {},
-                Err(NativeDecodeErrorV1::Resource(why)) => return Err(PalwLocalTransitionFaultV1::Resource(why).into_rule_error_v1()),
-            }
-            return Ok(());
-        }
         use kaspa_consensus_core::palw_tb1::{
             panel_policy::PANEL_CLOSE_TAG,
             publication::{EXEC_CERTIFICATE_TAG, PANEL_CERTIFICATE_TAG},
         };
-        use kaspa_consensus_core::palw_tb1::panel_material::{PUBLIC_END_REQUEST_TAG, REQUEST_TAG, REPLY_TAG};
-        use kaspa_consensus_core::palw_tb1::panel_mismatch::TAG as MISMATCH_TAG;
-        use kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG as APPROVAL_TAG;
-        if matches!(tag, PUBLIC_END_REQUEST_TAG | REQUEST_TAG | REPLY_TAG | MISMATCH_TAG | APPROVAL_TAG) {
-            if tag != APPROVAL_TAG && self.palw_tb1_panel_policy_at(candidate.header.daa_score).is_none() { return Ok(()); }
-            let Ok(reference) = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::from_transactions(
-                candidate.transactions.iter(),
-            ) else { return Ok(()) };
-            if state.qf1_deadlines(reference.claim).is_some() && matches!(tag, REQUEST_TAG | PUBLIC_END_REQUEST_TAG | REPLY_TAG) {
-                use kaspa_consensus_core::utxo::utxo_view::UtxoView;
-                if !kaspa_consensus_core::palw_tb1::panel_material::paid_material_carrier(&self.native_redemption_params_v33, &state, &candidate, tag,
-                    |point| self.virtual_stores.read().utxo_set.get(point)) { return Ok(()); }
-            }
-            let marker = if matches!(tag, PUBLIC_END_REQUEST_TAG | REQUEST_TAG) {
-                self.prepare_qf1_material_request(&state, parent, &candidate, reference, None)
-                    .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?.and_then(|(request, marker)| {
-                        use kaspa_consensus_core::utxo::utxo_view::UtxoView;
-                        request.funding_valid(&candidate, |point| self.virtual_stores.read().utxo_set.get(point)).then_some(marker)
-                    })
-            } else if tag == APPROVAL_TAG {
-                state.qf1_panel_reply_marker(self.palw_network_domain_v2().as_bytes(), reference.claim, parent, &candidate)
-            } else if tag == MISMATCH_TAG {
-                state.qf1_panel_mismatch_marker(self.palw_network_domain_v2().as_bytes(), reference.claim, parent, &candidate)
-            } else {
-                state.qf1_material_reply_marker(reference.claim, parent, &candidate)
-            };
+        use kaspa_consensus_core::palw_tb1::{candidate_carriage::is_court_transport_tag, panel_reply_carrier, qf1_work_carrier};
+        if is_court_transport_tag(tag) || matches!(tag, qf1_work_carrier::FINAL_TAG | panel_reply_carrier::TAG) {
+            let mut meter = self.heartbeat_marker_meter(warm, &state, template)?;
+            // Keep speculative reads inside the same operation as the
+            // trigger and Original. Never publish a marker on a swallowed
+            // verification refusal, even if its inner caller found a match.
+            let marker = kaspa_consensus_core::pq_accounts::auth_limits::with_selected_preparation(
+                meter.as_mut(), || state.with_final_reads(|| self.tb1_court_template_marker(&candidate, parent, &state, tag)),
+            ).map_err(|why| RuleError::BadPalwCarriageAdmission {
+                algo_id: candidate.header.pow_algo_id, reason: why.to_string(),
+            })??;
+            if let Some(meter) = meter { *preview_budget = MarkerPreview::Charged(meter); }
             if let Some(marker) = marker {
                 template.miner_data.extra_data.extend_from_slice(&marker);
             }
@@ -1236,6 +1179,133 @@ impl VirtualStateProcessor {
             template.miner_data.extra_data.extend_from_slice(&marker);
         }
         Ok(())
+    }
+
+    fn tb1_court_template_marker(
+        &self,
+        candidate: &Block,
+        parent: Hash64,
+        state: &PalwChainStateV2,
+        tag: &[u8; 8],
+    ) -> Result<Option<[u8; 64]>, RuleError> {
+        if tag == kaspa_consensus_core::palw_tb1::qf1_work_carrier::FINAL_TAG {
+            return self.prepare_fow1_success_final(state, parent, candidate)
+                .map(|prepared| prepared.map(|(marker, _)| marker))
+                .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1);
+        }
+        if tag == kaspa_consensus_core::palw_tb1::split_filing::TAG {
+            use kaspa_consensus_core::{palw_tb1::split_filing, utxo::utxo_view::UtxoView,
+                palw_model_market_v1::moe2::award_reference::Moe2AwardReference};
+            let Ok(reference) = Moe2AwardReference::from_transactions(candidate.transactions.iter()) else { return Ok(None) };
+            let Some((origin, _)) = state.qf1_original_receipt(reference.claim) else { return Ok(None) };
+            let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1();
+            let origin = self.qf1_source_block_at(state, origin).map_err(unavailable)?;
+            let close = self.qf1_source_block_at(state, reference.close).map_err(unavailable)?;
+            use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+            match split_filing::prepare_native_v1(&self.native_redemption_params_v33, self.palw_network_domain_v2().as_bytes(), state, parent,
+                candidate, &origin, &close, |out| self.virtual_stores.read().utxo_set.get(out)) {
+                Ok(Some((_, marker))) => return Ok(Some(marker)),
+                Ok(None) | Err(NativeDecodeErrorV1::Decode(_)) => {},
+                Err(NativeDecodeErrorV1::Resource(why)) => return Err(PalwLocalTransitionFaultV1::Resource(why).into_rule_error_v1()),
+            }
+            return Ok(None);
+        }
+        if tag == kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::PARAMETER_TAG {
+            use kaspa_consensus_core::{palw_tb1::qf1_terminal_carrier::ParameterPiece, utxo::utxo_view::UtxoView,
+                palw_model_market_v1::moe2::award_reference::Moe2AwardReference};
+            let Ok(reference) = Moe2AwardReference::from_transactions(candidate.transactions.iter()) else { return Ok(None) };
+            let Some((origin, _)) = state.qf1_original_receipt(reference.claim) else { return Ok(None) };
+            let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1();
+            let origin = self.qf1_source_block_at(state, origin).map_err(unavailable)?;
+            let close = self.qf1_source_block_at(state, reference.close).map_err(unavailable)?;
+            use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+            match ParameterPiece::prepare_native_v1(&self.native_redemption_params_v33, self.palw_network_domain_v2().as_bytes(), state, parent,
+                candidate, &origin, &close, |point| self.virtual_stores.read().utxo_set.get(point)) {
+                Ok(Some((_, marker))) => return Ok(Some(marker)),
+                Ok(None) | Err(NativeDecodeErrorV1::Decode(_)) => {},
+                Err(NativeDecodeErrorV1::Resource(why)) => return Err(PalwLocalTransitionFaultV1::Resource(why).into_rule_error_v1()),
+            }
+            return Ok(None);
+        }
+        if tag == kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG {
+            use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
+            use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{Qf1FilingSource, Qf1TerminalCarrier, Qf1TerminalRuling};
+            let Ok(source) = Moe2AwardSource::from_transactions(candidate.transactions.iter()) else { return Ok(None) };
+            let Ok((case, filing_tx)) = Qf1TerminalCarrier::filing_from_block(candidate) else { return Ok(None) };
+            let reference = source.reference;
+            let Some((origin, deadline)) = state.qf1_original_receipt(reference.claim) else { return Ok(None) };
+            if self.palw_tb1_panel_policy_at(candidate.header.daa_score).is_none()
+                || state.execution_certificate_block(reference.close)
+                    .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1())?.is_none()
+                || origin != case.original_block || candidate.header.daa_score >= deadline
+            {
+                return Ok(None);
+            }
+            let history = CloseHistory(self, Some(state));
+            let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1();
+            if reference.close == origin
+                || match state.qf1_source_close(reference.claim) {
+                    Some(bound) => bound != reference.close,
+                    None => !history.is_chain_ancestor_of(reference.close, origin).map_err(unavailable)?
+                        || !history.is_chain_ancestor_of(origin, parent).map_err(unavailable)?,
+                }
+                || state.qf1_court_outcome(reference.claim) == Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted)
+            {
+                return Ok(None);
+            }
+            let fetch = |hash| self.qf1_source_block_at(state, hash).map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1());
+            let origin = fetch(origin)?;
+            let close = fetch(reference.close)?;
+            if state.qf1_deadlines(reference.claim).is_some() {
+                use kaspa_consensus_core::utxo::utxo_view::UtxoView;
+                if Qf1FilingSource::from_transaction(filing_tx, |point| self.virtual_stores.read().utxo_set.get(point)).funding.is_none() {
+                    return Ok(None);
+                }
+            }
+            use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+            match Qf1TerminalRuling::public_refutation_marker_native_v1(
+                &self.native_redemption_params_v33, self.palw_network_domain_v2().as_bytes(), state, source, &close, &origin, candidate,
+            ) {
+                Ok(Some(marker)) => return Ok(Some(marker)),
+                Ok(None) | Err(NativeDecodeErrorV1::Decode(_)) => {},
+                Err(NativeDecodeErrorV1::Resource(why)) => return Err(PalwLocalTransitionFaultV1::Resource(why).into_rule_error_v1()),
+            }
+            return Ok(None);
+        }
+        use kaspa_consensus_core::palw_tb1::panel_material::{PUBLIC_END_REQUEST_TAG, REQUEST_TAG, REPLY_TAG};
+        use kaspa_consensus_core::palw_tb1::panel_mismatch::TAG as MISMATCH_TAG;
+        use kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG as APPROVAL_TAG;
+        if matches!(tag, PUBLIC_END_REQUEST_TAG | REQUEST_TAG | REPLY_TAG | MISMATCH_TAG | APPROVAL_TAG) {
+            if tag != APPROVAL_TAG && self.palw_tb1_panel_policy_at(candidate.header.daa_score).is_none() { return Ok(None); }
+            let Ok(reference) = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::from_transactions(
+                candidate.transactions.iter(),
+            ) else { return Ok(None) };
+            // The timed version already checks the unique material payer
+            // and its paired reference. Bind that receipt to this exact
+            // block and tag as in admission. Only a legacy indexed request
+            // still needs the standalone funding check.
+            use kaspa_consensus_core::{palw_tb1::panel_material::material_payment, utxo::utxo_view::UtxoView};
+            let payment = if state.qf1_deadlines(reference.claim).is_some() && matches!(tag, REQUEST_TAG | PUBLIC_END_REQUEST_TAG | REPLY_TAG) {
+                let Some(receipt) = material_payment(&self.native_redemption_params_v33, state, candidate, tag,
+                    |point| self.virtual_stores.read().utxo_set.get(point)) else { return Ok(None) };
+                Some(receipt)
+            } else { None };
+            let marker = if matches!(tag, PUBLIC_END_REQUEST_TAG | REQUEST_TAG) {
+                self.prepare_qf1_material_request(state, parent, candidate, reference, None)
+                    .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?.and_then(|(request, marker)| match payment {
+                        Some(receipt) => request.with_payment(receipt).map(|_| marker),
+                        None => request.funding_valid(candidate, |point| self.virtual_stores.read().utxo_set.get(point)).then_some(marker),
+                    })
+            } else if tag == APPROVAL_TAG {
+                state.qf1_panel_reply_marker(self.palw_network_domain_v2().as_bytes(), reference.claim, parent, candidate)
+            } else if tag == MISMATCH_TAG {
+                state.qf1_panel_mismatch_marker(self.palw_network_domain_v2().as_bytes(), reference.claim, parent, candidate)
+            } else {
+                state.qf1_material_reply_marker(reference.claim, parent, candidate)
+            };
+            return Ok(marker);
+        }
+        Ok(None)
     }
 
     fn tb1_certificate_template_marker(

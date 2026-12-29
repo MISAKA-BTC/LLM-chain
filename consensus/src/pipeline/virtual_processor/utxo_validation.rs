@@ -2876,7 +2876,19 @@ impl VirtualStateProcessor {
                 let parent = parent_state
                     .filter(|state| state.last_point().is_some_and(|point| point.block == ctx.selected_parent()))
                     .ok_or(LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
-                if parent.qf1_terminal_verdict_pending(&marker, header.daa_score) {
+                // This conflict probe is independent of the later Court
+                // preparation. An expired verdict may still have reopened
+                // both review signatures before reporting no conflict.
+                if ctx.selected_auth.is_some() != self.transaction_validator.source_auth_meter(header.daa_score).is_some() {
+                    return Err(LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable));
+                }
+                let pending = kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation(
+                    ctx.selected_auth.as_mut(),
+                    || parent.with_final_reads(|| parent.qf1_terminal_verdict_pending(&marker, header.daa_score)),
+                ).map_err(|why| crate::errors::RuleError::BadPalwCarriageAdmission {
+                    algo_id: header.pow_algo_id, reason: why.to_string(),
+                })?;
+                if pending {
                     return Err(ConflictingPrivateTb1Transitions);
                 }
             }

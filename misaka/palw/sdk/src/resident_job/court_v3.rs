@@ -13,6 +13,7 @@ const DISPLAY: usize = kaspa_consensus_core::palw_gc2::court_v3::upload::DISPLAY
 mod dispatch;
 pub use dispatch::{batch::court_failure_display_v3,selected_court_with_payments_v3};
 mod filings;
+pub use filings::selected_court_storage_v3;
 mod payments;
 mod sources;
 

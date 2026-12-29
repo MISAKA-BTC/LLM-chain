@@ -40,6 +40,10 @@
 
 [第166回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff166)でJob受付版、Final受取先、直接付与と復元を照合。v8の公開発効は未承認。
 
+[第167回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff167)で選択UTXO、未了原資、認可と復旧、直接付与後の注文・取消・支払待ちを照合。①は[全46項目](docs/maintenance/t13-recovery-closure-drill.md#funds167)を同一会期で実証する。
+
+[第168回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff168)で口座横断の一回消費、保管留保、認可・復旧、売却後の元配分を照合。①は[全46項目](docs/maintenance/t13-recovery-closure-drill.md#funds168)を同一会期で実証する。
+
 ## 2026-12-28　T13 通常経路と復元の要件照合　Codex②
 
 `codex/t13-recovery-closure` の分岐元は `8b22eee2546959ab57eea52c2268e6e17d299a8d`。実装基準48bcc796cf・共有資料基準89cde7c3ab・②a9b2e96a7f・④54be88967cを含む。[担当仕様](docs/maintenance/t13-codex2-closure-goal.md)、[共通の20行と判定条件](docs/maintenance/t13-rfc-closure.md)、[共有資料の受入条件](docs/maintenance/t13-codex2-material-retention-goal.md)を適用。T13新規Genesis。T12移行、隔離V2の公開利用、実マージ、ビルド、型検査、試験実行、公開操作は対象外。
