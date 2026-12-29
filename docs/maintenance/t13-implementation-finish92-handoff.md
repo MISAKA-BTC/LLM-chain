@@ -712,3 +712,49 @@ T13新規Genesis。実装枝 `c339c3fea5`、Studio `84973df`、復元専用枝 `
 構文確認はLLMarket `dd1427441d` 以降のRust 751、Python 40、TOML 7、lock 1、JSON 3、Studio `4ea180a` 以降のRust 26、TS/TSX 28、復元専用枝 `5665d4a95e` 以降のRust 15。`de14fe256e` で専用枝間のモジュール宣言競合を解消し、仮マージ結果は実装枝と同じtree。差分検査とLLMarket `6e1539507c7b0b936e57fa89e2a62982164b34b4`、Studio `9f817582e2228ed8415882f5c4c09fd5d1729345` への仮マージに成功。
 
 型検査・ビルド・回帰実行・実DB・Pruned／Archival IBD・隔離実動は①。今回の新規会期なし。初回Final、同一Claimの自然受賞、報酬拘束と成熟、実UTXO、再投資、後続Jobの無人受理、全46項目、網間同値と公開再現は個別判定。QF1の保留、MWA1の提案状態、公開発効の条件は変更なし。公開署名・資金操作・配備・push・実マージなし。
+
+<a id="handoff155"></a>
+## 155　初回入金と外部履行の原資、閉鎖原本、認可予約、復帰後の発行版
+
+T13新規Genesisに限定。以下の回帰名と期待値は①の実行用。T12移行、旧契約の権限変更、公開値の発効は対象外。
+
+### R07・09・10・13・14・26、S13・C04　選択枝の支出を復元
+
+復元専用枝 `b99729614e` と実装枝 `dc4a417f75` が共有する4ファイルで、GC2の受理原本、親・子ヘッダ、UTXO差分を同じ受理ブロックに固定した。reopen_debits_v3 は親の集計値から削除と追加を順に適用し、子の値と一致してから入力を使う。写像切替点だけは通常実行で全件を再集計した子を読み、親子の値を別々に照合する。ここでは差分単独から変換後の全体を独立再計算できない。差分・本文の欠落や一時領域不足は原本を再取得して再試行し、異なる枝の入力や部分結果を使わない。
+
+- `pinned_utxo_archive_reopens_and_reads_only_original_inputs` で保存後の再読、上限ちょうどと1バイト不足、異なる子の値、削除と追加の順を確認。
+- 外部履行の復元は受付元・順序・txを一意に特定し、元本と手数料の過去の2入力を復元する。`restored_external_debits_require_two_distinct_older_inputs_and_no_recreation`、`external_replay_binds_the_ordinal_to_one_accepted_contributor` で重複・再出現・別搬送元・別ordinalを拒否。現受領とGuardedLedgerの照合を維持し、再送権限は発生しない。
+- 実装枝 `607f843ff3`。Courtの起動・取込と読取で、Historyの受理群からFundingを作る。同一受理列で消費済みの出力は差分に残らないため、先行する一意な生成元と出力位置から復元。親からの削除を二重使用せず、専用入金の出力0が残れば拒否する。`court_originals_distinguish_same_prefix_change_from_a_parent_debit`、`court_escrow_output_cannot_survive_or_reappear_in_the_net_diff`。
+- `retained_first_part_uses_exact_acceptance_group_source_ordinal_and_payee` でFirstの見積総額・専用入力・同じpayerの署名と通常手数料3を照合。`a_continuation_cannot_hide_an_unrecorded_second_fee_source` で継続時の13から釣銭8を引いた手数料5を確認。第2入力の通常支出は受理時のUTXO検査に従う。保管者別の履行、事件を妨げた原因と帰責、未拘束分と残余の一括精算が残る。原本不足から不履行を推定しない。
+
+### R03・04　ブロックの認可枠
+
+`a1f93c3f5a`、`b288e91dc7`。親の予定分は reserve_delayed_auth から通常ブロック・再生・候補生成で一度だけ予約。過去の名簿は元の最大人数を使用。発効表、認可上限、署名条件は変更なし。
+
+- `qualified_freeze_and_release_rows_distinguish_candidate_replay_and_relay` で資格後の所有者1、G14の1、Panelの元人数×3を確認。公開同意・BATCH・CERTを通常、再生、中継別に照合。
+- `history_family_capacity_preserves_both_alias_checks_and_the_actual_inputs` と `history_family_requires_both_active_owners_and_measured_tir_before_holding_release`。履歴付きTFO2の2役と入力1件は18回、3役と入力1件は19回、4役は入力前に21回・151,599バイト。実測TIR価格と両発効条件が揃う構成の共存は保留。
+- `scheduled_draw_charges_both_result_journals_on_each_walk`、`scheduled_case_probes_share_block_space_and_mature_replay_exceeds_one_operation`。未抽選時のpinとtick、Openの2巡とResultの4巡を計上。満期後の再検査は最低20回。上限超過のため保留。過去の席数の実数、Case op1〜7の内部、超過後の全履歴と他のシステム操作の集計を継続。
+
+### R05・17　停止履歴と全writerの再接続
+
+`8dd4f31478`。Nodeと外部署名・支払側で発行版、検証器、Genesis、パラメータ、停止原本と最初の訂正発行者を再照合。日誌・保管先の差し替えは同じ紐付けやリースが残っていても停止する。
+
+- `unconfigured_attachment_is_read_only_and_cannot_bypass_a_retained_binding`、`a_failed_installed_guard_cannot_fall_back_to_the_unarmed_contract`、`installed_writers_require_the_exact_current_release_even_for_unscoped_calls`。未設定・旧版を経由した支払は不可。
+- `fresh_writer_checks_each_corrected_generation_across_normal_updates_and_restops`、`the_same_binding_in_a_new_journal_directory_stops_signing_and_payment_until_reattached`、`a_writer_cannot_initialize_or_recreate_its_binding_in_any_recovery_archive`、`the_same_live_lease_cannot_authorize_a_replaced_archive`。履歴保管先を現用日誌にせず、再停止後も各訂正版を確認。実際の承認起点・版別読取器、独立した既払原本と全原因の解消記録は未提供。自動復帰を許可しない。
+
+### R01・02・20〜25・30　交代前の原本と全口の復元
+
+`ce9b31cbdb`。r1の通常Open・Case・P・Sourceと原選出の再生は、通常の実予約を保有し、元の検証者台帳の走査分をOpenとCaseの共通枠から差し引く。
+
+- `assignment_derivation_keeps_a_real_owner_with_or_without_strict_resource_checks`、`accepted_registry_replays_only_the_rows_charged_at_the_selected_prefix`、`original_cohort_replay_rejects_partial_reordered_or_wrong_branch_data`。選択前後で走査を取り違えず、別枝や欠落を拒否する。
+- 新版は recover_assignment_full_history_v2 で親・選択残高と固定境界から全明細を組み直し、保存済み原本の全バイトと照合。stage_assignment_full_ibd_v2 は実行済みの支出列から再構成した明細を同じバッチで保存する。欠落時は部分結果を捨て、同じ閉鎖原本から再試行する。
+- `cold_terminal_uses_the_selected_key_and_fixed_checkpoint_before_comparing_the_whole_image`、`full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balance`、`full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_receipts`、`retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_original_payer`。同額でも別口の受取や資本返還を認めず、最後の重複を含む更新を取り消す。
+- **未接続**。上記2入口は認証済みの閉鎖原本Historyを必要とし、初回生成および製品上位からの自動呼出が残る。新版Openの署名対象、確定役務・不履行・burnの原本と実支出を結ぶまで、r1の台帳から新版への昇格や全額払出を認めない。
+
+### ①への引継ぎ
+
+[99行](t13-implementation-finish92.md)の21行を追補。実装確認77、要修正19（R01系9・R03系2・R05系2・R06系6）、検証のみR66、承認・外部入力待ちR19・R63。[全20 RFCと担当5本780 ID](t13-recovery-closure-matrix.md)、[46項目](t13-recovery-closure-drill.md)との対応は静的照合。[合成API](t13-recovery-closure-api.md)は5件完了、3件は予約上限で未送信。独立監査は別判定。
+
+LLMarket `f4975d2433..ce9b31cbdb` は35ファイル。復元専用枝 `8d0bceadb4..b99729614e` の4ファイルは実装枝と共通で、両枝の仮マージ結果は実装枝と同一。構文検査はLLMarket `dd1427441d` 以降のRust 760、Python 40、TOML 7、lock 1、JSON 3、復元専用枝 `5665d4a95e` 以降のRust 19、Studio `4ea180a..84973df` のRust 26、TS/TSX 28。差分検査と統合先LLMarket `6e1539507c`、Studio `9f81758` への仮マージは競合なし。
+
+①は同じ固定候補で型検査・ビルド・上記回帰と実DBでの撤回・再適用・再起動・Pruned／Archival IBDを確認し、選択親・元期限・受取人・残額・UTXOと次操作の一致を記録する。今回の新規会期なし。初回Final、自然受賞、拘束・成熟、決済、再投資、無人後続Job、全46項目、網間同値と公開再現は個別判定。QF1の保留、MWA1の提案状態と公開承認条件を維持。公開署名・資金操作・配備・push・実マージなし。
