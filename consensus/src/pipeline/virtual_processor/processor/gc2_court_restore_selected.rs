@@ -6,11 +6,12 @@ use super::{VirtualStateProcessor, check_event, check_history_header_v1, invalid
 use crate::model::stores::headers::HeaderStoreReader;
 use kaspa_consensus_core::{
     Hash64,
-    palw_gc2::court_v3::{Limits, MaterialCharge, accepted::Carrier, upload::Status},
+    block::Block,
+    palw_gc2::court_v3::{Limits, MaterialAccount, MaterialCharge, accepted::Carrier, upload::Status},
     palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
     palw_native_resource_v1::NativeDecodeErrorV1,
     palw_state_v2::{CourtPaymentAuditV3, CourtPointV3, PalwChainStateV2, SelectedCourtV3},
-    palw_tb1::panel_material::{PUBLIC_END_REQUEST_TAG, REPLY_TAG, REQUEST_TAG},
+    palw_tb1::panel_material::{OriginalMaterial, PUBLIC_END_REQUEST_TAG, REPLY_TAG, REQUEST_TAG},
     palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy as Clock,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
@@ -49,7 +50,24 @@ fn check_publication_order(g14: u64, published: u64, certified: Option<u64>, eco
     Ok(())
 }
 
-fn check_material_fee(expected: Moe2AwardReference, transactions: &[Transaction], id: Hash64, fee: &MaterialCharge) -> io::Result<()> {
+fn check_reference(main: &MaterialCharge, reference: &MaterialCharge) -> io::Result<()> {
+    if main.reference
+        || !reference.reference
+        || main.input == reference.input
+        || (main.block, main.daa, main.ms, main.response) != (reference.block, reference.daa, reference.ms, reference.response)
+    {
+        return Err(invalid("Court material reference differs from its paid turn"));
+    }
+    Ok(())
+}
+
+fn check_material_fee<'a>(
+    expected: Moe2AwardReference,
+    transactions: &'a [Transaction],
+    account: &MaterialAccount,
+    id: Hash64,
+    fee: &MaterialCharge,
+) -> io::Result<(&'a [u8], usize)> {
     let mut records = transactions.iter().filter(|tx| {
         tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
             && [REQUEST_TAG, PUBLIC_END_REQUEST_TAG, REPLY_TAG].iter().any(|tag| tx.payload.starts_with(tag.as_slice()))
@@ -59,7 +77,15 @@ fn check_material_fee(expected: Moe2AwardReference, transactions: &[Transaction]
     if records.next().is_some() || main.payload.starts_with(REPLY_TAG) != fee.response || source.reference != expected {
         return Err(invalid("Court material request or response differs from claim"));
     }
-    fee.check_signed_debit(if fee.reference { reference } else { main }, id)
+    fee.check_signed_debit(main, id)?;
+    // A reference is charged only if admission recorded its own native
+    // payment. A bare reference remains a locator, never a second fee.
+    let pair = account.charges.get(&reference.id());
+    if let Some(other) = pair {
+        check_reference(fee, other)?;
+        other.check_signed_debit(reference, reference.id())?;
+    }
+    Ok((&main.payload, 1 + usize::from(pair.is_some())))
 }
 
 impl<'a> History<'a> {
@@ -140,6 +166,7 @@ impl<'a> History<'a> {
         row: SelectedCourtV3,
         limits: Limits,
         reference: Moe2AwardReference,
+        original: &Block,
         through: u64,
     ) -> io::Result<()> {
         let from = row.original.daa;
@@ -177,15 +204,39 @@ impl<'a> History<'a> {
         let account = state
             .gc2_court_material_account_v3(row.claim)?
             .ok_or_else(|| invalid("retained GC2 Court lost its paid material account"))?;
-        // Primary and reference charges may share an acceptance. A late
-        // reply may still share the DAA of a different request block.
-        for (&id, fee) in &account.charges {
+        // Each selected block has exactly one material transaction. Its
+        // distinct ID and the canonical ordering within a request make
+        // these counts exact without a second unbounded coordinate index.
+        let mut material = None;
+        let (mut charges, mut requests, mut replies) = (0usize, 0usize, 0usize);
+        for (&id, fee) in account.charges.iter().filter(|(_, p)| !p.reference) {
             let at = CourtPointV3 { block: fee.block, daa: fee.daa, ms: fee.ms };
             if self.position(at, from, through)? < origin {
                 return Err(invalid("Court charge precedes Original"));
             }
             let body = self.vp.restored_body_v1(at.block)?;
-            check_material_fee(reference, &body.transactions, id, fee)?;
+            let (packet, count) = check_material_fee(reference, &body.transactions, &account, id, fee)?;
+            charges = charges.checked_add(count).ok_or_else(|| invalid("Court payment count overflow"))?;
+            if fee.response {
+                account.check_retained_reply_v3(state, row.claim, at, &body)?;
+                replies += 1;
+            } else {
+                if material.is_none() {
+                    material = OriginalMaterial::from_accepted(original, row.original.block).map_err(|e| match e {
+                        NativeDecodeErrorV1::Resource(why) => io::Error::new(io::ErrorKind::WouldBlock, why),
+                        NativeDecodeErrorV1::Decode(()) => invalid("Court material Original differs from its header"),
+                    })?;
+                }
+                let source = material.as_ref().ok_or_else(|| invalid("Court material Original is unavailable"))?;
+                let n = account.check_retained_request_v3(state, source, &row, at, packet)?;
+                requests = requests.checked_add(n).ok_or_else(|| invalid("Court opening count overflow"))?;
+            }
+        }
+        if charges != account.charges.len()
+            || requests != account.duties.len()
+            || replies != account.duties.values().filter(|d| d.reply.is_some()).count()
+        {
+            return Err(invalid("Court material archive does not cover the exact paid turns"));
         }
         for duty in account.duties.values() {
             let request = self.position(duty.requested, from, through)?;
@@ -288,6 +339,35 @@ impl<'a> History<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_reference_fee_cannot_move_to_another_request_or_reply_at_the_same_clock() {
+        use kaspa_consensus_core::tx::TransactionOutpoint;
+        let h = Hash64::from_u64_word;
+        let main = MaterialCharge {
+            block: h(1),
+            daa: 4,
+            ms: 15,
+            response: false,
+            reference: false,
+            input: TransactionOutpoint::new(h(2), 0),
+            payer: h(3),
+            amount: 7,
+        };
+        let reference = MaterialCharge { reference: true, input: TransactionOutpoint::new(h(2), 1), payer: h(4), ..main };
+        check_reference(&main, &reference).unwrap();
+        for other in [
+            MaterialCharge { block: h(5), ..reference },
+            MaterialCharge { daa: 5, ..reference },
+            MaterialCharge { ms: 16, ..reference },
+            MaterialCharge { response: true, ..reference },
+            MaterialCharge { reference: false, ..reference },
+            MaterialCharge { input: main.input, ..reference },
+        ] {
+            assert!(check_reference(&main, &other).is_err());
+        }
+        assert!(check_reference(&reference, &main).is_err());
+    }
+
     #[test]
     fn court_equal_milliseconds_preserve_g14_and_end_of_block_certificate_order() {
         check_publication_order(5, 5, None, None).unwrap();

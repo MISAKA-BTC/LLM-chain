@@ -120,7 +120,7 @@ impl VirtualStateProcessor {
         }
         let (row, limits) = state.retained_gc2_court_v3(self.palw_network_domain_v2(), claim, &original, &exec)?.ok_or_else(missing)?;
         let mut audit = selected::History::new(self, &state)?;
-        audit.claim(&state, row, limits, reference, point.daa_score)?;
+        audit.claim(&state, row, limits, reference, &original, point.daa_score)?;
         let (sources, paid, queued) = audit.finish_claim(&state, claim)?;
         Ok(CourtServicePaymentsV3 { committed_root: header.palw_state_root, parent_daa: point.daa_score, sources, paid, queued })
     }
@@ -233,7 +233,7 @@ impl VirtualStateProcessor {
                         selected_history = Some(selected::History::new(self, state)?);
                     }
                     let history = selected_history.as_mut().ok_or_else(|| invalid("Court restore lost its selected cursor"))?;
-                    history.claim(state, selected, limits, reference, tip.daa_score)?;
+                    history.claim(state, selected, limits, reference, &original, tip.daa_score)?;
                 }
                 if cycle.is_some() {
                     // No opening is a legitimate pending approval/supply state.

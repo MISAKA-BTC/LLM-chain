@@ -12,6 +12,7 @@ use crate::tx::TransactionOutpoint;
 
 pub(super) mod funding;
 mod payments;
+mod retained;
 mod spent;
 pub(super) use spent::{Spent, check_proposed};
 
