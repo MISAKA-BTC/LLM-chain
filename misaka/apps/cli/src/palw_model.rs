@@ -669,14 +669,17 @@ pub(crate) async fn send_move(nv: &crate::wallet::NodeView, tx: &kaspa_consensus
     let txid = tx.id();
     // Record the first attempt even if the RPC response is lost. No raw
     // transaction, keys, signature, or quote is written to the timing stream.
-    if tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::moe3_order::TAG)
+    // Keep book events out of the historical AMM-only observation stream.
+    let book = tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::moe3_order::batch::TAG);
+    if (book || tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::moe3_order::TAG))
         && std::env::var("MISAKA_TX09_GENERATED").as_deref() == Ok("1")
     {
         use std::io::Write;
         let mut log = std::io::stderr().lock();
         match misaka_palw_remote::host_monotonic_ns() {
             Some(ns) => {
-                let _ = writeln!(log, "TX09_ORDER {}", serde_json::json!({"tx": txid.to_string(), "submittedNs": ns}));
+                let marker = if book { "TX09_BATCH_ORDER" } else { "TX09_ORDER" };
+                let _ = writeln!(log, "{marker} {}", serde_json::json!({"tx": txid.to_string(), "submittedNs": ns}));
             }
             None => {
                 let _ = writeln!(log, "TX09_CLOCK_UNAVAILABLE tx={txid}");

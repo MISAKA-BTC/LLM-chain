@@ -21,6 +21,104 @@ pub struct CarrierCounts {
     pub slots: u64,
 }
 
+/// Read-only enrichment for the diagnostic RPC. Permit lookup and replay
+/// still use the allocation-only view and do not incur the extra debit read.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectedSlot {
+    slot_ms: u64,
+    origin_ms: u64,
+    exec_mask: String,
+    elapsed_ms: Option<u64>,
+    consumption: Option<Consumption>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Consumption {
+    carrier: Hash64,
+    accepting: Hash64,
+    signed_round: u64,
+    permit_index: u16,
+}
+
+fn consumption(
+    data: &[u8],
+    view: &super::ScheduleSlotView,
+    generation: u64,
+    round: u64,
+    slot: u64,
+) -> std::io::Result<Option<Consumption>> {
+    let debit: ConsumedCredit = borsh::from_slice(data)?;
+    let hold = &debit.reservation;
+    let freeze = &hold.freeze;
+    let spend = &debit.spend;
+    let bad = || std::io::Error::other("selected debit differs from retained EXEC assignment");
+    if debit.accepting == Hash64::default()
+        || debit.carrier == Hash64::default()
+        || hold.purpose != spend.purpose
+        || Some(spend.work) != view.assignment.map(|pair| pair.0)
+        || !super::distinct_schedule_blocks(hold.freeze_block, debit.certificate_block, debit.accepting)
+        || spend.schedule_id == Hash64::default()
+    {
+        return Err(bad());
+    }
+    // A released credit may have been assigned again in a later round.
+    // Its debit cannot count as a use of the original slot.
+    if (freeze.generation, freeze.round) != (generation, round) {
+        if view.schedule_id == Some(spend.schedule_id) {
+            return Err(bad());
+        }
+        return Ok(None);
+    }
+    if !view.eligible
+        || view.assignment != Some((spend.work, spend.purpose))
+        || view.schedule_id != Some(spend.schedule_id)
+        || spend.slot != slot
+        || hold.freeze_block != view.freeze_block
+        || freeze.credit_set != view.credit_set
+        || freeze.reservation != view.reservation
+        || freeze.allocation_policy != view.allocation_policy
+        || (freeze.first_slot, freeze.end_slot_exclusive) != (view.first_slot, view.end_slot_exclusive)
+    {
+        return Err(bad());
+    }
+    Ok(Some(Consumption {
+        carrier: debit.carrier,
+        accepting: debit.accepting,
+        signed_round: spend.signed_round,
+        permit_index: spend.permit_index,
+    }))
+}
+
+impl super::PalwChainStateV2 {
+    pub fn observed_schedule_slot(
+        &self,
+        generation: u64,
+        round: u64,
+        slot: u64,
+        policy: &super::SchedulePolicy,
+    ) -> std::io::Result<Option<super::ScheduleSlotView>> {
+        let Some(mut view) = self.retained_schedule_slot(generation, round, slot, policy)? else {
+            return Ok(None);
+        };
+        let data = view.assignment.and_then(|(work, _)| {
+            self.kernel_route.as_ref()?.aux.get(&(TABLE, super::key(USED, work)))
+        });
+        view.observation = Some(SelectedSlot {
+            slot_ms: crate::palw_unified_carrier_and_eligibility_v1::UAI1_CARRIER_SLOT_MS_V1,
+            origin_ms: policy.rate_clock.origin_ms(),
+            exec_mask: format!("{:016x}", policy.exec_slot_mask),
+            elapsed_ms: self.selected_rate_clock_ms()?,
+            consumption: match data {
+                Some(data) => consumption(data, &view, generation, round, slot)?,
+                None => None,
+            },
+        });
+        Ok(Some(view))
+    }
+}
+
 impl CarrierCounts {
     pub fn controls(self) -> Option<u64> {
         self.palw.checked_add(self.heartbeat)?.checked_add(self.base)?.checked_add(self.other_control)
@@ -175,6 +273,26 @@ mod tests {
                 reservation: CreditHold { freeze: freeze.clone(), freeze_block: h(18), purpose },
                 spend: ScheduledSpend { purpose, ..spend.clone() },
             };
+            let mut retained = super::super::ScheduleSlotView {
+                freeze_block: h(18),
+                credit_set: freeze.credit_set,
+                reservation: freeze.reservation,
+                allocation_policy: freeze.allocation_policy,
+                first_slot: freeze.first_slot,
+                end_slot_exclusive: freeze.end_slot_exclusive,
+                eligible: true,
+                schedule_id: Some(spend.schedule_id),
+                assignment: Some((spend.work, purpose)),
+                observation: None,
+            };
+            let raw = borsh::to_vec(&receipt).unwrap();
+            let observed = consumption(&raw, &retained, 4, 5, 21).unwrap().unwrap();
+            assert_eq!((observed.carrier, observed.accepting), (h(21), h(22)));
+            assert!(consumption(&raw, &retained, 4, 5, 22).is_err());
+            assert!(consumption(&raw[1..], &retained, 4, 5, 21).is_err());
+            retained.schedule_id = Some(h(42));
+            assert!(consumption(&raw, &retained, 4, 5, 21).is_err());
+            assert!(consumption(&raw, &retained, 4, 6, 21).unwrap().is_none());
             let debit = PalwDeltaEntryV2::KernelRouteRow {
                 table: TABLE,
                 key: super::super::key(USED, spend.work),
