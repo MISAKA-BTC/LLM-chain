@@ -401,10 +401,21 @@ impl State {
         selected: impl IntoIterator<Item = &'a PalwStateDeltaV2>,
         params: &crate::palw_state_v2::PalwStateParamsV2,
     ) -> io::Result<()> {
-        if self.last_point().is_none_or(|point| point.block != input.point.block) {
+        let tip = self.last_point().ok_or_else(invalid)?;
+        if tip.block != input.point.block {
             return Err(invalid());
         }
+        // An earlier legal clock is not necessarily the clock of the
+        // actual parent. Retain the last edge of the same verified walk.
+        let mut edge = None;
+        let selected = selected.into_iter().inspect(|delta| edge = Some(*delta));
         let prior = self.gc2_court_service_priors_v3(input.publication.claim, parent, selected, params)?;
+        let last = edge.ok_or_else(invalid)?;
+        let now = Observed::new(tip, self)?;
+        clocks::verify_failure_edge(&last.entries, tip, now, input.publication.clock, input.point.ms)?;
+        if &last.point != tip {
+            return Err(invalid());
+        }
         self.check_failure_at_cut_v3(input, receipts, Some(&prior))
     }
 

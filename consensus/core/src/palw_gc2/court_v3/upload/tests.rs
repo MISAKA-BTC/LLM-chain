@@ -399,6 +399,62 @@ fn delivery_and_payer_return_remain_distinct_while_storage_is_reserved() {
 }
 
 #[test]
+fn mixed_funding_reopens_the_actual_pre_failure_prefix_and_keeps_later_deposits_separate() {
+    use crate::palw_state_v2::CourtPointV3;
+    let grant = Source {
+        id: h(23),
+        owner: h(22),
+        currency: h(26),
+        asset: Asset::Service,
+        opening: 30,
+        recipient: h(31),
+        refund: h(27),
+        burn: h(29),
+        cap: 30,
+    };
+    let sources = [Source { id: h(63), asset: Asset::Principal, ..grant }, grant, Source { id: h(64), ..grant }];
+    let plan = Plan { variants: std::array::from_fn(|_| sources.to_vec()) };
+    let at = CourtPointV3 { block: h(93), daa: 8, ms: 2001 };
+    for (block, present) in [(93, true), (94, false)] {
+        let (mut b, next) = filing_prefix(Some(pos(block, at.ms)));
+        b.scope.funding = hash(TAG, &sources.as_slice()).unwrap();
+        b.scope.failure_plan = hash(TAG, &plan).unwrap();
+        let mut fixed = FailureRecord {
+            fixed: at,
+            terminal: Failure::CertifiedUnsettled,
+            lock: None,
+            native_fees_at_cut: 0,
+            native_fees_after_cut: 0,
+            pending_at_cut: u64::from(present),
+            inconclusive_at_lock: 0,
+            adverse_after_cut: false,
+        };
+        let prefix = borsh::to_vec(&b).unwrap();
+        let initial = b.failure_deposits(&sources, &plan, fixed).unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[&grant.id].at_failure.is_some(), present);
+        assert_eq!(initial[&grant.id].current.held, 15);
+        let at_end = Position { block: h(98), group: u32::MAX, order: u32::MAX, ms: next.accepted.ms + 1 };
+        b.sweep(at_end, &[(next.case, BTreeSet::new())].into()).unwrap();
+        fixed.lock = Some(CourtPointV3 { block: h(99), daa: 12, ms: b.times.limits.lock_ms });
+        let tail = b.failure_deposits(&sources, &plan, fixed).unwrap();
+        let d = tail[&grant.id];
+        assert_eq!(d.at_failure, initial[&grant.id].at_failure);
+        assert_eq!(d.at_lock, Some(d.current));
+        assert_eq!((d.current.due, d.current.held), (15, 5));
+        let mut reordered = sources;
+        reordered.swap(0, 2);
+        let other = Plan { variants: std::array::from_fn(|_| reordered.to_vec()) };
+        assert!(b.failure_deposits(&reordered, &other, fixed).is_err());
+        b.scope.funding = hash(TAG, &reordered.as_slice()).unwrap();
+        assert!(b.failure_deposits(&reordered, &other, fixed).is_err());
+        let restored: Book = borsh::from_slice(&prefix).unwrap();
+        fixed.lock = None;
+        assert_eq!(restored.failure_deposits(&sources, &plan, fixed).unwrap(), initial);
+    }
+}
+
+#[test]
 fn exact_last_part_survives_restart_and_a_skipped_clock_does_not_invent_a_verdict() {
     let (mut b, p) = prefix();
     let case = p.case;

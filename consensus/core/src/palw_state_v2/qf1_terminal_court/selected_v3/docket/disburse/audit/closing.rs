@@ -99,44 +99,43 @@ impl CourtPaymentAuditV3 {
         {
             return Err(invalid());
         }
-        let mut grants = BTreeMap::new();
-        for grant in &contract.failure.variants[fixed.terminal as usize] {
-            if book.spent.contains(&grant.id) && grants.insert(grant.id, grant).is_some() {
+        // Mixed grants use the same signed inventory and the same
+        // deposit checks as an all-service close. Reserve temporary
+        // encoding and ID-index space for the unbooked sources too.
+        let width = borsh::object_length(&contract.failure)? as u64;
+        let scratch = (contract.sources.len() as u64).checked_mul(256).and_then(|n| n.checked_add(width)).ok_or_else(invalid)?;
+        let _temporary = reserve_native_pending_requests_v1(scratch).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
+        let mut deposits = book.failure_deposits(&contract.sources, &contract.failure, fixed)?;
+        let limits = book.times.limits;
+        let mut first = 0usize;
+        let last_before_lock = limits.lock_ms.checked_sub(1).ok_or_else(invalid)?;
+        for &grant in &contract.sources {
+            let source = grant.id;
+            let Some(history) = deposits.remove(&source) else { continue };
+            let origin = self.sources.get_mut(&source).filter(|s| s.claim == claim).ok_or_else(invalid)?;
+            if origin.due != history.current.due {
                 return Err(invalid());
             }
-        }
-        let deposited = book.booked_at_failure(fixed)?;
-        let limits = book.times.limits;
-        // The reverse walk ends at the earliest deposit. A failure with
-        // only later deposits is outside this walk and must not be claimed
-        // as an observed edge. Even one earlier deposit brings it in scope,
-        // independently of mixed grants and incomplete settlement inputs.
-        if !at_lock && !deposited.is_empty() {
-            self.closing.boundary(fixed.fixed, limits.publication_ms)?;
-        }
-        let last_before_lock = limits.lock_ms.checked_sub(1).ok_or_else(invalid)?;
-        for (&id, entry) in &book.entries {
-            let source = entry.start.source;
-            let grant = *grants.remove(&source).ok_or_else(invalid)?;
-            entry.start.check_service(&grant, entry.ordinary_source, grant.opening)?;
-            let origin = self.sources.get_mut(&source).filter(|s| s.claim == claim).ok_or_else(invalid)?;
-            if !at_lock {
-                let p = fixed.fixed;
-                origin.miss = book.deposit_at_publication_miss(id, p.block, p.ms)?.map(|d| AtCut::new(p.block, d, grant));
+            if let Some(d) = history.at_failure {
+                first = first.checked_add(1).ok_or_else(invalid)?;
+                if !at_lock {
+                    origin.miss = Some(AtCut::new(fixed.fixed.block, d, grant));
+                }
             }
             if let Some(lock) = fixed.lock {
-                let d = book.deposit_at_lock(id, lock.block, lock.ms)?;
-                origin.lock = Some(AtCut::new(lock.block, d, grant));
+                origin.lock = Some(AtCut::new(lock.block, history.at_lock.ok_or_else(invalid)?, grant));
                 self.closing.boundary(lock, last_before_lock)?.locks.push(source);
             }
-            if deposited.contains(&source) != (at_lock || origin.miss.is_some()) {
-                return Err(invalid());
-            }
         }
-        if !grants.is_empty() {
+        if !deposits.is_empty() {
             return Err(invalid());
         }
-        if deposited.len() == contract.sources.len() && !deposited.is_empty() {
+        // Only deposits already present at the first failure bring its
+        // edge into the walk. A later First never supplies a missing prior.
+        if !at_lock && first != 0 {
+            self.closing.boundary(fixed.fixed, limits.publication_ms)?;
+        }
+        if first == contract.sources.len() && first != 0 {
             let plan = Complete {
                 scope: book.scope,
                 publication: book.times.clone(),

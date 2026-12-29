@@ -289,6 +289,10 @@ fn only_the_real_cursor_pair_can_cross_the_first_publication_and_lock_boundaries
     let raw = borsh::to_vec(&journal).unwrap();
     let mut restored: Vec<Entry> = borsh::from_slice(&raw).unwrap();
     assert_eq!(clocks::previous(&restored, &point(next), next).unwrap(), previous);
+    let check = |prior, terminal| clocks::verify_failure_edge(&restored, &point(next), next, prior, terminal);
+    check(previous.ms, next.ms).unwrap();
+    assert!(check(previous.ms - 1, next.ms).is_err());
+    assert!(check(previous.ms, next.ms + 1).is_err());
     assert!(clocks::previous(&restored[..1], &point(next), next).is_err());
     assert!(clocks::previous(&pair(at(79, previous.ms), next), &point(next), next).is_err());
     assert!(clocks::previous(&pair(previous, at(82, next.ms)), &point(next), next).is_err());
