@@ -23,6 +23,8 @@ use kaspa_wrpc_client::KaspaRpcClient;
 use serde_json::{Value, json};
 use std::io;
 
+mod classes;
+pub use classes::class_candidates;
 mod court_v3;
 mod duty;
 mod economics;

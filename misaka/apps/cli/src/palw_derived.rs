@@ -67,6 +67,7 @@ use std::time::Duration;
 /// id means nothing without the chain it was made on.
 pub(crate) struct Reader {
     pub(crate) client: KaspaRpcClient,
+    pub(crate) params: kaspa_consensus_core::config::params::Params,
     network_domain: Hash64,
     /// The node's network's attempt rule (`CoreV1` where `palw_offence_attribution` is armed —
     /// testnet-12): the rule the chain recomputes a claim's `output_root` under, so the one this
@@ -111,7 +112,7 @@ pub(crate) async fn connect(ctx: &Ctx) -> Result<Reader, CliError> {
         Some(params.genesis.hash),
     );
     let attempt_rules = kaspa_consensus_core::palw_attempt_rules_v1::palw_attempt_rules_of_params_v1(&params);
-    Ok(Reader { client, network_domain, attempt_rules })
+    Ok(Reader { client, params, network_domain, attempt_rules })
 }
 
 pub(crate) fn parse_claim_id(s: &str) -> Result<Hash64, CliError> {

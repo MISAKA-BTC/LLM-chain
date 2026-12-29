@@ -1433,6 +1433,9 @@ enum VerifierCmd {
 enum ModelCmd {
     /// Every class: name, status, share, budget, prompt lane, market.
     List {
+        /// Read only the class table in one session. No registry names or admission verdict.
+        #[arg(long)]
+        classes_only: bool,
         #[command(flatten)]
         profile: ProfileArgs,
     },
@@ -4934,8 +4937,9 @@ async fn run_cli() -> std::process::ExitCode {
                 Err(e) => Err(e),
             }
         }),
-        Command::Model(ModelCmd::List { profile: args }) => Box::pin(async move {
+        Command::Model(ModelCmd::List { profile: args, classes_only }) => Box::pin(async move {
             match profile(&args) {
+                Ok(p) if classes_only => operator::market::model_candidates(ctx, p).await,
                 Ok(p) => operator::market::model_list(ctx, p).await,
                 Err(e) => Err(e),
             }
