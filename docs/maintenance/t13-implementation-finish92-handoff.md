@@ -1306,3 +1306,30 @@ LLMarket `a29585b049` から本体・回帰32ファイル +1133/−117、新規�
 LLMarket `6d4d11d5ed` からRust 14ファイル +1076/−190、新規回帰13件。Studio差分なし。LLMarket統合先 `e35c92399f`、Studio `44faee8`、復旧枝 `84193b6da2`、仕様枝との仮マージに競合なし。累積構文確認はLLMarket Rust 846・Python 44・TOML 7・lock 1・JSON 3、復旧枝Rust 26、Studio Rust 30・TS/TSX 30。[合成入力のAPI](t13-recovery-closure-api.md)は共通予約上限で未送信。回答採用なし。
 
 99行は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2を維持。R19独立監査・R63実測・R66性能・型検査・ビルド・実動は①。T12移行、公開発効、実資金操作、配備、pushなし。
+
+<a id="handoff173"></a>
+## 173　C口の料金と実拘束、GC2の資料原資、EXEC候補と復旧
+
+T13新規Genesis、正本 `6261f0c428`。①は[第172回](#handoff172)を含むこの節のLLMarket HEADとStudio `e99ccd4` を統合する。[全46行の手順](t13-recovery-closure-drill.md#funds173)。以下の数値は合成回帰の期待値であり実測値ではない。
+
+### R01・02・20〜25・30　C口と通常クライアント
+
+LLMarket `18781c37d3`、Studio `e99ccd4`。RFC-0010 §11.3〜5、RFC-0012 §13。選択済みAssignmentのCase、元の料金表と見積、受理済み要求の和集合、初回応答と実支払の履歴を開く。各単位を一度だけ走査し、未回答・応答済み未払・既払ごとの件数と正規の開示長を再構成する。単価、記録長上限、R2を含む保持量の算出は既存の受付処理と共有。最長経路での目録見積と、最終片を含む実際の開示長を別に扱う。現在の実UTXOは従来のcheck_viewで金額・script・選択位置・世代を再確認する。払出先の現在残高を履行の根拠にしない。
+
+- 既存の運用者向けop 227に `positive-source-accounting-v2` を追加。SDKのselected_source_accountingは、元の料金表ID、対象単位の所属と単価、全区分の数量、消費済み支出、原資と残額を照合する。保管中の資本と余剰は拘束内。料金表上の未割当役務費は費用残額の内数。支払先や返金権を生じさせない。照会中の保護状態変更・履歴欠落・不整合では再取得する。
+- CLI `palw positive-source-payment --request <RequestId> --result <ResultId> --unit <番号> --json` は内訳を必須とする。旧ノードには明示的な `--amounts-only` と旧SDKのselected_source_paymentを維持。旧RPCの正常応答にbasisを追加しない。Studioは旧レポートで内訳がない旨を表示する。新しい内訳に欠落や金額矛盾があれば表示を保留する。Studioの通常照会には更新済みのCLIとノードを使用する。
+- `original_case_rates_price_each_partition_and_surplus_without_counting_reservations_twice` と `repricing_distinguishes_earned_pending_and_paid_units_across_a_payment_reorg`。異なる単価で資料上限84、他役務上限87、実測した未割当分77、未回答23、未払19、既払42。初期252、現210＝費用残129＋資本70＋余剰11。支払を撤回して未払61・既払0・現252。前の数量や継続原資が残れば拒否。合計一致でも区分の差替え、単価変更、上限超過、桁あふれを拒否。
+- `original_accounting_cannot_be_downgraded_to_a_legacy_fee_floor_or_another_view`、`source_holds_do_not_emit_payment_amounts_or_take_signing_parameters`、`source_report_checks_the_selected_cursor_before_exposing_a_paid_unit`、Studio ui/test/positive-source.test.ts。旧応答と新応答の混同を拒否。2の53乗を超える額も1単位の差を検出する。
+- 旧r1はBind・record・検査の受取権原本を持たない。観測だけでC口を閉じず、A/Jに課金しない。新規op8/13の契約と交代目録、保持再提示、専用終了枠とFullの通常支出は未完。未割当のwire・署名domainや未発効値を追加していない。
+
+### その他の実装と回帰
+
+- R07・09・10・13・14・26、`8afdd56d95`。GC2のCourt受付・候補・再生で、別Claim・旧世代を含む主・参照費と両方の再拘束釣銭を再照合。First預金や通常料との重複を拒否。回帰 `paired_change_is_held_on_its_response_edge_until_release_but_never_recharged`、`first_projection_reopens_other_claims_material_inputs_and_transactions_after_slot_release`。生成位置だけで加算し、解放と原本撤回を区別。各保管者の履行を示す認証原本からの対価確定と個別返金は未完。
+- R03・04、`bcd113cf0c`。GC2候補の追加ごとに署名済み本体、SCHEDULE、選択順の遅延EXEC、Courtの認可費用を再計算。全体とF003専用枠の合算超過では直前の構成を残し、新しい検査で原本異常はエラーとする。回帰 `selected_family_and_exec_trial_share_the_funded_body_and_internal_call_limit`、`optional_annex_preserves_f003_and_keeps_the_last_fitting_selection`。TFO2の履歴と4役で入力前21回、SCHEDULE初回最大でVSS再検査前24回の構成は現行18回を超える。上限・発効表は変更せず、旧CALLと最大構成の共存条件は継続照合。
+- R05・17、`5ad021b9a9`。同じ旧・訂正起点の独立承認資料は世代ファイルが違っても共通区間の直接親、coinbase、支払順、留保・既払を突合。第172回のthrough_export末尾で位置表を返していなかった箇所も修正。回帰 `recovery_exports_require_the_same_original_edges_and_drain_order_before_a_fork`、`recovery_exports_compare_shared_locks_before_later_settlement_and_keep_shared_receipts`。分岐後の正規支払は許す。共通原本の欠落・改変では停止。独立承認、実既払原本、原因別の解除規則、全writer復帰は未完。
+
+### 静的確認と分担
+
+LLMarket `ffdfdc1f61` からRust 22ファイル +1076/−138、新規Rust回帰9件。Studio `59a809a` から4ファイル +91/−3、TypeScript回帰1件追加、Rust回帰拡張。LLMarket統合先 `e35c92399f`、Studio `44faee8`、復旧枝 `84193b6da2`、仕様枝の仮マージに競合なし。累積構文確認はLLMarket Rust 847・Python 44・TOML 7・lock 1・JSON 3、復旧枝Rust 26、Studio Rust 30・TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予約上限で未送信。回答採用なし。
+
+[99行](t13-implementation-finish92.md)の実装確認77、要修正19、検証のみ1、承認・外部入力待ち2は維持。型検査・ビルド・実動、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、実資金操作、配備、pushなし。
