@@ -7,8 +7,8 @@ const ML_DOMAIN: &[u8] = b"kaspa-pq-v2/tx/mldsa87";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Scope {
     MarketMlDsa87V1(Hash64),
-    EvmMeteredFalcon { schedule: crate::evm::falcon512::Schedule, chain: u64, from_daa: u64 },
     EvmFalconPadded512V2 { genesis: Hash64, chain: u64, generation: u64, suite: u32 },
+    EvmMeteredFalcon { schedule: crate::evm::falcon512::Schedule, chain: u64, from_daa: u64 },
 }
 struct Success {
     scope: Scope,
