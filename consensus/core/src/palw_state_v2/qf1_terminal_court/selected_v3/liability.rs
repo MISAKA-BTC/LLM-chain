@@ -333,12 +333,13 @@ impl State {
         }
         let account = self.gc2_court_material_account_v3(claim)?.ok_or_else(invalid)?;
         let Some(failure) = account.failure else { return Ok(None) };
-        contract.failure.check(&contract.sources)?;
-        let sources = &contract.failure.variants[failure.terminal as usize];
-        let item = sources.iter().find(|s| s.id == source).copied().ok_or_else(invalid)?;
-        if item.asset == Asset::Service && self.gc2_court_service_v3(claim)?.is_some_and(|book| book.spent.contains(&source)) {
+        let book = self.gc2_court_service_v3(claim)?;
+        let booked = book.as_ref().map(|b| &b.spent);
+        let mut pending = contract.failure.pending_sources(&contract.sources, failure.terminal, booked)?;
+        if booked.is_some_and(|b| b.contains(&source)) {
             return Ok(None);
         }
+        let item = pending.find(|s| s.id == source).copied().ok_or_else(invalid)?;
         Ok(Some((row, item)))
     }
 

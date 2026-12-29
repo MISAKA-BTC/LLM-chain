@@ -11,6 +11,7 @@ use kaspa_consensus_core::{
 // Bound each nested series entry, but compute totals across the full account.
 const DISPLAY: usize = 32;
 mod filings;
+mod sources;
 
 fn point(p: CourtPointV3) -> Value {
     json!({"block":p.block,"daa":p.daa.to_string(),"ms":p.ms.to_string()})
@@ -81,7 +82,8 @@ pub fn selected_court_v3(
     if row.claim != claim || row.reservation != reservation || row.original.block != original || Some(row.work) != work {
         return Err(bad("GC2CRT03 differs from the selected Original or its reservation"));
     }
-    let limits = state.gc2_court_registration_v3(reservation)?.ok_or_else(|| bad("missing GC2CRT03 original limits"))?.limits;
+    let contract = state.gc2_court_registration_v3(reservation)?.ok_or_else(|| bad("missing GC2CRT03 original limits"))?;
+    let limits = contract.limits;
     let account = state.gc2_court_material_account_v3(claim)?.ok_or_else(|| bad("missing selected GC2CRT03 account"))?;
     let selected_ms = state.selected_rate_clock_ms()?.ok_or_else(|| bad("missing selected GC2CRT03 clock"))?;
     // The absence of a missed cut after T_pub is valid only with the
@@ -133,7 +135,11 @@ pub fn selected_court_v3(
         });
         v
     });
+    let inventory = account.failure.map(|f| sources::project(
+        &contract.failure, &contract.sources, f, journal.as_ref().map(|book| &book.spent)
+    )).transpose()?;
     let subject = json!({
+        "failureSources":inventory,
         "claim":claim,"reservation":reservation,"work":row.work,"original":point(row.original),
         "g14":row.g14.map(reference),"certificate":row.certificate.map(reference),
         "locked":row.locked.map(point),"missed":missed,"adverse":row.adverse.map(|(at,_)|point(at)),

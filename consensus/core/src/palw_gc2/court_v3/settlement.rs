@@ -173,6 +173,26 @@ pub struct Plan {
     pub variants: [Vec<Source>; 3],
 }
 impl Plan {
+    /// Recover the original order after removing only service deposits
+    /// already owned by the selected docket. Even a retired slot remains
+    /// booked. This read confers neither a payout nor a new authority.
+    pub fn pending_sources<'a>(
+        &'a self,
+        original: &[Source],
+        failure: Failure,
+        booked: Option<&'a BTreeSet<Hash64>>,
+    ) -> io::Result<impl Iterator<Item = &'a Source> + 'a> {
+        self.check(original)?;
+        let variant = &self.variants[failure as usize];
+        if let Some(used) = booked {
+            let matched = variant.iter().filter(|s| s.asset == Asset::Service && used.contains(&s.id)).count();
+            if matched != used.len() {
+                return Err(invalid());
+            }
+        }
+        Ok(variant.iter().filter(move |s| !booked.is_some_and(|b| b.contains(&s.id))))
+    }
+
     pub fn check(&self, original: &[Source]) -> io::Result<()> {
         let mut ids = BTreeSet::new();
         if original.is_empty() || self.variants.iter().any(|v| v.as_slice() != original) {
