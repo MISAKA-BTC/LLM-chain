@@ -102,6 +102,8 @@ Rust 18ファイルの構文・差分と回帰定義（新規17件・既存ま�
 
 [20組の操作・復元・受入表とAPI利用記録](docs/maintenance/t13-client-completion.md)。専用ブランチの実装はLLMarket 79663c7f69 → f9653167f6 → 31863d7cb8 → f57d1f0fd9 → 9ef810cbd8、Studio 4a7c01ef3b → 2416ec8 → d8f7d8f → 6e40d5c。市場の個別効果、Falconの選択履歴、旧P2保護、Unix版WalletとCLIの入力予約、外部受領、役務支払と後続Jobを接続。原本と発効条件を維持し、公開世代の変化で再読する。
 
+**2026-12-29　Codex③　clients79の追記**　LLMarket 838d34f00a → 4b6e4fdb71、Studio b37ee1c → f2b3835、手順32cb7c1。[受理位置の復元、混在取引とモデル候補](docs/maintenance/t13-client-locations-and-classes.md)に実装入口、両読取の更新順、外部採掘と表示承認の再開、未実行の回帰を記録。独立復旧・外部履行の現在照合は②待ち。型検査・ビルド・全46項目の実行は別担当。公開条件に変更なし。
+
 **2026-12-29　Codex③　clients78の追記**　LLMarket 9524751a4c → 98b55c4827、Studio 8b0394a → 4d5dac5、手順b37ee1c。[送信記録と市場支払の選択履歴](docs/maintenance/t13-client-dispatch-and-payment-path.md)にWallet・WASMの送信枠、原資、旧版互換、市場支払と役務再開の確認手順を記録。独立復旧と外部履行の現在照合は②の供給待ち。型検査・ビルド・全46項目の実行は別担当。公開条件に変更なし。
 
 **2026-12-29　Codex③　clients77の追記**　LLMarket a73e260d2b → bae54a6271、Studio c46ba11 → 8fee2dc、手順8b0394a。[受領の再照会、混在注文と後続Job](docs/maintenance/t13-client-pool-and-handoff.md)に適用順、通常入口、署名原本、再開、世代変更と未実行の回帰を収録。独立復旧・外部履行の現在照合は②待ち。全モデルの無人循環は未判定。型検査・ビルド・全46項目の実行は別担当。公開条件に変更なし。

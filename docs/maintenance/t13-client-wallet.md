@@ -1,5 +1,9 @@
 # T13 Wallet・WASM・モデル表示の担当記録　clients43・clients50
 
+## 2026-12-29　Codex③　clients79
+
+Wallet・WASMの受理位置と撤回位置を同時保存。PAYLOC01を読むWalletと共有予約側を同時に更新する。旧記録の未収録位置は不明。 LLMarket 4b6e4fdb71、Studio f2b3835、手順32cb7c1。[通常経路・回帰と再開](t13-client-locations-and-classes.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-29　Codex③　clients78
 
 Wallet・WASMで送信前の入力照合、原本の保留観測と試行記録を追加。新タグ10を扱うWalletと共有予約読取側を一緒に更新する。 LLMarket 98b55c4827、Studio 4d5dac5、手順b37ee1c。[実装・回帰と再開](t13-client-dispatch-and-payment-path.md)。型検査・ビルド・試験実行は別担当。

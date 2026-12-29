@@ -1,5 +1,9 @@
 # T13 市場クライアントの署名原本・資産・出金の照合
 
+## 2026-12-29　Codex③　clients79
+
+別署名者の入金移転と同一通番の注文について、返金先・額・期限・途中の全額拘束を照合。名称や画像の承認が食い違っても検査済み残高を保持。 LLMarket 4b6e4fdb71、Studio f2b3835、手順32cb7c1。[通常経路・回帰と再開](t13-client-locations-and-classes.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-29　Codex③　clients78
 
 返金、売却代金、価格改善分の未受理と複数一致でも、選択経路とcoinbase全出力を照合。本文不足なら債務を保持し進捗を不明に戻す。 LLMarket 98b55c4827、Studio 4d5dac5、手順b37ee1c。[実装・回帰と再開](t13-client-dispatch-and-payment-path.md)。型検査・ビルド・試験実行は別担当。

@@ -1,5 +1,9 @@
 # T13 クライアントの操作と復元　2026-12-27 clients43・clients50
 
+## 2026-12-29　Codex③　clients79
+
+有償グループの実際の受理元を照合。model list --classes-only とStudioの候補一覧からIDだけをPOSITIONへ渡し、認可と表示承認を再読する。 LLMarket 4b6e4fdb71、Studio f2b3835、手順32cb7c1。[通常経路・回帰と再開](t13-client-locations-and-classes.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-29　Codex③　clients78
 
 分割送金、応答消失後の原本、役務の割当離脱と再選択の手順を追加。同一先端でも古い見積りを除外する。 LLMarket 98b55c4827、Studio 4d5dac5、手順b37ee1c。[実装・回帰と再開](t13-client-dispatch-and-payment-path.md)。型検査・ビルド・試験実行は別担当。

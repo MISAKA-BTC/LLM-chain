@@ -1,5 +1,9 @@
 # T13 クライアント統合引継ぎ　clients51
 
+## 2026-12-29　Codex③　clients79
+
+選択受理の元ブロック、混在取引、モデル候補と承認の再照会を追加。独立復旧と保護された外部履行の現在照合は②の引継ぎ待ち。 LLMarket 4b6e4fdb71、Studio f2b3835、手順32cb7c1。[通常経路・回帰と再開](t13-client-locations-and-classes.md)。型検査・ビルド・回帰実行は別担当。
+
 ## 2026-12-29　Codex③　clients78
 
 Walletの送信枠と原資、市場の支払先、Studioの役務再開を照合。Falcon独立復旧と保護された外部履行は②の供給待ち。 LLMarket 98b55c4827、Studio 4d5dac5、手順b37ee1c。[実装・回帰と再開](t13-client-dispatch-and-payment-path.md)。型検査・ビルド・試験実行は別担当。
