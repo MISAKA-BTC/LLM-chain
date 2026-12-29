@@ -346,7 +346,9 @@ mod tests {
             claim: h(12), approval: h(13), actor: h(14), duty: [15; 64], miner: a.miner, payout: h(16), final_daa: 50,
         };
         let registered = crate::palw_tb1::exec_registration::bonded_beneficiary(&a.miner, receipt.payout);
-        let read = |r| registered_recipient(&a, h(12), 42, registered, r);
+        let read = |r: &crate::palw_state_v2::qf1_terminal_court::PublicFinalReceipt| {
+            registered_recipient(&a, h(12), 42, registered, r)
+        };
         assert_eq!(read(&receipt), Some(h(16)));
         receipt.payout = h(14);
         assert_eq!(read(&receipt), None);
