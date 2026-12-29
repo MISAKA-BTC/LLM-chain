@@ -167,6 +167,24 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
         confirmed.state_root()
     );
     assert!(crate::palw_state_v2::revert_delta_v2(&confirmed, &later, &params).is_err());
+    // Both replay directions must still see the previous native frame
+    // when the new Settlement frame is installed or removed, even if the
+    // two head rows and the new payment delta are internally consistent.
+    let at = delta.entries.len() - 2;
+    let prior_key = (KERNEL_AUX_TABLE, NativeRowKey::AssignmentJournalFrame { assignment: f.assignment, ordinal: 1 }.encode());
+    let mut torn = parent.clone();
+    torn.kernel_route.as_mut().unwrap().aux.remove(&prior_key).unwrap();
+    assert!(check(&torn, &delta, boundary).is_err());
+    let mut torn = parent.clone();
+    for entry in &delta.entries[..at] {
+        apply_delta_entry(&mut torn, entry, false).unwrap();
+    }
+    torn.kernel_route.as_mut().unwrap().aux.remove(&prior_key).unwrap();
+    assert!(apply_delta_entry(&mut torn, &delta.entries[at], false).is_err());
+    let mut torn = confirmed.clone();
+    apply_delta_entry(&mut torn, delta.entries.last().unwrap(), true).unwrap();
+    torn.kernel_route.as_mut().unwrap().aux.remove(&prior_key).unwrap();
+    assert!(apply_delta_entry(&mut torn, &delta.entries[at], true).is_err());
     let mut state = parent.clone();
     for entry in &delta.entries {
         apply_delta_entry(&mut state, entry, false).unwrap();

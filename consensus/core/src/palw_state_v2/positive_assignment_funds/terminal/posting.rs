@@ -27,7 +27,7 @@ impl Account<'_> {
         self.project(state, slot, self.original(state)?)
     }
 
-    fn original(&self, state: &PalwChainStateV2) -> Option<NativeRowKey> {
+    pub(super) fn original(&self, state: &PalwChainStateV2) -> Option<NativeRowKey> {
         let rows = PositiveRowsV2::new(state);
         let id = self.assignment;
         let key = match self.purpose {
@@ -188,6 +188,47 @@ impl Changes {
             batch::check_marker(aux, line, slot.input, Some(slot.origin))?;
         }
         Some(())
+    }
+
+    /// Locate the slot directly in the retained native block delta. Do
+    /// not persist or accept an independent offset alongside the carrier.
+    /// Other native operations may precede and follow this transaction.
+    pub(super) fn locate(&self, slot: &batch::Full, delta: &PalwStateDeltaV2) -> Option<std::ops::Range<usize>> {
+        let first = slot.lines.first()?.obligation.id_v1();
+        let mut at = None;
+        let keys: std::collections::BTreeSet<_> = slot.lines.iter().map(|line| line.obligation.id_v1()).collect();
+        if keys.len() != slot.lines.len() {
+            return None;
+        }
+        let mut found = 0usize;
+        for (index, entry) in delta.entries.iter().enumerate() {
+            if let PalwDeltaEntryV2::KernelRouteRow { table: PALW_SETTLEMENT_ONCE_TABLE_V1, key, .. } = entry {
+                if keys.contains(key.as_slice()) {
+                    found = found.checked_add(1)?;
+                    if key.as_slice() == first.as_slice() {
+                        at = Some(index);
+                    }
+                }
+            }
+        }
+        if found != keys.len() {
+            return None;
+        }
+        let start = at?;
+        let end = start.checked_add(found)?.checked_add(self.responses.len())?.checked_add(1)?;
+        self.check_entries(slot, record::interval(delta, slot.origin, start..end)?)?;
+        // Earlier partial spends in the same block can move this cursor.
+        // Once drained there is no later continuation or second write.
+        let funding = self.after.key().encode();
+        if delta
+            .entries
+            .get(end..)?
+            .iter()
+            .any(|entry| matches!(entry, PalwDeltaEntryV2::KernelRouteRow {table: KERNEL_AUX_TABLE, key, ..} if *key == funding))
+        {
+            return None;
+        }
+        Some(start..end)
     }
 
     /// Both attach and detach inspect the original forward interval.

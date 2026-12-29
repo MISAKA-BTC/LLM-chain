@@ -77,6 +77,7 @@ impl Full {
 // A restart or a just-completed batch must authenticate the same history
 // without a speculative next debit (including after the very last slot).
 pub(super) struct Progress {
+    pub completed: Vec<Full>,
     pub pending: usize,
     pub next: Option<Full>,
 }
@@ -134,10 +135,10 @@ impl Frozen {
         (total > 0 && total == payment.outputs.iter().try_fold(0u64, |n, (_, v)| n.checked_add(*v))?).then_some(lines)
     }
 
-    pub(super) fn replay(
+    pub(super) fn reopen(
         mut self,
         accounts: &[Account<'_>],
-        completed: &[Full],
+        completed: &[(NativeOutpoint, AcceptedOrigin)],
         candidate: Option<(usize, AcceptedOrigin)>,
         aux: &Aux,
     ) -> Option<Progress> {
@@ -157,9 +158,11 @@ impl Frozen {
         }
         let mut previous = accounts.first()?.close.origin;
         let mut result = None;
+        let mut restored = Vec::new();
+        restored.try_reserve_exact(completed.len()).ok()?;
         for old in completed.iter().map(Some).chain(candidate.map(|_| None)) {
             let (at, original) = match old {
-                Some(record) => (record.origin, record.original),
+                Some((original, origin)) => (*origin, *original),
                 None => {
                     let (i, at) = candidate?;
                     (at, accounts.get(i)?.original)
@@ -175,7 +178,7 @@ impl Frozen {
                 if !consumed.insert(line.obligation.id_v1()) {
                     return None;
                 }
-                check_marker(aux, line, a.current, old.map(|r| r.origin))?;
+                check_marker(aux, line, a.current, old.map(|r| r.1))?;
             }
             let expected = Full {
                 assignment: a.assignment,
@@ -192,10 +195,8 @@ impl Frozen {
                 payment: self.payments.get(i)?.clone(),
                 lines,
             };
-            if let Some(record) = old {
-                if record != &expected {
-                    return None;
-                }
+            if old.is_some() {
+                restored.push(expected);
             } else {
                 result = Some(expected);
             }
@@ -212,7 +213,20 @@ impl Frozen {
                 check_marker(aux, &line, a.current, None)?;
             }
         }
-        Some(Progress { pending, next: result })
+        Some(Progress { completed: restored, pending, next: result })
+    }
+
+    #[cfg(test)]
+    pub(super) fn replay(
+        self,
+        accounts: &[Account<'_>],
+        completed: &[Full],
+        candidate: Option<(usize, AcceptedOrigin)>,
+        aux: &Aux,
+    ) -> Option<Progress> {
+        let origins: Vec<_> = completed.iter().map(|r| (r.original, r.origin)).collect();
+        let result = self.reopen(accounts, &origins, candidate, aux)?;
+        (result.completed.as_slice() == completed).then_some(result)
     }
 
     #[cfg(test)]
@@ -332,7 +346,14 @@ mod tests {
                 assert!(paid.check_unspent(&aux).is_none());
                 history.push(paid);
             }
-            let complete = frozen().replay(&accounts, &history, None, &aux).unwrap();
+            let mut origins: Vec<_> = history.iter().map(|full| (full.original, full.origin)).collect();
+            let complete = frozen().reopen(&accounts, &origins, None, &aux).unwrap();
+            assert_eq!(complete.completed, history);
+            origins.swap(0, 1);
+            assert!(frozen().reopen(&accounts, &origins, None, &aux).is_none());
+            origins.swap(0, 1);
+            origins[1].1.carrier_transaction = origins[0].1.carrier_transaction;
+            assert!(frozen().reopen(&accounts, &origins, None, &aux).is_none());
             assert_eq!(complete.pending, 0);
             assert!(complete.next.is_none());
             assert!(frozen().next(&accounts, &history, order[0], at(27), &aux).is_none());

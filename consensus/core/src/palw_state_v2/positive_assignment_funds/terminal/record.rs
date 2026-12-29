@@ -3,10 +3,10 @@
 //! spends have their own accepted order and therefore their own ordinals.
 //! Neither these projections nor archived bytes authorize a new Open.
 use super::*;
-use crate::palw_state_v2::positive_assignment_case::CaseServicesV2;
+use crate::palw_state_v2::positive_assignment_case::{CaseServicesV2, source::source_material};
 use misaka_palw_positive_contract::{
     assignment::rows::{AssignmentJournalHeadRow, AssignmentUseRow},
-    rows::JournalHeadRow,
+    rows::{AcceptedOrigin, JournalHeadRow},
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -51,13 +51,91 @@ pub(in super::super) struct Closure {
 pub(in super::super) struct Spend<'a> {
     pub carrier: &'a NativeAcceptedCaseCarriageV2,
     pub delta: &'a PalwStateDeltaV2,
-    pub interval: std::ops::Range<usize>,
 }
 
-impl<'a> Spend<'a> {
-    pub(super) fn entries(&self) -> Option<&'a [PalwDeltaEntryV2]> {
-        interval(self.delta, self.carrier.origin(), self.interval.clone())
+// A completed cursor holds its one terminal material in the same
+// persisted row that zeroes the original balance. A pending cursor may
+// already have an earlier *partial* material. Never count it as a Full.
+pub(super) fn paid_origin(account: &Account<'_>, before: NativeRowBody, after: NativeRowBody) -> Option<Option<AcceptedOrigin>> {
+    if before == after {
+        return Some(None);
     }
+    let material = match &after {
+        NativeRowBody::AssignmentFunding(row) => row.last_settlement?,
+        NativeRowBody::Funding(row) => row.last_settlement?,
+        NativeRowBody::AssignmentProverFunding(row) => row.last_settlement?,
+        _ => return None,
+    };
+    if material != source_material(material.origin).ok()?
+        || !precedes(account.close.origin, material.origin)
+        || after != account.settled_body(before, material)?
+    {
+        return None;
+    }
+    Some(Some(material.origin))
+}
+
+// Enumerate only the frozen inventory. This index is reconstructed from
+// the selected balance rows, not a list of completions supplied by a peer.
+// The existing selected-carriage owner must still supply all originals.
+pub(super) fn payments(
+    accounts: &[Account<'_>],
+    prefix: &PalwChainStateV2,
+    selected: &PalwChainStateV2,
+) -> Option<Vec<(NativeOutpoint, AcceptedOrigin)>> {
+    let before = PositiveRowsV2::new(prefix);
+    let after = PositiveRowsV2::new(selected);
+    let mut result = Vec::new();
+    result.try_reserve_exact(accounts.len()).ok()?;
+    for account in accounts {
+        let key = account.original(prefix)?;
+        let old = before.read(key).ok()??.body;
+        let new = after.read(key).ok()??.body;
+        if let Some(origin) = paid_origin(account, old, new)? {
+            result.push((account.original, origin));
+        }
+    }
+    selected_order(&mut result)?;
+    Some(result)
+}
+
+fn selected_order(result: &mut [(NativeOutpoint, AcceptedOrigin)]) -> Option<()> {
+    result.sort_unstable_by_key(|(_, at)| (at.accepted_blue_score, at.accepted_tx_ordinal));
+    result.windows(2).all(|pair| precedes(pair[0].1, pair[1].1)).then_some(())
+}
+
+/// Recovering a cold prefix and advancing a live prefix have the same
+/// verification path. The lookup supplies data only. No verdict from the
+/// store or externally supplied interval is consumed.
+pub(super) enum Source<'archive, 'view> {
+    Cached(&'view [Spend<'archive>]),
+    Read { records: &'view mut Vec<Spend<'archive>>, fetch: &'view mut dyn FnMut(AcceptedOrigin) -> Option<Spend<'archive>> },
+}
+
+impl<'archive, 'view> Source<'archive, 'view> {
+    pub(super) fn open(self, completed: &[(NativeOutpoint, AcceptedOrigin)]) -> Option<&'view [Spend<'archive>]> {
+        let records = match self {
+            Self::Cached(records) => records,
+            Self::Read { records, fetch } => {
+                if !records.is_empty() {
+                    return None;
+                }
+                records.try_reserve_exact(completed.len()).ok()?;
+                for (_, origin) in completed {
+                    records.push(fetch(*origin)?);
+                }
+                records.as_slice()
+            }
+        };
+        (records.len() == completed.len() && records.iter().zip(completed).all(|(s, (_, at))| s.carrier.origin() == *at))
+            .then_some(records)
+    }
+}
+
+pub(in super::super) struct Recovered<'a> {
+    pub(super) closure: Closure,
+    pub(super) spends: Vec<Spend<'a>>,
+    pub pending: usize,
 }
 
 pub(super) fn interval(
@@ -74,12 +152,6 @@ pub(super) fn interval(
         return None;
     }
     delta.entries.get(range)
-}
-
-pub(in super::super) struct Retained<'a> {
-    pub closure: &'a Closure,
-    pub completed: &'a [batch::Full],
-    pub spends: &'a [Spend<'a>],
 }
 
 fn inventory(accounts: &[Account<'_>], frozen: &batch::Frozen) -> Option<Vec<Slot>> {
@@ -133,5 +205,46 @@ impl Closure {
             return None;
         }
         Some(Self { open, head, case, close, window, outcome, slots: inventory(accounts, frozen)? })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
+    use misaka_palw_positive_contract::rows::NativeHash64;
+
+    #[test]
+    fn cold_reopen_orders_equal_daa_accounts_and_refuses_missing_full_carriers() {
+        let (a, f, ..) = journal_fixture();
+        let at = |block: u8, index: u32| AcceptedOrigin {
+            accepting_block: NativeHash64([block; 64]),
+            accepted_blue_score: u64::from(block),
+            accepted_tx_ordinal: index,
+            carrier_transaction: NativeHash64([block + index as u8; 64]),
+            event_ordinal: 0,
+            ..a.origin
+        };
+        let coin = |index| NativeOutpoint { index, ..f.original_outpoint };
+        let mut records = [(coin(0), at(20, 3)), (coin(1), at(21, 0)), (coin(2), at(20, 1))];
+        selected_order(&mut records).unwrap();
+        assert_eq!(records.map(|(p, _)| p.index), [2, 0, 1]);
+        let mut duplicate = records;
+        duplicate[2].1 = duplicate[1].1;
+        assert!(selected_order(&mut duplicate).is_none());
+        let mut fork = records;
+        fork[1].1.accepting_block = NativeHash64([31; 64]);
+        assert!(selected_order(&mut fork).is_none());
+        let mut seen = Vec::new();
+        let mut restored = Vec::new();
+        let mut fetch = |origin| {
+            seen.push(origin);
+            None
+        };
+        assert!(Source::Read { records: &mut restored, fetch: &mut fetch }.open(&records).is_none());
+        assert_eq!(seen, vec![records[0].1]);
+        assert!(restored.is_empty());
+        assert!(Source::Cached(&[]).open(&records).is_none());
+        assert_eq!(Source::Cached(&[]).open(&[]).unwrap().len(), 0);
     }
 }

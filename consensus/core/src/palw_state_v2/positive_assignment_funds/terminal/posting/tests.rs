@@ -45,6 +45,37 @@ fn prepare(a: &Account<'_>, worker: PrincipalId) -> batch::Full {
     frozen.replay(std::slice::from_ref(a), &[], Some((0, at(a.close.origin, 22).origin)), &BTreeMap::new()).unwrap().next.unwrap()
 }
 
+// Round-trip the actual native archive type. Locate the original
+// transaction without giving the loader its interval or payment lines.
+fn reopen_delta(b: &TransitionBuilder<'_>, from: usize, account: &Account<'_>, slot: &batch::Full, changes: &Changes) {
+    let point = PalwBlockContextV2 {
+        block: Hash64::from_bytes(slot.origin.accepting_block.0),
+        daa_score: slot.origin.accepted_daa,
+        blue_score: slot.origin.accepted_blue_score,
+        subsidy: 0,
+    };
+    let original = PalwStateDeltaV2 { point, entries: b.entries.clone() };
+    let raw = borsh::to_vec(&original).unwrap();
+    let mut delta: PalwStateDeltaV2 = borsh::from_slice(&raw).unwrap();
+    assert_eq!(changes.locate(slot, &delta), Some(from..b.entries.len()));
+    assert_eq!(record::paid_origin(account, changes.before.clone(), changes.after.clone()), Some(Some(slot.origin)));
+    let end = delta.entries.len();
+    delta.entries.push(delta.entries[from].clone());
+    assert!(changes.locate(slot, &delta).is_none());
+    delta.entries.truncate(end);
+    delta.entries.push(delta.entries[end - 1].clone());
+    assert!(changes.locate(slot, &delta).is_none());
+    delta.entries.truncate(end);
+    delta.point.daa_score += 1;
+    assert!(changes.locate(slot, &delta).is_none());
+    delta.point = point;
+    delta.entries.swap(from, from + 1);
+    assert!(changes.locate(slot, &delta).is_none());
+    delta.entries.swap(from, from + 1);
+    delta.entries.pop();
+    assert!(changes.locate(slot, &delta).is_none());
+}
+
 #[test]
 fn full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balance() {
     let (a, f, tx, auth) = journal_fixture();
@@ -85,6 +116,9 @@ fn full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balanc
     let slot = prepare(&account, unit.party);
     assert_eq!(slot.payment.outputs, vec![(unit.recipient, tx.outputs[0].value), (account.refund, tx.outputs[1].value)]);
     let changes = account.changes(&b.state, &slot).unwrap();
+    let original = b.state.clone();
+    let origins = |s: &PalwChainStateV2| record::payments(std::slice::from_ref(&account), &original, s);
+    assert_eq!(origins(&b.state), Some(vec![]));
     let prior = b.state.state_root();
     let from = b.entries.len();
     let last = slot.lines.last().unwrap();
@@ -96,7 +130,9 @@ fn full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balanc
     assert_eq!(b.entries.len(), from + 1);
     b.restore(save);
     changes.write(&mut b, &slot).unwrap();
+    reopen_delta(&b, from, &account, &slot, &changes);
     let paid = b.state.state_root();
+    assert_eq!(origins(&b.state), Some(vec![(account.original, slot.origin)]));
     let forward = b.entries[from..].to_vec();
     assert_eq!(forward.len(), slot.lines.len() + 1);
     assert!(account.changes(&b.state, &slot).is_none());
@@ -108,10 +144,12 @@ fn full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balanc
     let NativeRowBody::AssignmentFunding(mut forged) = changes.after.clone() else { unreachable!() };
     forged.last_settlement.as_mut().unwrap().digest.0[0] ^= 1;
     b.write_assignment_aux_v2(NativeRowBody::AssignmentFunding(forged)).unwrap();
+    assert!(origins(&b.state).is_none());
     assert!(changes.undo(&mut b, &slot, &forward).is_err());
     b.restore(save);
     changes.undo(&mut b, &slot, &forward).unwrap();
     assert_eq!(prior, b.state.state_root());
+    assert_eq!(origins(&b.state), Some(vec![]));
     let point = PalwBlockContextV2 {
         block: Hash64::from_bytes(slot.origin.accepting_block.0),
         daa_score: slot.origin.accepted_daa,
@@ -136,6 +174,7 @@ fn full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balanc
     changes.write_verified(&mut b, &slot, archived, |s| s.state_root() == paid).unwrap();
     assert_eq!(&b.entries[old_len..], archived);
     assert_eq!(paid, b.state.state_root());
+    assert_eq!(origins(&b.state), Some(vec![(account.original, slot.origin)]));
 }
 
 fn worker(a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow) -> AssignmentRoleRow {
@@ -242,6 +281,7 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
     let prior = b.state.state_root();
     let from = b.entries.len();
     changes.write(&mut b, &slot).unwrap();
+    reopen_delta(&b, from, &account, &slot, &changes);
     let forward = b.entries[from..].to_vec();
     let mut swapped = forward.clone();
     swapped.swap(1, 3);
@@ -361,6 +401,7 @@ fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_origin
     let prior = b.state.state_root();
     let from = b.entries.len();
     changes.write(&mut b, &slot).unwrap();
+    reopen_delta(&b, from, &account, &slot, &changes);
     let forward = b.entries[from..].to_vec();
     // A standalone J cursor mutation is never an r1 settlement.
     let delta = PalwStateDeltaV2 {

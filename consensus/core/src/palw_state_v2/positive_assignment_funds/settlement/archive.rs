@@ -75,6 +75,7 @@ impl AssignmentControlBoundaryV2 {
         {
             return Err(mismatch());
         }
+        check_preceding_frame(&prefix.kernel_route_state_v1().ok_or_else(mismatch)?.aux, &frame)?;
         let entries =
             interval(prefix, delta, self.origin, self.before_delta_end, NativeRowKey::AssignmentJournalHead(self.assignment))?;
         let mut seen = false;

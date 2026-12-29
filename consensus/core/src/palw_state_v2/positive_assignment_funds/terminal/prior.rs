@@ -209,7 +209,7 @@ impl Closed<'_> {
         window: Window,
         service_end: Option<&super::super::super::positive_assignment_case::CaseServicesV2>,
         selected: &Aux,
-        completed: &[batch::Full],
+        completed: &[(NativeOutpoint, misaka_palw_positive_contract::rows::AcceptedOrigin)],
     ) -> Option<(Vec<Issued>, batch::Ordinals)> {
         use AssignmentSettlementFundingV2 as F;
         use AssignmentSettlementLegV2 as L;
@@ -350,7 +350,7 @@ impl Closed<'_> {
                 return None;
             }
             retained_sources(&route.aux, selected, u.case)?;
-            let completed_case = completed.iter().find(|r| r.original == case.original).map(|r| r.origin);
+            let completed_case = completed.iter().find(|r| r.0 == case.original).map(|r| r.1);
             let mut fees = 0u64;
             let mut units = 0u64;
             visit_assigned_sources_v2(&route.aux, &u, provider, |r, debit| {

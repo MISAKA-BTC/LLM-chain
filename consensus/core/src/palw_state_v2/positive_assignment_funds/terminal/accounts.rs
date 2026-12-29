@@ -340,7 +340,13 @@ mod tests {
         last.origin.accepted_tx_ordinal += 1;
         last.origin.carrier_transaction = misaka_palw_positive_contract::rows::NativeHash64(tx.id().as_bytes());
         last.digest = Digest(tx.id().as_bytes());
-        let settled = after.settled_body(NativeRowBody::AssignmentFunding(f.clone()), last).unwrap();
+        let pending = NativeRowBody::AssignmentFunding(f.clone());
+        assert_eq!(record::paid_origin(&after, pending.clone(), pending.clone()), Some(None));
+        let settled = after.settled_body(pending.clone(), last).unwrap();
+        assert_eq!(record::paid_origin(&after, pending.clone(), settled.clone()), Some(Some(last.origin)));
+        let NativeRowBody::AssignmentFunding(mut stale) = settled.clone() else { unreachable!() };
+        stale.last_settlement = Some(paid);
+        assert!(record::paid_origin(&after, pending, NativeRowBody::AssignmentFunding(stale)).is_none());
         assert!(after.settled_body(settled.clone(), last).is_none());
         let NativeRowBody::AssignmentFunding(final_row) = settled else { unreachable!() };
         assert_eq!(final_row.current_outpoint, None);

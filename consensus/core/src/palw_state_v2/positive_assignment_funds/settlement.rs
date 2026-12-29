@@ -89,6 +89,12 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
             return crate::palw_state_v2::positive_assignment_case::source::payments::cursor::replay(aux, key, before, new);
         }
         (NativeRowKey::AssignmentFunding(id), Some(before)) => return rotation::replay(aux, id, key, before, new),
+        (NativeRowKey::AssignmentJournalFrame { .. }, None) => {
+            let NativeRowBody::AssignmentJournalFrame(frame) = native(key, new.ok_or_else(mismatch)?)? else {
+                return Err(mismatch());
+            };
+            return check_selected_frame(aux, &frame);
+        }
         (NativeRowKey::AssignmentSettlement { .. }, _) => {}
         _ => return Ok(()),
     }
@@ -101,6 +107,54 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
         marker_data(&key.1, aux.get(&key).ok_or_else(mismatch)?, &row)?;
     }
     check_selected_payment_tail(aux, &row)
+}
+
+// At the r1 Settlement frame, the writer has already moved the funding
+// cursor and has not yet moved the journal head. On reverse replay it has
+// just restored that head. Check the actual adjacent frame in both states:
+// comparing two heads in the supplied delta cannot establish its presence.
+#[inline(never)]
+pub(super) fn check_selected_frame(
+    aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+    frame: &misaka_palw_positive_contract::assignment::rows::AssignmentJournalFrameRow,
+) -> Result<(), PalwStateV2Error> {
+    if frame.header.kind != AssignmentJournalEventKindV2::Settlement {
+        return Ok(());
+    }
+    let key = (KERNEL_AUX_TABLE, NativeRowKey::AssignmentFunding(frame.header.assignment).encode());
+    let NativeRowBody::AssignmentFunding(funds) = native(&key.1, aux.get(&key).ok_or_else(mismatch)?)? else {
+        return Err(mismatch());
+    };
+    if funds.last_settlement != Some(frame.payload) {
+        return Err(mismatch());
+    }
+    check_preceding_frame(aux, frame)
+}
+
+// The archive's pre-event prefix has not posted the debit yet. It must
+// nevertheless contain exactly the predecessor required by the writer.
+fn check_preceding_frame(
+    aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+    frame: &misaka_palw_positive_contract::assignment::rows::AssignmentJournalFrameRow,
+) -> Result<(), PalwStateV2Error> {
+    let read = |key: NativeRowKey| {
+        let key = (KERNEL_AUX_TABLE, key.encode());
+        native(&key.1, aux.get(&key).ok_or_else(mismatch)?)
+    };
+    let id = frame.header.assignment;
+    let NativeRowBody::AssignmentJournalHead(head) = read(NativeRowKey::AssignmentJournalHead(id))? else {
+        return Err(mismatch());
+    };
+    let ordinal = head.next_ordinal.checked_sub(1).ok_or_else(mismatch)?;
+    let NativeRowBody::AssignmentJournalFrame(previous) = read(NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal })?
+    else {
+        return Err(mismatch());
+    };
+    if head.last_frame != previous.header.id() || head.origin != previous.header.origin {
+        return Err(mismatch());
+    }
+    frame.append_to(Some(&head), head.retention_until_daa).map_err(|_| mismatch())?;
+    Ok(())
 }
 
 // The writer appends payment rows before advancing the account, Assignment

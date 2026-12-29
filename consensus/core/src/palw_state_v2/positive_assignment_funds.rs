@@ -367,6 +367,8 @@ impl TransitionBuilder<'_> {
             let mut assignment = rooted.assignment;
             assignment.last_event = origin;
             self.write_assignment_aux_v2(NativeRowBody::Assignment(assignment))?;
+            let route = self.state.kernel_route.as_ref().ok_or_else(|| refused("missing kernel route"))?;
+            settlement::check_selected_frame(&route.aux, &frame)?;
             self.append_assignment_frame_v2(frame, rooted.journal.retention_until_daa)?;
             self.emit_assignment_material_v2(&frame, &payload, plan.authorization.max_frame_bytes)
         })();
