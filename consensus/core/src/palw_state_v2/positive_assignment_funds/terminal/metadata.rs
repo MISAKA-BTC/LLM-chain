@@ -7,6 +7,7 @@ use crate::palw_positive_assignment_funds_v2::{AssignmentPhysicalProfileV2, Assi
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 use std::collections::BTreeSet;
 mod receipt;
+mod selection;
 
 pub(in super::super) struct Confirmation<'a> {
     pub before: AcceptedOrigin,
@@ -129,15 +130,20 @@ impl Originals<'_> {
     /// can consume a native retention receipt, in actual journal order.
     pub(super) fn check_selected(
         &self,
-        journal: Journal<'_>,
+        history: &History<'_>,
         rows: &PositiveRowsV2<'_>,
         accounts: &[Account<'_>],
         worker: (PrincipalId, Digest),
-        max_payload: u64,
+        window: Window,
     ) -> Option<usize> {
         let (provider, recipient) = worker;
         let assignment = accounts.first()?.assignment;
-        let (open, controls) = journal.admissions();
+        let (open, controls) = history.journal.admissions();
+        let max_payload = history.open.assignment_policy.max_frame_bytes;
+        let NativeRowBody::AssignmentJournalHead(head) = rows.read(NativeRowKey::AssignmentJournalHead(assignment)).ok()??.body else {
+            return None;
+        };
+        let selected = selection::Selection::read(history, head, window)?;
         let mut positions = Vec::new();
         let confirmations = self.entries.iter().filter(|e| e.confirmation.is_some()).count();
         let admissions = self.entries.iter().filter(|e| e.admission_receipt.is_some()).count();
@@ -212,14 +218,25 @@ impl Originals<'_> {
                     }
                     match service.purpose {
                         0 => receipt::admission(&frame, &receipt, entry, service)?,
-                        1 => receipt::retention(&frame, &receipt, entry, service)?,
+                        1 => {
+                            receipt::retention(&frame, &receipt, entry, service)?;
+                            selected.check(entry, Some((frame.payload, ordinal)))?;
+                        }
                         _ => return None,
                     }
                 }
                 _ => {}
             }
         }
-        (originals.next().is_none() && due.next().is_none()).then_some(payments)
+        if originals.next().is_some() || due.next().is_some() {
+            return None;
+        }
+        // The entire prefix has now been matched, including confirmations
+        // interleaved with different accounts' settlements and handovers.
+        for entry in self.entries.iter().filter(|e| e.confirmation.is_none()) {
+            selected.check(entry, None)?;
+        }
+        Some(payments)
     }
 
     pub(super) fn reconcile(
