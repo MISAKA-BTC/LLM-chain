@@ -59,6 +59,7 @@ pub(in crate::model::stores::gc2_bootstrap::trust) struct Archive {
     issuer: std::sync::OnceLock<fs::File>,
     current: std::sync::OnceLock<fs::File>,
     originals: sources::Sources,
+    adoption: std::sync::OnceLock<Option<history::Adopted>>,
     payments: std::sync::OnceLock<payments::Live<'static>>,
     pub(in crate::model::stores::gc2_bootstrap::trust) original_end_ms: u64,
 }
@@ -147,6 +148,7 @@ fn open_record(request: &Request, destination: &Path, profile: Gc2Profile, insta
     Ok(Archive {
         old,
         target,
+        adoption: Default::default(),
         issuer: Default::default(),
         current: Default::default(),
         originals,
@@ -347,6 +349,7 @@ impl Guard {
                 confirm_publication(cut, publication(reader)?)?;
                 (root, clock)
             };
+            archive.confirm_adoption_header(authenticated)?;
             if self.archived.is_some() {
                 self.confirm_recovered_time(target, authenticated)?;
             }

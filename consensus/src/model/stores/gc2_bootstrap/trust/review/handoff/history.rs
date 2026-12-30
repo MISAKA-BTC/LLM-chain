@@ -55,6 +55,59 @@ fn time(props: &Properties, name: &[u8]) -> io::Result<u64> {
         .ok_or_else(|| invalid("missing retained recovery clock"))
 }
 
+/// The first correction's own clock, independent of a later ordinary
+/// publication. Local management only, never part of the approved record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub(super) struct Adopted {
+    protected: u64,
+    observed: u64,
+}
+
+impl Adopted {
+    pub(super) fn read(props: &Properties) -> io::Result<Self> {
+        Ok(Self { protected: time(props, PROTECTED)?, observed: time(props, OBSERVED)? })
+    }
+
+    fn check(self, target: ManifestV1, original_end_ms: u64, terminal_utc: u64) -> io::Result<u64> {
+        target.bootstrap_until(self.protected, self.observed, self.observed, original_end_ms)?;
+        if self.observed > terminal_utc {
+            return Err(invalid("ordinary successor predates the original recovery"));
+        }
+        Ok(self.observed)
+    }
+}
+
+impl Archive {
+    pub(super) fn bind_adoption(&self, saved: Option<Adopted>, props: &Properties) -> io::Result<u64> {
+        let terminal = time(props, OBSERVED)?;
+        let upper = match saved {
+            Some(clock) => clock.check(self.target, self.original_end_ms, terminal)?,
+            None => terminal, // Legacy ordinary successor without the original UTC.
+        };
+        if self.adoption.get_or_init(|| saved) != &saved {
+            return Err(invalid("original recovery clock changed during handoff"));
+        }
+        Ok(upper)
+    }
+
+    pub(super) fn confirm_adoption_header(&self, authenticated: u64) -> io::Result<()> {
+        match self.adoption.get().ok_or_else(|| invalid("recovery adoption not bound to management"))? {
+            Some(saved) if saved.protected != authenticated => {
+                return Err(invalid("selected header differs from the original recovery clock"));
+            }
+            None => {
+                // A legacy link cannot prove the adoption UTC. Reject an
+                // interval already empty at issuance without treating that
+                // earliest possible instant as an actual observation.
+                let start = self.target.issued_ms;
+                self.target.bootstrap_until(authenticated, start, start, self.original_end_ms)?;
+            }
+            Some(_) => {}
+        }
+        Ok(())
+    }
+}
+
 // An interrupted or completed transfer must have been valid at the
 // recorded UTC, even if the target would be fresh now. A historical cut
 // cannot grant a new window. Ordinary successors keep their own window.
@@ -118,6 +171,7 @@ fn project(
         (VERIFIED.to_vec(), saved.owner),
         (HANDOFF.to_vec(), saved.receipt),
         (PROTECTED.to_vec(), saved.protected.to_le_bytes().to_vec()),
+        (OBSERVED.to_vec(), saved.observed.to_le_bytes().to_vec()),
     ]);
     if let Some(binding) = saved.continuity {
         view.insert(successor::CONTINUITY.to_vec(), binding);
@@ -165,31 +219,23 @@ fn check_saved<'a>(
     destination: &Path,
     props: &Properties,
     mut owner: Vec<u8>,
+    mut utc: u64,
 ) -> io::Result<()> {
     if rows(props)?.0 != history.len() {
         return Err(invalid("recovery inventory does not cover the retained history"));
     }
-    if history.is_empty() {
-        return Ok(());
-    }
-    let mut utc = time(props, OBSERVED)?;
     for (i, archive) in history.iter().enumerate().rev() {
         let preceding = i.checked_sub(1).map(|n| history[n].target.generation);
-        let (view, observed) = project(props, archive.target.generation, preceding, terminal.manifest, &owner, utc)?;
-        if terminal.manifest == archive.target && observed >= archive.original_end_ms {
-            return Err(invalid("prior handoff occurred outside its approved window"));
-        }
+        let (view, _) = project(props, archive.target.generation, preceding, terminal.manifest, &owner, utc)?;
         let input = archive.old.review.as_ref().ok_or_else(|| invalid("missing historical approval"))?;
         // check_chain has already authenticated all retained manifest rows
         // from the real head. Only a projection of that same chain is read.
-        archive.verify_link(terminal, &view, input)?;
+        (owner, utc) = archive.verify_link(terminal, &view, input)?;
         archive.verify_originals(destination)?;
         // The terminal is the predecessor of the following correction,
         // possibly after several ordinary updates. Its own retained header
         // must match that predecessor's selected payment replay.
         terminal.bind_stopped_time(&view)?;
-        owner = successor::original_owner(&view, archive.target)?;
-        utc = observed;
         terminal = &archive.old;
     }
     Ok(())
@@ -237,7 +283,7 @@ impl Guard {
         if props.contains_key(successor::CONTINUITY) {
             return Err(invalid("an interrupted handoff cannot have a subsequent adoption"));
         }
-        check_saved(&self.history, self, destination, props, successor::verified(props)?.to_vec())
+        check_saved(&self.history, self, destination, props, successor::verified(props)?.to_vec(), time(props, OBSERVED)?)
     }
 
     pub(in crate::model::stores::gc2_bootstrap::trust) fn verify_handoff(&self, props: &Properties) -> io::Result<()> {
@@ -256,12 +302,13 @@ impl Guard {
         }
         let input = active.old.review.as_ref().ok_or_else(|| invalid("missing prior recovery record"))?;
         let head = successor::head(props)?;
-        let original_end = if head == active.target { active.original_end_ms } else { u64::MAX };
-        committed_time(props, head, original_end)?;
-        active.verify_chain(self, props, input)?;
+        if head != active.target {
+            committed_time(props, head, u64::MAX)?;
+        }
+        let (owner, utc) = active.verify_chain(self, props, input)?;
         self.verify_local_issuer(props, self.manifest)?;
         active.verify_originals(&self.evidence)?;
-        check_saved(earlier, &active.old, &self.evidence, props, successor::original_owner(props, active.target)?)?;
+        check_saved(earlier, &active.old, &self.evidence, props, owner, utc)?;
         self.confirm_archives()
     }
 }
@@ -281,6 +328,21 @@ mod tests {
         props.insert(trust::key(head.generation), raw);
         props.insert(OBSERVED.to_vec(), observed.to_le_bytes().to_vec());
         props.insert(PROTECTED.to_vec(), 9u64.to_le_bytes().to_vec());
+    }
+
+    #[test]
+    fn ordinary_updates_cannot_extend_or_predate_the_original_correction_window() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let target = next(local(dir.path()).manifest);
+        let deadline = target.issued_ms + 2;
+        let saved = Adopted { protected: target.issued_ms - 1, observed: deadline - 1 };
+        assert_eq!(saved.check(target, deadline, target.expires_ms + 1).unwrap(), deadline - 1);
+        assert_eq!(saved.check(target, deadline, saved.observed).unwrap(), saved.observed);
+        assert!(saved.check(target, deadline, saved.observed - 1).is_err());
+        let expired = Adopted { observed: deadline, ..saved };
+        assert!(expired.check(target, deadline, target.expires_ms + 1).is_err());
+        let early = Adopted { observed: target.issued_ms - 1, ..saved };
+        assert!(early.check(target, deadline, target.expires_ms + 1).is_err());
     }
 
     #[test]
@@ -469,7 +531,7 @@ mod tests {
             record: Original { sha256: &old_request.sha256, bytes: 7 },
             corrected: Release { digest: b.digest().unwrap(), ..first.release },
             generation_sha256: &old_request.generation_sha256,
-            original_end_ms: b.expires_ms,
+            original_end_ms: b.issued_ms + 2,
             paid_reference: old_request.paid,
             profile: b.roots.policy,
             anchor: b.block,
@@ -483,11 +545,12 @@ mod tests {
         let prior = Archive {
             old: Arc::new(first),
             target: b,
+            adoption: Default::default(),
             issuer: Default::default(),
             current: Default::default(),
             originals,
             payments: Default::default(),
-            original_end_ms: b.expires_ms,
+            original_end_ms: b.issued_ms + 2,
         };
         let mut current = local(&active);
         current.manifest = c;
@@ -533,8 +596,9 @@ mod tests {
             stopped.bind_stopped_time(&view).unwrap();
             stopped.check_predecessor_time(8).unwrap();
             assert!(stopped.check_predecessor_time(time(&updated, PROTECTED).unwrap()).is_err());
-            assert_eq!(successor::original_owner(&view, b).unwrap(), vec![2; 80]);
-            current.history[0].verify_link(stopped, &view, &old_request).unwrap();
+            assert_eq!(current.history[0].verify_link(stopped, &view, &old_request).unwrap(), (vec![2; 80], 11));
+            current.history[0].confirm_adoption_header(9).unwrap();
+            assert!(current.history[0].confirm_adoption_header(8).is_err());
         };
         verify(&current);
         interrupted::check_pending(&request, c, d, &updated, &active, &active, d.expires_ms, 14).unwrap();
