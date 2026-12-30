@@ -4,6 +4,7 @@ use super::*;
 use super::clock::IntakeClock;
 use super::super::funding::{JobFunding, job_resources as resources};
 mod signing;
+mod ordered;
 mod template;
 mod models;
 mod measurement;
@@ -45,6 +46,7 @@ pub(in crate::palw_tb1_holder::successor_exchange) struct JobPacket {
 pub(super) struct JobSource {
     terms: Template,
     minimal: Option<TemplateV2>,
+    order: Option<ordered::Order>,
     network: Hash64,
     profile: kaspa_consensus_core::palw_fast_final600::FastFinalProfileV1,
     id: Hash64,
@@ -313,8 +315,11 @@ impl JobSource {
     }
     pub(super) fn read_authority(
         root: &Path, params: &Params, authority: &authority::Authority,
-    ) -> io::Result<Option<(SignedTemplate, Option<TemplateV2>, Template, usize, Hash64)>> {
-        let Some((signed, minimal_version)) = read_template(root)? else { return Ok(None); };
+    ) -> io::Result<Option<(SignedTemplate, Option<TemplateV2>, Template, usize, Hash64, Option<ordered::Order>)>> {
+        let Some((signed, minimal_version)) = read_template(root)? else {
+            ordered::Order::require_absent(root)?;
+            return Ok(None);
+        };
         let minimal: Option<TemplateV2> = if minimal_version { Some(borsh::from_slice(&signed.body)?) } else { None };
         let terms: Template = match &minimal { Some(m) => m.base.clone(), None => borsh::from_slice(&signed.body)? };
         let count = match &minimal {
@@ -340,12 +345,15 @@ impl JobSource {
         }
         let domain: &[u8] = if minimal_version { JOB_ID_DOMAIN_V2 } else { JOB_ID_DOMAIN_V1 };
         let id = authority_id(domain, &signed.body);
-        Ok(Some((signed, minimal, terms, count, id)))
+        let order = ordered::Order::read(root, params.genesis.hash, id,
+            minimal.is_some() && super::has_resident_cut(params)
+                && terms.end_sequence_exclusive.saturating_sub(terms.first_sequence) >= 2)?;
+        Ok(Some((signed, minimal, terms, count, id, order)))
     }
 
     pub fn open(root: &Path, params: &Params, authority: &mut authority::Authority) -> io::Result<Option<Self>> {
-        let Some((signed, minimal, terms, count, id)) = Self::read_authority(root, params, authority)? else { return Ok(None) };
-        retain_once(root, "resident-job-template-authority", id.as_byte_slice())?;
+        let Some((signed, minimal, terms, count, id, order)) = Self::read_authority(root, params, authority)? else { return Ok(None) };
+        ordered::Order::bind(root, id, order.as_ref())?;
         let keys = [
             ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-job-input-87.seed"))?),
             ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-job-reward-87.seed"))?),
@@ -355,7 +363,7 @@ impl JobSource {
             return Err(bad("job template runtime signer differs from its original owner"));
         }
         let profile = params.palw_fast_final600.ok_or_else(|| bad("missing job profile"))?;
-        let mut out = Self { terms, minimal, network: profile.network, profile, id, keys, trials: BTreeMap::new(), pending: BTreeSet::new(), progress: progress::Progress::default(), reporter: budget::Reporter::default(), reserved_reward: 0, reserved_original_fees: 0, reserved_review_fees: 0 };
+        let mut out = Self { terms, minimal, order, network: profile.network, profile, id, keys, trials: BTreeMap::new(), pending: BTreeSet::new(), progress: progress::Progress::default(), reporter: budget::Reporter::default(), reserved_reward: 0, reserved_original_fees: 0, reserved_review_fees: 0 };
         for (trial, daa) in resources::prepared(root, params.genesis.hash, authority.id(), id)? {
             out.check_trial(&trial)?;
             if !authority.has_job_action(id, trial.ordinal)? {
@@ -398,6 +406,7 @@ impl JobSource {
                 return Err(bad("SigningStateUncertain: reserved Job lost its frozen intent"));
             }
         }
+        out.validate_order()?;
         resources::restore(root, params.genesis.hash, authority.id(), &out.trials)?;
         // Cursors can only order work already authenticated above.
         out.progress = progress::Progress::open(root, id, count as u64, out.terms.jobs_per_cycle)?;
@@ -592,6 +601,7 @@ impl JobSource {
                 if !prepared_open(lease.lease.independent(), job.earliest_open_daa..=job.latest_open_daa, || {
                     Ok(state.fast_vss_ready(lease.id(), sequence)?.map(|ready| ready.accepted.daa_score))
                 })? { continue; }
+                if !self.order_permits(state, &lease, sequence, None)? { continue; }
                 let collected = state.fast_cycle_collected_offers(lease.id(), sequence)?;
                 if (lease.lease.independent() && !collected.is_empty()) || collected.len() as u64 >= profile.max_jobs_per_cycle { continue; }
                 // The native bound spans all leases of this profile.
@@ -859,7 +869,7 @@ impl JobSource {
             authority.check_dispatch(native.get_virtual_daa_score())?;
             view::current(native,tip,epoch)?;
             if funding.conflicts(&trial.offer) { continue; }
-            let Some(admission) = selected_offer_ready(native, params, tip, epoch, &trial.offer, OfferProof::Pending(self))? else { continue };
+            let Some(admission) = selected_offer_ready(native, params, tip, epoch, &trial.offer, OfferProof::Pending(self, ordinal))? else { continue };
             // Only the outer carrier is quoted again. Never change the frozen
             // economics, owner action or signed terms on crash recovery.
             if !funding.quote(root, native, tip, epoch, admission.candidate_daa(),
@@ -976,7 +986,7 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn ready(
     epoch: u64,
     packet: &JobPacket,
 ) -> io::Result<bool> {
-    Ok(selected_offer_ready(native, params, tip, epoch, &packet.offer, OfferProof::Signed(packet))?.is_some())
+    Ok(selected_offer_ready(native, params, tip, epoch, &packet.offer, OfferProof::Signed(packet, None))?.is_some())
 }
 
 fn capacity_hold(error: &io::Error) -> bool {
@@ -1107,8 +1117,8 @@ fn job_fees_ready(
 
 #[derive(Clone, Copy)]
 enum OfferProof<'a> {
-    Pending(&'a JobSource),
-    Signed(&'a JobPacket),
+    Pending(&'a JobSource, u64),
+    Signed(&'a JobPacket, Option<&'a JobSource>),
 }
 
 // A retained intent only freezes the bytes and consumes the local budget.
@@ -1135,7 +1145,7 @@ fn signed_intake_current(
     Ok(version != CycleLeaseV1::RESIDENT || selected()? == Some(original))
 }
 
-// Fresh and recovered signed packets always enter through ready(). The
+// Signed packets enter here before and during funding. The
 // unsigned path only checks a retained intent before the original signatures.
 fn selected_offer_ready(
     native: &dyn ConsensusApi,
@@ -1178,7 +1188,14 @@ fn selected_offer_ready(
         if !prepared_open(grant.independent(), body.job.earliest_open_daa..=body.job.latest_open_daa, || {
             Ok(state.fast_vss_ready(body.lease, body.cycle_sequence)?.map(|ready| ready.accepted.daa_score))
         })? { return Ok(()); }
-        if matches!(proof, OfferProof::Signed(_)) && !signed_intake_current(
+        let retained = match proof {
+            OfferProof::Pending(source, ordinal) => Some((source, ordinal)),
+            OfferProof::Signed(packet, source) => source.map(|s| (s, packet.ordinal)),
+        };
+        if let Some((source, ordinal)) = retained {
+            if !source.order_permits(state, &lease, body.cycle_sequence, Some(ordinal))? { return Ok(()); }
+        }
+        if matches!(proof, OfferProof::Signed(..)) && !signed_intake_current(
             grant.version, (grant.role_assignment, grant.role_epoch, grant.operational_keys), || {
                 use kaspa_consensus_core::{
                     palw_fast_final600::permit::owner_key_commitment,
@@ -1219,7 +1236,7 @@ fn selected_offer_ready(
         // Owner signature verification resolves this bond in the selected
         // state. A reorg that removes it must defer only this offer.
         match proof {
-            OfferProof::Signed(packet) => {
+            OfferProof::Signed(packet, _) => {
                 let decoded = offer::decode_and_verify(
                     &packet.payload, &profile, |bond| state.bond(bond)?.pubkey.as_slice().try_into().ok(),
                 )?;
@@ -1227,7 +1244,7 @@ fn selected_offer_ready(
                     return Err(bad("job funding packet changes its retained trial"));
                 }
             }
-            OfferProof::Pending(source) => {
+            OfferProof::Pending(source, _) => {
                 let signer = source.keys[1].verification_key.as_slice();
                 if params.resident_service_v3_active_at(daa) {
                     let template = source.minimal.as_ref().ok_or_else(|| bad("resident Job lacks its original template"))?;

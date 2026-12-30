@@ -1,0 +1,403 @@
+"""RFC-0014 prospective direct service screen. No transactions or clock control.
+
+The diagnostic input is a projection, not a Genesis or a signed authority.
+Use absolute selected edges with independent clocks (see test_tb1_direct_preflight).
+No DAA/Blue/Work rate is inferred and omitted opportunities are never filled in.
+Each candidate has its own finite signed bounds and carrier reservation estimates.
+"""
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+import re
+
+from devnet_verification import MARKET_CYCLES, RATE_PERIOD_MS, RUN_MS
+from protected_claim_observation import hash64, require, unsigned
+from tb1_paid_limits import durations, scope
+
+# palw_fast_final600, cycle::PreparationPhasesV1::CANDIDATE,
+# fast_vss::{transition,release}, resident_authority::lease_window.
+PERIOD = 600_000
+LOOKAHEAD = 2
+CLOSE_LEAD = 30_000
+PHASES = ('exchange', 'complaints', 'reveals', 'consistency', 'readyPackets')
+AXES = ('edge', 'daa', 'blue', 'clockMs', 'work', 'realMs')
+RESOURCES = ('computeMass', 'transientMass', 'verification', 'io', 'transport', 'retained')
+ROLE = ('normalRole', 'recoveryRole', 'substitution', 'handover')
+JOB = ('job', 'queueFreeze', 'execFreeze', 'execStable', 'execShares', 'execCertificate',
+       'claim', 'panelFreeze', 'panelStable', 'panelShares', 'panelCertificate', 'g14', 'final')
+STAGES = ('registration', 'start', 'lease', *ROLE, *PHASES, 'jointReady', *JOB)
+
+
+def intake_sequence(clock, origin):
+    require(unsigned(clock) >= unsigned(origin), 'SCHEDULE before origin')
+    cycle, offset = divmod(clock-origin, PERIOD)
+    n = cycle + 1 + int(offset >= PERIOD-CLOSE_LEAD)
+    unsigned(origin + n*PERIOD)
+    return n
+
+
+def _values(row):
+    return tuple(unsigned(row[k], 256 if k == 'work' else 64) for k in AXES)
+
+
+def _vector(row):
+    require(type(row) is list and len(row) == len(RESOURCES), 'expected six resource columns')
+    return tuple(map(unsigned, row))
+
+
+class Timeline:
+    def __init__(self, plan):
+        self.rows = rows = plan['opportunities']
+        require(type(rows) is list and rows, 'missing selected opportunities')
+        self.origin = unsigned(plan['originMs'])
+        self.clocks = []
+        for i, row in enumerate(rows):
+            values = _values(row)
+            require(row['edge'] == i and row['clockMs'] >= self.origin,
+                    'missing selected edge or clock before origin')
+            if i:
+                require(row['blue'] > rows[i-1]['blue'] and all(a <= b for a,b in zip(last,values)),
+                        'selected clock rollback or non-child')
+            last = values
+            self.clocks.append(row['clockMs'])
+        self.begin = unsigned(plan['operationEdge'])
+        prep, run = durations(plan['launch'])
+        require(self.begin < len(rows) and rows[self.begin]['realMs'] < prep*1000,
+                'operation anchor outside original preparation')
+        self.long = 'longRunLimits' in plan['launch']
+        self.stop = unsigned((rows[self.begin]['realMs'] if self.long else 0) + run*1000)
+        self.end = bisect_left(rows, self.stop, key=lambda r:r['realMs'])
+        self.activation = unsigned(plan['activationDaa'])
+
+    def coverage(self):
+        begin = self.rows[self.begin]
+        # At expiry the observer records the last selected point. Do not
+        # admit a carrier at expiry or credit a later point to this session.
+        end = bisect_right(self.rows, self.stop, key=lambda r:r['realMs'])-1
+        # SCHEDULE is origin + selected RateClock elapsed. Count market
+        # boundaries on the latter, even when the origin is unaligned.
+        samples = [v-self.origin for v in self.clocks[self.begin:end+1]]
+        gaps = sum(b//RATE_PERIOD_MS > a//RATE_PERIOD_MS+1 for a,b in zip(samples,samples[1:]))
+        elapsed = samples[-1]-samples[0]
+        real = self.rows[end]['realMs']-begin['realMs']
+        return dict(operation=begin, last=self.rows[end], wallDurationMs=real,
+                    wallCoverage=self.long and real == RUN_MS, marketDurationMs=elapsed,
+                    observedPeriods=elapsed//RATE_PERIOD_MS, missingIntervals=gaps,
+                    marketCoverage=self.long and real == RUN_MS and not gaps
+                    and elapsed//RATE_PERIOD_MS >= MARKET_CYCLES)
+
+    def find(self, previous, stage, *, since=0, through=None, delta=None):
+        first = max(previous+1,bisect_left(self.clocks,since))
+        if delta is not None:
+            for k, amount in zip(AXES, _values(delta)):
+                target = unsigned(self.rows[previous][k]+amount, 256 if k == 'work' else 64)
+                first = bisect_left(self.rows, target, lo=first, key=lambda r:r[k])
+        require(first < self.end and (through is None or self.clocks[first] <= through),
+                f'{stage} no selected opportunity within original bounds from edge {previous}')
+        return first
+
+
+def _point(entry):
+    return hash64(entry['transactionId']), unsigned(entry['index'],32)
+
+
+def _fleet(plan, timeline):
+    launch, pin, models = plan['launch'], plan['pin'], plan['models']
+    require(launch['genesis'] == pin['genesis'] == plan['genesis']
+            and launch['sourceCommit'] == plan['sourceCommit'] and launch['clock'] == {'mode':'wall'}
+            and pin['chainClockMode'] == 'wall' and pin['network'] == 'devnet-1'
+            and len(set(plan['peers'])) == len(plan['peers']) == 8
+            and all(type(p) is str and p.strip() for p in plan['peers']), 'wrong launch or fleet')
+    if timeline.long:
+        scope(launch, pin, 8, plan['firstModel'])
+        limit = launch['longRunLimits']
+        require(re.fullmatch('[0-9a-f]{64}', limit['authoritySha256']), 'missing signed inventory digest')
+        cap = unsigned(limit['fundingLimitSompi'])
+    else:
+        from .job_plan import SMOL
+        require(pin['modelJobCounts'] == {SMOL:2} and plan['firstModel'] == SMOL
+                and 0 < unsigned(pin['awardSource']['sessionMaxRequests']) <= 3,
+                'short profile requires two SmolLM2 Jobs and shared three-request ceiling')
+        from tb1_paid_limits import CEILINGS
+        budget = plan['budgetSompi']
+        require(set(budget) == set(CEILINGS) and all(unsigned(budget[k]) <= v for k,v in CEILINGS.items()),
+                'unapproved short run costs')
+        cap = budget['allocationsIncludingSplit']-budget['splitFees']
+    require(set(models) == set(pin['modelDecisions']) == set(pin['modelJobCounts']), 'wrong paid model set')
+    payments, reservations = set(), set()
+    spent = 0
+    minimum = [0]*len(RESOURCES)
+    for model, row in models.items():
+        # Model-specific simultaneous baseline, excluding the per-stage
+        # carriers priced in _capacity (charge each reservation only once).
+        load = _vector(row['concurrentResources'])
+        require(any(load), 'missing model reservations')
+        minimum = [unsigned(a+b) for a,b in zip(minimum,load)]
+        require(hash64(row['decision']) == pin['modelDecisions'][model] and hash64(row['authority'])
+                and unsigned(row['effectiveEdge']) < timeline.begin
+                and unsigned(row['matureEdge']) <= timeline.begin, 'model authorization or maturity unavailable')
+        for key, seen in (('inputs',payments), ('reservations',reservations)):
+            require(type(row[key]) is list and len(row[key]) >= unsigned(pin['modelJobCounts'][model]), 'missing per-Job reservation or input')
+            for entry in row[key]:
+                item = _point(entry) if key == 'inputs' else hash64(entry)
+                require(item not in seen, 'reused paid input or capacity reservation')
+                seen.add(item)
+        require(0 < unsigned(row['limitSompi']) <= unsigned(row['availableSompi']), 'model funds insufficient')
+        spent = unsigned(spent+row['limitSompi'])
+    require(spent <= cap, 'aggregate funding ceiling exceeded')
+    return dict(models=len(models), jobs=sum(pin['modelJobCounts'].values()), fundingSompi=spent,
+                concurrentResources=minimum)
+
+
+def _capacity(candidate, events, fleet, timeline):
+    # Absolute half-open intervals include existing obligations, stock and
+    # protected lanes. Combine every change on one edge before testing limits.
+    limits = _vector(candidate['capacity'])
+    costs = {k:_vector(candidate['costs'][k]) for k in STAGES}
+    require(all(limits) and all(any(v) for v in costs.values()), 'unpriced carrier')
+    changes = defaultdict(lambda: [0]*len(limits))
+
+    def add(edge, vector, sign):
+        for i,v in enumerate(vector):
+            changes[edge][i] += sign*v
+
+    # Costs carry per-edge usage plus *new* stock. Existing obligations
+    # and all other concurrent work arrive as separately bounded holds.
+    add(timeline.begin, fleet['concurrentResources'], 1)
+    add(timeline.end, fleet['concurrentResources'], -1)
+    for hold in candidate['holds']:
+        lo,hi = unsigned(hold['fromEdge']),unsigned(hold['untilEdge'])
+        require(lo < hi, 'empty reservation')
+        amount = _vector(hold['resources'])
+        add(lo,amount,1)
+        add(hi,amount,-1)
+    for edge, stage in events:
+        add(edge,costs[stage],1)
+        add(edge+1,(*costs[stage][:5],0),-1)
+        # Keep new stock through the projection. Forecasts cannot rely
+        # on GC or settlement releasing an unobserved pending obligation.
+    current, peak = [0]*len(limits), [0]*len(limits)
+    for edge, delta in sorted(changes.items()):
+        for i,d in enumerate(delta):
+            current[i] += d
+            require(current[i] <= limits[i],
+                    f'edge {edge} {RESOURCES[i]} needs {current[i]}, available {limits[i]}')
+            peak[i] = max(peak[i],current[i])
+    return dict(zip(RESOURCES,peak))
+
+
+def _round(t, lease, n, duty):
+    start = unsigned(t.origin+n*PERIOD)
+    prep = unsigned(start-LOOKAHEAD*PERIOD)
+    require(t.clocks[lease] <= prep and unsigned(start+21_600_000) <= duty['coverageUntilMs'],
+            'insufficient signed preparation or retention coverage')
+    cuts = {}
+    prior = lease
+    # Private exchange, then (previous cut, current cut] for each packet phase.
+    for i,stage in enumerate(PHASES):
+        prior = cuts[stage] = t.find(prior,stage,since=prep+i*180_000+int(i>0),through=prep+(i+1)*180_000)
+    ready = cuts['jointReady'] = t.find(prior,'jointReady',since=prep+900_001,through=start-1)
+    require(t.rows[ready]['daa'] < duty['serviceUntilDaa'], 'Ready outside signed service')
+    return dict(sequence=n,startMs=start,intakeCut=start-CLOSE_LEAD,stages=cuts)
+
+
+def _job(t, cycle, previous, contract, duty, next_start):
+    # Only the first eligible intake is bound. A downstream failure does
+    # not retarget the accepted Job to a later cycle.
+    stages = {}
+    s, cut = cycle['startMs'],cycle['intakeCut']
+    ready = cycle['stages']['jointReady']
+    require(unsigned(contract['readyFromDaa']) <= t.rows[ready]['daa'] <= unsigned(contract['readyThroughDaa']),
+            'Ready outside the original Job opening')
+    edge = t.find(max(ready,previous), 'job', through=cut-1)
+    require(edge < next_start and intake_sequence(t.clocks[edge],t.origin) == cycle['sequence'],
+            'no current assignment for selected admission')
+    stages['job'] = edge
+    # fast_jobs::collection freezes on the first edge crossing the cut.
+    stages['queueFreeze'] = t.find(edge,'queueFreeze',since=cut,through=s-1)
+    def step(name, parent, lo, hi, gate=None):
+        stages[name] = t.find(stages[parent],name,since=lo,through=hi,
+                              delta=contract[gate] if gate else None)
+    step('execFreeze','queueFreeze',cut,s-1)
+    step('execStable','execFreeze',cut,s+30_000,'stable')
+    step('execShares','execStable',s,s+30_000)
+    step('execCertificate','execShares',s,s+30_000)
+    step('claim','execCertificate',s+210_000,s+240_000,'inference')
+    step('panelFreeze','claim',s+210_000,s+269_999)
+    step('panelStable','panelFreeze',s+210_000,s+270_000,'stable')
+    step('panelShares','panelStable',s+240_000,s+270_000)
+    step('panelCertificate','panelShares',s+240_000,s+270_000)
+    end = unsigned(contract['deadlineMs'])-1
+    step('g14','panelCertificate',s+240_000,end,'replay')
+    step('final','g14',s+240_000,end,'finality')
+    require(t.rows[stages['panelCertificate']]['daa'] < duty['serviceUntilDaa']
+            and t.rows[stages['final']]['daa'] < unsigned(contract['deadlineDaa'])
+            and t.rows[stages['final']]['daa'] < duty['evidenceUntilDaa'], 'original DAA deadline missed')
+    return dict(sequence=cycle['sequence'], positions={k:t.rows[v] for k,v in stages.items()},
+                jobToFinalMs=t.rows[stages['final']]['realMs']-t.rows[edge]['realMs'])
+
+
+def _registrations(t, plan, candidate, regs, first):
+    # Match the pre-Genesis seat order and both fee slots without deriving a
+    # Genesis hash or fabricating an application from their commitments.
+    seats = candidate['registrations']
+    budget = (plan['launch']['longRunLimits'] if t.long else plan)['budgetSompi']
+    require(len(seats) == 4 and [s['operator'] for s in seats] == first['seats']
+            and unsigned(candidate['openDaa']) <= t.rows[min(regs)]['daa']
+            and candidate['startUntilDaa'] < unsigned(first['serviceUntilDaa']),
+            'wrong ordered roster or direct start window')
+    before = t.rows[first['startEdge']-1]
+    seen = {_point(entry) for row in plan['models'].values() for entry in row['inputs']}
+    identities = set()
+    fees = 0
+    for edge,seat in zip(regs,seats):
+        at = t.rows[edge]
+        for k,n in zip(AXES,_values(candidate['stableRegistration'])):
+            require(before[k]-at[k] >= n, f'registration not stable on {k}')
+        require(len(seat['keys']) == 4 and hash64(seat['payer'])
+                and unsigned(seat['bondActivationDaa']) <= at['daa']
+                and 0 < unsigned(candidate['exposureSompi']) <= unsigned(seat['bondAvailableSompi']),
+                'inactive or unbacked start seat')
+        for key in (seat['owner'],seat['operator'],*seat['keys']):
+            require(hash64(key) not in identities, 'overlapping initial seat identities')
+            identities.add(key)
+        for entry in (seat['bond'],seat['join'],seat['registration']):
+            point = _point(entry)
+            require(point not in seen, 'conflicting start input')
+            seen.add(point)
+        total = 0
+        for entry in (seat['join'],seat['registration']):
+            require(unsigned(entry['matureDaa']) <= at['daa']
+                    and 0 < unsigned(entry['capSompi']) <= unsigned(entry['availableSompi']),
+                    'unavailable initial seat fees')
+            total += entry['capSompi']
+        require(total <= unsigned(seat['feeCapSompi']), 'initial fee commitment exceeded')
+        fees = unsigned(fees+seat['feeCapSompi'])
+    require(fees <= unsigned(candidate['cumulativeCapSompi']) <= budget['roles']
+            and 4*candidate['exposureSompi'] <= budget['committee'], 'initial aggregate commitment exceeded')
+    return fees
+
+
+def _candidate(t, plan, candidate, fleet, result):
+    terms = candidate['terms']
+    require(len(terms) == (7 if t.long else 1), 'need seven ordinary assignments for a long run')
+    starts = [unsigned(term['startEdge']) for term in terms]
+    require(starts == sorted(set(starts)) and starts[-1] < t.end, 'missing ordinary handover opportunity')
+    rows = t.rows
+    regs = list(map(unsigned, candidate['seatRegistrationEdges']))
+    require(len(regs) == 4 and min(regs)>0 and max(regs)<starts[0]
+            and rows[starts[0]]['daa'] < unsigned(candidate['startUntilDaa']),
+            'direct start needs four prior registrations in the original start window')
+    for k,n in zip(AXES,_values(candidate['registrationFloor'])):
+        require(rows[min(regs)][k] >= n, f'premature registration on {k}')
+    result['seatFeeCapsSompi'] = _registrations(t,plan,candidate,regs,terms[0])
+    result['registrations'] = [rows[e] for e in regs]
+    result['firstService'] = rows[starts[0]]
+    intervals = [rows[b]['realMs']-rows[a]['realMs'] for a,b in zip(starts,starts[1:])]
+    result.update(handoverIntervalsMs=intervals, sixHandoversMs=sum(intervals),
+                  withinComparisonBand=t.long and 6*3_600_000 <= sum(intervals) <= 6*5_400_000,
+                  generations=[],pair=[])
+    events = [(edge,'registration') for edge in regs]
+    last_end = 0
+    first_cycles = []
+    for i,(start,duty) in enumerate(zip(starts,terms)):
+        require(duty['type'] == ('direct' if not i else 'normal'),
+                'only normal handovers count')
+        seats = list(map(hash64,duty['seats']))
+        require(len(set(seats)) == len(seats) == 4 and unsigned(duty['faults']) <= 1,
+                'invalid four-seat fault assumption')
+        if i:
+            incoming = duty['incoming']
+            active = set(terms[i-1]['seats'])
+            standby = list(map(hash64,incoming['reserves']))
+            quorum = list(map(hash64,incoming['signers']))
+            require(standby and len(set(standby)) == len(standby) and not set(standby).intersection(seats)
+                    and 3 <= len(set(quorum)) == len(quorum) <= 4 and set(quorum) <= active,
+                    'missing standby or predecessor quorum')
+            normal,recovery,substitution,handover = edges = [unsigned(incoming[k]) for k in ROLE]
+            require(starts[i-1] < min(normal,recovery) and max(normal,recovery) < handover < start
+                    and normal < substitution < start
+                    and rows[max(substitution,handover)]['daa'] < terms[i-1]['serviceUntilDaa'],
+                    'late or unauthorized handover preparation')
+            events.extend(zip(edges,ROLE))
+        events.append((start,'start'))
+        at = rows[start]
+        require(t.activation <= at['daa'] < unsigned(duty['serviceUntilDaa']) < unsigned(duty['evidenceUntilDaa']) < 2**64-1
+                and unsigned(duty['leaseVersion']) == 3, 'inactive or unbounded resident duty')
+        n = max((at['clockMs']-t.origin)//PERIOD+LOOKAHEAD+2, unsigned(duty['firstSequence']))
+        end = unsigned(duty['endSequenceExclusive'])
+        require(last_end <= n < end <= n+1120, 'empty, overlapping or oversized resident lease')
+        last_end = end
+        unsigned(duty['coverageUntilMs'])
+        lease = t.find(start,'lease',through=unsigned(t.origin+(n-LOOKAHEAD)*PERIOD))
+        events.append((lease,'lease'))
+        next_start = starts[i+1] if i+1<len(starts) else t.end
+        usable = []
+        for sequence in range(n,end):
+            cycle = _round(t,lease,sequence,duty)
+            events.extend((edge,k) for k,edge in cycle['stages'].items())
+            ready = cycle['stages']['jointReady']
+            eligible = max(ready+1,t.begin)
+            if (eligible < next_start and rows[eligible]['daa'] < duty['serviceUntilDaa']
+                    and intake_sequence(t.clocks[eligible],t.origin) == sequence):
+                usable.append(sequence)
+                if not i:
+                    first_cycles.append(cycle)
+        result['generations'].append(dict(generation=i+1,start=at,lease=rows[lease],
+                                           firstSequence=n,endSequenceExclusive=end,intakeSequences=usable))
+    require(first_cycles and len(plan['pairContracts']) == 2, 'missing first-term intake or pair')
+    ready = rows[first_cycles[0]['stages']['jointReady']]
+    result['jointReady'] = ready
+    result['initialRounds'] = [dict(sequence=c['sequence'], startMs=c['startMs'],
+                                    positions={k:rows[e] for k,e in c['stages'].items()})
+                               for c in first_cycles]
+    result['genesisToReadyMs'] = ready['realMs']-rows[0]['realMs']
+    require(ready['edge'] <= t.begin, 'first Joint Ready outside preparation')
+    previous = t.begin-1
+    for contract in plan['pairContracts']:
+        # If a prior Final used up a whole intake, skip the unused window.
+        # A bound Job failure never retries a different round.
+        cycle = next((c for c in first_cycles if previous+1 < t.end
+                      and t.clocks[previous+1] < c['intakeCut']),None)
+        require(cycle is not None, 'no further initial-term Job intake')
+        job = _job(t,cycle,previous,contract,terms[0],starts[1] if t.long else t.end)
+        first_cycles = [c for c in first_cycles if c['sequence'] > cycle['sequence']]
+        result['pair'].append(job)
+        events.extend((p['edge'],stage) for stage,p in job['positions'].items())
+        previous = job['positions']['final']['edge']
+        if len(result['pair']) == 1:
+            result['genesisToFirstFinalMs'] = rows[previous]['realMs']-rows[0]['realMs']
+    require((not t.long or previous < starts[1]) and rows[previous]['daa'] < terms[0]['serviceUntilDaa'],
+            'second Final after change of assignment')
+    result['peak'] = _capacity(candidate,events,fleet,t)
+    result['intakeSlots'] = sum(len(g['intakeSequences']) for g in result['generations'])
+    require(result['intakeSlots'] >= fleet['jobs'], 'insufficient independent intake sequences')
+    result['projected'] = True
+
+
+def compare(native, plan):
+    """Screen untrusted isolated projections. Never creates an execution grant."""
+    service = native['tb1DirectService']
+    require(native['network'] == 'devnet-1' and plan['kind'] == 'tb1-direct-preflight-v1'
+            and hash64(native['genesis']) == plan['genesis']
+            and hash64(service['rulesId']) == plan['rulesId']
+            and hash64(service['configuration']) == plan['configuration']
+            and re.fullmatch('[0-9a-f]{40}',plan['sourceCommit'])
+            and plan['sourceCommit'] == native['build']['sourceCommit'], 'different direct service profile')
+    t = Timeline(plan)
+    fleet = _fleet(plan,t)
+    require(unsigned(plan['marketReadyEdge']) <= t.begin and plan['candidates'], 'missing opening market or candidate')
+    coverage = t.coverage()
+    reports = []
+    for candidate in plan['candidates']:
+        report = dict(projected=False)
+        try:
+            _candidate(t,plan,candidate,fleet,report)
+        except (ValueError, KeyError, TypeError, IndexError) as exc:
+            report['blocked'] = f'{type(exc).__name__}: {exc}'
+        reports.append(report)
+    return dict(kind=plan['kind'],genesis=plan['genesis'],rulesId=plan['rulesId'],
+                configuration=plan['configuration'],commit=plan['sourceCommit'],fleet=fleet,
+                initializationMs=t.rows[0]['realMs'],coverage=coverage,candidates=reports,
+                longScenarioFits=t.long and coverage['wallCoverage'] and coverage['marketCoverage']
+                and any(r['projected'] for r in reports), assumption='projectedSelectedOpportunities',
+                qualification=False,launchAuthorized=False,signingAuthorized=False)

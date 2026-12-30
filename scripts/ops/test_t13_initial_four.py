@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 import t13_initial_four as observer
-from test_t13_resident_latency import h, initial_run
+from test_t13_resident_latency import as_direct, h, initial_run
 
 
 def trace(i):
@@ -59,6 +59,18 @@ def fleet():
 
 
 class InitialFour(unittest.TestCase):
+    def test_four_direct_start_receipts_and_no_cohort_mixing(self):
+        inputs = [as_direct(*pair) for pair in fleet()]
+        result = observer.compare(h(104), inputs)
+        self.assertEqual(result["common"]["directStart"], h(90))
+        self.assertNotIn("recovery", result["common"])
+        self.assertEqual(result["common"]["final"], h(8))
+        self.assertTrue(result["nativeFinalObserved"])
+        self.assertIsNone(result["unattended"])
+        self.assertIsNone(result["settlement"])
+        with self.assertRaises(ValueError):
+            observer.compare(h(104), inputs[:3]+[trace(3)])
+
     def test_distinct_clocks_and_import_epochs_with_common_selected_receipts(self):
         result = observer.compare(h(104), fleet())
         self.assertEqual(result["common"]["certificateOffsetsMs"], [0, 240000])

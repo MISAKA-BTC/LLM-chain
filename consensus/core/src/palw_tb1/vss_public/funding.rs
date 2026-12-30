@@ -37,7 +37,7 @@ pub fn check_packet(
     parent: Hash64,
     preceding_cut: Hash64,
 ) -> Option<(usize, usize, u8)> {
-    if packet.len() > MAX_PACKET_BYTES || preceding_cut == Hash64::default() {
+    if !epoch.permits_scheduled_purpose(purpose) || packet.len() > MAX_PACKET_BYTES || preceding_cut == Hash64::default() {
         return None;
     }
     let phase = *packet.get(FIXED_BYTES - 1)?;

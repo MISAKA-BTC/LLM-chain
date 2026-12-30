@@ -421,6 +421,16 @@ fn project_admission(
                 || source_point.daa_score > point.daa_score) {
             return Err(invalid("cycle lease source differs from authenticated selected history"));
         }
+        if params.palw_tb1_direct.is_some() && lease.initial_resident() {
+            // The selected source is immutable. Reading the current clock
+            // here would push the floor forward on every retry or restart.
+            let source_clock = super::fast_jobs::inclusion_clock(params, native, source, &profile)?;
+            let floor = profile.cycle_at(source_clock).and_then(CycleLeaseV1::preparation_floor)
+                .ok_or_else(|| invalid("invalid direct TB1 preparation clock"))?;
+            if lease.first_sequence < floor {
+                return Err(invalid("direct TB1 lease precedes the selected preparation floor"));
+            }
+        }
         if let Some(payload) = payload {
             if *verify_consent_at(Some(params), &profile, source, clock, payload)?.lease() != lease {
                 return Err(invalid("cycle consent differs from projected body"));

@@ -414,7 +414,7 @@ impl RoleSource {
             return super::vss_public::successor_ready::CommonVssEpoch::from_state(state).map(|epoch| epoch.map(Self::Common));
         }
         let legacy = state.tb1_initial_recovery()?;
-        if state.tb1_common_initial_recovery()?.is_some() {
+        if state.tb1_common_initial_recovery()?.is_some() || state.tb1_common_direct_start()?.is_some() {
             if legacy.is_some() {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "ambiguous TB1 recovery generation"));
             }

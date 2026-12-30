@@ -320,6 +320,18 @@ impl Params {
         if self.net == super::t13::NETWORK && !self.uses_genesis_contract() {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("unapproved testnet-13 Genesis"));
         }
+        if let Some(config) = self.palw_tb1_direct.as_deref() {
+            use crate::palw_mode_v2::PalwModeV2Error::Invalid;
+            crate::palw_tb1::direct::Config::selected(self)
+                .and_then(|c| c.resolve(self))
+                .map_err(|_| Invalid("direct service differs from Genesis, capacity or bond registrations"))?;
+            if self.palw_tb1_generation.is_some() {
+                config.successor_terms(self).map_err(|_| Invalid("direct service differs from its signed generation terms"))?;
+            }
+            if self.palw_first_lead_t12.is_some() || self.palw_t12_initial_recovery_v1.is_some() {
+                return Err(Invalid("direct service cannot install a legacy recovery or first EXEC"));
+            }
+        }
         super::public_review::check(self).map_err(crate::palw_mode_v2::PalwModeV2Error::Invalid)?;
         self.check_t13_market_1_startup().map_err(crate::palw_mode_v2::PalwModeV2Error::Invalid)?;
         // Check proposed market terms independently of whether this network

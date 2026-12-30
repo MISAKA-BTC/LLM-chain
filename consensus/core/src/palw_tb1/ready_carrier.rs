@@ -121,6 +121,7 @@ pub fn check_common_ready_packet_at(
     payload: &[u8], epoch: &super::vss_public::successor_ready::CommonVssEpoch,
     purpose: super::rebootstrap::RecoveryPurpose, inclusion_blue: u64,
 ) -> Option<(usize, usize)> {
+    if !epoch.permits_scheduled_purpose(purpose) { return None; }
     let row = decode(payload, inclusion_blue, COMMON_READY_TAG, SIGNATURE_BYTES)?;
     let scores = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
     verify_common_ready(payload, epoch.round_ref(purpose), scores, row.dealer_slot, row.end, inclusion_blue,

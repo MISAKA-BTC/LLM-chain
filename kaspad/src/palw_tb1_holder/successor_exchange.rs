@@ -634,6 +634,7 @@ impl Exchange {
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
         purpose: RecoveryPurpose,
     ) -> io::Result<Option<release_packets::Close>> {
+        if !epoch.permits_scheduled_purpose(purpose) { return Ok(None); }
         let schedule = &epoch.plan.rounds[purpose.ordinal() as usize];
         let head = native.get_header(tip).map_err(io::Error::other)?;
         if head.daa_score >= schedule.deadline_exclusive_daa || head.daa_score < schedule.release_from_daa
@@ -1139,8 +1140,10 @@ impl Exchange {
         }
         let cuts = epoch.plan.rounds.each_ref().map(|r| (r.vss_and_freeze_blue[0], r.release_from_daa));
         let current = || handover_votes::current(native, tip, status.epoch);
-        let check_round = |p: RecoveryPurpose| Self::handover_view(native, tip, status.epoch,
-            epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa);
+        let check_round = |p: RecoveryPurpose| {
+            if !epoch.permits_scheduled_purpose(p) { return Err(io::ErrorKind::PermissionDenied.into()); }
+            Self::handover_view(native, tip, status.epoch, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa)
+        };
         if direct_share {
             let (mut body, _) = incoming.take().ok_or(io::ErrorKind::WouldBlock)?;
             let root = self.root.clone();
@@ -1169,11 +1172,20 @@ impl Exchange {
                 }
             }
         }
+        // Mask both inbound and outbound fixed-purpose routes. The
+        // independent pairs are handled separately by the resident worker.
+        let scheduled_windows = || {
+            let mut open = dealer_routes::open_deadlines(cuts, head.blue_score, head.daa_score);
+            for (window, purpose) in open.iter_mut().zip(RecoveryPurpose::ORDERED) {
+                if !epoch.permits_scheduled_purpose(purpose) { *window = None; }
+            }
+            open
+        };
         let (open, mut result) = if direct_vss {
             // No publication, unrelated sibling vote, or outbound RPC
             // between peer selection and the private handshake.
             let open = exchange.as_ref().map(|session| session.deadlines())
-                .unwrap_or_else(|| dealer_routes::open_deadlines(cuts, head.blue_score, head.daa_score));
+                .unwrap_or_else(scheduled_windows);
             (open, Ok(()))
         } else if let (Some(session), Some(projection)) = (&exchange, &edge) {
             // VSS phases use the authenticated selected-edge transcript only.
@@ -1202,7 +1214,7 @@ impl Exchange {
             }
             (session.deadlines(), outcome.and(edge_review::observe(native, projection, status.epoch)))
         } else {
-            let open = dealer_routes::open_deadlines(cuts, head.blue_score, head.daa_score);
+            let open = scheduled_windows();
             if self.duty_keys.as_ref().is_some_and(|w| w.isolated_generation())
                 && let Some(start) = self.current_assignment
             {
@@ -1534,7 +1546,7 @@ impl Exchange {
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
         selected_edge: bool,
     ) -> io::Result<release_packets::Closes> {
-        if selected_edge && !epoch.has_selected_joint() {
+        if epoch.direct_initial() || (selected_edge && !epoch.has_selected_joint()) {
             Ok(release_packets::Closes::role_only(self.publication_close(native, tip, epoch, RecoveryPurpose::Role)?))
         } else {
             self.relay_closes(native, (tip, import), epoch, false)
@@ -1596,6 +1608,7 @@ impl Exchange {
         let current = || handover_votes::current(native, tip, import_epoch);
         let mut error = None;
         for (i,purpose) in RecoveryPurpose::ORDERED.into_iter().enumerate() {
+            if !epoch.permits_scheduled_purpose(purpose) { continue; }
             let scores = epoch.plan.rounds[i].vss_and_freeze_blue;
             if let Some(phase) = scores[..4].windows(2).position(|w| (w[0]..w[1]).contains(&head.blue_score)) {
                 for dealer in 0..4 {

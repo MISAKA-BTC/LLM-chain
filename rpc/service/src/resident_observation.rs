@@ -480,7 +480,14 @@ fn cycle(state: &PalwChainStateV2, lease_id: Hash64, sequence: u64) -> io::Resul
         "reviewRandomnessLocation":"the exact Claim view contains independent post-Original G14 and GateC certificates"});
     // A later handover must not rebind the G1 measurement to a different role.
     if lease.lease.initial_resident() {
-        if let Some(initial) = state.tb1_common_initial_recovery()? {
+        if let Some(start) = state.tb1_common_direct_start()? {
+            if start.assignment != lease.lease.role_assignment || start.block != lease.lease.source_anchor
+                || state.tb1_common_initial_recovery()?.is_some() || state.tb1_initial_recovery()?.is_some()
+            {
+                return Err(bad("resident initial lease differs from selected direct start"));
+            }
+            view["directStartBlock"] = json!(start.block);
+        } else if let Some(initial) = state.tb1_common_initial_recovery()? {
             if initial.terms.generation != 1 || initial.terms.assignment() != lease.lease.role_assignment {
                 return Err(bad("resident initial lease differs from selected recovery"));
             }
@@ -810,6 +817,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
     let mut result = None;
     let certified_child = certified.then(|| native.palw_tb1_candidate_clock(tip)).transpose()?;
     let mut certified_edge = None;
+    let mut direct_origin = None;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
         if result.is_some() { return Err(bad("resident observation callback repeated")); }
         let p = state.last_point().ok_or_else(||bad("resident observation native point is missing"))?;
@@ -958,6 +966,25 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
                     "canonicalActiveLeases":canonical, "activeLeaseCount":leases.len(), "activeLeasesComplete":true,
                     "jobIntakeAuthorized":false}))
             }
+            Query::LeaseSource { .. } | Query::InitialLeaseSource { .. }
+                if params.palw_tb1_direct.is_some() && (initial || state.tb1_current_common_handover()?.is_none()) => {
+                if native_activation.is_none() || !params.admits_new_cycle_version(CycleLeaseV1::RESIDENT, p.daa_score)
+                    || state.tb1_current_common_handover()?.is_some()
+                {
+                    return Err(pending("direct resident role unavailable at this point"));
+                }
+                state.check_gc2_configured_state(params)?;
+                let profile = params.isolated_gc2_profile_at(p.daa_score).ok_or_else(||pending("inactive direct service profile"))?;
+                if state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
+                    return Err(bad("GC2 SafetyFault prevents initial preparation"));
+                }
+                let active = CommonVssEpoch::from_state(state)?.ok_or_else(||pending("direct start has not been accepted"))?;
+                let anchor = kaspa_consensus_core::palw_tb1::publication::initial::source_block(state, params, &active)?;
+                let role = epoch_view(&active);
+                direct_origin = Some((anchor, role.clone()));
+                Some(json!({"currentRole":role, "directStartBlock":anchor,
+                            "leaseVersion":CycleLeaseV1::RESIDENT, "jobIntakeAuthorized":false}))
+            }
             Query::LeaseSource { .. } | Query::InitialLeaseSource { .. } => {
                 if native_activation.is_none() || params.palw_fast_final600_at(p.daa_score).and_then(|f| f.review).is_none() {
                     return Err(pending("lease source requires active native Minimal adoption"));
@@ -1041,6 +1068,34 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         result = Some((p.daa_score,found,value));
         Ok(())
     })?;
+    if let Some((anchor, selected_role)) = direct_origin {
+        // Preserve the consensus sequence at the selected start child even
+        // if the first poll is late, the node restarted, or the tip moved.
+        if anchor != tip && !native.palw_gc2_checked_ancestor_v1(anchor, tip)? {
+            return Err(bad("initial direct start is outside the selected branch"));
+        }
+        let mut source = None;
+        native.palw_tb1_read_schedule_state(tip, anchor, &mut |state| {
+            if source.is_some() { return Err(bad("direct source callback repeated")); }
+            let row = kaspa_consensus_core::palw_fast_worker_v1::lease_source::read(native, params, state, anchor)?;
+            if !row.epoch.direct_initial() || epoch_view(&row.epoch) != selected_role
+                || !params.admits_new_cycle_version(CycleLeaseV1::RESIDENT, row.facts.source_daa_score)
+            {
+                return Err(bad("direct source differs from the selected duty"));
+            }
+            source = Some(row);
+            Ok(())
+        })?;
+        let row = source.ok_or_else(||pending("historical direct start unavailable"))?;
+        let (_, _, view) = result.as_mut().ok_or_else(||pending("missing selected direct service"))?;
+        let state = &mut view["state"];
+        state["source"] = serde_json::to_value(row.facts)?;
+        state["profile"] = serde_json::to_value(row.profile)?;
+        state["profileId"] = json!(row.profile.id());
+        state["inclusionClockMs"] = json!(row.clock.0.to_string());
+        state["ownerKeyIds"] = json!(row.owners.each_ref().map(|k| kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(k)));
+        if serde_json::to_vec(&view)?.len() > MAX_JSON_BYTES { return Err(bad("oversized direct source preview")); }
+    }
     if let Query::CertifiedLeaseSource { anchor, .. } = query {
         // Never let the caller choose an arbitrary historical state. Only
         // the exact certificate selected above may be reopened here.

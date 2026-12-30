@@ -16,6 +16,7 @@ use crate::{
     utxo::utxo_collection::UtxoCollection,
 };
 use borsh::BorshDeserialize;
+use crate::palw_tb1::direct::Config as DirectConfig;
 use kaspa_hashes::{blake2b_512_address_payload, blake2b_512_keyed};
 use kaspa_muhash::MuHash;
 use sha2::{Digest, Sha256};
@@ -66,6 +67,8 @@ struct BondKeys {
 pub struct GenesisManifest {
     #[borsh(skip)]
     pin: [u8; 32],
+    #[borsh(skip)]
+    direct: Option<Box<DirectConfig>>,
     #[borsh(skip)]
     genesis_hash: Hash64,
     #[borsh(skip)]
@@ -235,7 +238,7 @@ impl GenesisManifest {
     }
 
     pub(super) fn deferred_listing(&self) -> Option<(Hash64, Hash64)> {
-        if self.calendar_magic() != FIRST_LISTING_MAGIC {
+        if self.direct.is_none() && self.calendar_magic() != FIRST_LISTING_MAGIC {
             return None;
         }
         let (inventory, class) = self.model.as_ref()?;
@@ -243,7 +246,9 @@ impl GenesisManifest {
     }
 
     pub fn predecessor_id(&self) -> Hash64 {
-        self.predecessor.id()
+        // MAD2 assignment is independent of the direct service and never
+        // grants a predecessor holder or a recovery right.
+        if self.direct.is_some() { self.predecessor.isolation } else { self.predecessor.id() }
     }
 
     /// Shared command-line boundary for nodes, ledger readers and seat signers.
@@ -350,6 +355,7 @@ impl GenesisManifest {
             control::assignment(1, 1, self.resume.iter().map(|key| key.as_slice())).ok_or("invalid resume keys")?;
         let manifest = std::sync::Arc::new(self);
         let mut params = super::params::paid_devnet_base(manifest.clone())?;
+        params.palw_tb1_direct = manifest.direct.clone();
         let predecessor = params.consensus_params_id();
         manifest.predecessor_params.set(predecessor).map_err(|_| "predecessor already set")?;
         params.palw_tb1_common_capacity = Some((predecessor, manifest.stage_policy()));
@@ -365,6 +371,9 @@ impl GenesisManifest {
         params.palw_t12_initial_recovery_v1 = None;
         params.validate_palw_v1().map_err(|e| e.to_string())?;
         params.validate_palw_v2().map_err(|e| e.to_string())?;
+        if manifest.direct.is_some() {
+            DirectConfig::selected(&params).and_then(|c| c.resolve(&params)).map_err(|e| e.to_string())?;
+        }
         Ok(params)
     }
 
@@ -384,7 +393,7 @@ impl GenesisManifest {
         }
         let mut raw = Vec::with_capacity(MANIFEST_SIZE);
         use crate::palw_tb1::common_role::handover::CourtSchedule;
-        let max = MANIFEST_SIZE + MODEL_OPENING_SIZE + CourtSchedule::BYTES + GC2_DEALER_DESCRIPTOR_SIZE;
+        let max = MANIFEST_SIZE + MODEL_OPENING_SIZE + (CourtSchedule::BYTES + GC2_DEALER_DESCRIPTOR_SIZE).max(4096);
         File::open(path)?.take(max as u64 + 1).read_to_end(&mut raw)?;
         if !(MANIFEST_SIZE..=max).contains(&raw.len()) || <[u8; 32]>::from(Sha256::digest(&raw)) != pin {
             return Err(io::Error::other("paid Devnet manifest length or pin mismatch"));
@@ -393,6 +402,26 @@ impl GenesisManifest {
         let mut manifest: Self = borsh::from_slice(terms)?;
         match &manifest.calendar_magic() {
             b"MSKPDV01" if opening.is_empty() => {}
+            // W10 retains the fixed MAD2 roster slot. All former predecessor
+            // key and calendar bytes are reserved zero, not a fallback plan.
+            b"MSKPDV10" if manifest.magic == *b"MSKPDW10" && opening.len() > MODEL_OPENING_SIZE => {
+                let (model, config) = opening.split_at(MODEL_OPENING_SIZE);
+                let direct: DirectConfig = borsh::from_slice(config)?;
+                direct.validate()?;
+                if faster_hex::hex_string(&Sha256::digest(model)) != MODEL_OPENING_SHA256
+                    || borsh::to_vec(&manifest.predecessor)?[64..].iter().any(|b| *b != 0)
+                    || direct.open_daa != manifest.recovery_daa || direct.policy != manifest.stage_policy().id()
+                    || direct.seats.iter().any(|s| {
+                        use crate::palw_state_v2::palw_operator_id_v2;
+                        manifest.bonds.get(s.index as usize).is_none_or(|bond|
+                            palw_operator_id_v2(&bond.owner) != s.owner || palw_operator_id_v2(&bond.operator) != s.operator)
+                    })
+                {
+                    return Err(io::Error::other("invalid direct first service manifest"));
+                }
+                manifest.direct = Some(Box::new(direct));
+                manifest.model = Some(borsh::from_slice(model)?);
+            }
             b"MSKPDV02" | b"MSKPDV09" | b"MSKPDV03" | b"MSKPDV04" | b"MSKPDV05" if opening.len() == MODEL_OPENING_SIZE
                 && faster_hex::hex_string(&Sha256::digest(opening)) == MODEL_OPENING_SHA256 => {
                 manifest.model = Some(borsh::from_slice(opening)?);
@@ -443,6 +472,7 @@ impl GenesisManifest {
             .predecessor
             .holder_keys
             .iter()
+            .filter(|_| manifest.direct.is_none())
             .chain([&manifest.treasury])
             .chain(manifest.bonds.iter().flat_map(|bond| [&bond.owner, &bond.operator]))
             .chain(&manifest.ballot)
@@ -505,6 +535,9 @@ impl GenesisManifest {
         payload.extend_from_slice(&self.magic);
         payload.extend_from_slice(&self.pin);
         payload.extend_from_slice(TESTNET12_INITIAL_POLICY.id().as_byte_slice());
+        if let Some(config) = &self.direct {
+            payload.extend_from_slice(&config.commitment());
+        }
         let stored = PAYLOAD.get_or_init(|| payload.clone().into_boxed_slice());
         if stored.as_ref() != payload {
             return Err(io::Error::other("another paid genesis already selected in this process"));
@@ -518,7 +551,7 @@ impl GenesisManifest {
         genesis.utxo_commitment = money.finalize();
         genesis.hash = Header::from(&genesis).hash;
         let domain = crate::palw_attempt_v2::palw_network_domain_v2_for(NETWORK.to_string().as_bytes(), Some(genesis.hash));
-        self.predecessor.rounds(domain.as_bytes())?;
+        if self.direct.is_none() { self.predecessor.rounds(domain.as_bytes())?; }
         Ok(genesis)
     }
 
@@ -534,6 +567,14 @@ impl GenesisManifest {
             "shortCourtProfile": self.short_court(),
             "panelMaxOriginals": self.panel().max_originals
         });
+        if let Some(config) = &self.direct {
+            let map = summary.as_object_mut().expect("manifest summary object");
+            map.remove("predecessorPlan");
+            map.remove("recoveryDaa");
+            summary["tb1DirectService"] = serde_json::json!({
+                "configuration": config.id(), "rulesId": DirectConfig::rules_id(), "openDaa": config.open_daa
+            });
+        }
         if self.equal_allocation() {
             summary["modelAllocationVersion"] = serde_json::json!(4);
         }

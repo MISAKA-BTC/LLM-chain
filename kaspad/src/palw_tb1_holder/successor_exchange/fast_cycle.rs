@@ -162,7 +162,7 @@ struct ActiveWorker {
 /// registering fee inputs or reading any private signing material.
 pub(super) fn preflight(root: &Path, params: &Params) -> io::Result<()> {
     let Some((authority, key)) = authority::Authority::read_policy(root, params)? else {
-        for name in ["resident-job-template-v1.borsh", "resident-job-template-v2.borsh", "resident-cycle-lease-policy-v1.json"] {
+        for name in ["resident-job-template-v1.borsh", "resident-job-template-v2.borsh", "resident-job-order-v1.json", "resident-cycle-lease-policy-v1.json"] {
             if root.join(name).try_exists()? {
                 return Err(bad("Job or Lease lacks a resident cycle authority"));
             }

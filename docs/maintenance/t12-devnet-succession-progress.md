@@ -211,3 +211,18 @@ tb1_paid_limits.SessionClock は長期会期の運転開始から43,200秒を経
 
 - `34354ca3b4` の採択文書を取り込み、`d353d86802` の旧初回復旧に加えて、`devnet_genesis_service.py` に初代の直接起動版の読取検査を追加した。5試験の担当行は固定し、初代の開始原本を共用する。初代での2件を同一任期、通常6交代を別の判定とする。旧G1-316の2件では新版の検査を通さない。30〜60分の初回Final目標は実測から分ける。
 - ドリル対象324件成功（`python18.log`、前節の315件を含む）。登録後の起点、早すぎる第2Job、別任期、公開資料の再利用、選択辺の欠落、別Claim、復旧専用世代の混入、起動設定の不一致を合成回帰で検査した。検査用JSONは実際の合意形式や規則IDを決めない。公開操作は保留。
+
+<a id="direct19"></a>
+### 2026-12-30　新規Genesis専用の直接起動候補
+
+採択 34354ca3b4。初回復旧を要求する旧版は元の契約で読み取る。親 6172117cb8。変更箇所と回帰は同じ候補に固定する。チェックアウト外の ../evidence/t12-devnet-succession/ に設定・資源監視・実行ログを保存する。APIは共通予算の残り 5,092,032 microUSD が予約 5,250,000 microUSD 未満のため全担当送信0。
+
+|入口|保存・復元・観測|確認と残件|
+|---|---|---|
+|mac_paid_devnet_genesis.py の W10、paid_devnet.rs|8台分離、4席の事前拘束、MAD2割当、旧計画領域は空、規則版と構成をGenesisに拘束|direct-genesis19b.log 14件。最初の試験は規則版のエスケープを修正した。実機で原本の読込と権限・全モデル資金を再照合する|
+|通常CLI mining tb1-direct、direct::verify、選択台帳 direct::bind|署名前ロック、登録7署名、選択親で実担保・成熟原資・安定・容量を照合、開始取引で1回だけ権限発生。4登録・開始・予約をundo/redo|direct::config_tests、qf1_terminal_court::direct::tests、paid_submission::direct。実機再編、両IBD、開始の自動送信は未確認|
+|ROLE生成・独立回の起点|--print-direct-role-descriptor でGenesisと先行2 IDだけを未確定として固定し、登録時は全IDと予約を含む計画に署名。選択子と4登録を再照合|SCHEDULE、P2、Minimal、V3の原規則と予約が必要。固定EXECとPANELは直接起動の有償権限を付与しない。旧復旧の過去資料を転用しない|
+|常駐 Holder、Jobテンプレート、resident_observation|resident-job-order-v1.json の追加制限、初代任期中にJob1の選択Finalを確認してからJob2を許可。通常の独立並列は維持|jobs::ordered、minimal_services::job::ordered、direct19.log の事前検査と観測60件。初代の署名済みLeaseと実測2件はまだない|
+|ordered_preflight、5統合試験|実時間、合意時刻、DAA、Blue、辺、Workを独立に確認。開始前に同一8台46行とTB1追加6群の台帳を固定|投影は実績に含めない。V3準備開始とReadyの下限、30秒窓の収録機会を継続検査する。12時間と360周期は独立に測る。公開承認なし|
+
+型検査 check19、テストビルド node19 の順に直列。utils/build.rs の実行前検査、12 GiB に512 MiBの停止余裕。失敗時はそのログから再開し、合成回帰、全体CI、実動を区別する。

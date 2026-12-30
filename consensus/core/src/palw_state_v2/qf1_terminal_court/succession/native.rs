@@ -49,9 +49,14 @@ impl PalwChainStateV2 {
 
 fn linked(route: &PalwKernelRouteStateV1, selected: &SelectedSuccession) -> io::Result<()> {
     let c = selected.contract();
-    let initial: CommonRecoveryReceipt = route.aux_row(TABLE, super::super::COMMON_RECOVERY_KEY).ok_or_else(invalid)?;
+    let genesis = if let Some(first) = super::super::direct::selected(route)? {
+        first.genesis
+    } else {
+        let initial: CommonRecoveryReceipt = route.aux_row(TABLE, super::super::COMMON_RECOVERY_KEY).ok_or_else(invalid)?;
+        initial.terms.genesis
+    };
     ensure(
-        initial.terms.genesis == c.transition.genesis
+        genesis == c.transition.genesis
             && route.aux_row(TABLE, &public_key(authorization::AUTHORITY, c.transition.predecessor)) == Some(c.authority)
             && route.aux_row(TABLE, &public_key(SLOT, c.authority)) == Some(c.transition.key())
             && !route.aux.contains_key(&(TABLE, public_key(authorization::SUCCESSOR, c.authority))),

@@ -42,6 +42,15 @@ pub(super) fn price(payload: &[u8]) -> io::Result<Option<Usage>> {
             schedule_control::check_authorization_shape(payload)?;
             Usage::default()
         }
+        crate::palw_tb1::direct::REGISTER | crate::palw_tb1::direct::START => {
+            use crate::palw_tb1::direct;
+            if !direct::framed(payload) {return Err(invalid());}
+            if tag==direct::REGISTER {
+                borsh::from_slice::<intent::succession::Application>(&payload[8..intent::succession::WITHDRAW_LEN-SIG])
+                    .map_err(|_| invalid())?;
+                seats(7)?
+            } else { Usage::default() }
+        }
         intent::JOIN | intent::WITHDRAW => {
             if !intent::framed(payload) {
                 return Err(invalid());

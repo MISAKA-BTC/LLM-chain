@@ -212,7 +212,45 @@ def initial_run():
     return config, prefix + full
 
 
+def as_direct(config, frames):
+    config["directStartBlock"] = config.pop("initialRecoveryBlock")
+    for frame in frames:
+        for row in frame["cycles"]:
+            cycle = row["view"]["state"]
+            cycle["directStartBlock"] = cycle.pop("initialRecoveryBlock")
+            cycle["lease"]["sourceAnchor"] = cycle["directStartBlock"]
+    return config, frames
+
+
 class InitialLatency(unittest.TestCase):
+    def test_direct_start_is_timed_separately_and_rollback_removes_final(self):
+        p, frames = as_direct(*initial_run())
+        outcome = w.report(p, frames)
+        self.assertNotIn("recoveryToFinal", outcome["seconds"])
+        self.assertEqual(outcome["seconds"]["directStartToFinal"]["maximum"], 910)
+        self.assertEqual(outcome["rows"][0]["receipts"]["directStart"], h(90))
+        self.assertEqual(outcome["rows"][0]["selectedProgress"]["directStartToLease"]["edges"], 1)
+        last = copy.deepcopy(frames[-2])
+        last["monotonicNs"] = 960*NS
+        self.assertEqual(w.report(p, frames+[last])["seconds"]["directStartToFinal"]["count"], 0)
+
+    def test_direct_start_refuses_mixed_origin_or_unbound_lease(self):
+        p, frames = as_direct(*initial_run())
+        with self.assertRaises(ValueError):
+            w.report(dict(p, initialRecoveryBlock=h(90)), frames)
+        with self.assertRaises(ValueError):
+            w.report(dict(p, directStartBlock=h(91)), frames)
+        for change in (dict(sourceAnchor=h(91)), dict(acceptedBlock=h(90)), dict(roleEpoch="2")):
+            p, frames = as_direct(*initial_run())
+            for f in frames[3:]:
+                f["cycles"][0]["view"]["state"]["lease"].update(change)
+            with self.assertRaises(ValueError):
+                w.report(p, frames)
+        p, frames = as_direct(*initial_run())
+        frames[3]["cycles"][0]["view"]["state"]["initialRecoveryBlock"] = h(90)
+        with self.assertRaises(ValueError):
+            w.report(p, frames)
+
     def test_same_cold_run_includes_g1_and_lease(self):
         config, frames = initial_run()
         outcome = w.report(config, frames)
@@ -263,7 +301,7 @@ class InitialLatency(unittest.TestCase):
         cfg = dict(plan(), collectInitialPrefix=True, requests=[])
         self.assertEqual(w.subjects(cfg), set())
         for patch in [dict(startup="prepared"), dict(leaseVersion=2), dict(collectInitialPrefix=1),
-                      dict(initialRecoveryBlock=h(1)), dict(requests=plan()["requests"])]:
+                      dict(initialRecoveryBlock=h(1)), dict(directStartBlock=h(1)), dict(requests=plan()["requests"])]:
             with self.assertRaises(ValueError):
                 w.subjects(dict(cfg, **patch))
 

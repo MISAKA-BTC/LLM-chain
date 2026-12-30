@@ -30,7 +30,7 @@ pub fn demand(params: &Params, withdrawal: bool) -> io::Result<Resources> {
     envelope(&NativeCarriageMassParamsV22::from_consensus_params(params), withdrawal).map(|(_, cost)| cost)
 }
 
-pub(super) fn check(params: &Params, withdrawal: bool, tx: &Transaction, entry: &UtxoEntry) -> io::Result<()> {
+pub(crate) fn check(params: &Params, withdrawal: bool, tx: &Transaction, entry: &UtxoEntry) -> io::Result<()> {
     let native = NativeCarriageMassParamsV22::from_consensus_params(params);
     let (e, cost) = envelope(&native, withdrawal)?;
     let mut room = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?.partition;

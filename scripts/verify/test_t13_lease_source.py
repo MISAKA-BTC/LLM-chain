@@ -81,6 +81,55 @@ class LeaseSourceTests(unittest.TestCase):
             self.p[i]["version"] = 3
             self.policies[i].write_text(json.dumps(self.p[i]))
 
+    def direct(self):
+        state = self.v["state"]
+        state.update(directStartBlock=ident(35), leaseVersion=3, jobIntakeAuthorized=False)
+        state["currentRole"].update(activatedAt=ident(35), keyAcceptanceBlocks=[ident(i) for i in range(22, 26)])
+        for i, path in enumerate(self.policies):
+            self.p[i]["version"] = 3
+            path.write_text(json.dumps(self.p[i]))
+
+    def test_direct_source_is_the_selected_start_even_after_a_later_cycle(self):
+        self.direct()
+        self.assertIs(cli.common_view([self.v]*4, direct=ident(35)), self.v)
+        clock = int(self.v["acceptedTimestampMs"])+600_000
+        later = dict(self.v, selectedBlock=ident(38), selectedDaa="121", selectedBlue="115",
+                     rateClockElapsedMs=str(99*600_000), rateClockAbsoluteMs=str(clock),
+                     acceptedTimestampMs=str(clock))
+        for i, path in enumerate(self.views):
+            path.write_text(json.dumps(dict(later, importEpoch=str(i))))
+        self.refused()
+        with self.assertRaises(ValueError):
+            cli.generate(self.views, self.policies, self.out, initial=ident(35))
+        cli.main(["--direct-start-block", ident(35), "--views", *map(str, self.views),
+                  "--policies", *map(str, self.policies), "--out", str(self.out)])
+        for i in range(4):
+            doc = json.loads((self.out/f"seat-{i}.json").read_bytes())
+            self.assertEqual(doc["policy"], self.p[i])
+            self.assertEqual(doc["source"]["source_anchor"], ident(35))
+            self.assertEqual(doc["source"]["source_cycle_sequence"], 98)
+
+    def test_direct_start_rejects_wrong_anchors_keys_authority_and_origin(self):
+        self.direct()
+        state = self.v["state"]
+        role = state["currentRole"]
+        for patch in [dict(initialRecoveryBlock=ident(41)), dict(leaseVersion=2),
+                      dict(jobIntakeAuthorized=True), dict(directStartBlock=ident(39)),
+                      dict(currentRole=dict(role, activatedAt=ident(25))),
+                      dict(currentRole=dict(role, keyAcceptanceBlocks=[ident(22)]*4)),
+                      dict(currentRole=dict(role, authority=None)),
+                      dict(currentRole=dict(role, epoch="2")),
+                      dict(source=dict(state["source"], source_anchor=ident(38)))]:
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                cli.common_view([dict(self.v, state=dict(state, **patch))]*4, direct=ident(35))
+        with self.assertRaises(ValueError):
+            cli.common_view([self.v]*4, initial=ident(35), direct=ident(35))
+        for patch in (dict(selectedDaa="119"), dict(selectedDaa="500"), dict(selectedDaa="120")):
+            # The original tip prefix is one millisecond before inclusion.
+            # A descendant must have folded at least the source clock.
+            with self.assertRaises(ValueError):
+                cli.common_view([dict(self.v, selectedBlock=ident(38), **patch)]*4, direct=ident(35))
+
     def test_initial_requires_an_explicit_selected_recovery(self):
         self.resident()
         self.refused()

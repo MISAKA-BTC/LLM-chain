@@ -6,6 +6,7 @@ pub(super) use shared_openings::check_fast_material_bytes;
 mod supplier_turn;
 mod shared_parameters;
 mod split_duties;
+mod direct;
 pub(super) mod restart_receipts;
 pub mod succession;
 pub(super) mod restore;
@@ -882,6 +883,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
     selected_v3::validate_snapshot(route)?;
     split_cases::validate_snapshot(route)?;
     split_duties::validate_snapshot(route)?;
+    direct::validate_snapshot(route)?;
     restart_receipts::validate_snapshot(route)?;
     succession::validate_snapshot(route)?;
     edge_booking::validate_snapshot(route)?;
@@ -1848,6 +1850,8 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         return Vec::<u8>::scan_native_wire_v1(frame);
     }
     if key.strip_prefix(INITIAL_SUCCESSOR_KEYS).is_some_and(|id| id.len() == 64) { return <[Hash64; 4]>::scan_native_wire_v1(frame); }
+    if key == direct::START_KEY { return <[u8; direct::START_BYTES]>::scan_native_wire_v1(frame); }
+    if direct::seat_key(key) { return <[u8; direct::SEAT_BYTES]>::scan_native_wire_v1(frame); }
     if key == COMMON_RECOVERY_KEY { return <[u8; 128 + crate::palw_tb1::common_rebootstrap::BODY_LEN]>::scan_native_wire_v1(frame); }
     if key.strip_prefix(COMMON_JOINT_READY).is_some_and(|id| id.len() == 64) { return JointReadyReceipt::scan_native_wire_v1(frame); }
     if key == TB1_JOINT_READY { return JointReadyReceipt::scan_native_wire_v1(frame); }
@@ -1922,6 +1926,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
 
 #[derive(Clone)]
 pub enum Qf1TerminalUpdate {
+    DirectService(Box<crate::palw_tb1::direct::Verified>),
     Moe3Award(Box<super::moe3_award::Award>),
     ModelEvidence(super::common_admission::ModelEvidence),
     ModelRotation(crate::palw_tb1::mad2_rotation::Rotation),
@@ -4538,7 +4543,7 @@ impl Qf1TerminalUpdate {
             route.aux.contains_key(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, claim))));
         match self {
             Self::CommonAuthority { .. } | Self::CommonOpening(..) | Self::CommonDecision(_)
-            | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::RoleIntent(_) | Self::CommonDutyKeys(_) | Self::ShortFreeze(_)
+            | Self::CommonConflict(_) | Self::DirectService(_) | Self::CommonRecovery(..) | Self::RoleIntent(_) | Self::CommonDutyKeys(_) | Self::ShortFreeze(_)
             | Self::MinimalOperatorRegistration(_) | Self::MinimalReview(_) | Self::FastCycleLease(_) | Self::FastJobOffer(_) | Self::FastCyclePacket(_) | Self::FastCyclePublication(_) | Self::FastExecClose(_)
             | Self::SelectedJoint(_) | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::SelectedRoleFreeze(_) | Self::CommonHandover(..)
             | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(..) | Self::CohortAuthorization(_) => common,
@@ -4851,7 +4856,11 @@ pub(super) fn fold_terminal_court(
             let receipt = borsh::to_vec(&close).expect("fixed TB1 EXEC close receipt");
             return builder.write_kernel_row(TABLE, key(b'E', &point.block.as_bytes()), Some(receipt));
         }
+        Qf1TerminalUpdate::DirectService(verified) => return direct::bind(builder,point,selected_parent,*verified),
         Qf1TerminalUpdate::CommonRecovery(receipt, allocation, authorization) => {
+            if direct::claimed(&builder.state) {
+                return Err(mismatch("direct service consumed generation one"));
+            }
             if receipt.block != point.block || selected_parent != Some(receipt.parent)
                 || builder.state.tb1_initial_recovery().map_err(|_| mismatch("invalid TB1 recovery state"))?.is_some()
                 || builder.state.tb1_common_initial_recovery().map_err(|_| mismatch("invalid common TB1 recovery state"))?.is_some()
@@ -5118,6 +5127,9 @@ pub(super) fn fold_terminal_court(
             return builder.write_kernel_row_encoded_v1(TABLE, TB1_JOINT_READY, Some(ready.as_ref()));
         }
         Qf1TerminalUpdate::Recovery(receipt) => {
+            if direct::claimed(&builder.state) {
+                return Err(mismatch("direct service consumed generation one"));
+            }
             let statement = &receipt.statement;
             if receipt.block != point.block || Some(receipt.parent) != selected_parent
                 || statement.genesis != crate::config::genesis::PALW_T12_GENESIS.hash

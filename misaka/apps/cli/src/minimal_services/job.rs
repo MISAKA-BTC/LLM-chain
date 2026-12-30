@@ -6,6 +6,10 @@ pub(crate) struct JobArgs {
     #[arg(long)] pub pinned_block:Hash64,
     /// Prepared immutable v2 JobOfferV1 Borsh.
     #[arg(long)] pub offer:PathBuf,
+    /// Original v2 offer for an optional second Job after a selected Final in the same initial term.
+    #[arg(long, requires="after_selected_id")] pub after_selected_offer:Option<PathBuf>,
+    /// Immutable ID of --after-selected-offer. Never authorize a different Job after reorg.
+    #[arg(long, requires="after_selected_offer")] pub after_selected_id:Option<Hash64>,
     #[command(flatten)] delivery:delivery::Consent,
     #[arg(long)] pub owner_key_file:PathBuf,
     #[arg(long)] pub reward_key_file:PathBuf,
@@ -40,6 +44,8 @@ pub(super) async fn reward_owner(nv:&NodeView,offer:&JobOfferV1)->Result<[u8;259
     hex(&Value::String(facts.bond_registered_pubkey),2592)?.try_into().map_err(|_|fail("native reward owner key extent differs"))
 }
 #[cfg(unix)]
+mod ordered;
+#[cfg(unix)]
 pub(super) mod witness;
 
 // Keep the old journal encoding for ordinary Job offers. A service
@@ -50,6 +56,7 @@ pub(super) mod witness;
 enum FundingTerms<T> {
     Ordinary(T),
     Reinvestment { terms: T, claim: Hash64, income: Hash64 },
+    Ordered { terms: T, after_selected: ordered::Previous, reinvestment: Option<(Hash64,Hash64)> },
 }
 
 fn check_selection(state: &Value, wallet: &Value, claim: Hash64, model: Hash64, profile: Hash64, recipient: Hash64) -> Result<Hash64, CliError> {
@@ -65,12 +72,16 @@ fn check_selection(state: &Value, wallet: &Value, claim: Hash64, model: Hash64, 
 
 pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     #[cfg(not(unix))]
-    if a.reinvest_claim.is_some() { return Err(fail("service reinvestment requires a durable local Job journal")); }
+    if a.reinvest_claim.is_some() || a.after_selected_offer.is_some() || a.after_selected_id.is_some() {
+        return Err(fail("service reinvestment or ordered intake requires a durable local Job journal"));
+    }
     let bytes=crate::natural_target::read_bounded(&a.offer,MAX_BODY_BYTES)?;
     let offer:JobOfferV1=decode(&bytes)?;
     let review=offer.review.as_ref().ok_or_else(||fail("v2 Job review terms are missing"))?;
     if offer.version!=2||offer.source_anchor!=a.pinned_block{return Err(fail("v2 Job must name the pinned parent"))}
     offer.job.validate().map_err(fail)?;review.validate().map_err(fail)?;
+    #[cfg(unix)]
+    let previous = ordered::open(a.after_selected_offer.as_deref(), a.after_selected_id, &offer)?;
     let nv=crate::wallet::connect(ctx).await?;
     let session = nv.client.read_session();
     let observation=prepared(ctx,Some(&nv),a.pinned_block,&bytes,&offer).await?;
@@ -84,6 +95,8 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
         }
         destination
     };
+    #[cfg(unix)]
+    let after_selected = ordered::observe(&nv, previous.as_deref(), &offer, &observation).await?;
     let capacity=a.delivery.check(&nv,&observation,&offer)?;
     let reward_public=reward_owner(&nv,&offer).await?;
     #[cfg(not(unix))]
@@ -128,6 +141,7 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     let original = witness::Inputs {
         point, entry: entry.clone(), fee, maximum: a.max_fee, reward: reward_public.to_vec(),
         reinvestment: investment.as_ref().map(|(claim,id,_)| (*claim,*id)),
+        after_selected,
     };
     let delivery_offer=offer.id().to_string();
     let recheck=|| {
@@ -190,6 +204,9 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     }
     #[cfg(unix)]
     if a.submit {
+        if ordered::observe(&nv, previous.as_deref(), &offer, &observation).await? != after_selected {
+            return Err(fail("first selected Final changed before the second Job handoff"));
+        }
         handoff.send_checked(&nv,&session,&a.out,&tx,|| {
             let guard = recheck()?;
             if a.delivery.mounted() && crate::paid_submission::manual_job::delivery_inputs::<witness::Inputs>(&a.out)? != original {
@@ -223,6 +240,10 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
             "acceptanceConfirmed":false,"resumeCondition":if a.submit {"verify-service-income-with-successor"} else {"review-retained-job-before-first-dispatch"}});
     }
     if let Some(intake)=observation.get("residentIntake"){report["residentIntake"]=intake.clone();}
+    #[cfg(unix)]
+    if let Some(previous) = after_selected {
+        report["afterSelectedFinal"] = serde_json::json!(previous);
+    }
     emit(ctx,a.json,report,
         |d|format!("Signed Job: {}\nLocal delivery plan: {} (delivery unconfirmed)\nFrozen candidates: {}\nTransaction: {}\nCarrier fee: {} sompi\nFixed role fees: {:?} sompi\nFixed replacement fees: {:?} sompi\nService budget: {} sompi; transaction cap: {} sompi\nFee finalization DAA: {}\nReimbursement after maturity: min(original reward / 20, actual service payments by cutoff). Transaction fees and late payments remain payer costs.\nSaved transaction: {}\nSubmitted: {}\nNative admission is not yet confirmed.\n",
             offer.id(),capacity.label(),review.candidate_snapshot,text(&d["transaction"]),fee,review.role_fee_sompi,review.replacement_fee_sompi,

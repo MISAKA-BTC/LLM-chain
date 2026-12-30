@@ -236,6 +236,18 @@ fn private_fd_budget(args: &Args) -> Result<i32, String> {
 }
 
 fn run(raw: Vec<String>) -> Result<(), String> {
+    if let [_, mode, file, pin] = raw.as_slice() && mode == "--print-direct-role-descriptor" {
+        use kaspa_consensus_core::{config::gc2_input, palw_tb1::common_role::handover::generation::Rules};
+        let raw = gc2_input::read_pinned_bytes(Path::new(file), pin, 4096)?;
+        let rules: Rules = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        if rules.genesis != Default::default() || rules.prior_schedule != Default::default()
+            || rules.prior_params != Default::default() {
+            return Err("pre-Genesis descriptor requires empty Genesis and predecessor fields".into());
+        }
+        println!("{}", serde_json::json!({"generationDescriptor":rules.direct_descriptor(),
+            "sourceCommit":kaspad_lib::revision::hash_str(),"activationApproved":false}));
+        return Ok(());
+    }
     if matches!(raw.as_slice(), [_, option] if option == "--version") {
         println!("misaka-rfc12-private-node {}", kaspa_utils::git::version_with_commit());
         return Ok(());
@@ -447,6 +459,18 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             params.install_isolated_tb1_generation_file(&path, &pin)?;
             let rules = params.palw_tb1_generation.ok_or("missing installed TB1 rules")?;
             summary["tb1Generation"] = serde_json::json!({"rules": rules, "id": rules.id(), "inputSha256": pin});
+            if let Some(config) = params.palw_tb1_direct.as_deref() {
+                let seats = config.resolve(&params).map_err(|e| e.to_string())?;
+                let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                    params.net.to_string().as_bytes(), Some(params.genesis.hash));
+                let assignment = config.selected_assignment(&params, network, &seats).map_err(|e| e.to_string())?;
+                let role = config.successor_terms(&params).map_err(|e| e.to_string())?;
+                let direct = &mut summary["tb1DirectService"];
+                direct["generationDescriptor"] = rules.direct_descriptor().to_string().into();
+                direct["assignment"] = assignment.to_string().into();
+                direct["rolePolicy"] = role.policy_root().to_string().into();
+                direct["roleTermsHex"] = faster_hex::hex_string(&borsh::to_vec(&role).map_err(|e|e.to_string())?).into();
+            }
             if let Some(fence) = params.palw_first_lead_t12 {
                 summary["tb1Generation"]["firstExecV4Daa"] = fence.activation_daa.into();
             }

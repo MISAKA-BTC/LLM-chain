@@ -1,6 +1,8 @@
 //! Persist the exact fee-paying signatures before the first RPC send.
 #[cfg(unix)]
 pub(crate) mod role_intent;
+#[cfg(unix)]
+pub(crate) mod direct;
 pub(crate) mod binding;
 mod model_review;
 mod reviewed_pin;
@@ -4098,6 +4100,15 @@ async fn submit_connected(
         }
     }
     let mut reviewed_tb1 = None;
+    #[cfg(unix)]
+    if let Some(tx) = native.iter().find(|tx| kaspa_consensus_core::palw_tb1::direct::is_control(&tx.payload)) {
+        if native.len()!=1 || worker_sink(node).await? != stage.pinned_block || stage.source_parent != view.parent {
+            return Err(error("direct TB1 service needs one exact carrier at its selected parent"));
+        }
+        let (block, checked) = reviewed_tb1_template(node, &head, tx).await?;
+        direct::review_signed(node, &view.state, stage.pinned_block, (block.header.blue_score, block.header.daa_score), tx).await?;
+        reviewed_tb1 = Some((checked, head.clone()));
+    }
     use kaspa_consensus_core::palw_tb1::common_role::intent;
     if let Some(tx) = native.iter().find(|tx| intent::is_control(&tx.payload)) {
         if native.len()!=1 || tx.inputs.is_empty() || worker_sink(node).await? != stage.pinned_block {

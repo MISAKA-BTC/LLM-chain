@@ -133,6 +133,9 @@ impl JobSource {
             })? {
                 return Ok(());
             }
+            if !self.order_permits(state, &lease, seq, None)? {
+                return Ok(());
+            }
             // Only a priority hint. The ordinary cursor continues to scan
             // later alternatives when this bounded prefix is exhausted.
             let locked = native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;

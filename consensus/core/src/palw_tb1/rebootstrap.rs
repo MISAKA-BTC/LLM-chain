@@ -15,7 +15,7 @@ pub const DOMAIN: &[u8] = b"MISAKA/TB1/testnet12/rebootstrap/v1";
 
 /// Public schedule in EXEC, PANEL, ROLE order. Each round has independent
 /// VSS exchange, complaint, reveal, consistency, ready and freeze positions.
-#[derive(Clone, BorshDeserialize, BorshSerialize)]
+#[derive(Clone, Debug, BorshDeserialize, BorshSerialize)]
 pub struct RecoveryRound {
     pub vss_and_freeze_blue: [u64; 6],
     pub release_from_daa: u64,

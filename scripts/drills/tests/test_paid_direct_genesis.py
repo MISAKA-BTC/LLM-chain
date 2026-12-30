@@ -1,0 +1,158 @@
+"""Offline W10 encoding and custody regressions. No transactions or network."""
+import hashlib
+import json
+from pathlib import Path
+import struct
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import mac_paid_devnet_genesis as base
+import paid_direct_genesis as direct
+
+
+def public(_, seed):
+    return hashlib.shake_256(b"fixture only"+seed).digest(2592)
+
+
+def plan():
+    # Structural fixture, not a live calendar or permission to sign.
+    def row(blue, daa, freeze):
+        return dict(vssAndFreezeBlue=blue, releaseFromDaa=daa,
+                    deadlineExclusiveDaa=daa+2, freezePolicy=freeze)
+    return dict(fullDaa=15, openDaa=16, startUntilExclusive=21,
+                serviceUntilExclusive=58, evidenceUntilExclusive=95,
+                successorUntilExclusive=98, successorEvidenceUntilExclusive=135,
+                exposureSompi=100, cumulativeCap=2000, feeCaps=[200, 300, 400, 500],
+                maxCandidates=8, faultBound=1, commonManagement=True, suite="10"*64,
+                rounds=dict(EXEC=row([31, 32, 33, 34, 35, 38], 30, "11"*64),
+                            PANEL=row([31, 32, 33, 34, 35, 39], 32, direct.G14.hex()),
+                            ROLE=row([32, 33, 34, 35, 36, 40], 34, "12"*64)))
+
+
+class DirectGenesis(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name) / "fresh"
+        self.root.mkdir(mode=0o700)
+        self.input = self.root.parent / "plan.json"
+        self.input.write_text(json.dumps(plan()))
+        for fn, options in (("check_genesis_openssl", dict(return_value="fixture")),
+                            ("_derive_public_key", dict(side_effect=public))):
+            mock = patch.object(base, fn, **options)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def generate(self):
+        return base.prepare_direct(self.root, self.input)
+
+    def keys(self, i):
+        return self.root/f"node-{i+1}"/"keys"
+
+    def test_wire_and_four_public_identities_match_eight_private_nodes(self):
+        pin = self.generate()
+        data = (self.root/direct.MANIFEST).read_bytes()
+        summary = json.loads((self.root/direct.SUMMARY).read_bytes())
+        self.assertEqual(hashlib.sha256(data).hexdigest(), pin)
+        self.assertEqual(summary["manifestSha256"], pin)
+        self.assertEqual(struct.unpack_from("<8sIQQ", data), (b"MSKPDW10", 1, 15, 16))
+        self.assertEqual(len(data), 85812+14002+2432)
+        self.assertFalse(any(data[188:188+4*2592+11*8]))
+        self.assertFalse(any(self.root.rglob("*predecessor*")))
+        self.assertEqual(data[85812:99814], base.smollm2_opening())
+        config = data[99814:]
+        self.assertEqual(struct.unpack_from("<HQ", config), (1, 1))
+        self.assertEqual(struct.unpack_from("<QQ", config, len(config)-16), (98, 135))
+        self.assertEqual(config[-80:-16], bytes.fromhex("12"*64))
+        rules = hashlib.sha3_512(b"MISAKA/TB1/direct/rules/v1" + b"TB1G1C01TB1G1R01TB1G1S01\x01\x00").digest()
+        self.assertEqual(summary["tb1DirectService"], dict(openDaa=16, rulesId=rules.hex(),
+            configuration=hashlib.sha3_512(b"MISAKA/TB1/direct/genesis/v1" + rules + config).hexdigest()))
+        self.assertEqual(config[1850:1914], direct.STAGE)
+        for i in range(8):
+            home = self.keys(i)
+            def pub(path):
+                return public(None, path.read_bytes())
+            owner, operator = (pub(home/f"bond-{i}-{role}.seed") for role in ("owner", "operator"))
+            offset = 188 + 4*2592 + 11*8 + 2592 + i*2*2592
+            self.assertEqual(data[offset:offset+2*2592], owner+operator)
+            self.assertEqual(len(list(home.glob("bond-*.seed"))), 2)
+            if i >= 4:
+                self.assertFalse((home/"common-87-keys").exists())
+                continue
+            seat = config[10+i*460:10+(i+1)*460]
+            self.assertEqual(struct.unpack_from("<I", seat)[0], i)
+            self.assertEqual(struct.unpack_from("<Q", seat, 452)[0], plan()["feeCaps"][i])
+            for j, key in enumerate((owner, operator)):
+                identity = hashlib.blake2b((2592).to_bytes(8, "little")+key,
+                                           key=b"misaka-palw/state-v2/operator-id/v1").digest()
+                self.assertEqual(seat[4+j*64:68+j*64], identity)
+            for j, name in enumerate(direct.DUTY_FILES):
+                identity = hashlib.sha3_512(b"MISAKA/TB1/common-role/channel-key/v2"
+                                            + pub(home/"common-87-keys"/name)).digest()
+                self.assertEqual(seat[132+j*64:196+j*64], identity)
+            payer = hashlib.blake2b(pub(home/"direct-payer.seed"), key=b"kaspa-pq-v2/address/mldsa87").digest()
+            self.assertEqual(seat[388:452], payer)
+        private = [*self.root.rglob("*.seed"), *self.root.rglob("storage.key")]
+        self.assertEqual(len(private), 53)
+        for path in private:
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            material = path.read_bytes()
+            self.assertEqual(len(material), 32)
+            self.assertFalse(material in data or material.hex() in json.dumps(summary))
+
+    def test_no_reuse_or_legacy_conversion(self):
+        self.generate()
+        with self.assertRaises(ValueError):
+            self.generate()
+        with self.assertRaises(ValueError):
+            base.prepare(self.root)
+        self.assertFalse(any(self.root.rglob("*predecessor*")))
+
+    def test_occupied_or_aliased_node_rejected_before_generating_keys(self):
+        direct.fresh(self.root)
+        occupied = self.keys(7)/"journal"
+        occupied.write_bytes(b"retained")
+        with self.assertRaises(ValueError):
+            self.generate()
+        self.assertEqual(occupied.read_bytes(), b"retained")
+        self.keys(6).rmdir()
+        self.keys(6).symlink_to(self.keys(5))
+        with self.assertRaises(ValueError):
+            self.generate()
+        self.assertFalse(any(self.root.rglob("*.seed")))
+
+    def test_invalid_terms_leave_no_partial_genesis_or_keys(self):
+        for change in (dict(startUntilExclusive=16), dict(serviceUntilExclusive=95),
+                       dict(evidenceUntilExclusive=direct.MAX), dict(successorUntilExclusive=58),
+                       dict(successorEvidenceUntilExclusive=98), dict(faultBound=2),
+                       dict(committee=[]), dict(suite="00"*64), dict(feeCaps=[1, 2, 3, 4]),
+                       dict(cumulativeCap=1399), dict(maxCandidates=7), dict(commonManagement=1),
+                       dict(exposureSompi=direct.COLLATERAL+1)):
+            self.input.write_text(json.dumps(dict(plan(), **change)))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.generate()
+        for kind, change in (("EXEC", dict(releaseFromDaa=16)), ("PANEL", dict(freezePolicy="ab"*64)),
+                             ("ROLE", dict(freezePolicy="00"*64)), ("ROLE", dict(deadlineExclusiveDaa=59)),
+                             ("PANEL", dict(vssAndFreezeBlue=[30, 31, 32, 33, 37, 39]))):
+            cfg = plan()
+            cfg["rounds"][kind].update(change)
+            self.input.write_text(json.dumps(cfg))
+            with self.assertRaises(ValueError):
+                self.generate()
+        self.input.write_text('{"fullDaa":15,' + json.dumps(plan())[1:])
+        with self.assertRaises(ValueError):
+            self.generate()
+        self.assertFalse(any(self.root.iterdir()))
+
+    def test_duplicate_public_key_is_never_published(self):
+        with patch.object(base, "_derive_public_key", return_value=b"x"*2592), self.assertRaises(ValueError):
+            self.generate()
+        self.assertFalse((self.root/direct.MANIFEST).exists())
+        self.assertFalse((self.root/direct.SUMMARY).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

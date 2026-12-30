@@ -153,6 +153,7 @@ impl RoleSelection {
     fn requires_singleton(&self, tx: &Transaction) -> bool {
         if self.booking_parent.is_some() && tx.payload.starts_with(booking::TAG) { return true; }
         common_keys::is_binding(&tx.payload)
+            || kaspa_consensus_core::palw_tb1::direct::is_control(&tx.payload)
             || kaspa_consensus_core::palw_tb1::common_role::intent::is_control(&tx.payload)
             || [
                 common_rebootstrap::TAG,

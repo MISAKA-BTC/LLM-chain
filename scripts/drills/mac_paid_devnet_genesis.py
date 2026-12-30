@@ -107,21 +107,28 @@ def predecessor_keys(custody, executable, *, fresh):
     return [public_key(seat / "signing.seed", executable) for seat in seats]
 
 
+def mad2_assignment(ballots, stops):
+    """The public MAD2 roster commitment is independent of the TB1 origin."""
+    safety = hashlib.sha3_512(b"MISAKA/private/MODEL_SAFETY/assignment/v1" + struct.pack(">QI", 1, 1) + b"".join(stops)).digest()
+    terms = safety + struct.pack(">QQI", 1, 1, 1) + b"".join(ballots)
+    return hashlib.sha3_512(b"MISAKA/private/MAD2/assignment/v1" + terms).digest()
+
+
 def genesis_terms(isolation, predecessors, treasury, bonds, ballots, stops, resumes):
     """Encode the fixed key assignments for the public manifest and its offline readback."""
     keys = [treasury, *predecessors, *bonds, *ballots, *stops, *resumes]
     if len(set(keys)) != 33 or len(keys) != 33 or any(len(k) != 2592 or not any(k) for k in keys):
         raise ValueError("duplicate or invalid Devnet public key")
     # Existing Tb1BootstrapPlan Borsh encoding. Blue positions precede their release windows.
-    safety = hashlib.sha3_512(b"MISAKA/private/MODEL_SAFETY/assignment/v1" + struct.pack(">QI", 1, 1) + b"".join(stops)).digest()
-    terms = safety + struct.pack(">QQI", 1, 1, 1) + b"".join(ballots)
-    assignment = hashlib.sha3_512(b"MISAKA/private/MAD2/assignment/v1" + terms).digest()
+    assignment = mad2_assignment(ballots, stops)
     plan = assignment + b"".join(predecessors) + struct.pack("<11Q", 4, 6, 8, 10, 12, 16, 18, 24, 28, 30, 36)
     terms = bytes.fromhex(RELEASE_PROFILE_SHA256) + isolation + plan + treasury + b"".join(bonds + ballots + stops + resumes)
     return plan, terms
 
 
 def prepare(state, smollm2=False, short_court=False, *, deferred_listing=False, fresh_tb1=False):
+    if any(os.path.lexists(state / name) for name in ("paid-genesis-w10.borsh", "tb1-direct-genesis.json")):
+        raise ValueError("direct Genesis cannot acquire predecessor custody")
     if deferred_listing and (not smollm2 or short_court):
         raise ValueError("deferred listing requires the ordinary SmolLM2 devnet")
     custody = [state / f"node-{i}" / "keys" for i in range(1, 5)]
@@ -162,6 +169,12 @@ def prepare(state, smollm2=False, short_court=False, *, deferred_listing=False, 
     if install(state / "predecessor-plan.json", public_plan) != public_plan:
         raise ValueError("retained predecessor plan differs from the Devnet genesis")
     return hashlib.sha256(manifest).hexdigest()
+
+
+def prepare_direct(state, plan):
+    """Create a fresh eight-node devnet-1 W10. Never migrate existing custody."""
+    from paid_direct_genesis import prepare_w10
+    return prepare_w10(state, plan)
 
 
 def deferred_award_registration_window(manifest_summary, close_daa):
@@ -263,6 +276,8 @@ if __name__ == "__main__":
     parser.add_argument("--smollm2", action="store_true", help="commit the SmolLM2-1.7B TIR class at genesis")
     parser.add_argument("--short-court", action="store_true", help="prepare a separate SmolLM2 genesis with deadline-based Court")
     derived = parser.add_mutually_exclusive_group()
+    derived.add_argument("--direct-genesis-plan", type=Path,
+                         help="fresh eight-node W10 direct service with finite public terms (paid_direct_genesis.py)")
     derived.add_argument("--deferred-award-from", type=Path, help="derive a separate v3 manifest from pinned v2 public inputs")
     derived.add_argument("--multi-claim-from", type=Path, help="derive a separate four-Original short Court manifest from pinned v4 inputs")
     derived.add_argument("--rolling-court-from", type=Path, help="derive an isolated rolling Court manifest from pinned v5 inputs")
@@ -287,7 +302,15 @@ if __name__ == "__main__":
     if args.state is None:
         parser.error("state is required when preparing a genesis")
     rolling_options = (args.initial_role_terms, args.initial_role_opening, args.protected_successors)
-    if args.gc2_rolling_court_from is not None:
+    if args.direct_genesis_plan is not None:
+        if args.smollm2 or args.short_court or any(v is not None for v in (
+                args.source_pin, args.gc2_dealer_descriptor, args.gc2_dealer_pin, *rolling_options)):
+            parser.error("--direct-genesis-plan requires a fresh dedicated W10 state")
+        try:
+            print(prepare_direct(args.state, args.direct_genesis_plan))
+        except (ValueError, OSError, subprocess.SubprocessError, RecursionError) as error:
+            parser.error(str(error))
+    elif args.gc2_rolling_court_from is not None:
         if not (args.source_pin and args.gc2_dealer_descriptor and args.gc2_dealer_pin) or args.smollm2 or args.short_court or any(v is not None for v in rolling_options):
             parser.error("combined v8 requires --source-pin, --gc2-dealer-descriptor and --gc2-dealer-pin")
         print(prepare_gc2_rolling_court(args.state, args.gc2_rolling_court_from, args.source_pin, args.gc2_dealer_descriptor, args.gc2_dealer_pin))

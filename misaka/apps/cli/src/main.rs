@@ -826,6 +826,9 @@ enum MiningCmd {
         #[arg(long)]
         approval_out: std::path::PathBuf,
     },
+    /// Check or prepare one new-Genesis registration or the single initial start. Never sends.
+    #[cfg(unix)]
+    Tb1Direct(paid_submission::direct::Args),
     /// Sign a pre-draw operator request with the existing duty and channel seeds.
     #[cfg(unix)]
     ProveTb1RoleIntent {
@@ -4389,7 +4392,7 @@ async fn run_cli() -> std::process::ExitCode {
                 | MiningCmd::PrepareMad2ModelQuorum { .. } | MiningCmd::SubmitPaidHex64 { .. }
                 | MiningCmd::PrepareTb1Recovery { .. } | MiningCmd::AuthorizeTb1Recovery { .. } | MiningCmd::ReviewTb1Recovery { .. } | MiningCmd::FundTb1Recovery { .. }
                 | MiningCmd::FundTb1EpochStart { .. } | MiningCmd::FundTb1Handover { .. } | MiningCmd::FundTb1RoleFreeze { .. }
-                | MiningCmd::ProveTb1RoleIntent { .. } | MiningCmd::FundTb1RoleIntent { .. } | MiningCmd::ReviewTb1RoleIntent { .. }
+                | MiningCmd::Tb1Direct(_) | MiningCmd::ProveTb1RoleIntent { .. } | MiningCmd::FundTb1RoleIntent { .. } | MiningCmd::ReviewTb1RoleIntent { .. }
                 | MiningCmd::Tb1RoleIntentStatus { .. } | MiningCmd::ReviewTb1Enrollment { .. } | MiningCmd::ApproveTb1Enrollment { .. }
                 | MiningCmd::FundTb1Release { .. } | MiningCmd::FundTb1JointReady { .. } | MiningCmd::FundTb1PanelClose { .. }
                 | MiningCmd::FundTb1Ready { .. } | MiningCmd::FundTb1Vss { .. } | MiningCmd::ReviewTb1PanelIntake { .. }
@@ -4692,6 +4695,8 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Mining(MiningCmd::ApproveTb1Enrollment { mandate, duty_policy, approved, role, seed, approval_out }) => Box::pin(async move {
             paid_submission::role_intent::enrollment(&mandate, &duty_policy, Some((approved, &role, &seed, &approval_out)))
         }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::Tb1Direct(args)) => Box::pin(paid_submission::direct::run(ctx, args)),
         #[cfg(unix)]
         Command::Mining(MiningCmd::ProveTb1RoleIntent { pinned_block, round, terms, bond, operator_seed, custody, output_request }) => Box::pin(async move {
             paid_submission::role_intent::prove(ctx, pinned_block, round, &terms, &bond, &operator_seed, &custody, &output_request).await

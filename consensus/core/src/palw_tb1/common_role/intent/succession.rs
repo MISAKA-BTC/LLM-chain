@@ -158,7 +158,7 @@ impl Mandate {
             && self.until_exclusive_daa <= scope.terms.evidence_until_exclusive
     }
 
-    fn available(&self, fee: Fee, entry: &UtxoEntry, daa: u64, maturity: u64) -> bool {
+    pub(crate) fn available(&self, fee: Fee, entry: &UtxoEntry, daa: u64, maturity: u64) -> bool {
         daa < self.until_exclusive_daa
             && entry.block_daa_score <= daa
             && (!entry.is_coinbase || coinbase_spend_settled(entry.block_daa_score, daa, maturity, None))
@@ -167,7 +167,7 @@ impl Mandate {
             && entry.amount > fee.cap
     }
 
-    fn charge(&self, fee: Fee, tx: &Transaction, entry: &UtxoEntry, daa: u64, maturity: u64, prior: u64) -> io::Result<u64> {
+    pub(crate) fn charge(&self, fee: Fee, tx: &Transaction, entry: &UtxoEntry, daa: u64, maturity: u64, prior: u64) -> io::Result<u64> {
         let ([input], [change]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else { return Err(invalid()) };
         let paid = entry.amount.checked_sub(change.value).ok_or_else(invalid)?;
         if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
@@ -216,9 +216,7 @@ impl Application {
     }
 
     fn authenticate(&self, scope: &Scope, owner: &[u8; MLDSA87_PUBKEY_LEN], packet: &[u8]) -> io::Result<()> {
-        let (body, proofs) = packet.split_at(BODY);
-        let (sig, rows) = proofs.split_at(MLDSA87_SIGNATURE_LEN);
-        let contexts = domains(scope.recovery);
+
         if self.scope != scope.id()
             || !self.mandate.valid(self.participant, scope)
             || self.keys.contains(&Hash64::default())
@@ -227,6 +225,17 @@ impl Application {
         {
             return Err(invalid());
         }
+        self.verify_signers(owner,packet,domains(scope.recovery))
+    }
+
+    /// Same fixed proof ordering for distinct, domain-separated consent types.
+    pub(crate) fn verify_signers(&self, owner: &[u8; MLDSA87_PUBKEY_LEN], packet: &[u8], contexts: [&[u8];7]) -> io::Result<()> {
+        if !matches!(packet.len(), JOIN_LEN | WITHDRAW_LEN)
+            || borsh::from_slice::<Self>(&packet[8..BODY]).ok().as_ref() != Some(self) {
+            return Err(invalid());
+        }
+        let (body, proofs) = packet.split_at(BODY);
+        let (sig, rows) = proofs.split_at(MLDSA87_SIGNATURE_LEN);
         check(owner, sig, body, contexts[0])?;
         for (i, row) in rows.chunks_exact(ROW).enumerate() {
             let (key, sig) = row.split_first_chunk::<MLDSA87_PUBKEY_LEN>().ok_or_else(invalid)?;
@@ -303,7 +312,7 @@ impl Frozen {
     }
 }
 
-fn conflict(state: &PalwChainStateV2, points: &[TransactionOutpoint]) -> io::Result<bool> {
+pub(crate) fn conflict(state: &PalwChainStateV2, points: &[TransactionOutpoint]) -> io::Result<bool> {
     let route = state.kernel_route_state_v1().ok_or_else(invalid)?;
     for p in points {
         if state.external_payout_reserved(p)? || route.aux.contains_key(&(TABLE, moe3_award::funding_owner_key(*p))) {

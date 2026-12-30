@@ -373,9 +373,14 @@ pub fn selected_status(params: &Params, state: &PalwChainStateV2, round: Hash64)
     let daa = state.last_point().ok_or_else(invalid)?.daa_score;
     let source = RoleSource::selected(state)?.filter(|s| s.round() == round).ok_or_else(invalid)?;
     let row = status(state, round)?;
-    let origin = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
+    let origin_daa = if let Some(start) = state.tb1_common_direct_start()? {
+        start.validate(crate::palw_tb1::direct::Config::selected(params)?, params)?;
+        start.daa
+    } else {
+        state.tb1_common_initial_recovery()?.ok_or_else(invalid)?.terms.valid_from_daa
+    };
     let possible = params.palw_tb1_generation.is_some_and(|rule| {
-        rule.candidate_intent && daa >= rule.activation_daa && origin.terms.valid_from_daa >= rule.activation_daa
+        rule.candidate_intent && daa >= rule.activation_daa && origin_daa >= rule.activation_daa
     });
     let opened = if !possible {
         Some(false)

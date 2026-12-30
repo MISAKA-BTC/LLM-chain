@@ -19,7 +19,9 @@ def checked_pair(plan, frames, offer):
     first = next(stream, None)
     require(first and first.get("initialPrefix") is True, "missing cold observer prefix")
     summary, path, latest = latency.replay(plan, chain((first,), stream))
-    require(plan.get("initialRecoveryBlock") and plan["leaseVersion"] == 3, "cold G1 observations required")
+    origin = latency.initial_origin(plan)
+    require(origin and plan["leaseVersion"] == 3, "cold G1 observations required")
+    stage = latency.G1_ORIGINS[origin[0]]
     matches = [r for r in summary["rows"] if r["offer"] == offer]
     require(len(matches) == 1, "one requested offer required")
     row = matches[0]
@@ -80,10 +82,10 @@ def checked_pair(plan, frames, offer):
     if "final" in r:
         hash64(claim["nativeFinal"]["id"])
     # Ignore different prefix lengths and sample times. Match every selected
-    # edge from this recovery, including the parent-state and UTXO commitments.
+    # edge from this G1 start, including the parent-state and UTXO commitments.
     history = hashlib.sha256()
     for block, (edge, _) in path.items():
-        if by_block[block] >= index(r["recovery"]):
+        if by_block[block] >= index(r[stage]):
             hash64(edge["palwCommitment"])
             hash64(edge["utxoCommitment"])
             history.update(json.dumps(edge, sort_keys=True, separators=(",", ":")).encode() + b"\n")
@@ -95,12 +97,13 @@ def checked_pair(plan, frames, offer):
                   params=plan["pin"]["params"], schedule=plan["pin"]["schedule"],
                   selected=path[summary["through"]][0], root=hash64(root), payloadSha256=digest,
                   historySha256=history.hexdigest(),
-                  recovery=r["recovery"], lease=row["lease"], assignment=hash64(lease["roleAssignment"]),
+                  lease=row["lease"], assignment=hash64(lease["roleAssignment"]),
                   sequence=row["sequence"], ready=hash64(ready["id"]), offer=offer, job=hash64(row["job"]),
                   claim=r["claim"], payment=payment, candidateSet=hash64(candidates["id"]),
                   execRound=r["execRound"], panelRound=r["panelRound"], exec=r["exec"], panel=r["panel"],
                   final=r.get("final"), startMs=start, certificateOffsetsMs=[
                       amount(c["accepted"]["clockMs"]) - start for c in certs])
+    common[stage] = r[stage]
     local = dict(pin=plan["pin"], clockDomain=plan["clockDomain"], observedNs=row["observedNs"],
                  absentTipSamples=row["absentTipSamples"], seconds=row["seconds"],
                  selectedProgress=row["selectedProgress"], withdrawals=summary["withdrawals"])

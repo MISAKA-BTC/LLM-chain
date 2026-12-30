@@ -37,6 +37,12 @@ pub fn read(native: &dyn ConsensusApi, params: &Params, state: &PalwChainStateV2
         return Err(invalid("lease source state identity differs"));
     }
     let epoch = CommonVssEpoch::from_state(state)?.ok_or_else(|| invalid("lease source has no certified role"))?;
+    if epoch.direct_initial() {
+        let selected = crate::palw_tb1::publication::initial::source_block(state, params, &epoch)?;
+        if selected != anchor {
+            return Err(invalid("read the direct lease source at the selected start child"));
+        }
+    }
     if epoch.authority_id.is_none() {
         return Err(invalid("lease source requires native key certification"));
     }

@@ -13,6 +13,8 @@ pub(super) struct Inputs {
     pub maximum: u64,
     pub reward: Vec<u8>,
     pub reinvestment: Option<(Hash64, Hash64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_selected: Option<ordered::Previous>,
 }
 
 type Terms<'a> = (Hash64, Hash64, Hash64, TransactionOutpoint, &'a UtxoEntry, u64, u64, &'a [u8]);
@@ -21,6 +23,9 @@ impl Inputs {
     pub(super) fn terms(&self, offer: &JobOfferV1) -> FundingTerms<Terms<'_>> {
         let terms =
             (offer.id(), offer.source_anchor, offer.lease, self.point, &self.entry, self.fee, self.maximum, self.reward.as_slice());
+        if let Some(after_selected) = self.after_selected {
+            return FundingTerms::Ordered { terms, after_selected, reinvestment: self.reinvestment };
+        }
         match self.reinvestment {
             Some((claim, income)) => FundingTerms::Reinvestment { terms, claim, income },
             None => FundingTerms::Ordinary(terms),

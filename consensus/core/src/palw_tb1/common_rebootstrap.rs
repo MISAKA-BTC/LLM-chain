@@ -28,6 +28,7 @@ pub const BODY_LEN: usize = 248 + 512 + 164 + 4 * 132;
 /// Signature identity for the common recovery generation. Unscheduled profiles
 /// cannot produce a value suitable for preview, signer approval or acceptance.
 pub fn authorized_ruleset(params: &Params) -> Option<Hash> {
+    if params.palw_tb1_direct.is_some() {return None;}
     let recovery = params.palw_common_recovery_cut()?;
     let common = params.palw_tb1_common_roles_cut()?;
     if common != recovery || params.palw_current_protocol_cut() != Some(recovery) {

@@ -152,6 +152,35 @@ fn current(route: &PalwKernelRouteStateV1) -> io::Result<Option<&[u8]>> {
     route.aux.get(&(TABLE, KEY.to_vec())).map(|data| unframe(data)).transpose()
 }
 
+// Admission and replay use the full selected receipt. Only the first
+// predecessor has no prior booking. Its accepting child is recovered by
+// anchor::ordinal from the native path, never from a key or a DAA count.
+fn initial_origin(state: &PalwChainStateV2) -> io::Result<(Hash64, Hash64)> {
+    if let Some(start) = state.tb1_common_direct_start()? {
+        return Ok((start.assignment, start.block));
+    }
+    let recovery = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
+    Ok((recovery.terms.assignment(), recovery.block))
+}
+
+// Journal validation only has the route image, including during undo.
+// A malformed or duplicate source cannot fall back to the other contract.
+fn journal_origin(route: &PalwKernelRouteStateV1) -> io::Result<(Hash64, Hash64)> {
+    if let Some(bytes) = route.aux.get(&(TABLE, super::direct::START_KEY.to_vec())) {
+        if route.aux.contains_key(&(TABLE, COMMON_RECOVERY_KEY.to_vec()))
+            || route.aux.contains_key(&(TABLE, TB1_RECOVERY_KEY.to_vec()))
+        {
+            return Err(invalid());
+        }
+        let start: crate::palw_tb1::direct::StartReceipt = borsh::from_slice(bytes)?;
+        start.structural()?;
+        return Ok((start.genesis, start.assignment));
+    }
+    let recovery: crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt =
+        route.aux_row(TABLE, COMMON_RECOVERY_KEY).ok_or_else(invalid)?;
+    Ok((recovery.terms.genesis, recovery.terms.assignment()))
+}
+
 fn binding(route: &PalwKernelRouteStateV1, raw: &[u8]) -> io::Result<Book> {
     use crate::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::common_round_ref};
     let ([genesis, assignment, source, _, _, rules, reservation, _], _, book, terms) = frame(raw)?;
@@ -161,9 +190,8 @@ fn binding(route: &PalwKernelRouteStateV1, raw: &[u8]) -> io::Result<Book> {
         route.aux_row(TABLE, &public_key(stage_capacity::RECORD, assignment)).ok_or_else(invalid)?;
     let decision: handover::generation::Decision =
         route.aux_row(TABLE, &public_key(handover::generation::ROW, assignment)).ok_or_else(invalid)?;
-    let initial: crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt =
-        route.aux_row(TABLE, COMMON_RECOVERY_KEY).ok_or_else(invalid)?;
-    if initial.terms.genesis != genesis
+    let (original_genesis, initial) = journal_origin(route)?;
+    if original_genesis != genesis
         || hand.source_round != common_round_ref(decision.predecessor, RecoveryPurpose::Role)
         || hand.block != source
         || hand.assignment != assignment
@@ -176,7 +204,7 @@ fn binding(route: &PalwKernelRouteStateV1, raw: &[u8]) -> io::Result<Book> {
         return Err(invalid());
     }
     if let Some(terms) = terms {
-        if decision.predecessor == initial.terms.assignment() {
+        if decision.predecessor == initial {
             book.check_initial_owners(assignment.as_bytes(), terms)?;
         }
         let matches = |purpose: RecoveryPurpose, service: &crate::palw_tb1::common_role::handover::generation::edge_contract::Service| {
@@ -301,13 +329,13 @@ impl PalwChainStateV2 {
         &self, predecessor: Hash64, ceiling: [u64; 9],
     ) -> io::Result<((Hash64, Option<Hash64>, u64), Book)> {
         let route = self.kernel_route_state_v1().ok_or_else(invalid)?;
-        let origin = self.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
+        let (origin, carrier) = initial_origin(self)?;
         let previous = current(route)?;
-        if predecessor == origin.terms.assignment() {
+        if predecessor == origin {
             if previous.is_some() { return Err(invalid()); }
             let book = Book::new(ceiling).map_err(|_| invalid())?;
             if !book.exclusive_marker_limit() { return Err(invalid()); }
-            return Ok(((origin.block, None, 0), book));
+            return Ok(((carrier, None, 0), book));
         }
         let raw = previous.ok_or(io::ErrorKind::WouldBlock)?;
         let (ids, base, _, terms) = frame(raw)?;
@@ -319,8 +347,8 @@ impl PalwChainStateV2 {
 
     pub(crate) fn tb1_edge_admission_open(&self, predecessor: Hash64) -> io::Result<()> {
         let route = self.kernel_route_state_v1().ok_or_else(invalid)?;
-        let origin = self.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
-        let expected = (predecessor != origin.terms.assignment()).then_some(predecessor);
+        let (origin, _) = initial_origin(self)?;
+        let expected = (predecessor != origin).then_some(predecessor);
         let found = current(route)?.map(|raw| decode(raw).map(|(ids, _, _)| ids[1])).transpose()?;
         if expected != found { return Err(io::ErrorKind::WouldBlock.into()); }
         Ok(())
@@ -572,11 +600,11 @@ pub(in crate::palw_state_v2) fn check_successor(
         let (ids, base, book, terms) = frame(raw).map_err(|_| bad())?;
         check_selected_inputs(state, &book, ids[1], base, terms.ok_or_else(bad)?)
             .map_err(|_| PalwStateV2Error::DeltaMismatch("conflicting TB1 booking inputs"))?;
-        let initial = state.tb1_common_initial_recovery().map_err(|_| bad())?.ok_or_else(bad)?;
+        let (initial, _) = initial_origin(state).map_err(|_| bad())?;
         let decision = state.tb1_generation_decision(ids[1]).map_err(|_| bad())?.ok_or_else(bad)?;
         let previous = old.as_ref().map(|bytes| unframe(bytes).and_then(decode).map(|(ids, _, _)| ids[1]))
             .transpose().map_err(|_| bad())?;
-        check_lineage(initial.terms.assignment(), decision.predecessor, ids[1], previous).map_err(|_| bad())?;
+        check_lineage(initial, decision.predecessor, ids[1], previous).map_err(|_| bad())?;
     }
     Ok(())
 }

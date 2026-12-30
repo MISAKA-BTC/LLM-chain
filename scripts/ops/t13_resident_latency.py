@@ -13,10 +13,10 @@ and bind the signed requests at report time. The run and observed cycle set
 must be unchanged. Include admission failures. A snapshot cannot discover
 an unsubmitted request. One plan per cohort. See test_t13_resident_latency.py.
 
-For cold V3, begin before G1 recovery with collectInitialPrefix=true, requests=[]
+For cold V3, begin before G1 start with collectInitialPrefix=true, requests=[]
 and no cycles. Once the lease ID is known, pass --continue-prefix PREFIX.jsonl
-with a new plan (same run, boot, pin and cohort) naming initialRecoveryBlock
-and the cycles. The new output includes the prefix. Bind requests at report
+with a new plan (same run, boot, pin and cohort) naming exactly one of
+directStartBlock and initialRecoveryBlock, and the cycles. The new output includes the prefix. Bind requests at report
 time. An unobserved parent never supplies an elapsed time.
 
 Acceptance times are first sightings of selected blocks. firstReceiptSampleNs
@@ -52,6 +52,15 @@ INTERVALS = {"startup": ("start", "ready"), "admission": ("request", "job"),
              "exec": ("job", "exec"), "panel": ("original", "panel"), "final": ("job", "final")}
 
 
+G1_ORIGINS = {"initialRecoveryBlock": "recovery", "directStartBlock": "directStart"}
+
+
+def initial_origin(doc):
+    fields = [k for k in G1_ORIGINS if k in doc]
+    require(len(fields) <= 1, "mixed direct start and recovery")
+    return (fields[0], hash64(doc[fields[0]])) if fields else None
+
+
 def subjects(plan):
     pin = plan["pin"]
     hash64(pin["genesis"])
@@ -68,10 +77,9 @@ def subjects(plan):
     if "collectInitialPrefix" in plan:
         require(plan["collectInitialPrefix"] is True and plan["leaseVersion"] == 3 and plan["startup"] == "cold"
                 and plan["requests"] == [] and not plan.get("observeCycles")
-                and "initialRecoveryBlock" not in plan, "invalid initial prefix scope")
+                and initial_origin(plan) is None, "invalid initial prefix scope")
         return set()
-    if "initialRecoveryBlock" in plan:
-        hash64(plan["initialRecoveryBlock"])
+    if initial_origin(plan) is not None:
         require(plan["leaseVersion"] == 3 and plan["startup"] == "cold", "not a cold G1 resident run")
     ids, offers = set(), set()
     keys = {(hash64(row["lease"]), unsigned(row["sequence"])) for row in plan.get("observeCycles", [])}
@@ -178,6 +186,12 @@ def contract(cycle, expected):
     version = lease.get("leaseVersion")
     require(type(version) is int and version == expected and version in LEAD_MS,
             "unknown or mixed native lease versions")
+    origin_ref = initial_origin(cycle)
+    if origin_ref is not None:
+        field, anchor = origin_ref
+        require(version == 3 and amount(lease["roleEpoch"]) == 1, "wrong initial resident version or role")
+        if field == "directStartBlock":
+            require(lease.get("sourceAnchor") == anchor, "lease is not bound to the direct start")
     sequence = amount(cycle["sequence"])
     origin, period = amount(lease["originMs"]), amount(lease["cycleMs"])
     start = amount(cycle["cycleStartMs"])
@@ -251,9 +265,10 @@ def receipts(r, cycles, claims, path, initial=None):
         return out
     if initial is not None:
         lease = cycle["lease"]
-        require(cycle.get("initialRecoveryBlock") == initial and amount(lease["roleEpoch"]) == 1,
-                "different initial recovery or role")
-        mark("recovery", initial)
+        require(initial_origin(cycle) == initial and amount(lease["roleEpoch"]) == 1,
+                "different initial recovery, direct start or role")
+        field, anchor = initial
+        mark(G1_ORIGINS[field], anchor)
         mark("leaseAccepted", lease["acceptedBlock"])
         require(path[out["leaseAccepted"]][0]["daa"] == amount(lease["acceptedDaa"]),
                 "wrong lease acceptance DAA")
@@ -349,11 +364,15 @@ def elapsed(start, end):
     return (end - start) / 1e9
 
 
-G1_STAGES = ("recovery", "leaseAccepted", "jointReady")
-G1_INTERVALS = {"recoveryToLease": ("recovery", "leaseAccepted"),
-                "leaseToReady": ("leaseAccepted", "jointReady"),
-                "readyToJob": ("jointReady", "job"),
-                "recoveryToFinal": ("recovery", "final")}
+G1_STAGES = (*G1_ORIGINS.values(), "leaseAccepted", "jointReady")
+
+
+def initial_intervals(initial):
+    stage = G1_ORIGINS[initial[0]]
+    return {stage+"ToLease": (stage, "leaseAccepted"),
+            "leaseToReady": ("leaseAccepted", "jointReady"),
+            "readyToJob": ("jointReady", "job"),
+            stage+"ToFinal": (stage, "final")}
 
 
 def result(r, evidence, path, height, end, intervals=INTERVALS):
@@ -364,7 +383,8 @@ def result(r, evidence, path, height, end, intervals=INTERVALS):
     indices = [height[b] for b in blocks.values()]
     require(indices == sorted(indices), "selected receipt order reversed")
     if "leaseAccepted" in blocks:
-        require(height[blocks["recovery"]] < height[blocks["leaseAccepted"]]
+        origins = [blocks[k] for k in G1_ORIGINS.values() if k in blocks]
+        require(len(origins) == 1 and height[origins[0]] < height[blocks["leaseAccepted"]]
                 and ("jointReady" not in blocks or height[blocks["leaseAccepted"]] < height[blocks["jointReady"]]),
                 "initial obligations need distinct selected positions")
     times.update({k: path[b][1] for k, b in blocks.items()})
@@ -415,7 +435,7 @@ def resource_summary(samples):
 
 
 def prefix_sample(plan, frame, previous):
-    require("initialRecoveryBlock" in plan and frame["initialPrefix"] is True
+    require(initial_origin(plan) is not None and frame["initialPrefix"] is True
             and frame["pin"] == plan["pin"] and frame["run"] == plan["run"]
             and frame["cohort"] == {k: plan[k] for k in COHORT}
             and frame["clockDomain"] == plan["clockDomain"]
@@ -437,8 +457,8 @@ def replay(plan, frames):
     active = False
     observed_receipts = {r["id"]: {} for r in plan["requests"]}
     largest_gap = None
-    initial = plan.get("initialRecoveryBlock")
-    intervals = {**INTERVALS, **G1_INTERVALS} if initial else INTERVALS
+    initial = initial_origin(plan)
+    intervals = {**INTERVALS, **initial_intervals(initial)} if initial else INTERVALS
     samples, roots, retries = [], {}, 0
     for frame in frames:
         samples.append(frame["metrics"])

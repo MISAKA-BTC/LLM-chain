@@ -1,4 +1,4 @@
-"""Read-only opportunity estimates for the isolated G1/G2 paid profile.
+"""Read-only opportunity estimates for direct Genesis and legacy isolated G1/G2.
 
 No artificial clock input. These estimates are not predictions of selected
 Blue, DAA, a successful draw, admission, or settlement. Never authorize work.
@@ -21,7 +21,13 @@ PREP_SECONDS = 3000
 SHORT_SECONDS = 7200
 
 
-def estimate(native, *, proposal=None, successors=6):
+def estimate(native, *, proposal=None, successors=6, direct=None):
+    if 'tb1DirectService' in native:
+        from .direct_preflight import compare
+        require(direct is not None and proposal is None and unsigned(successors) == 6,
+                'direct service needs its own projection and no recovery proposal')
+        return compare(native,direct)
+    require(direct is None, 'direct projection for legacy rules')
     desc = native['tb1Generation']
     rules = desc['rules']
     require(active_at(native) == 142 and native['network'] == 'devnet-1'
@@ -68,9 +74,13 @@ def estimate(native, *, proposal=None, successors=6):
 
 def inspect(network):
     after = (network/'after.json').read_bytes()
+    native = json.loads(after,object_pairs_hook=unique)
+    if 'tb1DirectService' in native:
+        raw = (network/'direct-service-plan.json').read_bytes()
+        report = estimate(native,direct=json.loads(raw,object_pairs_hook=unique))
+        return dict(report,afterSha256=sha256(after).hexdigest(),directPlanSha256=sha256(raw).hexdigest())
     funded = (network/'funded-plan.json').read_bytes()
     generation = (network/'generation.json').read_bytes()
-    native = json.loads(after,object_pairs_hook=unique)
     plan = json.loads(funded,object_pairs_hook=unique)
     require(same(plan['installed'],native)
             and native['tb1Generation']['inputSha256'] == sha256(generation).hexdigest(),
