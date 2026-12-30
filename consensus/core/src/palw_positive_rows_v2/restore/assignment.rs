@@ -37,6 +37,19 @@ pub(crate) fn check_replayed_join_service_v2(
     reader.check_join_service(&a, &f, row)
 }
 
+// The first frame is BindResult. Each Witness opening is another
+// native body. Other records (including earlier overlapping requests
+// and exact frames) may extend this prefix beyond the visible minimum.
+fn check_case_journal_floor(sequence: u64, source_frames: u64, attempts: u32) -> Result<(), PositiveRowErrorV2> {
+    let mut minimum = 1;
+    add(&mut minimum, source_frames)?;
+    add(&mut minimum, u64::from(attempts))?;
+    if sequence < minimum {
+        return inconsistent();
+    }
+    Ok(())
+}
+
 impl Reader<'_> {
     // CAS sees the pre-payment cursor. A restored account can already
     // have moved again. Ledger::reconcile checks the ordered inputs there.
@@ -420,7 +433,9 @@ impl Reader<'_> {
         }
         same_block_event_order_v2(&assignment.origin, &row.origin, true)?;
         let cutoff = case.service.deadline.min(assignment.source_consent.service_before_daa);
-        self.assigned_source_payments(row, principal(&assignment.worker_key), case.usage.fee, case.last_event, cutoff, carriers)?;
+        let source_frames =
+            self.assigned_source_payments(row, principal(&assignment.worker_key), case.usage.fee, case.last_event, cutoff, carriers)?;
+        check_case_journal_floor(self.journal(row.case)?.sequence, source_frames, case.usage.witness_attempts)?;
         let prefix = NativeRowKey::AssignmentJournalFrame { assignment: row.assignment, ordinal: 0 }.encode();
         let prefix = &prefix[..prefix.len() - 8];
         let mut matched = false;
@@ -722,6 +737,18 @@ impl Reader<'_> {
 mod tests {
     use super::*;
     use crate::palw_positive_rows_v2::tests::{d, origin};
+
+    #[test]
+    fn assigned_case_journal_covers_bind_source_carriers_and_all_witness_openings() {
+        check_case_journal_floor(1, 0, 0).unwrap();
+        assert!(check_case_journal_floor(1, 0, 1).is_err());
+        // Bind, ten source transactions and two openings across tenures.
+        assert!(check_case_journal_floor(12, 10, 2).is_err());
+        check_case_journal_floor(13, 10, 2).unwrap();
+        check_case_journal_floor(17, 10, 2).unwrap();
+        assert!(check_case_journal_floor(u64::MAX, u64::MAX, 0).is_err());
+        assert!(check_case_journal_floor(u64::MAX, u64::MAX - 1, 1).is_err());
+    }
 
     #[test]
     fn restored_join_requires_exact_carrier_and_the_signed_side_of_the_case_boundary() {

@@ -197,7 +197,7 @@ impl Reader<'_> {
         last: AcceptedOrigin,
         cutoff: u64,
         carriers: &mut FundingCarriers,
-    ) -> Result<(), PositiveRowErrorV2> {
+    ) -> Result<u64, PositiveRowErrorV2> {
         // Only restore lacks the chronological native archive. Size scratch
         // from actual keys, never a remote usage counter or a coin amount.
         let prefix = source_prefix(u.case);
@@ -242,9 +242,12 @@ impl Reader<'_> {
             Ok(())
         })?;
         check_events(&mut events, u.origin)?;
-        // check_events has already proved that units of the same spend
-        // are contiguous and name precisely the same accepted carrier.
+        // One journal frame per distinct request, response or partial
+        // spend. A union can repeat the duty of several first receipts,
+        // and one payment can settle several of them in the same frame.
+        let mut frames = 0;
         for group in events.chunk_by(|a, b| a == b) {
+            add(&mut frames, 1)?;
             if group[0].1 == Action::Spend {
                 carriers.push(group[0].0)?;
             }
@@ -254,7 +257,8 @@ impl Reader<'_> {
         if due != 0 && f.current_outpoint.is_none() {
             return inconsistent();
         }
-        chain::check(self, u.assignment, &f, &mut debits)
+        chain::check(self, u.assignment, &f, &mut debits)?;
+        Ok(frames)
     }
 
     fn visit_sources(
@@ -474,11 +478,11 @@ mod tests {
         let check = |aux: &PositiveAuxRowsV2| audit(aux, 2, u64::MAX);
         aux.extend([write(receipt(1, event(12))), write(receipt(2, event(11)))]);
         assert!(matches!(check(&aux), Err(PositiveRowErrorV2::MissingRequiredRow)));
-        for n in [9, 10, 11, 12, 14] {
+        for (n, expected) in [(9, None), (10, Some(3)), (11, None), (12, None), (14, Some(4))] {
             aux.extend([write(NativeRowBody::SourceUnion(SourceUnionRow { union: event(n), ..requested(u.case, 2) }))]);
             // A later overlap does not replace either original response
             // duty or occupy its response transaction.
-            assert_eq!(check(&aux).is_ok(), matches!(n, 10 | 14));
+            assert_eq!(check(&aux).ok(), expected);
         }
         check(&aux).unwrap();
         assert!(audit(&aux, 1, u64::MAX).is_err());
@@ -527,7 +531,7 @@ mod tests {
                 &mut FundingCarriers::default(),
             )
         };
-        check(next).unwrap();
+        assert_eq!(check(next).unwrap(), 2);
         assert!(check(SourceUnionRow { union: first.union, ..next }).is_err());
         assert!(check(SourceUnionRow { kind: SourceKind::ArtifactInventory, ..first }).is_err());
         let mut moved = next;
@@ -631,9 +635,11 @@ mod tests {
         insert(&mut aux, NativeRowBody::Funding(f.clone()));
         // A fully overlapping request still has to be a different
         // transaction from every prior payment, including a middle spend.
-        for n in [40, 41, 10] {
+        for (n, expected) in [(40, None), (41, Some(11)), (10, Some(10))] {
             insert(&mut aux, NativeRowBody::SourceUnion(SourceUnionRow { union: event(n), ..requested(u.case, 5) }));
-            assert_eq!(check(&aux).is_ok(), n != 40);
+            // One original request, five responses and four spends.
+            // Only a distinct overlapping request adds another frame.
+            assert_eq!(check(&aux).ok(), expected);
         }
         // An otherwise connected chain must end inside this Case journal.
         assert!(at(&aux, event(59).origin).is_err());
