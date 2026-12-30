@@ -2964,3 +2964,25 @@ EVM非搭載ノードによる有償一巡は未達。kaspad/src/daemon.rs は�
 246ebd752d以降Rust 6ファイル +502/−51、追加回帰5件。LLMarket Rust 1091、Python 116、TOML 8、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30とTS/TSX 30を静的確認。既存のAGENTS.md差分を保全。[合成入力8件](t13-recovery-closure-api.md)は予約額不足で未送信。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部入力待ち2。R01系9件は新契約の交代署名目録・再提示・閉鎖・Full通常受付等、R06系5件は外部原資とlot、提供者別の全期間履行・失権・全額精算、R05系2件は実配布原本・審査済み読取器と再計算器・独立承認と原因別解除が未完。①が型検査・ビルド・[対象回帰と同一会期の46行、TB1追加6群](t13-recovery-closure-drill.md#funds247)、R19・R63・R66を判定する。公開発効、署名・実資金操作、配備、pushなし。
+
+<a id="handoff248"></a>
+## 第248回　資料ごとの支払、保存下限後の精算と旧世代の復旧設定
+
+- R01系　47e3823447・68a7094147・6a21c7b0f1。SDKが選択されたop3、op4、G14の実資料から種類・由来・単位を照合する。未払いと支払済みの読取を共有した。以前は要求IDと長さだけでは同一範囲内の別単位を区別できなかった。受理済みJobとクラス、prefill、全資料の確定は従来のnative再生が担う。CLIの候補・単発・連続の承認にはscopeを保持する。新規は単位番号だけの旧予約と旧5段階を一つの排他予約で保護し、各資料の実入力・署名・送信は既存の共有予約簿とjournalで個別に一度だけ消費する。旧形式は旧キー・旧権限を維持する。旧形式で既に押さえた番号は別種を含め新形式から取得できない。合意wire、RPC、DB、署名形式に変更なし。
+- R06系　8bc8461a38。published_by_floor から include_funded_suffix を呼び、下限後の不成功・支払固定について、巻戻し前の子状態で原資、資料、提供者別の留保を再照合する。下限以前の不成功を再計上しない。
+- R05・R17　fb68a88f4e。現行の復旧と旧原本を使う inherited_external が同じ ReplaySettings で実設定と各世代の検査器を照合する。起点・発効範囲・設定の不一致は再計算前に保留する。
+
+①が実行する追加回帰は次の8件。[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds248)と、R19の独立監査、R63とR66の実測を別に判定する。
+
+- `source_scope_preserves_the_first_delivery_after_the_debit_and_excludes_reservations`
+- `source_scope_separates_equal_ordinals_and_matches_the_literal_response_request`
+- `case_delivery_reopens_the_same_inventory_leaf_and_preserves_flat_unit_zero`
+- `original_case_grant_and_any_old_stage_exclude_scoped_reenrollment`
+- `typed_case_payments_share_only_the_legacy_exclusion_across_restarts`
+- `case_series_separates_distinct_sources_but_never_uses_an_overlapping_range_twice`
+- `funded_floor_keeps_only_the_later_lock_and_its_provider_inventory`
+- `archived_payment_replay_rechecks_the_installed_schedule_and_predecessor_even_on_a_pinned_file`
+
+d377fae6a1以降Rust 16ファイル +783/−94。静的確認はLLMarket Rust 1093・Python 116・TOML 8・lock 1・JSON 3、messages.protoと参照先、旧復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30。既存のAGENTS.md差分はそのまま。[合成入力8件](t13-recovery-closure-api.md)は共通予約額不足で未送信。型検査・ビルド・実行は①が担当。公開発効・署名・資金操作・配備・pushは未実施。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代の署名目録、再提示、閉鎖、Full通常受付など、R06系5件は保存下限前の実入金・既払額、保管者別全期間履行と帰責・失権・全額精算、R05系2件は配布原本・審査済み読取器と再計算器・独立承認・原因別解除が残る。EVM非搭載での有償チェーン起動は[第247回](#handoff247)と同じ制約が残る。
