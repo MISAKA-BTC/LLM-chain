@@ -7,7 +7,10 @@ use kaspa_consensus_core::{
     palw_positive_rows_v2::restore::PositiveAuxRowsV2,
 };
 use misaka_palw_positive_contract::{
-    assignment::rows::{AssignmentRow, AssignmentSettlementRow, AssignmentStatusV2, AssignmentUseRow},
+    assignment::rows::{
+        AssignmentJournalFrameRow, AssignmentRow, AssignmentSettlementLegV2 as Leg, AssignmentSettlementRow, AssignmentStatusV2,
+        AssignmentUseRow,
+    },
     rows::AcceptedOrigin,
 };
 
@@ -41,6 +44,8 @@ pub(crate) struct Payments<'a> {
     links: Vec<Link<'a>>,
     used: Option<AssignmentUseRow>,
     close: Option<&'a AssignmentRow>,
+    // One decision per unused return, independent of journal walk direction.
+    unused_refund: Option<AssignmentSettlementRow>,
     next: usize,
     pub(crate) work: u64,
     pub(crate) heap: u64,
@@ -97,8 +102,23 @@ impl<'a> Payments<'a> {
             return Err(capacity("settlement index exceeds reservation"));
         }
         lease.materialized_v1();
+        let mut unused_refund: Option<AssignmentSettlementRow> = None;
         for ((_, key), raw) in selected() {
             let row = payment(key, raw)?;
+            if row.leg == Leg::Refund && !matches!(a.status, AssignmentStatusV2::Consumed { .. }) {
+                // Both tranches must be on the same debit. The receipt
+                // walk checks their consecutive ordinals and once IDs.
+                if close.is_none()
+                    || row.party != a.bundle.terms.payer
+                    || row.recipient != a.bundle.terms.refund_payload
+                    || unused_refund
+                        .as_ref()
+                        .is_some_and(|first| first.origin != row.origin || first.debit != row.debit || first.receipt != row.receipt)
+                {
+                    return Err(corrupt("unused refund differs from the original owner or debit"));
+                }
+                unused_refund = Some(row);
+            }
             links.push(Link { at: position(row.origin), ordinal: row.ordinal, key, raw });
         }
         match order {
@@ -117,7 +137,7 @@ impl<'a> Payments<'a> {
         } else {
             None
         };
-        Ok(Self { links, used, close, next: 0, work: charge, heap: index, _lease: Some(lease) })
+        Ok(Self { links, used, close, unused_refund, next: 0, work: charge, heap: index, _lease: Some(lease) })
     }
 
     // Cold reads walk backwards before exposing any forward callback.
@@ -141,10 +161,18 @@ impl<'a> Payments<'a> {
         Ok(())
     }
 
-    pub(crate) fn check_close(&mut self, h: &AssignmentJournalHeaderV2, body: &[u8]) -> StoreResult<()> {
+    pub(crate) fn check_close(&mut self, frame: &AssignmentJournalFrameRow, body: &[u8]) -> StoreResult<()> {
         let a = self.close.ok_or_else(|| corrupt("unexpected or duplicate close"))?;
-        if !kaspa_consensus_core::palw_positive_assignment_funds_v2::matches_retained_close_v2(h, a, body) {
+        use kaspa_consensus_core::palw_positive_assignment_funds_v2::{matches_retained_close_v2, unused_return_matches_v2};
+        if !matches_retained_close_v2(&frame.header, a, body) {
             return Err(corrupt("close differs from the original assignment, policy or deadline"));
+        }
+        if self
+            .unused_refund
+            .as_ref()
+            .is_some_and(|refund| !unused_return_matches_v2(a.status, a.bundle.terms.result_before_daa, frame, refund))
+        {
+            return Err(corrupt("unused refund lacks its original, earlier Cancel or Expire"));
         }
         self.close = None;
         Ok(())

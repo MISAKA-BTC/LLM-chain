@@ -85,6 +85,16 @@ impl AssignmentControlBoundaryV2 {
                 {
                     return Err(mismatch());
                 }
+                if matches!(row.leg, Leg::WorkerPayment | Leg::Refund) {
+                    // A pre-Case refund requires the separate selected
+                    // Cancel/Expire check. A worker always requires Use.
+                    if row.funding != AssignmentSettlementFundingV2::Poster
+                        || (row.leg == Leg::WorkerPayment && used.is_none())
+                        || used.is_some_and(|u| !crate::palw_positive_assignment_funds_v2::case_decision_in_order_v2(u.origin, &row))
+                    {
+                        return Err(mismatch());
+                    }
+                }
                 previous = Some(row);
                 Ok((row.leg, row.receipt))
             }),

@@ -262,10 +262,20 @@ fn retained_close(
     }
 }
 
+/// Case decisions must be made after binding and before the actual
+/// debit. A service receipt may precede binding and is checked separately.
+pub(crate) fn case_decision_in_order_v2(
+    binding: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    payment: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
+) -> bool {
+    relay_origin_precedes_v2(binding, payment.receipt.origin)
+        && relay_origin_precedes_v2(payment.receipt.origin, payment.origin)
+}
+
 /// The original pre-Case return spends against the Cancel/Expire payload.
 /// Settlement-once binds the source leg and amount cursor; it does not bind
 /// this payload. Recheck the independent selected journal in both directions.
-pub(crate) fn unused_return_matches_v2(
+pub fn unused_return_matches_v2(
     status: misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2,
     result_before: u64,
     frame: &AssignmentJournalFrameRow,
@@ -281,7 +291,7 @@ pub(crate) fn unused_return_matches_v2(
         && frame.payload == payment.receipt
         && payment.funding == Funding::Poster
         && payment.leg == Leg::Refund
-        && relay_origin_precedes_v2(close, payment.origin)
+        && assignment_tx_precedes_v2(close, payment.origin)
 }
 
 /// r1 only: before a Case exists the sole authorized payment is the

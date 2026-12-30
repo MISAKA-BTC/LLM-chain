@@ -488,8 +488,9 @@ impl Reader<'_> {
                 && (settlement.leg == AssignmentSettlementLegV2::WorkerPayment || failed)
                 && (head.retention_until_daa == u64::MAX
                     || settlement.origin.accepted_daa >= head.retention_until_daa
-                    || !binding.is_some_and(|use_at| relay_origin_precedes_v2(use_at, settlement.receipt.origin))
-                    || !relay_origin_precedes_v2(settlement.receipt.origin, settlement.origin))
+                    || !binding.is_some_and(|use_at| {
+                        crate::palw_positive_assignment_funds_v2::case_decision_in_order_v2(use_at, &settlement)
+                    }))
             {
                 return inconsistent();
             }

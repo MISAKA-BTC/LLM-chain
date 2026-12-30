@@ -61,7 +61,7 @@ pub(crate) fn retained_control(
     } else if h.kind == AssignmentJournalEventKindV2::Settlement {
         payments.check(&h, body)?;
     } else if matches!(h.kind, AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire) {
-        payments.check_close(&h, body)?;
+        payments.check_close(&view.frame(), body)?;
     } else if scan_assignment_continuation_id_v2(body).ok() != Some(h.assignment) {
         return Err(corrupt("assignment control names another source"));
     }
