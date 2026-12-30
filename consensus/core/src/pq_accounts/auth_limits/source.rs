@@ -346,10 +346,22 @@ impl Block {
     /// Before a payer signs its final archive terms, the funded draft
     /// already fixes all supplier signatures and the input count.
     pub fn reserve_archive_draft(&mut self, tx: &Transaction, prefix: Option<&Prefix>) -> io::Result<()> {
+        self.reserve_archive_draft_for_family(tx, prefix, false)
+    }
+
+    /// A non-genesis TFO2 consumer past the provenance fence needs the
+    /// PrefixUse in the actual draft or in the signed detached proposal.
+    /// Reuse the same bounded scan for the presence test and the quote.
+    pub fn reserve_archive_draft_for_family(
+        &mut self,
+        tx: &Transaction,
+        prefix: Option<&Prefix>,
+        require_family_use: bool,
+    ) -> io::Result<()> {
         if tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_FP_COMMITMENT || tx.inputs.is_empty() {
             return Err(invalid());
         }
-        let body = super::palw::free_prompt::price_draft(&tx.payload, prefix)?;
+        let body = super::palw::free_prompt::price_draft(&tx.payload, prefix, require_family_use)?;
         self.reserve(with_inputs(body, &tx.inputs, true)?, Declaration::default())?.finish().map(drop)
     }
 

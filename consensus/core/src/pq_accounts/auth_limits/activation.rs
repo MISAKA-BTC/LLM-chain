@@ -258,11 +258,11 @@ fn family_capacity(public: Option<ForkActivation>, supplier: Option<ForkActivati
     if !measured || [public, supplier].into_iter().any(|at| at.is_none_or(|f| f == ForkActivation::never())) {
         return Ok(());
     }
-    if !Scheme::MlDsa87.cost().times(HISTORY_FAMILY_CHECKS).is_ok_and(|u| u.fits(TX_MAX)) {
-        return Err("TFO2 history and complete family approvals exceed AUTH_LIMITS_V1 before inputs");
+    if !Scheme::MlDsa87.cost().times(HISTORY_FAMILY_CHECKS + 1).is_ok_and(|u| u.fits(TX_MAX)) {
+        return Err("TFO2 history and complete family approvals exceed AUTH_LIMITS_V1 with a single funding input");
     }
-    // Even a future increase in limits would still have to account for
-    // the permitted prefix operations and the literal paying inputs.
+    // A single ML-DSA funding input fits. Prefix operations and a second
+    // input can still exceed the ceiling. Keep the release gate closed.
     Err("TFO2 coexistence needs full prefix and funding input capacity before AUTH_LIMITS_V1")
 }
 
@@ -384,7 +384,7 @@ mod tests {
         }
         assert!(family_capacity(early, early, false).is_ok());
         for (public, supplier) in [(early, early), (early, later), (later, early)] {
-            assert!(family_capacity(public, supplier, true).unwrap_err().contains("complete family approvals"));
+            assert!(family_capacity(public, supplier, true).unwrap_err().contains("full prefix and funding input capacity"));
         }
     }
 

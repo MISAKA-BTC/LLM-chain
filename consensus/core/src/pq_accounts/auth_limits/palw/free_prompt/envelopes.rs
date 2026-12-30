@@ -67,10 +67,10 @@ pub(super) fn original_claim(payload: &[u8], consumed: bool) -> io::Result<(&[u8
     if crate::palw_tir_funded_original_envelope_v1::is_funded_original_payload_v1(payload) {
         return funded::quote(payload, consumed);
     }
-    custody(payload)
+    custody(payload, super::TIR_PLEDGE)
 }
 
-fn custody(payload: &[u8]) -> io::Result<(&[u8], usize)> {
+fn custody(payload: &[u8], source_checks: usize) -> io::Result<(&[u8], usize)> {
     if let Some(mut body) = payload.strip_prefix(history::PALW_HISTORY_FP_ENVELOPE_MAGIC_V1) {
         if payload.len() > history::PALW_HISTORY_FP_ENVELOPE_MAX_BYTES_V1 {
             return Err(invalid());
@@ -113,15 +113,16 @@ fn custody(payload: &[u8]) -> io::Result<(&[u8], usize)> {
         }
         // Extraction verifies the pledge once. The ordinary Before
         // gate's minimum-rent quote and actual admission each construct
-        // a custody contract and authenticate the prepared frame (2+2).
+        // a custody contract. Only paired TFO2 verifies the frame from
+        // the exact same signed pledge under that already checked key.
         // The optional history signature is checked at extraction, both
         // prepare_original_v1 calls and install_original_v1.
         pledge(&mut body, 3)?;
         let checks = match take(&mut body, 1)?[0] {
-            0 => super::TIR_PLEDGE,
+            0 => source_checks,
             1 => {
                 pledge(&mut body, 4)?;
-                super::TIR_PLEDGE + super::TIR_HISTORY
+                source_checks + super::TIR_HISTORY
             }
             _ => return Err(invalid()),
         };

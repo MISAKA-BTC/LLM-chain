@@ -1081,6 +1081,30 @@ fn original_frame_route_refusal_v1(
     Ok(None)
 }
 
+// Only a native TFO2 pairing can select this path. Never carry a result
+// across rent, installation, a different candidate or a restored state row.
+fn paired_family_v1(b: &TransitionBuilder<'_>, claim: Hash64) -> bool {
+    b.extras.tir_funded_originals.get(&claim).is_some_and(|pair| !pair.suppliers_v2().is_empty())
+}
+
+// Borrow the exact source pledge authenticated by this preparation. The
+// pledge ID deliberately excludes its signature. Compare both, the key and
+// the context, with no second verification on a mismatch. Unpaired callers
+// retain their independent cryptographic check.
+fn prepared_pledge_verifier_v1<'a>(
+    checked: Option<(&'a [u8], &'a crate::palw_tir_public_custody_v1::PalwTirPublicCustodyPledgeV1)>,
+) -> impl Fn(&[u8], &[u8], &[u8], &[u8]) -> bool + 'a {
+    move |key, message, signature, context| match checked {
+        Some((producer, pledge)) => {
+            key == producer
+                && message == pledge.id_v1().as_byte_slice()
+                && signature == pledge.signature.as_slice()
+                && context == crate::palw_tir_public_custody_v1::PALW_TIR_SOURCE_PLEDGE_CONTEXT_V1
+        }
+        None => crate::palw_constraint_stream_carriage_v1::palw_staged_verify_mldsa87_v1(key, message, signature, context),
+    }
+}
+
 /// All inputs are transaction-local original material or resolved native state.
 /// The ordinary FP signature/price/admission path must also accept that SAME
 /// original object. No row is written by this preparation step.
@@ -1150,6 +1174,9 @@ pub(super) fn prepare_original_v1(
         crate::palw_constraint_stream_carriage_v1::palw_staged_verify_mldsa87_v1,
     )
     .map_err(refused)?;
+    // new_v1 has just checked this literal pledge with the current bond
+    // key. The frame still checks every field and the object's actual key.
+    let checked = paired_family_v1(b, claim).then_some((producer.pubkey.as_slice(), pledge));
     drop(original_source);
     let table = original_family_table_inventory_v2(b, ctx.daa_score, original)?;
     let frame = Frame::prepare_native_source_mode_v3(
@@ -1165,7 +1192,7 @@ pub(super) fn prepare_original_v1(
         native,
         &panel,
         object,
-        crate::palw_constraint_stream_carriage_v1::palw_staged_verify_mldsa87_v1,
+        prepared_pledge_verifier_v1(checked),
         table.as_ref(),
         (b.params.family_supplier_active_at(ctx.daa_score) && b.extras.family_supplier_active)
             || crate::palw_tir_frame_cost_v1::is_family_clock_v3(native.clock.version),

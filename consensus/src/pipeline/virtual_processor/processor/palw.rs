@@ -15,6 +15,18 @@ mod row_stream_v1;
 #[path = "source_bootstrap_v1.rs"]
 mod source_bootstrap_v1;
 
+// Match check_admission_v1 at the prospective point. The role list
+// alone cannot tell us whether this job requires a signed PrefixUse.
+fn family_use_required(
+    params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
+    daa: u64,
+    object: &kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2,
+) -> bool {
+    use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::FreePromptCommitted;
+    params.claim_local_settlement_active_at(daa)
+        && matches!(object, FreePromptCommitted { consumed_prefix_state, .. } if !consumed_prefix_state.is_genesis())
+}
+
 fn effective_round_blocks(
     parent: BlockHash, ordered: &[BlockHash], mut is_round: impl FnMut(BlockHash) -> Option<bool>,
 ) -> Option<BlockHashSet> {
@@ -2081,6 +2093,9 @@ impl VirtualStateProcessor {
         }
         let history_required = envelope.history_pledge.is_some();
         if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            if family_use_required(params, point.daa_score, &object) {
+                return Err("TFO2 consumer quote requires signed PrefixUse and the V3 carrier inputs".into());
+            }
             meter
                 .reserve_family_candidate(&state, &object, history_required, None, None)
                 .map_err(|_| "invalid or over-budget TFO2 carrier plan".to_owned())?;
@@ -2127,6 +2142,11 @@ impl VirtualStateProcessor {
         let history_required = envelope.history_pledge.is_some();
         // Check all selected roles before copying the signed Prefix.
         if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            if family_use_required(params, point.daa_score, &object)
+                && provenance.is_none_or(|prefix| prefix.consumed.is_none())
+            {
+                return Err("TFO2 consumer quote requires signed PrefixUse and the V3 carrier inputs".into());
+            }
             meter
                 .reserve_family_candidate(&state, &object, history_required, provenance, Some(carrier_inputs))
                 .map_err(|_| "invalid or over-budget TFO2 carrier plan".to_owned())?;
@@ -2178,7 +2198,9 @@ impl VirtualStateProcessor {
             return Err("archive quote must follow the accepted snapshot clock".into());
         }
         if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
-            meter.reserve_archive_draft(draft, provenance).map_err(|_| "invalid or over-budget archive draft".to_owned())?;
+            meter
+                .reserve_archive_draft_for_family(draft, provenance, family_use_required(params, point.daa_score, object))
+                .map_err(|_| "invalid or over-budget archive draft".to_owned())?;
         }
         let pairing =
             kaspa_consensus_core::palw_funded_original_coordinator_v1::palw_funded_original_pairing_payload_v1(draft, funded_payload)?;
@@ -2217,7 +2239,9 @@ impl VirtualStateProcessor {
             return Err("archive quote must follow the accepted snapshot clock".into());
         }
         if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
-            meter.reserve_archive_draft(draft, provenance).map_err(|_| "invalid or over-budget archive draft".to_owned())?;
+            meter
+                .reserve_archive_draft_for_family(draft, provenance, family_use_required(params, point.daa_score, object))
+                .map_err(|_| "invalid or over-budget archive draft".to_owned())?;
         }
         let pairing =
             kaspa_consensus_core::palw_funded_original_coordinator_v1::palw_funded_original_pairing_payload_v1(draft, funded_payload)?;
@@ -13709,6 +13733,43 @@ mod tir_preflight_fault_tests_v2 {
         palw_native_resource_v1::NativeCoverageV1, palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as C,
         palw_state_v2::PalwStateV2Error as E,
     };
+    #[test]
+    fn family_quote_requires_prefix_use_only_for_a_consumer_at_the_provenance_cut() {
+        use kaspa_consensus_core::{
+            Hash64, palw_freeprompt_v3::PalwFpPrefixStateV1,
+            palw_state_v2::{PalwBondKeyV2, PalwConsensusObjectV2, PalwStateParamsV2},
+            tx::TransactionOutpoint,
+        };
+        let id = Hash64::from_u64_word(1);
+        let params = PalwStateParamsV2::new(1, 1, 1, 1, 1, 1, id, 2, 1000, 1, 1, 1)
+            .unwrap()
+            .with_claim_local_settlement_from_daa(Some(50));
+        let object = |consumed_prefix_state| PalwConsensusObjectV2::FreePromptCommitted {
+            claim: id,
+            class_id: id,
+            bond: PalwBondKeyV2(TransactionOutpoint::new(id, 0)),
+            executor_pubkey: vec![],
+            work_leaves: 1,
+            prompt_token_ids_hash: id,
+            prompt_tokens: 2,
+            prompt_token_ids: vec![],
+            decode_tokens_executed: 1,
+            trace_root: id,
+            output_root: id,
+            execution_root: id,
+            trace_chunk_count: 1,
+            trace_retention_daa: 60,
+            consumed_prefix_state,
+            job_pin: id,
+            public_job: None,
+            eval: None,
+        };
+        let consumer = object(PalwFpPrefixStateV1 { state_root: id, prefix_tokens: 1, class_id: id });
+        assert!(!super::family_use_required(&params, 49, &consumer));
+        assert!(super::family_use_required(&params, 50, &consumer));
+        assert!(!super::family_use_required(&params, 50, &object(PalwFpPrefixStateV1::genesis(id))));
+    }
+
     #[test]
     fn staged_conviction_preflight_native_faults_retry_semantic_refusal_does_not() {
         assert!(

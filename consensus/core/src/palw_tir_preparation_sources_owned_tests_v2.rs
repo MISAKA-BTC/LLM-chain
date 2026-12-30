@@ -93,6 +93,30 @@ fn preparation_sources_fixture_v2() -> PreparationSourcesFixtureV2 {
     drop(builder);
     PreparationSourcesFixtureV2 { fx, state, params, extras, ctx, object, fp, envelope }
 }
+#[test]
+fn prepared_family_pledge_matches_only_the_native_verified_tuple() {
+    use crate::palw_tir_public_custody_v1::PALW_TIR_SOURCE_PLEDGE_CONTEXT_V1 as CONTEXT;
+    let f = preparation_sources_fixture_v2();
+    let key = f.fp.commitment.job.executor_pubkey.as_slice();
+    let pledge = &f.envelope.pledge;
+    pledge.validate_signature_v1(key, prepared_pledge_verifier_v1(None)).unwrap();
+    let checked = prepared_pledge_verifier_v1(Some((key, pledge)));
+    pledge.validate_signature_v1(key, &checked).unwrap();
+    let mut other_key = key.to_vec();
+    other_key[0] ^= 1;
+    assert!(pledge.validate_signature_v1(&other_key, &checked).is_err());
+    let mut changed = pledge.clone();
+    changed.signature[0] ^= 1;
+    assert_eq!(changed.id_v1(), pledge.id_v1());
+    assert!(changed.validate_signature_v1(key, &checked).is_err());
+    assert!(changed.validate_signature_v1(key, prepared_pledge_verifier_v1(None)).is_err());
+    changed = pledge.clone();
+    changed.execution_root = Hash64::from_u64_word(0xF113);
+    assert!(changed.validate_signature_v1(key, &checked).is_err());
+    assert!(!checked(key, pledge.id_v1().as_byte_slice(), &pledge.signature, b"another duty"));
+    assert!(checked(key, pledge.id_v1().as_byte_slice(), &pledge.signature, CONTEXT));
+}
+
 fn preparation_sources_child_v2(name: &str, mode: u8) {
     const CHILD: &str = "MISAKA_PREPARATION_SOURCES_CHILD";
     if std::env::var(CHILD).as_deref() == Ok(name) {

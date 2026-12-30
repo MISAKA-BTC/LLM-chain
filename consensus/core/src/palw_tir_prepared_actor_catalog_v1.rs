@@ -45,7 +45,21 @@ impl PreparedActorCatalogV1 {
             || bond.operator_id!=palw_operator_id_v2(&bond.pubkey) {
             return Err(PreparedGeometryErrorV1::State(refused("prepared source actor current authority changed")));
         }
-        pledge.validate_signature_v1(&bond.pubkey,crate::palw_constraint_stream_carriage_v1::palw_staged_verify_mldsa87_v1)
+        // Only prepare_paired_original_v1 creates this immutable native
+        // geometry. Its frame authenticated the source under the original
+        // executor key. Still require this update's literal pledge and the
+        // live bond, operator, terms and acceptance point on both reads.
+        let checked = if paired_family_v1(b, plan.original_claim) {
+            let literal = b.extras.tir_public_originals.get(&plan.original_claim)
+                .ok_or_else(|| PreparedGeometryErrorV1::State(refused("prepared family source is missing")))?;
+            if &literal.pledge != pledge {
+                return Err(PreparedGeometryErrorV1::State(refused("prepared family source differs from its literal pledge")));
+            }
+            Some((original.job.executor_pubkey.as_slice(), &literal.pledge))
+        } else {
+            None
+        };
+        pledge.validate_signature_v1(&bond.pubkey, prepared_pledge_verifier_v1(checked))
             .map_err(|e|PreparedGeometryErrorV1::State(refused(e)))?;
         Ok(Self{source:PreparedLegacySourceActorV1{bond:pledge.producer,operator:bond.operator_id,
             key_id:crate::mldsa87_primitives::mldsa87_key_id(&bond.pubkey),pledge_id:pledge.id_v1(),
@@ -62,7 +76,7 @@ impl PreparedActorCatalogV1 {
 }
 impl PreparedOriginalRequirementsV1 {
     /// Revalidate the genuine prepared origin and current authority, not a
-    /// caller manifest. Rechecks signatures; never grants new duties/payments.
+    /// caller manifest. Rechecks signed identity; never grants new duties/payments.
     pub(super) fn actor_catalog_v1(&self,b:&TransitionBuilder<'_>,ctx:&PalwBlockContextV2)->Result<&PreparedActorCatalogV1,PreparedGeometryErrorV1>{
         let current=PreparedActorCatalogV1::derive_v1(&self.geometry,b,ctx)?;
         if current!=self.actors{return Err(PreparedGeometryErrorV1::State(refused("prepared actor catalog changed")));}
