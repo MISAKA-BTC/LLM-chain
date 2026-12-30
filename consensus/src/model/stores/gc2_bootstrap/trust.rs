@@ -25,6 +25,7 @@ mod issuer;
 mod mounted;
 mod persistence;
 mod review;
+mod selection;
 pub(crate) use review::{adopt, check_published_prefix, check_recovered_cut, permit_successor, record_successor, recovering, retained_notice_anchor};
 use kaspa_consensus_core::pq_accounts::trust_anchor::companion;
 const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
@@ -107,6 +108,7 @@ pub(super) struct Guard {
     inbox: Option<mounted::Inbox>,
     retained: mounted::Inbox,
     companion: Mutex<Option<issuer::Publication>>,
+    selection: selection::Owner<crate::pipeline::virtual_processor::VirtualStateProcessor>,
     // The first owner seen on cold open may be the direct predecessor.
     // Only the checked installation can supersede this observation.
     observed_issuer: std::sync::OnceLock<(File, ManifestV1)>,
@@ -213,6 +215,7 @@ fn open_guard(
         inbox: input.notice_archive.as_deref().map(|path| mounted::Inbox::open(path, &input.evidence)).transpose()?,
         retained: mounted::Inbox::local(input.evidence.clone()),
         companion: Mutex::new(None),
+        selection: Default::default(),
         observed_issuer: std::sync::OnceLock::new(),
         pending_issuer: std::sync::OnceLock::new(),
         retained_issuer: std::sync::OnceLock::new(),
@@ -975,6 +978,7 @@ mod tests {
             inbox: None,
             retained: mounted::Inbox::local(path.canonicalize().unwrap()),
         companion: Mutex::new(None),
+        selection: Default::default(),
         observed_issuer: std::sync::OnceLock::new(),
         pending_issuer: std::sync::OnceLock::new(),
         retained_issuer: std::sync::OnceLock::new(),

@@ -1094,3 +1094,36 @@ fn an_issuer_lost_before_the_first_restart_scan_cannot_be_minted_again() {
         assert!(!local(&active).healthy(true).unwrap());
     }
 }
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_committed_selection_veto_releases_the_recovered_companion_lease_and_never_reuses_it() {
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let root = d.path().canonicalize().unwrap();
+    let (q, records) = recovered_fixture(&root);
+    let current = root.join("current");
+    let owner = File::open(current.join(companion::OWNER)).unwrap();
+    owner.try_lock().unwrap();
+    let publisher = Publication::recovered(owner, &current, q.release, &records).unwrap();
+    *q.companion.lock().unwrap() = Some(publisher);
+    let watch = companion::recovery::Watch::for_writer(&current, q.release, &records).unwrap();
+    let reader = File::open(watch.path()).unwrap();
+    // Abandoned preparation is not publication. Both original writer
+    // classes remain live until the selected view is actually committed.
+    drop(q.veto(false, || Err(io::ErrorKind::WouldBlock.into())));
+    assert!(reader.try_lock_shared().is_err());
+    let in_flight = q.permit().unwrap();
+    let veto = q.veto(false, || Err(io::ErrorKind::WouldBlock.into())).unwrap();
+    assert_eq!(veto.withdraw().kind(), io::ErrorKind::WouldBlock);
+    reader.try_lock_shared().unwrap();
+    drop(in_flight);
+    assert!(q.permit().is_err());
+    assert!(q.veto(false, || panic!("a new selection cannot reissue the lease")).is_none());
+    assert!(q.publish_checked_companion(|| Ok(())).is_err());
+    // A read failure alone is neither lost custody nor a consensus fault.
+    assert!(current.join(HEALTHY).exists());
+    assert!(!current.join("lost-custody-v1").exists());
+    // A later proven fault still has to persist its stop before restart.
+    drop(q.veto(true, || panic!()).unwrap().withdraw());
+    assert!(q.same_marker(&current.join("stopped-v1")).unwrap());
+}

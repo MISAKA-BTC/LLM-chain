@@ -246,6 +246,14 @@ impl VirtualStateProcessor {
         let market_stop = self.market_stop_record_v1(profile, old.and_then(|row| row.confirmed_head()), previous.daa_score, confirmed, native.state())
             .map_err(local)?;
         let path=self.ledger_chain_path_v1(previous_tip,tip)?;
+        // Check the actual chosen parent while history reads are still
+        // possible. A failed local check never changes the selected branch.
+        let veto = adoption.writer_veto(self, &self.native_redemption_params_v33, sidecar, native.state(), stopped, |low, high| {
+            let view = self.palw_historical_view_checked_v1()?;
+            super::gc2_ancestry_v1::resume_route(view.chain_history_scope_v1(),
+                || self.check_palw_historical_view_v1(&view),
+                || self.gc2_is_chain_ancestor_inner_checked_v1(low, high))
+        });
         let notify_path=self.notification_root.has_subscription(EventType::VirtualChainChanged);
         let acceptance=if notify_path{Some(path.added.iter().map(|id|self.acceptance_data_store.get(*id))
             .collect::<Result<Vec<_>,_>>().map_err(|e| self.gc2_wake.read_fault(e))?)}else{None};
@@ -286,6 +294,12 @@ impl VirtualStateProcessor {
         // As elsewhere in the virtual processor, storage failure is fatal once
         // legacy indexed writers have staged cache entries. Never serve them
         // as a successful generation or continue after a failed durable write.
+        // No fallible staging remains. Revoke both leases before a new
+        // durable view or its in-memory publication can become visible.
+        if let Some(veto) = veto {
+            let reason = veto.withdraw();
+            warn!("GC2 selected writer suspended before publishing {tip}: {reason}");
+        }
         self.write_pruning_import_barrier(batch);
         writer.state.publish_gc2_committed(pending,!path.removed.is_empty()).expect("GC2 durable virtual publication must rebind its committed bytes");
         self.gc2_reopen.published();

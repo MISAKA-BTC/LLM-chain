@@ -389,7 +389,13 @@ impl CheckedCut<'_> {
         self.confirm()?;
         // Publication already owns the companion gate and brackets this
         // callback with the same on-disk checks under the marker lock.
-        trust::published(self.params, || self.confirm_selection())
+        trust::published(self.params, || {
+            self.confirm_selection()?;
+            if let Some(owner) = trust::guard(self.params)? {
+                owner.selection.bind(&self.native.virtual_processor)?;
+            }
+            Ok(())
+        })
     }
 }
 

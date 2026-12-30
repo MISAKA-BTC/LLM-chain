@@ -523,19 +523,30 @@ pub(crate) fn check_published_prefix(
     check_live_prefix(owner, row, &accepted, |expected| {
         if owner.archived.is_some() || !owner.history.is_empty() {
             let state = selected.ok_or_else(|| super::unavailable("missing recovered writer state"))?;
-            let tip = expected.base.ledger_tip;
-            if state.last_point().map(|p| p.block) != Some(tip)
-                || palw_committed_state_root_v2(state, params) != expected.base.parent_palw_commitment
-            {
-                return Err(invalid("published recovery payments belong to another selected state"));
-            }
-            owner.check_writer_state(state, params, owner.manifest)?;
-            for archive in owner.history.iter().chain(owner.archived.iter()) {
-                archive.check_live_payments(state, |block| accepted(block, tip))?;
-            }
+            check_selected_writer(owner, params, expected, state, &accepted)?;
         }
         installed(expected)
     })
+}
+
+pub(super) fn check_selected_writer(
+    owner: &Guard,
+    params: &Params,
+    expected: Gc2VirtualSidecarV2,
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    accepted: impl Fn(Hash64, Hash64) -> io::Result<bool>,
+) -> io::Result<()> {
+    let tip = expected.base.ledger_tip;
+    if state.last_point().map(|p| p.block) != Some(tip)
+        || palw_committed_state_root_v2(state, params) != expected.base.parent_palw_commitment
+    {
+        return Err(invalid("published recovery payments belong to another selected state"));
+    }
+    owner.check_writer_state(state, params, owner.manifest)?;
+    for archive in owner.history.iter().chain(owner.archived.iter()) {
+        archive.check_live_payments(state, |block| accepted(block, tip))?;
+    }
+    Ok(())
 }
 
 fn check_live_prefix(
@@ -556,7 +567,7 @@ fn check_live_prefix(
 
 // Opening readers do not yet hold a writer lease. They must establish
 // the same confirmed origin as a live checkpoint before acquiring one.
-fn writer_prefix(
+pub(super) fn writer_prefix(
     issuer: ManifestV1,
     row: Gc2VirtualPublication,
     accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
