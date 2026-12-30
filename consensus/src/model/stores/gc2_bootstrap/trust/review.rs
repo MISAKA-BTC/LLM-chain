@@ -565,8 +565,12 @@ pub(super) fn check_selected_writer(
     // just as during a cold review. An overlap can repeat a payment, but
     // a different archive cannot spend its fee input or reuse its tx.
     let mut settlements = payments::Settlements::default();
-    for archive in owner.history.iter().chain(owner.archived.iter()) {
-        archive.check_live_payments(state, tip, &accepted, &mut settlements)?;
+    let archives = owner.history.iter().chain(owner.archived.iter());
+    for archive in archives.clone() {
+        archive.live_payments()?.bind(&mut settlements)?;
+    }
+    for archive in archives {
+        archive.live_payments()?.check(state, tip, &accepted, &mut settlements)?;
     }
     settlements.confirm(tip, accepted)
 }
@@ -842,7 +846,8 @@ impl Guard {
         // An independently approved snapshot cannot override a selected
         // consensus fault. This verifier has no activated recovery exception.
         let mut later = payments::Settlements::default();
-        later.bind(payments::ReviewedRoots::from_approved(approved, &export))?;
+        let roots = payments::ReviewedRoots::from_approved(approved, &export);
+        later.bind(paid.points(self.manifest, target, roots, export.daa)?)?;
         let inherited = self.inherited_external(params, reader, cut, &mut later)?;
         let mut visited = false;
         native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {

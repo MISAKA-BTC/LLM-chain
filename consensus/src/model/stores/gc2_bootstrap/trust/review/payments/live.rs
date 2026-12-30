@@ -4,7 +4,7 @@ use super::*;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in super::super) struct Live<'a> {
-    reviewed: ReviewedRoots,
+    reviewed: ReviewedPoints<'a>,
     rows: External<'a>,
     // The corrected origin is checked separately. Only later receipts
     // can extend the mandatory part of this approved payment path.
@@ -19,12 +19,11 @@ impl<'a> Opening<'a> {
         self,
         old: ManifestV1,
         corrected: ManifestV1,
-        reviewed: ReviewedRoots,
+        roots: ReviewedRoots,
+        export_daa: u64,
     ) -> io::Result<Live<'a>> {
-        if reviewed.anchor.block != corrected.block {
-            return Err(invalid("payment roots belong to a different recovery anchor"));
-        }
-        let export = reviewed.export.block;
+        let reviewed = self.points(old, corrected, roots, export_daa)?;
+        let export = roots.export.block;
         let required = self.recompute(old, corrected, export)?;
         let rows = self.corrected_external.installed(corrected.block, export, self.exported_external)?;
         let end = required.checked_sub(1).map(|i| self.payments[i].block).unwrap_or(old.block);
@@ -35,7 +34,11 @@ impl<'a> Opening<'a> {
     }
 }
 
-impl Live<'_> {
+impl<'a> Live<'a> {
+    pub(in super::super) fn bind(&self, later: &mut Settlements<'a>) -> io::Result<()> {
+        later.bind(self.reviewed)
+    }
+
     pub(in super::super) fn check(
         &self,
         state: &PalwChainStateV2,
@@ -52,8 +55,9 @@ impl Live<'_> {
         selected: impl FnMut(Hash64) -> io::Result<bool>,
         lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
         payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
-    ) -> io::Result<Settlements> {
+    ) -> io::Result<Settlements<'a>> {
         let mut later = Settlements::default();
+        self.bind(&mut later)?;
         self.collect(selected, lock, payout, &mut later)?;
         Ok(later)
     }
@@ -65,7 +69,6 @@ impl Live<'_> {
         mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
         later: &mut Settlements,
     ) -> io::Result<()> {
-        later.bind(self.reviewed)?;
         if let Some(block) = self.last_paid
             && !selected(block)?
         {
@@ -95,6 +98,18 @@ impl Live<'_> {
 fn reviewed_fixture() -> ReviewedRoots {
     let h = Hash64::from_u64_word;
     ReviewedRoots { anchor: v2::Prefix { block: h(90), root: h(91) }, export: v2::Prefix { block: h(92), root: h(93) } }
+}
+
+#[cfg(test)]
+fn points_fixture<'a>(roots: ReviewedRoots) -> ReviewedPoints<'a> {
+    ReviewedPoints {
+        roots,
+        snapshots: [Hash64::from_u64_word(89), roots.anchor.block, roots.export.block].map(|block| Snapshot {
+            block,
+            daa: 14,
+            rows: &[],
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -136,8 +151,8 @@ fn recovered_writers_recheck_paid_points_and_only_still_selected_locks_after_reo
         anchor: v2::Prefix { block: target.block, root: h(91) },
         export: v2::Prefix { block: later.block, root: h(93) },
     };
-    assert!(opening.check_archive(old, target, reviewed_fixture()).is_err());
-    let live = opening.check_archive(old, target, reviewed).unwrap();
+    assert!(opening.check_archive(old, target, reviewed_fixture(), 17).is_err());
+    let live = opening.check_archive(old, target, reviewed, 17).unwrap();
     assert_eq!(live.last_paid, Some(receipt.block));
     assert_eq!(live.index, BTreeMap::from([(later.block, 0)]));
     let read = |id| Ok(locks.iter().find(|row| row.request.id().unwrap() == id).copied());
@@ -170,7 +185,7 @@ fn a_changed_writer_cut_rechecks_pending_payouts_on_both_sides_of_a_fork() {
     let second = v2::LockRow { request: v2::Request { nonce: 2, ..first.request }, block: Hash64::from_u64_word(87), ..first };
     let rows = [first, second];
     let live = Live {
-        reviewed: reviewed_fixture(),
+        reviewed: points_fixture(reviewed_fixture()),
         rows: External { locks: &[], payouts: &rows },
         last_paid: None,
         mandatory: Hash64::from_u64_word(86),
@@ -206,7 +221,7 @@ fn later_payout_must_follow_the_last_shared_unpaid_block_even_on_a_detached_expo
         Edge { parent: h(21), block: h(22), coinbase: h(32), drain: &[] },
     ];
     let live = Live {
-        reviewed: reviewed_fixture(),
+        reviewed: points_fixture(reviewed_fixture()),
         rows: External { locks: &[], payouts: &[lock] },
         last_paid: None,
         mandatory: h(20),
@@ -253,7 +268,7 @@ fn one_accepting_block_does_not_merge_distinct_signed_payout_prefixes() {
     };
     let other = v2::Payment { tx: h(34), fee_tx: h(35), prefix: v2::Prefix { block: h(36), root: h(37) }, ..receipt };
     let live = Live {
-        reviewed: reviewed_fixture(),
+        reviewed: points_fixture(reviewed_fixture()),
         rows: External { locks: &[], payouts: &[one, two] },
         last_paid: None,
         mandatory: h(40),
@@ -299,7 +314,7 @@ fn overlapping_writer_archives_keep_one_receipt_and_every_unpaid_cut() {
     let paid = v2::LockRow { paid: Some(receipt), ..lock };
     let collect = |through, prior, observed, ledger: &mut Settlements| {
         let archive = Live {
-            reviewed: reviewed_fixture(),
+            reviewed: points_fixture(reviewed_fixture()),
             rows: External { locks: &[], payouts: &[prior] },
             last_paid: None,
             mandatory: through,
@@ -339,11 +354,12 @@ fn a_single_receipt_must_match_the_reviewed_anchor_or_export_even_across_archive
             } else {
                 ReviewedRoots { export: pin, ..reviewed_fixture() }
             };
-            // An earlier independent record may have no payout rows.
-            // Its roots must still constrain a later signed receipt.
+            let pending = [lock];
+            let mut points = points_fixture(reviewed);
+            points.snapshots[if at_anchor { 1 } else { 2 }].rows = &pending;
             let earlier = Live {
-                reviewed,
-                rows: External { locks: &[], payouts: &[] },
+                reviewed: points,
+                rows: External { locks: &[], payouts: &pending },
                 last_paid: None,
                 mandatory: reviewed.anchor.block,
                 suffix: &[],
@@ -352,10 +368,10 @@ fn a_single_receipt_must_match_the_reviewed_anchor_or_export_even_across_archive
             for prior in [lock, paid] {
                 let rows = External { locks: &[], payouts: &[prior] };
                 let later = Live {
-                    reviewed: ReviewedRoots {
+                    reviewed: points_fixture(ReviewedRoots {
                         anchor: v2::Prefix { block: h(71), root: h(72) },
                         export: v2::Prefix { block: h(73), root: h(74) },
-                    },
+                    }),
                     rows,
                     last_paid: None,
                     mandatory: h(71),
@@ -364,13 +380,16 @@ fn a_single_receipt_must_match_the_reviewed_anchor_or_export_even_across_archive
                 };
                 for cuts in [[&earlier, &later], [&later, &earlier]] {
                     let mut ledger = Settlements::default();
+                    for archive in cuts {
+                        archive.bind(&mut ledger).unwrap();
+                    }
                     let result = cuts
                         .into_iter()
                         .try_for_each(|archive| archive.collect(|_| panic!(), |_| panic!(), |_| Ok(Some(paid)), &mut ledger));
                     assert_eq!(result.is_ok(), root == receipt.prefix.root);
                 }
                 let mut cold = Settlements::default();
-                cold.bind(reviewed).unwrap();
+                cold.bind(points).unwrap();
                 let result = Inherited::Selected(rows, h(71)).inspect(|_| panic!(), |_| Ok(Some(paid)), &mut cold);
                 assert_eq!(result.is_ok(), root == receipt.prefix.root);
             }
@@ -383,14 +402,109 @@ fn a_single_receipt_must_match_the_reviewed_anchor_or_export_even_across_archive
 fn a_shared_approved_block_keeps_one_inner_root_without_requiring_its_export_to_remain_selected() {
     let first = reviewed_fixture();
     let mut settlements = Settlements::default();
-    settlements.bind(first).unwrap();
-    settlements.bind(ReviewedRoots { anchor: first.export, export: first.export }).unwrap();
+    settlements.bind(points_fixture(first)).unwrap();
+    settlements.bind(points_fixture(ReviewedRoots { anchor: first.export, export: first.export })).unwrap();
     settlements.confirm(Hash64::from_u64_word(94), |_, _| panic!("no payment requires this export")).unwrap();
     let changed = v2::Prefix { root: Hash64::from_u64_word(95), ..first.export };
     let mut settlements = Settlements::default();
-    settlements.bind(first).unwrap();
-    assert!(settlements.bind(ReviewedRoots { anchor: changed, export: changed }).is_err());
-    assert!(Settlements::default().bind(ReviewedRoots { anchor: first.export, export: changed }).is_err());
+    settlements.bind(points_fixture(first)).unwrap();
+    assert!(settlements.bind(points_fixture(ReviewedRoots { anchor: changed, export: changed })).is_err());
+    assert!(Settlements::default().bind(points_fixture(ReviewedRoots { anchor: first.export, export: changed })).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn recovered_payout_requires_the_exact_unpaid_lock_at_every_known_signed_prefix() {
+    use super::super::super::tests::local;
+    let temp = kaspa_database::utils::get_kaspa_tempdir();
+    let manifest = local(temp.path()).manifest;
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let paid = v2::LockRow { paid: Some(receipt), ..lock };
+    let changed = v2::LockRow { fee: lock.fee + 1, ..lock };
+    assert_eq!(changed.request.id().unwrap(), lock.request.id().unwrap());
+    let pending = [lock];
+    let different = [changed];
+    let settled = [paid];
+    for slot in 0..3 {
+        for (rows, daa, valid) in [
+            (&pending[..], lock.daa + 1, true),
+            (&pending[..], receipt.daa, true),
+            (&pending[..], lock.daa, false),
+            (&pending[..], receipt.daa + 1, false),
+            (&[][..], lock.daa + 1, false),
+            (&different[..], lock.daa + 1, false),
+            (&settled[..], lock.daa + 1, false),
+        ] {
+            let mut points = [h(70), h(71), h(72)];
+            points[slot] = receipt.prefix.block;
+            let old = ManifestV1 { block: points[0], daa, ..manifest };
+            let target = ManifestV1 { block: points[1], daa, ..manifest };
+            let roots = ReviewedRoots {
+                anchor: v2::Prefix { block: target.block, root: receipt.prefix.root },
+                export: v2::Prefix { block: points[2], root: receipt.prefix.root },
+            };
+            let mut archived = [External { locks: &[], payouts: &pending }; 3];
+            archived[slot].payouts = rows;
+            let opening = Opening {
+                key: Binding { old: h(1), corrected: h(2), record_sha256: "r", generation_sha256: "g", commitment: h(3) },
+                verifier: None,
+                payments: &[],
+                prior_external: archived[0],
+                corrected_external: archived[1],
+                exported_external: Some((points[2], archived[2])),
+            };
+            let reviewed = opening.points(old, target, roots, daa).unwrap();
+            for prior in [&pending, &settled] {
+                let rows = External { locks: &[], payouts: prior };
+                let mut cold = Settlements::default();
+                cold.bind(reviewed).unwrap();
+                let result = Inherited::Selected(rows, h(80)).inspect(|_| panic!(), |_| Ok(Some(paid)), &mut cold);
+                assert_eq!(result.is_ok(), valid);
+                let live = Live { reviewed, rows, last_paid: None, mandatory: h(80), suffix: &[], index: BTreeMap::new() };
+                assert_eq!(live.verify(|_| panic!(), |_| panic!(), |_| Ok(Some(paid))).is_ok(), valid);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn protected_payout_lookup_uses_native_request_key_order_and_never_a_neighbouring_lock() {
+    let (lock, receipt) = payout_fixture();
+    let mut locks = [1, 2, 3, 4, 5].map(|nonce| v2::LockRow { request: v2::Request { nonce, ..lock.request }, ..lock });
+    locks.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+    let point = Snapshot { block: receipt.prefix.block, daa: receipt.daa, rows: &locks };
+    for row in &locks {
+        point.check(row.request.id().unwrap(), row, receipt).unwrap();
+    }
+    let missing = [locks[0], locks[1], locks[3], locks[4]];
+    let partial = Snapshot { rows: &missing, ..point };
+    assert!(partial.check(locks[2].request.id().unwrap(), &locks[2], receipt).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn shared_recovery_points_cannot_disagree_on_pending_payouts_or_their_clock() {
+    let (lock, receipt) = payout_fixture();
+    let pending = [lock];
+    let paid = [v2::LockRow { paid: Some(receipt), ..lock }];
+    let mut first = points_fixture(reviewed_fixture());
+    first.snapshots[2].rows = &pending;
+    let original = first.snapshots[2];
+    for (point, valid) in [
+        (original, true),
+        (Snapshot { rows: &[], ..original }, false),
+        (Snapshot { rows: &paid, ..original }, false),
+        (Snapshot { daa: original.daa + 1, ..original }, false),
+    ] {
+        let mut next = points_fixture(reviewed_fixture());
+        next.snapshots[2] = point;
+        for pair in [[first, next], [next, first]] {
+            let mut ledger = Settlements::default();
+            assert_eq!(pair.into_iter().try_for_each(|archive| ledger.bind(archive)).is_ok(), valid);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -419,7 +533,7 @@ fn writer_refuses_a_reused_payment_transaction_or_fee_output_across_recovery_gen
                 let mut ledger = Settlements::default();
                 let mut inspect = |prior| {
                     let archive = Live {
-                        reviewed: reviewed_fixture(),
+                        reviewed: points_fixture(reviewed_fixture()),
                         rows: External { locks: &[], payouts: &[prior] },
                         last_paid: None,
                         mandatory: h(40),

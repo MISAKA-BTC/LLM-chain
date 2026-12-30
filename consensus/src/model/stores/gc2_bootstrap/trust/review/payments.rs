@@ -664,12 +664,79 @@ impl ReviewedRoots {
     }
 }
 
+// Payouts are signed against a protected state containing the exact
+// pending lock. Keep the independently opened slices, including empty
+// ones. An unrepresented intermediate block is left to native replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Snapshot<'a> {
+    block: Hash64,
+    daa: u64,
+    rows: &'a [v2::LockRow],
+}
+
+impl Snapshot<'_> {
+    fn check(self, id: Hash64, lock: &v2::LockRow, receipt: v2::Payment) -> io::Result<()> {
+        if lock.block == self.block || lock.daa >= self.daa || self.daa > receipt.daa || self.block == receipt.block {
+            return Err(invalid("reviewed payout prefix does not follow the lock or precede payment"));
+        }
+        // The independently opened inventories use native byte order.
+        // Search without copying the archive or re-reading selected state.
+        let mut rows = self.rows;
+        while !rows.is_empty() {
+            let mid = rows.len() / 2;
+            let prior = &rows[mid];
+            match prior.request.id()?.as_byte_slice().cmp(id.as_byte_slice()) {
+                std::cmp::Ordering::Less => rows = &rows[mid + 1..],
+                std::cmp::Ordering::Greater => rows = &rows[..mid],
+                std::cmp::Ordering::Equal => {
+                    if prior.paid.is_none() && preserved(prior, lock) {
+                        return Ok(());
+                    }
+                    return Err(invalid("signed recovery prefix changed or already settled its pending lock"));
+                }
+            }
+        }
+        Err(invalid("signed recovery prefix has no matching pending lock"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReviewedPoints<'a> {
+    roots: ReviewedRoots,
+    snapshots: [Snapshot<'a>; 3],
+}
+
+impl<'a> Opening<'a> {
+    pub(super) fn points(
+        self,
+        old: ManifestV1,
+        target: ManifestV1,
+        roots: ReviewedRoots,
+        export_daa: u64,
+    ) -> io::Result<ReviewedPoints<'a>> {
+        if roots.anchor.block != target.block {
+            return Err(invalid("payment roots belong to a different recovery anchor"));
+        }
+        let export = roots.export.block;
+        let installed = self.corrected_external.installed(target.block, export, self.exported_external)?;
+        Ok(ReviewedPoints {
+            roots,
+            snapshots: [
+                Snapshot { block: old.block, daa: old.daa, rows: self.prior_external.payouts },
+                Snapshot { block: target.block, daa: target.daa, rows: self.corrected_external.payouts },
+                Snapshot { block: export, daa: export_daa, rows: installed.payouts },
+            ],
+        })
+    }
+}
+
 // A matching lock may have settled since the reviewed snapshot. The
 // accepting block must strictly follow the last shared unpaid point and
 // still belong to this tip. Do the ancestry reads after the schedule
 // callback releases the state reader. Multiple payments may share a block.
 #[derive(Default)]
-pub(super) struct Settlements {
+pub(super) struct Settlements<'a> {
+    snapshots: BTreeMap<Hash64, Snapshot<'a>>,
     later: BTreeSet<(Hash64, Hash64)>,
     signed: BTreeSet<(Hash64, Hash64)>,
     roots: BTreeMap<Hash64, Hash64>,
@@ -678,10 +745,21 @@ pub(super) struct Settlements {
     fees: BTreeSet<(Hash64, u32)>,
 }
 
-impl Settlements {
-    pub(super) fn bind(&mut self, reviewed: ReviewedRoots) -> io::Result<()> {
-        self.pin(reviewed.anchor)?;
-        self.pin(reviewed.export)
+impl<'a> Settlements<'a> {
+    // Collect every generation before inspecting the first receipt. This
+    // keeps the check independent of which archive contained it first.
+    pub(super) fn bind(&mut self, reviewed: ReviewedPoints<'a>) -> io::Result<()> {
+        if !self.receipts.is_empty() {
+            return Err(invalid("reviewed payment snapshots changed during settlement checks"));
+        }
+        self.pin(reviewed.roots.anchor)?;
+        self.pin(reviewed.roots.export)?;
+        for point in reviewed.snapshots {
+            if *self.snapshots.entry(point.block).or_insert(point) != point {
+                return Err(invalid("recovery approvals disagree on the payout state of one block"));
+            }
+        }
+        Ok(())
     }
 
     fn pin(&mut self, prefix: v2::Prefix) -> io::Result<()> {
@@ -696,10 +774,10 @@ impl Settlements {
     // One accepting block can settle several requests with different
     // protected openings. A signed prefix may precede or follow the last
     // reviewed unpaid cut, but must lie strictly between lock and payout.
-    fn record(&mut self, through: Hash64, request: Hash64, locked: Hash64, receipt: v2::Payment) -> io::Result<()> {
-        self.observe(request, receipt)?;
+    fn record(&mut self, through: Hash64, request: Hash64, locked: &v2::LockRow, receipt: v2::Payment) -> io::Result<()> {
+        self.observe(request, locked, receipt)?;
         self.later.insert((through, receipt.block));
-        self.signed.insert((locked, receipt.prefix.block));
+        self.signed.insert((locked.block, receipt.prefix.block));
         self.signed.insert((receipt.prefix.block, receipt.block));
         Ok(())
     }
@@ -708,7 +786,10 @@ impl Settlements {
     // exact selected receipt once, but keep every unpaid-cut constraint
     // in record(). Distinct payments can share a block or a fee parent,
     // never a transaction or the same output of that parent.
-    fn observe(&mut self, request: Hash64, receipt: v2::Payment) -> io::Result<()> {
+    fn observe(&mut self, request: Hash64, locked: &v2::LockRow, receipt: v2::Payment) -> io::Result<()> {
+        if let Some(point) = self.snapshots.get(&receipt.prefix.block) {
+            point.check(request, locked, receipt)?;
+        }
         if let Some(original) = self.receipts.get(&request) {
             return if *original == receipt { Ok(()) } else { Err(invalid("recovery request has two payment receipts")) };
         }
@@ -730,7 +811,7 @@ impl Settlements {
             if read(id)?.as_ref() != Some(row) {
                 return Err(super::super::unavailable("selected history lost or replaced a previously approved payout"));
             }
-            self.observe(id, receipt)?;
+            self.observe(id, row, receipt)?;
         }
         Ok(())
     }
@@ -808,7 +889,7 @@ fn check_required_locks(
     selected: impl Fn(Hash64) -> bool,
     mut lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
     mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
-    mut settled: impl FnMut(Hash64, Hash64, v2::Payment) -> io::Result<()>,
+    mut settled: impl FnMut(Hash64, &v2::LockRow, v2::Payment) -> io::Result<()>,
 ) -> io::Result<()> {
     for prior in rows.locks.iter().filter(|row| selected(row.block)) {
         if lock(prior.request.id()?)?.as_ref() != Some(prior) {
@@ -821,7 +902,7 @@ fn check_required_locks(
             .filter(|row| preserved(prior, row))
             .ok_or_else(|| invalid("selected recovery prefix lost or changed a pending payout"))?;
         if let Some(receipt) = current.paid {
-            settled(id, prior.block, receipt)?;
+            settled(id, prior, receipt)?;
         }
     }
     Ok(())

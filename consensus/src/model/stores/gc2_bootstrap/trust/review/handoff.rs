@@ -222,7 +222,7 @@ impl Archive {
         }
         remediation::retained(old, approved)?;
         let roots = payments::ReviewedRoots::from_approved(approved, &export);
-        let checked = payments::independent(approved)?.check_archive(old.manifest, target, roots)?;
+        let checked = payments::independent(approved)?.check_archive(old.manifest, target, roots, export.daa)?;
         old.with_drained_writers(|| originals.confirm(old, input, approved))?;
         if let Err(later) = self.payments.set(checked)
             && self.payments.get() != Some(&later)
@@ -232,19 +232,8 @@ impl Archive {
         Ok(())
     }
 
-    pub(super) fn check_live_payments(
-        &self,
-        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        tip: Hash64,
-        accepted: impl Fn(Hash64, Hash64) -> io::Result<bool>,
-        settlements: &mut payments::Settlements,
-    ) -> io::Result<()> {
-        self.payments.get().ok_or_else(|| trust::unavailable("missing verified recovery payments"))?.check(
-            state,
-            tip,
-            accepted,
-            settlements,
-        )
+    pub(super) fn live_payments(&self) -> io::Result<&payments::Live<'static>> {
+        self.payments.get().ok_or_else(|| trust::unavailable("missing verified recovery payments"))
     }
 }
 
@@ -307,8 +296,9 @@ impl Guard {
             if target != archive.target {
                 return Err(invalid("prior payment review has another protected origin"));
             }
-            settlements.bind(payments::ReviewedRoots::from_approved(approved, &export))?;
+            let roots = payments::ReviewedRoots::from_approved(approved, &export);
             let opening = payments::independent(approved)?;
+            settlements.bind(opening.points(old.manifest, target, roots, export.daa)?)?;
             continuity([old.manifest.block, target.block, cut.tip], |a, b| reader.ancestor(a, b))?;
             rows.extend([Selected(opening.prior_external, old.manifest.block), Selected(opening.corrected_external, target.block)]);
             // Keep the archived approval across reorgs, but never present
