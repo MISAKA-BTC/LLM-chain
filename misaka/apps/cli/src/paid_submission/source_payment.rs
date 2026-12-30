@@ -1,6 +1,7 @@
 //! A private grant covers one selected response, its op14 and one partial
 //! op12. The ordinary wallet's shared book survives an outbox rollback.
 pub(crate) mod assignment;
+mod receipt;
 mod scope;
 mod standing;
 use super::{
@@ -50,7 +51,7 @@ pub(crate) struct Args {
     /// Allow one signing and delivery per approved stage. Otherwise reconcile only.
     #[arg(long, requires = "payer_key_file")]
     submit: bool,
-    /// Seconds to follow selected tips. No retry replenishes an approval.
+    /// Seconds to follow selected tips, including in read-only mode. No retry replenishes an approval.
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u16).range(0..=600))]
     follow_seconds: u16,
 }
@@ -363,25 +364,6 @@ impl Saved {
     }
 }
 
-// Every consumer must re-open the signed transaction from this outbox
-// and the actual selected carrier before using its continuation.
-async fn paid_carrier(node: &NodeView, o: &Observation, g: &Grant, dir: &Path) -> Result<Transaction, CliError> {
-    let out = Outbox::open(g, dir, false)?;
-    let saved = Saved::read(&out, g)?;
-    let tx = saved.payment.ok_or_else(held)?;
-    if g.scope.is_some() {
-        let registration = saved.reg.as_ref().ok_or_else(held)?;
-        let receipt =
-            Box::pin(check_selected_scoped_case_payment_with_fees(&node.client, &node.params, o, &tx, registration, g.terms_id))
-                .await
-                .map_err(error)?;
-        g.match_scoped_receipt(receipt)?;
-    } else {
-        check_selected_case_payment(&node.client, &node.params, o, &tx).await.map_err(error)?;
-    }
-    Ok(tx)
-}
-
 // A retry only restarts observation. Never classify an arbitrary SDK
 // error (e.g. a missing coin) as a new selection by its error text.
 #[derive(Default)]
@@ -389,6 +371,7 @@ struct Pass {
     parent: Option<Hash64>,
     first: Option<(Query, u64, u64)>,
     stopped: bool,
+    confirmed: Option<receipt::Confirmed>,
 }
 
 impl Pass {
@@ -447,13 +430,13 @@ fn waiting(reason: Hold) -> Result<&'static str, CliError> {
     }
 }
 
-async fn step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'static str, CliError> {
+async fn step(node: &NodeView, g: &Grant, args: &Args) -> Result<(&'static str, Option<receipt::Confirmed>), CliError> {
     let mut pass = Pass::default();
     let result = Box::pin(selected_step(node, g, args, None, &mut pass)).await;
-    if result.is_err() && args.submit && args.follow_seconds > 0 && pass.refresh(node, true).await? {
-        return Ok("selectionChanged");
+    if result.is_err() && args.follow_seconds > 0 && pass.refresh(node, true).await? {
+        return Ok(("selectionChanged", None));
     }
-    result
+    Ok((result?, pass.confirmed))
 }
 
 async fn selected_step(
@@ -479,10 +462,7 @@ async fn selected_step(
         None => selected_source_accounting(client, g.genesis, query).await.map_err(error)?,
     };
     pass.observe(&report);
-    if let Err(reason) = report.status
-        && args.submit
-        && args.follow_seconds > 0
-    {
+    if let Err(reason) = report.status {
         return waiting(reason);
     }
     pass.record(g.check(&report))?;
@@ -493,20 +473,27 @@ async fn selected_step(
     let read = Read { node, session, epoch, report };
     let o = &read.report;
     if matches!(s.charge, Charge::Paid { .. }) {
-        paid_carrier(node, o, g, &args.journal).await?;
-        read.connection_current().await?;
-        return Ok("selectedPayment");
+        let found = Box::pin(receipt::paid_carrier(&read, g, &args.journal, args.submit, pass)).await?;
+        return Ok(if found.is_some() { "selectedPayment" } else { "paymentHistoryUnavailable" });
     }
     // A retained grant must reopen all earlier literal packets before
     // extending the chain, including after the C cursor has moved.
     let resumed = if inventory::held(g.genesis, g.debit)? {
         let out = pass.record(Outbox::open(g, &args.journal, false))?;
         let saved = pass.record(Saved::read(&out, g))?;
+        if pass.record(receipt::was_selected(&out, saved.payment.as_ref()))? {
+            read.current().await?;
+            return Ok("paymentNoLongerSelected");
+        }
         Some((out, saved))
     } else {
         None
     };
-    let (candidate, scope) = selected_scoped_source_candidate(client, params, o).await.map_err(error)?.ok_or_else(held)?;
+    let Some(candidate) = receipt::history(selected_scoped_source_candidate(client, params, o).await)? else {
+        read.current().await?;
+        return Ok("paymentHistoryUnavailable");
+    };
+    let (candidate, scope) = candidate.ok_or_else(held)?;
     pass.record(g.match_scope(scope))?;
     let vacant = candidate.vacant_registration(client, o, g.spend_id).await.map_err(error)?;
     let now = s.close.now_daa;
@@ -520,8 +507,11 @@ async fn selected_step(
         candidate
             .resume_pinned_case_registration(client, params, o, g.external_fee, g.fee_input, g.spend_id, saved, g.max_registration_fee)
             .await
-    }
-    .map_err(error)?;
+    };
+    let Some(plan) = receipt::history(plan)? else {
+        read.current().await?;
+        return Ok("paymentHistoryUnavailable");
+    };
     let (purpose, template) = plan.signing_hashes().map_err(error)?;
     let terms = plan.terms();
     if purpose != g.terms_id
@@ -659,9 +649,13 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     let start = tokio::time::Instant::now();
     let limit = Duration::from_secs(u64::from(args.follow_seconds));
     loop {
-        let status = step(&node, &g, &args).await?;
-        println!("{}", serde_json::json!({"status":status,"spendId":g.spend_id,"termsId":g.terms_id}));
-        if status == "selectedPayment" || start.elapsed() >= limit || !args.submit {
+        let (status, confirmed) = step(&node, &g, &args).await?;
+        let mut doc = serde_json::json!({"status":status,"spendId":g.spend_id,"termsId":g.terms_id});
+        if let Some(confirmed) = confirmed {
+            doc["selectedReceipt"] = serde_json::json!(confirmed);
+        }
+        println!("{doc}");
+        if status == "selectedPayment" || start.elapsed() >= limit {
             break;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -679,7 +673,7 @@ mod tests {
     fn case_follow_reopens_only_a_changed_publication_of_the_same_unit() {
         let h = Hash64::from_u64_word;
         let query = Query { selected_parent: h(1), request: h(2), result: h(3), unit: 4 };
-        let mut pass = Pass { parent: Some(query.selected_parent), first: Some((query, 7, 8)), stopped: false };
+        let mut pass = Pass { parent: Some(query.selected_parent), first: Some((query, 7, 8)), ..Pass::default() };
         assert!(!pass.changed(query, Ok((7, 8))));
         assert!(!pass.changed(Query { unit: 5, ..query }, Ok((8, 8))));
         assert!(!pass.changed(Query { request: h(9), ..query }, Ok((8, 8))));

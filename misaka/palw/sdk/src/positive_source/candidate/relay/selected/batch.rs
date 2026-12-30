@@ -273,7 +273,7 @@ mod tests {
         let (next, fee) = check_spend(&tx, &spent, previous, created, h(4), 2).unwrap();
         assert_eq!((next.point.index, next.value, fee), (2, 84, 6));
         row.inputs[2].verbose_data = None;
-        assert!(populated_entries(row, &tx).is_err());
+        assert!(source_history_unavailable(&populated_entries(row, &tx).unwrap_err()));
         assert!(check_spend(&tx, &spent, previous, created, h(3), 2).is_err());
         assert!(check_spend(&tx, &spent, previous, AcceptedOrigin { accepted_daa: 9, ..created }, h(4), 2).is_err());
         // The same gross fee cannot move a sompi out of C into external change.

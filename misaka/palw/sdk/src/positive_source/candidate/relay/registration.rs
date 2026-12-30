@@ -331,8 +331,8 @@ async fn checkpoint(
     params: &Params,
     block: Hash64,
 ) -> io::Result<(PalwStateCarriageVerifiedV1, RpcHeader)> {
-    let raw = client.get_block(block, false).await.map_err(|_| checkpoint_missing())?;
-    let info = raw.verbose_data.ok_or_else(checkpoint_missing)?;
+    let raw = client.get_block(block, false).await.map_err(|_| missing_history())?;
+    let info = raw.verbose_data.ok_or_else(missing_history)?;
     if !info.is_chain_block
         || info.hash != block
         || raw.header.hash != block
@@ -340,7 +340,7 @@ async fn checkpoint(
     {
         return Err(checkpoint_missing());
     }
-    let mut view = crate::state_carriage_rpc::fetch_pinned_carriage(client, params, block).await.map_err(|_| checkpoint_missing())?;
+    let mut view = crate::state_carriage_rpc::fetch_pinned_carriage(client, params, block).await.map_err(|_| missing_history())?;
     if view.parent != info.selected_parent_hash || view.committed_root != raw.header.palw_state_root {
         return Err(checkpoint_missing());
     }
@@ -356,11 +356,11 @@ pub(super) async fn after_settlement(
     accepting_block: Hash64,
     accepted_daa: u64,
 ) -> io::Result<PalwStateCarriageVerifiedV1> {
-    let path = client.get_virtual_chain_from_block(accepting_block, false, Some(0)).await.map_err(|_| held())?;
+    let path = client.get_virtual_chain_from_block(accepting_block, false, Some(0)).await.map_err(|_| missing_history())?;
     if !path.removed_chain_block_hashes.is_empty() {
         return Err(held());
     }
-    let child = path.added_chain_block_hashes.first().copied().ok_or_else(held)?;
+    let child = path.added_chain_block_hashes.first().copied().ok_or_else(missing_history)?;
     drop(path);
     let (after, _) = Box::pin(checkpoint(client, params, child)).await?;
     if after.parent != accepting_block || after.parent_daa != accepted_daa {

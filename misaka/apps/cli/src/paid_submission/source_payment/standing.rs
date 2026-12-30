@@ -185,7 +185,7 @@ impl Series {
 
     /// Only derive a new grant when the native discovery and all previously
     /// paid units agree on one current output in the very same publication.
-    async fn derive(&self, node: &NodeView, o: &Observation, cursor: Point) -> Result<Grant, CliError> {
+    async fn derive(&self, node: &NodeView, o: &Observation, cursor: Point) -> Result<Option<Grant>, CliError> {
         let item = self.item(o)?;
         let s = o.status.as_ref().map_err(|_| held())?;
         let Charge::Unpaid { duty, response } = s.charge else { return Err(held()) };
@@ -201,14 +201,19 @@ impl Series {
         wallet::ordinary_locks::check_node(node, None, [item.fee_input, item.registration_input]).await?;
         let client = &node.client;
         let params = &node.params;
-        let (c, scope) = selected_scoped_source_candidate(client, params, o).await.map_err(error)?.ok_or_else(held)?;
+        let Some(candidate) = receipt::history(selected_scoped_source_candidate(client, params, o).await)? else {
+            return Ok(None);
+        };
+        let (c, scope) = candidate.ok_or_else(held)?;
         if item.scope.is_some_and(|expected| expected != scope) {
             return Err(invalid());
         }
-        let mut plan =
-            Box::pin(c.plan_pinned_payer_relay(client, params, o, item.external_fee, item.max_metadata_fee, item.fee_input))
-                .await
-                .map_err(error)?;
+        let Some(mut plan) = receipt::history(
+            Box::pin(c.plan_pinned_payer_relay(client, params, o, item.external_fee, item.max_metadata_fee, item.fee_input)).await,
+        )?
+        else {
+            return Ok(None);
+        };
         if plan.terms().funding_admission_before_daa > self.before_daa {
             // Shorten only our spending consent. Never move service deadlines,
             // shorten custody or refresh this window on a restart.
@@ -219,8 +224,12 @@ impl Series {
                 custody_until_daa: plan.terms().custody_until_daa,
                 max_metadata_fee: item.max_metadata_fee,
             };
-            plan =
-                Box::pin(c.pinned_payer_relay(client, params, o, window, item.fee_input, item.external_fee)).await.map_err(error)?;
+            let Some(shorter) =
+                receipt::history(Box::pin(c.pinned_payer_relay(client, params, o, window, item.fee_input, item.external_fee)).await)?
+            else {
+                return Ok(None);
+            };
+            plan = shorter;
         }
         if kaspa_hashes::blake2b_512_address_payload(plan.payer_key()) != self.payer {
             return Err(invalid());
@@ -252,7 +261,7 @@ impl Series {
             terms_id: plan.signing_hashes().map_err(error)?.0,
         };
         self.check_member(o, cursor, &g)?;
-        Ok(g)
+        Ok(Some(g))
     }
 }
 
@@ -434,9 +443,6 @@ async fn tick(
         let query = Query { selected_parent, request: g.request, result: g.result, unit: g.unit };
         let o = selected_source_accounting(client, g.genesis, query).await.map_err(error)?;
         if let Err(reason) = o.status {
-            if !args.submit || args.follow_seconds == 0 {
-                return Err(held());
-            }
             let state = pass.record(waiting(reason))?;
             if client.get_server_info().await.map_err(error)?.virtual_daa_score >= series.before_daa {
                 return Err(error("Case series ended before the saved payment history could be confirmed"));
@@ -453,7 +459,9 @@ async fn tick(
         // If a paid prefix disappeared, never use a later member's present
         // balance or an old ACK to repair it or send the successor.
         if !paid && index + 1 != saved.len() {
-            return Err(error("selected Case series lost an earlier payment; retain all grants"));
+            let read = Read { node, session: session.clone(), epoch, report: o.clone() };
+            read.current().await?;
+            return Ok(Progress { state: "paymentNoLongerSelected", paid: index, spend: Some(g.spend_id) });
         }
         let unit_args = member_args(args, index, args.submit && !paid);
         let s = o.status.as_ref().map_err(|_| held())?;
@@ -465,7 +473,10 @@ async fn tick(
             let state = Box::pin(selected_step(node, g, &unit_args, Some((&o, &session)), pass)).await?;
             return Ok(Progress { state, paid: index, spend: last });
         }
-        let tx = Box::pin(paid_carrier(node, &o, g, &unit_args.journal)).await?;
+        let read = Read { node, session: session.clone(), epoch, report: o.clone() };
+        let Some(tx) = Box::pin(receipt::paid_carrier(&read, g, &unit_args.journal, args.submit, pass)).await? else {
+            return Ok(Progress { state: "paymentHistoryUnavailable", paid: index, spend: last });
+        };
         locked = continue_paid(series.payer, locked, s.unit_amount, &tx)?;
         cursor = Point::new(g.spend_id, 1);
     }
@@ -510,7 +521,11 @@ async fn tick(
     if o.status.as_ref().map_err(|_| held())?.basis.ok_or_else(held)?.current_locked != locked {
         return Err(held());
     }
-    let g = Box::pin(series.derive(node, &o, cursor)).await?;
+    let Some(g) = Box::pin(series.derive(node, &o, cursor)).await? else {
+        let read = Read { node, session, epoch, report: o };
+        read.current().await?;
+        return Ok(Progress { state: "paymentHistoryUnavailable", paid, spend: None });
+    };
     pass.record(g.preflight_unit())?;
     let spend = Some(g.spend_id);
     if !args.submit {
@@ -560,21 +575,22 @@ pub(super) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         // again with the original grant and consumed-stage markers.
         if pass.refresh(&node, result.is_err()).await? {
             println!("{}", serde_json::json!({"status":"selectionChanged","series":binding,"selectedPayments":null}));
-            if !args.submit || tokio::time::Instant::now() >= deadline {
+            if tokio::time::Instant::now() >= deadline {
                 return Err(held());
             }
         } else {
             let p = result?;
-            println!(
-                "{}",
-                serde_json::json!({"status":p.state,"series":binding,"selectedBlock":parent,"spendId":p.spend,
-                "selectedPayments":p.paid,"approvedUnits":series.units.len()})
-            );
-            if p.state == "selectedSeries" {
+            let mut doc = serde_json::json!({"status":p.state,"series":binding,"selectedBlock":parent,"spendId":p.spend,
+                "selectedPayments":p.paid,"approvedUnits":series.units.len()});
+            if let Some(receipt) = pass.confirmed.filter(|r| Some(r.settlement.transaction) == p.spend) {
+                doc["selectedReceipt"] = serde_json::json!(receipt);
+            }
+            println!("{doc}");
+            if matches!(p.state, "selectedSeries" | "nextUnitQuoted") {
                 break;
             }
         }
-        if !args.submit || tokio::time::Instant::now() >= deadline {
+        if tokio::time::Instant::now() >= deadline {
             break;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;

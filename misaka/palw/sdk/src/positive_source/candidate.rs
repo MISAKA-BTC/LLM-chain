@@ -24,6 +24,27 @@ fn held() -> io::Error {
     io::Error::new(io::ErrorKind::WouldBlock, "selected first response, funding or acceptance unavailable or changed")
 }
 
+#[derive(Debug)]
+struct HistoryUnavailable;
+
+impl std::fmt::Display for HistoryUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("selected source history could not be obtained")
+    }
+}
+impl std::error::Error for HistoryUnavailable {}
+
+fn missing_history() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, HistoryUnavailable)
+}
+
+/// A verified history read was unavailable, including incomplete Full
+/// inputs or a checkpoint the node could not supply in verifiable form.
+/// Retry observation only. This never establishes nonpayment.
+pub fn source_history_unavailable(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|cause| cause.is::<HistoryUnavailable>())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaymentCandidate {
     pub carrier: Hash64,
@@ -148,9 +169,9 @@ async fn locate(
     r: &Position,
     populated: Option<InputScope>,
 ) -> io::Result<(Hash64, Hash64, Option<u32>, Option<kaspa_rpc_core::RpcOptionalTransaction>)> {
-    let raw = client.get_block(r.accepting_block, false).await.map_err(|_| held())?;
+    let raw = client.get_block(r.accepting_block, false).await.map_err(|_| missing_history())?;
     let h = Header::try_from(&raw.header).map_err(|_| held())?;
-    let info = raw.verbose_data.as_ref().ok_or_else(held)?;
+    let info = raw.verbose_data.as_ref().ok_or_else(missing_history)?;
     if !info.is_chain_block
         || info.hash != r.accepting_block
         || raw.header.hash != info.hash
@@ -162,7 +183,7 @@ async fn locate(
         return Err(held());
     }
     let parent = info.selected_parent_hash;
-    let mut ids = client.get_virtual_chain_from_block(parent, true, Some(0)).await.map_err(|_| held())?;
+    let mut ids = client.get_virtual_chain_from_block(parent, true, Some(0)).await.map_err(|_| missing_history())?;
     if ids.accepted_transaction_ids.len() != ids.added_chain_block_hashes.len()
         || !ids.removed_chain_block_hashes.is_empty()
         || ids.added_chain_block_hashes.first() != Some(&r.accepting_block)
@@ -174,7 +195,7 @@ async fn locate(
     ids.added_chain_block_hashes.truncate(1);
     ids.accepted_transaction_ids.truncate(1);
     let verbosity = if populated.is_some() { RpcDataVerbosityLevel::Full } else { RpcDataVerbosityLevel::Low };
-    let mut details = client.get_virtual_chain_from_block_v2(parent, Some(verbosity), Some(0)).await.map_err(|_| held())?;
+    let mut details = client.get_virtual_chain_from_block_v2(parent, Some(verbosity), Some(0)).await.map_err(|_| missing_history())?;
     if details.added_chain_block_hashes.len() != details.chain_block_accepted_transactions.len()
         || !details.removed_chain_block_hashes.is_empty()
     {
@@ -187,9 +208,19 @@ async fn locate(
         .first()
         .and_then(|g| g.accepted_transactions.get(r.tx_ordinal as usize))
         .ok_or_else(held)?;
-    let signed = accepted.verbose_data.as_ref().and_then(|v| v.hash).ok_or_else(held)?;
-    if populated.is_some_and(|scope| !scope.allows(accepted.inputs.len(), params.max_tx_inputs)) {
-        return Err(held());
+    let signed = accepted.verbose_data.as_ref().and_then(|v| v.hash).ok_or_else(missing_history)?;
+    if let Some(scope) = populated {
+        if accepted.inputs.is_empty() {
+            return Err(missing_history());
+        }
+        if !scope.allows(accepted.inputs.len(), params.max_tx_inputs) {
+            return Err(held());
+        }
+        if accepted.mass.is_none()
+            || accepted.inputs.iter().any(|i| i.verbose_data.as_ref().and_then(|v| v.utxo_entry.as_ref()).is_none())
+        {
+            return Err(missing_history());
+        }
     }
     // Bound the additional Full copy before retaining the optional
     // transaction. The raw block below must still match all signed fields.
@@ -252,7 +283,7 @@ fn populated_entries(row: kaspa_rpc_core::RpcOptionalTransaction, tx: &Transacti
         .inputs
         .iter()
         .map(|input| {
-            let entry = input.verbose_data.as_ref().and_then(|data| data.utxo_entry.as_ref()).ok_or_else(held)?;
+            let entry = input.verbose_data.as_ref().and_then(|data| data.utxo_entry.as_ref()).ok_or_else(missing_history)?;
             UtxoEntry::try_from(entry.clone()).map_err(|_| held())
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -304,7 +335,7 @@ async fn accepted_with_scope<T>(
 ) -> io::Result<(Hash64, Option<u32>, T)> {
     let (carrier, signed, ordered_carrier_index, full) = locate(client, params, pin, r, scope).await?;
     {
-        let raw = client.get_block(carrier, true).await.map_err(|_| held())?;
+        let raw = client.get_block(carrier, true).await.map_err(|_| missing_history())?;
         if raw.header.hash != carrier {
             return Err(held());
         }
@@ -584,3 +615,13 @@ pub use relay::{
     check_selected_scoped_case_payment_with_fee, check_selected_scoped_case_payment_with_fees, plan_assignment_refund,
     plan_assignment_registration, resume_assignment_refund, selected_assignment_refund_receipt,
 };
+
+#[cfg(test)]
+#[test]
+fn history_read_failure_is_not_a_general_retry_for_invalid_receipts() {
+    let missing = missing_history();
+    assert_eq!(missing.kind(), io::ErrorKind::WouldBlock);
+    assert!(source_history_unavailable(&missing));
+    assert!(!source_history_unavailable(&held()));
+    assert!(!source_history_unavailable(&io::Error::new(missing.kind(), missing.to_string())));
+}

@@ -112,5 +112,5 @@ pub use candidate::{
     PaymentCandidate, SavedAssignmentRegistration, check_selected_case_payment, check_selected_scoped_case_payment,
     check_selected_scoped_case_payment_with_fee, check_selected_scoped_case_payment_with_fees, plan_assignment_refund,
     plan_assignment_registration, resume_assignment_refund, selected_assignment_refund_receipt, selected_scoped_source_candidate,
-    selected_source_candidate, selected_source_scope,
+    selected_source_candidate, selected_source_scope, source_history_unavailable,
 };
