@@ -1461,3 +1461,30 @@ T13新規Genesis。仕様枝 `6261f0c428`。第176回 `fd9897268a` の後続。�
 Rust 25ファイル +1051/−141、新規回帰11件と既存回帰の拡張。LLMarket `6f285d48b3` の外部手数料一覧との競合1件を `2293e34e4c` で解消。復旧枝 `84193b6da2` と仕様枝を含む仮マージで競合なし。前回の仮統合結果に今回分を重ねても同じツリー。共有のpaid_submission.rs、common_keys.rsも仮統合後に構文確認。Studio `e99ccd4` は変更なし、統合先 `44faee8` と競合なし。構文確認はLLMarket Rust 854、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。[合成API](t13-recovery-closure-api.md)は予算の予約上限で未送信、採用なし。Court担当の利用上限到達後は主担当が修正と静的確認を引き継いだ。
 
 [99行](t13-implementation-finish92.md)は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。①が型検査・ビルド・回帰実行・通常会期の実動、R19独立監査、R63資源実測、R66性能検証を担当。T12移行、公開発効、実資金操作、配備、pushは実施していない。
+
+<a id="handoff178"></a>
+## 第178回　元の返金期間・資料対価の受理位置・認可量・発行元の復旧
+
+T13新規Genesis。第177回 `9b32c6d6f8` からの差分。[99行](t13-implementation-finish92.md)は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2で継続。[①の全46項目と追加条件](t13-recovery-closure-drill.md#funds178)は未実行。
+
+### R01・02・20〜25・30　原資拘束の再照合
+
+- `dba3e3241c`。C口初回の原資・同意・受理先を照合する4か所を共通化。Assignmentより後に登録し、原資拘束より前の選択ブロックにあることを検査。登録が主張する受付期限も元契約の上限内とする。支出前は現Rと継続時のR2の両方に元の返金期間と巻戻し余裕を要求。全額消費時は現Rを確認し、R2枠は使わない。行だけの構造復元では正の返金期間が残ることまで検査し、原契約が必要な支出や全履歴の復元を代替しない。
+- `82aebe1aa2`。A口の部分支払・未使用返金で現Rを検査する個別条件を既存の順方向・逆方向の検査に統合。元の確保期限を維持。J口は新旧の役務と個別拘束、継続時のR2を元の返金期限まで照合。端数や巻戻し余裕で返金期間を短縮しない。A・C・J口の終端と支払の再生には元契約の同じWindowを渡す。UTXO・署名・支払journalの形式、経済配分は変更なし。
+- ①の回帰は `relay_keeps_the_entire_original_refund_window_before_rollback`、`initial_case_relay_binds_the_exact_result_consent_and_case_coin`、`prior_join_must_still_cover_refunds_when_the_next_prover_takes_over`、`retained_cursor_reopens_the_original_or_rotated_reservation_for_its_own_purpose`、`expired_poster_refund_replays_both_legs_and_the_same_selected_cursor`。同じ時計や金額だけでの置換を拒否。
+- r1は先代・次の序数・交代目録を署名しないので、Joinの受付拒否を維持。新版の原本割当、A/Jの追加目録、Cの受付・検査費の権利、交代前の役務別全額精算・本人返金・責任解除の接続が残る。新しいwireや公開権限は追加していない。
+
+### R07・09・10・13・14・26　資料対価と返金
+
+`e1d5175355`。GC2の通常の確定と不成功処理、CourtPaymentAuditV3の逆算で同じ終端位置を使用。既存の債権IDを資料ごとの受理位置、判断・返金時の選択時計と突合。支払キューを後で消化した時刻で代用しない。失権を申告しただけでは持分が丸めで0でも返金に回せない。①は `reverse_payment_uses_the_selected_part_position_and_exact_terminal_clock`、`a_failed_provider_set_cannot_redirect_a_native_hold_even_if_the_share_rounds_to_zero`、`selected_refund_reopens_unused_storage_but_never_consumes_a_signed_provider_hold`。Publish・First・Nextに保管者別の完了・失権確定の認証原本がなく、保管料の自動支払と失権分の返還を留保。
+
+### R03・04とR05・17
+
+- `bf2034a33d`。TFO2の保存行で最大3回重複していた供給者・資金提供者の署名検査を、不変状態を1回復元する範囲で1組に集約。計量時は2件を先に予約。価格、期間、在庫、個別・全体日程は再導出。①は `retained_supplier_charges_both_roles_once_per_walk_and_never_reuses_a_failed_pair`、`family_supplier_joint_signatures_bind_scope_prices_and_horizons`、`family_supplier_ordinary_native_original_and_financial_transitions`。単独インポート時の全体計量、発効表とTFO2・SCHEDULE・旧CALL最大構成の上限は未解決。
+- `63a0c9d61e`。新規ローカル管理では保管先をcustody/v2に固定。復旧時の最初の退避元まで直接先代と物理識別行を照合し、全行喪失時は旧版に戻さない。v1を書き換えず、物理識別情報を他ホストや合意状態に持ち出さない。①は `loss_of_all_bound_issuer_rows_cannot_select_the_legacy_reader`、`bound_issuer_history_requires_every_direct_original_after_the_stopped_directory_moves`。旧版の元からない証跡、同一物理識別値の再利用、管理記録全体の巻戻しは単独識別外。原因別の解除条件、独立承認原本、検査器、全writerの復帰実証が残る。
+
+### Wallet直接付与と統合
+
+仕様枝 `6261f0c428`。既存の対象v8の元Job・Finalとpayout_payload、成熟時の容量、Walletへの加算、永久LP、本人ML-DSA-87入力、SDKとStudioの受賞由来・現残高の区別を再照合。今回の変更で再実装なし。①は `wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell` と第177回の旧版回帰を継続する。
+
+Rust 28ファイル +636/−198、新規回帰7件と既存回帰の拡張。LLMarket `6f285d48b3`、復旧枝 `84193b6da2`、仕様枝を含む仮マージで競合なし。前回の仮統合に今回分を重ねた結果も一致。Studio `e99ccd4` は変更なし、統合先 `44faee8` と競合なし。構文確認はLLMarket Rust 855（関数内のinclude断片1件を含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。[合成API](t13-recovery-closure-api.md)は予算の予約上限で未送信、採用なし。型検査・ビルド・実証、R19独立監査、R63資源実測、R66性能検証は①が担当。T12移行、公開発効、実資金操作、配備、pushなし。
