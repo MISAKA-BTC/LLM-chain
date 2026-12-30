@@ -253,7 +253,13 @@ fn stage_files(archive: &Path, target: ManifestV1) -> io::Result<PathBuf> {
     Ok(archive.join("staged"))
 }
 
-fn install(evidence: &Path, archive: &Path, staged: &Path, moved: bool) -> io::Result<()> {
+fn install(
+    evidence: &Path,
+    archive: &Path,
+    staged: &Path,
+    moved: bool,
+    confirm: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let parent = fs::File::open(evidence.parent().ok_or_else(|| invalid("missing custody parent"))?)?;
     let directory = fs::File::open(archive)?;
     let original = archive.join("original");
@@ -266,6 +272,9 @@ fn install(evidence: &Path, archive: &Path, staged: &Path, moved: bool) -> io::R
     }
     directory.sync_all()?;
     parent.sync_all()?;
+    // The syncs can block. Keep the new owner staged if anything changed
+    // while making the predecessor durable at its final name.
+    confirm(&original)?;
     interrupted::absent(evidence)?;
     fs::rename(staged, evidence)?;
     parent.sync_all()?;
@@ -554,14 +563,18 @@ pub(crate) fn adopt(
         let stage = staging::prepare(archive, target, id.as_deref(), moved)?;
         let staged = archive.join("staged");
 
-        let confirm_inputs = || -> io::Result<()> {
+        let confirm_inputs = |original: Option<&Path>| -> io::Result<()> {
             old.confirm_archives()?;
-            sources.confirm(old, input, approved)?;
+            if let Some(original) = original {
+                sources.confirm_archived(old, input, approved, original)?;
+            } else {
+                sources.confirm(old, input, approved)?;
+            }
             let now = super::super::super::freshness::now_ms()?;
             old.reviewed_time(target, authenticated, now, approved.original_end_ms.min(end))?;
             confirm_installation(native, cut, installed)
         };
-        confirm_inputs()?;
+        confirm_inputs(None)?;
         commit(&mut |props| {
             stage.check(archive, &staged)?;
             if resuming {
@@ -573,7 +586,7 @@ pub(crate) fn adopt(
                 {
                     return Err(invalid("interrupted handoff changed during native replay"));
                 }
-                return confirm_inputs();
+                return confirm_inputs(None);
             }
             if !trust::held_reader(params, props)?
                 || props.contains_key(&trust::key(target.generation))
@@ -595,15 +608,18 @@ pub(crate) fn adopt(
             if !old.pending_handoff(props)? {
                 return Err(invalid("handoff did not bind all prior recoveries"));
             }
-            confirm_inputs()
+            confirm_inputs(None)
         })?;
         // An interrupted batch or either interrupted rename leaves no
         // publishing process. Never repair missing custody from a side file.
         trust::mounted::same(&directory, archive)?;
-        confirm_inputs()?;
+        confirm_inputs(None)?;
         stage.check(archive, &staged)?;
         confirm_installation(native, cut, installed)?;
-        install(destination, archive, &staged, moved)?;
+        install(destination, archive, &staged, moved, |original| {
+            stage.check(archive, &staged)?;
+            confirm_inputs(Some(original))
+        })?;
         stage.check(archive, destination)
     })?;
     Ok(true)
@@ -762,6 +778,88 @@ mod tests {
     }
 
     #[test]
+    fn changed_payment_or_stop_after_archival_leaves_the_corrected_owner_staged() {
+        for change in ["intact", "payment", "generation", "cause", "new-stop", "pending", "directory"] {
+            let dir = kaspa_database::utils::get_kaspa_tempdir();
+            let root = dir.path().canonicalize().unwrap();
+            let active = root.join("active");
+            let archive = root.join("archive");
+            fs::create_dir(&active).unwrap();
+            fs::create_dir(&archive).unwrap();
+            let mut guard = local(&active);
+            guard.seal(true).unwrap();
+            guard.publish_companion().unwrap();
+            let prior = guard.manifest;
+            let rejected = ManifestV1 { expires_ms: 19, ..prior };
+            let cause = format!("conflicting-manifest-{}", rejected.digest().unwrap());
+            guard.stop_conflict(prior, rejected).unwrap();
+            let target = ManifestV1 { generation: 2, previous: guard.operator, ..prior };
+            let mut input = request(&root, target);
+            input.adopt = Some(Adoption { record_sha256: input.sha256.clone(), archive: archive.clone() });
+            guard.source = input.manifest.clone();
+            fs::write(&input.manifest, borsh::to_vec(&target).unwrap()).unwrap();
+            fs::write(&input.record, b"paid").unwrap();
+            fs::write(&input.generation, b"export").unwrap();
+            // Test only the retained-file boundary. No decoder or release
+            // entry is installed and the fixture cannot authorize adoption.
+            let original = Original { sha256: &input.sha256, bytes: 4 };
+            let record = Approved {
+                old: guard.release,
+                corrected: Release { digest: input.operator_digest, ..guard.release },
+                local_handoff: false,
+                decoder: None,
+                record: original,
+                generation_sha256: &input.generation_sha256,
+                original_end_ms: target.expires_ms,
+                paid_reference: input.paid,
+                profile: target.roots.policy,
+                anchor: target.block,
+                state: target.roots.state,
+                certified: target.roots.authorization_index,
+                liabilities: target.roots.liabilities,
+                paid: input.paid,
+                causes: &[Cause { name: &cause, original }],
+            };
+            let sources = sources::Sources::capture(&guard, &input, &record).unwrap();
+            let staged = stage_files(&archive, target).unwrap();
+            let result = guard.with_drained_writers(|| {
+                sources.confirm(&guard, &input, &record)?;
+                install(&active, &archive, &staged, false, |retained| {
+                    assert!(!active.exists() && staged.is_dir());
+                    let replace = |path: &Path| -> io::Result<()> {
+                        let previous = root.join("displaced");
+                        fs::rename(path, &previous)?;
+                        fs::copy(previous, path)?;
+                        Ok(())
+                    };
+                    match change {
+                        "payment" => replace(&input.record)?,
+                        "generation" => replace(&input.generation)?,
+                        "cause" => replace(&retained.join(&cause))?,
+                        "new-stop" => fs::write(retained.join("lost-custody-v1"), b"retained")?,
+                        "pending" => guard.custody_loss.store(true, std::sync::atomic::Ordering::Release),
+                        "directory" => {
+                            fs::rename(retained, root.join("displaced"))?;
+                            fs::create_dir(retained)?;
+                        }
+                        "intact" => (),
+                        _ => unreachable!(),
+                    }
+                    sources.confirm_archived(&guard, &input, &record, retained)
+                })
+            });
+            if change == "intact" {
+                result.unwrap();
+                assert_eq!(read(&active.join(companion::OWNER)).unwrap(), target);
+            } else {
+                assert!(result.is_err() && !active.exists());
+                interrupted::check_staged(&staged, target).unwrap();
+            }
+            assert!(guard.is_held());
+        }
+    }
+
+    #[test]
     fn cold_handoff_preserves_the_drained_original_and_binds_both_physical_owners() {
         let dir = kaspa_database::utils::get_kaspa_tempdir();
         let root = dir.path().canonicalize().unwrap();
@@ -789,7 +887,8 @@ mod tests {
         let record = receipt(&input, prior, target, &props, &evidence, &staged).unwrap();
         props.insert(HANDOFF.to_vec(), record.clone());
         assert!(g.verify_handoff(&props).is_err());
-        g.with_drained_writers(|| install(&evidence, &archive, &staged, false)).unwrap();
+        g.with_drained_writers(|| install(&evidence, &archive, &staged, false, |path| trust::mounted::same(&g.evidence_owner, path)))
+            .unwrap();
         let old = archive.join("original");
         assert_eq!(fs::read(old.join(cause)).unwrap(), borsh::to_vec(&(prior, conflicting)).unwrap());
         assert!(old.join("stopped-v1").is_file());

@@ -5,7 +5,10 @@ use super::*;
 use companion::recovery::{Stamp as Entry, stamp as stat};
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Sources(Vec<Entry>);
+pub(super) struct Sources {
+    directory: Entry,
+    files: Vec<Entry>,
+}
 
 impl Sources {
     pub(super) fn capture(guard: &Guard, request: &Request, record: &Approved<'_>) -> io::Result<Self> {
@@ -22,6 +25,10 @@ impl Sources {
                 return Err(super::super::unavailable("finish the retained incident before freezing recovery sources"));
             }
         }
+        Self::collect(&guard.evidence, identity, &guard.source, request, record)
+    }
+
+    fn collect(evidence: &Path, directory: Entry, source: &Path, request: &Request, record: &Approved<'_>) -> io::Result<Self> {
         let mut seen = BTreeSet::new();
         let mut items = Vec::new();
         let mut add = |path: &Path| -> io::Result<()> {
@@ -32,38 +39,63 @@ impl Sources {
             items.push(entry);
             Ok(())
         };
-        add(&guard.evidence.join("stopped-v1"))?;
-        add(&guard.evidence.join(companion::OWNER))?;
+        add(&evidence.join("stopped-v1"))?;
+        add(&evidence.join(companion::OWNER))?;
         add(&request.record)?;
         add(&request.generation)?;
         add(&request.manifest)?;
         // The staged digest can refer explicitly to the distribution file
         // itself. Two different paths are never independent if they alias.
-        if guard.source != request.manifest {
-            add(&guard.source)?;
+        if source != request.manifest.as_path() {
+            add(source)?;
         }
         for cause in record.causes {
-            add(&guard.evidence.join(cause.name))?;
+            add(&evidence.join(cause.name))?;
         }
-        if identity != stat(&guard.evidence, true)? {
+        if directory != stat(evidence, true)? {
             return Err(super::super::unavailable("recovery evidence changed during enumeration"));
         }
-        items.push(identity);
-        Ok(Self(items))
+        Ok(Self { directory, files: items })
+    }
+
+    // Renaming the stopped directory can change its ctime. Its physical
+    // identity and every file stamp (including external payments) must
+    // survive. On an interrupted move the reader is already at the archive
+    // and even the directory stamp must still match.
+    pub(super) fn confirm_archived(&self, guard: &Guard, request: &Request, record: &Approved<'_>, original: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        super::super::mounted::same(&guard.evidence_owner, original)?;
+        let directory = stat(original, true)?;
+        if !guard.is_held()
+            || request.archive().map(|path| path.join("original")).as_deref() != Some(original)
+            || self.directory.identity() != directory.identity()
+            || original == guard.evidence.as_path() && self.directory != directory
+        {
+            return Err(invalid("stopped issuer moved outside its approved archive"));
+        }
+        let archived = Self::collect(original, directory, &guard.source, request, record)?;
+        if archived.files != self.files {
+            return Err(super::super::unavailable("recovery originals changed during custody move"));
+        }
+        archived.confirm_inventory(guard, record, original)
     }
 
     pub(super) fn confirm_directory(&self, guard: &Guard, record: &Approved<'_>) -> io::Result<()> {
+        guard.check_directory()?;
+        self.confirm_inventory(guard, record, &guard.evidence)
+    }
+
+    fn confirm_inventory(&self, guard: &Guard, record: &Approved<'_>, evidence: &Path) -> io::Result<()> {
         // A new stop can arrive between replay and the writer drain. A
         // directory stamp alone cannot detect it on a coarse clock. Bound
         // the rescan by the approved count and reject the first extra name.
-        guard.check_directory()?;
         let mut required = BTreeSet::from(["stopped-v1", companion::OWNER]);
         for cause in record.causes {
             if !valid_cause(cause.name) || !required.insert(cause.name) {
                 return Err(invalid("duplicate or unknown cause in retained inventory"));
             }
         }
-        for entry in fs::read_dir(&guard.evidence)? {
+        for entry in fs::read_dir(evidence)? {
             let entry = entry?;
             let file = entry.file_name();
             let name = file.to_str().ok_or_else(|| invalid("unexpected recovery evidence name"))?;
@@ -80,7 +112,7 @@ impl Sources {
             guard.reviewing(Progress::Originals);
             return Err(super::super::unavailable("missing retained recovery evidence"));
         }
-        if self.0.last() != Some(&stat(&guard.evidence, true)?) {
+        if self.directory != stat(evidence, true)? {
             return Err(super::super::unavailable("stopped issuer received new evidence"));
         }
         // A nonblocking save can have deferred a new local cause while

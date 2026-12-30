@@ -394,7 +394,10 @@ mod tests {
         stopped.manifest = c;
         verify(&stopped);
         interrupted::check_pending(&request, c, d, &updated, &moved, &active, 14).unwrap();
-        install(&active, &second_dir, &staged, true).unwrap();
+        install(&active, &second_dir, &staged, true, |original| {
+            interrupted::check_pending(&request, c, d, &updated, original, &active, 14)
+        })
+        .unwrap();
         verify(&stopped);
         assert_eq!(read(&live).unwrap(), d);
         assert_eq!(updated[HANDOFF], receipt(&request, c, d, &updated, &moved, &active).unwrap());
