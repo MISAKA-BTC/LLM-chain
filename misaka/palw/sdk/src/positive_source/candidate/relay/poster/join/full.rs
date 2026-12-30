@@ -23,6 +23,31 @@ pub struct AssignmentJoinFull {
     /// Only available if the selected C projection exposed the original
     /// Open and its accepted op8 could also be retrieved.
     pub original_refund_before_daa: Option<u64>,
+    pub within_original_refund_window: Option<bool>,
+    pub within_relay_service_window: bool,
+}
+
+// RFC-0010 §11.4: the reserved inclusion window is finite. A delayed
+// debit in the fixed terminal slot remains an observable payment, not
+// evidence of on-time service or authority to make a fresh payment.
+fn payment_timing(start: u64, end: Option<u64>, covered: u64, margin: u64, at: u64) -> io::Result<(Option<bool>, bool)> {
+    let service_end = covered.checked_sub(margin).ok_or_else(missing)?;
+    if at < start || service_end <= start || end.is_some_and(|e| e <= start || e > service_end) {
+        return Err(missing());
+    }
+    Ok((end.map(|e| at < e), at < service_end))
+}
+
+#[test]
+fn join_full_late_fixed_slot_keeps_the_payment_distinct_from_timely_inclusion() {
+    let check = |at, end| payment_timing(30, end, 50, 5, at);
+    assert!(check(29, Some(40)).is_err());
+    assert_eq!(check(30, Some(40)).unwrap(), (Some(true), true));
+    assert_eq!(check(40, Some(40)).unwrap(), (Some(false), true));
+    assert_eq!(check(45, Some(40)).unwrap(), (Some(false), false));
+    assert_eq!(check(51, None).unwrap(), (None, false));
+    assert!(check(31, Some(46)).is_err());
+    assert!(payment_timing(30, None, 10, 11, 45).is_err());
 }
 
 fn funding(view: &PalwStateCarriageVerifiedV1, f: &AssignmentProverFundingRow) -> io::Result<Box<AssignmentProverFundingRow>> {
@@ -126,11 +151,7 @@ pub(super) async fn check(
     let accepting = Hash64::from_bytes(at.accepting_block.0);
     let end = Box::pin(deadline(client, params, publication, latest, a)).await?;
     let (before, header) = Box::pin(registration::checkpoint(client, params, accepting)).await?;
-    if at.accepted_daa != header.daa_score
-        || at.accepted_blue_score != header.blue_score
-        || at.accepted_daa < a.assignment.source_consent.budget.retention_until
-        || end.is_some_and(|e| at.accepted_daa >= e)
-    {
+    if at.accepted_daa != header.daa_score || at.accepted_blue_score != header.blue_score {
         return Err(missing());
     }
     let old = funding(&before, f)?;
@@ -166,11 +187,17 @@ pub(super) async fn check(
     };
     selected_pair(params, &auth, &c, &old.payer_key, before.parent_daa)?;
     check_bound_join_relay_v2(&a.assignment, &old, &auth, &c, end).map_err(|_| missing())?;
+    let (within_original_refund_window, within_relay_service_window) = payment_timing(
+        a.assignment.source_consent.budget.retention_until,
+        end,
+        c.covered_until_daa(&auth),
+        auth.policy.rollback_margin_daa,
+        at.accepted_daa,
+    )?;
     if auth.terms.expected_amount != locked
         || auth.terms.funding_outpoint != funding_point
         || c.binding.is_none_or(|b| b.origin != created)
         || !assignment_tx_precedes_v2(created, at)
-        || c.covered_until_daa(&auth).checked_sub(auth.policy.rollback_margin_daa).is_none_or(|e| at.accepted_daa >= e)
     {
         return Err(missing());
     }
@@ -228,6 +255,8 @@ pub(super) async fn check(
             returned,
             external_fee,
             original_refund_before_daa: end,
+            within_original_refund_window,
+            within_relay_service_window,
         },
     ))
 }

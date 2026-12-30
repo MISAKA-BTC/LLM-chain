@@ -217,6 +217,8 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                             "surplusSompi":payment.surplus_refund.to_string()},
                         "originalRefundBeforeDaa":payment.original_refund_before_daa.map(|n|n.to_string()),
                         "originalRefundBoundChecked":payment.original_refund_before_daa.is_some(),
+                        "withinOriginalRefundWindow":payment.within_original_refund_window,
+                        "withinRelayServiceWindow":payment.within_relay_service_window,
                         "relaySignatureChecked":true,"eligibilityReplayed":false,"metadataPerformanceReplayed":false
                     })
                 });
