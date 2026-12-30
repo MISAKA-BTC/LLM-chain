@@ -2679,3 +2679,16 @@ kaspadは既定でevmを含み、標準DevnetはDAA 0発効。非搭載版は発
 - R05系2行。594cfe96bdのopen_payment_pointsで独立審査後、書出以降の決済位置と保全対象署名を復旧・再起動時にも確認。独立承認済み原本、再計算器と原因別解除が未確定の間は停止を維持。`a_post_export_settlement_reopens_its_acceptance_and_only_the_retained_signed_point`。
 
 587e7c6a9bからRust 15ファイル +650/−72、新規回帰6件。新しい資産台帳、UTXO種別、DB・wire・署名形式の追加なし。構文確認はLLMarket Rust 1027、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージに競合なし。既存AGENTS.mdを保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。型検査、ビルド、試験実行、R19独立監査、R63資源実測、R66性能は①の判定待ち。公開署名、資金操作、配備、push、公開発効なし。
+
+<a id="handoff227"></a>
+## 第227回　EVM非搭載での確認範囲と原本復元
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。M01〜04、S12、C03、R27は静的確認。通常市場はmoe3_orderのaccepted_for_marketで先頭入力のML-DSA-87を使用。新契約のposition_fillは成熟、必要な責任解除、内部購入の成立後に登録先のwallet_positionへ直接加算する。旧Bond別残高を維持。市場利用のためのEVM口座、Gas、ブリッジ、Falcon登録、中間Transferは不要。
+
+kaspadの既定機能にevmが含まれ、DEVNET_PARAMSはDAA 0発効。非搭載版は発効予定なしの場合だけ起動条件を満たす。T13新規Genesisは未承認。[第224回の市場回帰](#handoff224)と[①の実機手順](t13-recovery-closure-drill.md#funds227)で自然受賞から売却代金の再利用と両IBDまでを判定する。非搭載での一巡は未実証。
+
+* R01系9行。17fe242087・1c7de53d08。署名行から登録本文を組み立てる処理を共通化。再起動と取込時のcheck_restored_custody_v1で選択UTXOと同じ所有者のOpenと履歴、消費済みのCase先頭とBindResult、署名行・登録料原本を再照合する。逆順の初回読取は取得済みOpenを使い、順方向で再読。保持上限を共有。重複本文だけはGCと同じ保持期限・最終支出・巻戻し余裕で欠落を許す。保存原本の不一致は拒否、取得待ち・資源不足は保留。回帰 `restored_live_coin_waits_for_its_selected_open_and_retries_without_moving_the_lock`、`retained_open_and_assigned_case_share_the_smaller_original_workspace`、`missing_selected_case_material_waits_while_a_changed_pin_is_invalid`、`retained_journal_matches_each_literal_control_to_its_original_subject_and_operation`。既存の `positive_initial_relay_burns_once_through_the_native_node` にGC前後を追加。A・Jの署名目録、期間末再提示、終了枠、欠落原本の自動取得と完全再生の接続が残る。旧r1に新しい支払権を与えない。
+* R06系5行。ba9fe5fadd。Originalが保存外でもG14承認から辿れる入金、coinbase実支払、未払、未使用返金、提供者別保管留保を再照合。同一ブロックの入金は承認の親まで巻き戻す。保存下限の承認を起点とする場合は単調時計V2で後続分に限定。回帰 `released_supplier_first_on_approval_rewinds_to_its_parent_without_crossing_the_floor`、`supplier_approval_can_anchor_later_service_payments_but_not_its_own_incoming_debit`。下限以前の欠落入金、全期間の履行認証、保管料払出しと失権返金は未完。
+* R05・R17。dbdbd02477。独立審査時点で未払の依頼が復帰後に決済された場合、選択確定前に実受理点と取込以後の署名位置を照合。欠落・不一致は両発行元を停止。候補破棄時は判定も破棄。回帰 `live_recovered_writer_opens_only_new_receipts_and_their_selected_signatures`、`live_recovery_groups_new_payments_by_actual_block_and_discards_partial_plans`。配布、承認、独立原本の実データと原因別の解除条件が残る。
+
+e10ec3a166からRust 20ファイル +804/−155、新規回帰8件、既存1件拡張。新たな資産台帳、UTXO種別、署名形式、DB・wire変更なし。構文確認はLLMarket Rust 1029、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。既存のAGENTS.md変更を保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。型検査、ビルド、回帰実行・実動、R19独立監査、R63資源実測、R66性能は①へ引継ぎ。公開署名、資金操作、配備、push、公開発効なし。
