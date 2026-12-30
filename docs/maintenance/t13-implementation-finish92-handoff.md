@@ -3412,3 +3412,17 @@ M01〜M04・S12・C03・R27は静的確認済み。moe3_order.rs の authenticat
 adb22e0d9b以降、Rust 19ファイル +812/−188、回帰6件追加。DB・署名・wire形式は維持。[99項目](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件では新契約の交代署名・最終再提示・専用終了枠から全口閉鎖とFullへの接続、Cの受取人未確定分、SDKでの同一受付中の仮拘束の独立再現が残る。RFC-0010 §11.1の未割当wire・domainを旧r1へ流用しない。R06系5件では差替時の選択差分・支払原本の取得、全期間の提供者別履行・失権、IssuedSuccessの原資・成熟と全額精算が残る。R05系2件は復旧記録と既払ダイジェストの定義、審査済み読取器・最終再計算器、独立配布・承認と原因別解除を保留。市場と有償PQ起動条件は[第276回](#handoff276)どおり。
 
 LLMarket Rust 1137、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11の構文確認と差分検査に成功。Studio 867deaeは変更なし。統合先LLMarket 348a9547dc、Studio 44faee8への仮マージ競合なし。既存AGENTS.md変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予算の予約不足で未送信。型検査・ビルド・[全46項目とTB1追加6群の実動](t13-recovery-closure-drill.md#funds277)、R19独立監査・R63資源実測・R66性能は①の担当。公開署名・実資金操作・配備・pushなし。
+
+<a id="handoff278"></a>
+## 第278回　native市場の到達範囲と精算履歴
+
+[市場7行の入口と回帰](#handoff259)は静的確認済み。新契約の成熟した採掘報酬は責任解除と内部購入成立後に登録済みpayout_payloadへ直接付与。利用者の注文はmoe3_order.rsのauthenticated_first_payer_keyでML-DSA-87認証。通常のnativeウォレットだけでの一巡は[①の実証待ち](t13-recovery-closure-drill.md#funds278)。有償Falcon・native PQ登録とEVM非搭載ノードの併用は未達。paid_native_pq.rs、daemon.rs、consensus/mod.rsが既存所有者の占有照会を要求する。照会不能を空きと扱わず、独立したD07と既存EVM契約を維持した。
+
+- bec13c86cd。Caseを終了する同じ差分でのみ対応するPを撤回する。元の抽選・票・担保を保全し、op6の原時刻を復元と照会で照合。op12に任意のP更新を許す処理を削除。①は `terminal_assigned_case_withdraws_exact_p_and_rolls_back_together` と `source_debit_never_rewrites_withdrawal_after_expiry` で欠落、別主体、時刻違い、票の切詰め、後払いによる再撤回を拒否し、順逆の状態根を確認。
+- c2add254c4。SDKで支払と同一受付のBond登録出力、Stageの原資戻り、審査費の釣銭を分離。①は `full_registration_reserves_the_declared_index_even_without_a_committed_bond`、`raw_repeated_bond_locks_the_fee_even_if_absent_from_full`、`review_carrier_reopens_only_the_fee_change_and_never_tags_the_payee`、`same_acceptance_review_change_replays_both_fees_after_account_release` で指定出力と釣銭だけの拘束を確認。未取得の別搬送ブロック内の未採用宣言は未再現。
+- 99d661105a。GC2復元で期限後の差替の主・参照費用をFirst、資料費、SOURCE、他Claim、実UTXOと照合。①は `selected_replacement_retires_both_inputs_only_after_its_child_and_reopens_on_detach` と `an_archived_parent_or_empty_slot_never_selects_replacement_fees` で選択子と撤回を確認。新規予約時に元要求行だけで差替ブロックを特定する経路は残る。
+- 09b50a0644。選択予約を復旧の旧新原本にまたがって検査。①は `restored_and_live_writers_check_selected_reservation_inputs_and_change_across_archives`、`writer_refuses_a_reused_payment_transaction_or_fee_output_across_recovery_generations`、`tx09_snapshot_and_replay_forbid_shared_payment_and_fee_inputs_across_distinct_locks` で元本・費用の二重使用と不正な釣銭を拒否することを確認。
+
+63c3a35414からRust 20ファイル +961/−74、新規回帰8件。DB・wire・署名形式は維持。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージ、構文と差分検査は成功。型検査・ビルド・回帰実行は①。合成APIは予算不足で8件プレビューのみ。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。R01系9件は§11の交代目録署名と搬送・最終再提示、全口閉鎖とFull通常受付、R06系5件は提供者別の全期間履行・失権・全額精算と外部IssuedSuccessの元UTXO・成熟、R05系2件は実配布と独立承認、支払原本、審査済み読取器・最終再計算器、原因別解除が残る。R19独立監査・R63資源実測・R66性能は①。
