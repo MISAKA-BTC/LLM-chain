@@ -631,6 +631,25 @@ fn retained_join_reopens_original_consent_signature_and_position_with_or_without
         assert!(matches(&h, &body, read));
         use crate::palw_positive_assignment_funds_v2::retained_join_fee_limit_v2 as original_cap;
         assert_eq!(original_cap(&h, &body, read), Some(f.fee.initial));
+        use crate::palw_positive_assignment_funds_v2::retained_join_at_use_v2 as replay;
+        use misaka_palw_positive_contract::assignment::rows::AssignmentUseRow;
+        let at =
+            |ordinal, tag| AcceptedOrigin { accepted_tx_ordinal: ordinal, carrier_transaction: NativeHash64([tag; 64]), ..h.origin };
+        let binding = |origin| AssignmentUseRow {
+            assignment: a.id(),
+            case: CaseId(Digest([17; 64])),
+            result: ResultId(Digest([18; 64])),
+            origin,
+            binding: AcceptedMaterial { origin, digest: Digest([7; 64]) },
+        };
+        let earlier = binding(at(h.origin.accepted_tx_ordinal - 1, 65));
+        let later = binding(at(h.origin.accepted_tx_ordinal + 1, 66));
+        assert_eq!(replay(&h, &body, None, read).is_some(), case.is_none());
+        assert_eq!(replay(&h, &body, Some(&earlier), read).is_some(), case.is_some());
+        assert_eq!(replay(&h, &body, Some(&later), read).is_some(), case.is_none());
+        assert!(replay(&h, &body, Some(&binding(h.origin)), read).is_none());
+        let other = AssignmentUseRow { result: ResultId(Digest([91; 64])), ..earlier };
+        assert!(replay(&h, &body, Some(&other), read).is_none());
         let mut later = f.clone();
         later.fee.remaining = 0;
         later.earned_service_due = 0;
@@ -819,6 +838,91 @@ fn bind_result_rejects_a_different_payer_or_either_poster_coin_at_registration()
     assert!(!distinct_case_source_v2(&poster, &key, poster.original_outpoint));
     let other = *ml::generate_key_pair([3; 32]).verification_key.as_ref();
     assert!(!distinct_case_source_v2(&poster, &other, point(2)));
+}
+
+#[test]
+fn retained_bind_reopens_the_original_literal_and_signatures_after_both_cursors_move() {
+    use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture_for;
+    use crate::palw_positive_court_v2::coordinator::assignment_body::{
+        AssignedResultPayloadV2, PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2,
+    };
+    use crate::palw_positive_rows_v2::tests::signed_bundle_for_assignment;
+    use misaka_palw_positive_contract::assignment::rows::AssignmentUseRow;
+    let (mut a, mut poster, ..) = journal_fixture_for(*ml::generate_key_pair([2; 32]).verification_key.as_ref());
+    a.worker_key = *ml::generate_key_pair([1; 32]).verification_key.as_ref();
+    let (index, mut result, case, mut funds, ..) = signed_bundle_for_assignment(1, true, Some(&a), 2);
+    let event = AcceptedOrigin {
+        carrier_transaction: funds.original_outpoint.transaction,
+        accepted_tx_ordinal: a.origin.accepted_tx_ordinal + 1,
+        ..a.origin
+    };
+    result.origin = event;
+    funds.funding_origin = event;
+    a.status = AssignmentStatusV2::Consumed { case: index.case, result: index.result };
+    let literal = borsh::to_vec(&PositiveAssignmentNativeBodyV2 {
+        version: 2,
+        revision: 1,
+        operation: PositiveAssignmentNativeOperationV2::AdmitAssignedResult {
+            assignment: a.id(),
+            payload: AssignedResultPayloadV2 {
+                result: result.result.clone(),
+                miner_signature: result.miner_signature,
+                service: case.service,
+                basis: funds.basis,
+                consent: funds.consent.clone(),
+                payer_signature: funds.payer_signature,
+            },
+        },
+    })
+    .unwrap();
+    let frame =
+        assignment_frame_v2(a.id(), 2, Digest([33; 64]), AssignmentJournalEventKindV2::BindResult, event, &literal, 65536).unwrap();
+    let used = AssignmentUseRow {
+        assignment: a.id(),
+        case: index.case,
+        result: index.result,
+        origin: event,
+        binding: AcceptedMaterial { origin: event, digest: frame.header.id() },
+    };
+    // A later cursor is not a new funding authority. Use the original
+    // immutable fields, not the tip coin or the current service status.
+    poster.current_outpoint = None;
+    funds.current_outpoint = None;
+    let check = |u: &AssignmentUseRow, bytes: &[u8], skip: Option<NativeRowKey>| {
+        AssignmentControlBoundaryV2::matches_retained_bind_v2(&frame.header, &a, u, bytes, |k| {
+            if skip.as_ref() == Some(&k) {
+                return None;
+            }
+            match k {
+                NativeRowKey::Result(r) if r == index.result => Some(Body::Result(result.clone())),
+                NativeRowKey::Case(c) if c == index.case => Some(Body::Case(case)),
+                NativeRowKey::Funding(c) if c == index.case => Some(Body::Funding(funds.clone())),
+                NativeRowKey::AssignmentFunding(id) if id == a.id() => Some(Body::AssignmentFunding(poster.clone())),
+                _ => None,
+            }
+        })
+    };
+    assert!(check(&used, &literal, None));
+    for missing in [
+        NativeRowKey::Result(index.result),
+        NativeRowKey::Case(index.case),
+        NativeRowKey::Funding(index.case),
+        NativeRowKey::AssignmentFunding(a.id()),
+    ] {
+        assert!(!check(&used, &literal, Some(missing)));
+    }
+    assert!(!check(&used, &literal[..69], None));
+    let mut altered = literal.clone();
+    for n in [4, 5, 69, 69 + borsh::object_length(&result.result).unwrap(), literal.len() - 1] {
+        altered[n] ^= 1;
+        assert!(!check(&used, &altered, None));
+        altered[n] ^= 1;
+    }
+    altered.push(0);
+    assert!(!check(&used, &altered, None));
+    let mut stale = used;
+    stale.binding.digest.0[0] ^= 1;
+    assert!(!check(&stale, &literal, None));
 }
 
 #[test]

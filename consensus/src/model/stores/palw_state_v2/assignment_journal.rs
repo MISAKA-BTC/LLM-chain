@@ -47,7 +47,6 @@ pub(crate) fn retained_control(
     payments: &mut Payments<'_>,
     read: impl FnOnce(NativeRowKey) -> Option<NativeRowBody>,
 ) -> StoreResult<Option<u64>> {
-    use kaspa_consensus_core::palw_positive_court_v2::coordinator::assignment_body::scan_assignment_continuation_id_v2;
     let h = view.header();
     if matches!(h.kind, AssignmentJournalEventKindV2::Open | AssignmentJournalEventKindV2::MetadataReceipt) {
         return Ok(None);
@@ -55,15 +54,18 @@ pub(crate) fn retained_control(
     let (_, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(view, u64::from(h.payload_bytes))
         .map_err(|_| corrupt("assignment control envelope or operation differs"))?;
     if h.kind == AssignmentJournalEventKindV2::JoinProver {
-        let fee = kaspa_consensus_core::palw_positive_assignment_funds_v2::retained_join_fee_limit_v2(&h, body, read)
-            .ok_or_else(|| corrupt("retained Join differs from original selected funding"))?;
+        let used = payments.check_join()?;
+        let fee = kaspa_consensus_core::palw_positive_assignment_funds_v2::retained_join_at_use_v2(&h, body, used, read)
+            .ok_or_else(|| corrupt("retained Join differs from its original Case position or funding"))?;
         return Ok(Some(fee));
     } else if h.kind == AssignmentJournalEventKindV2::Settlement {
         payments.check(&h, body)?;
     } else if matches!(h.kind, AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire) {
         payments.check_close(&view.frame(), body)?;
-    } else if scan_assignment_continuation_id_v2(body).ok() != Some(h.assignment) {
-        return Err(corrupt("assignment control names another source"));
+    } else if h.kind == AssignmentJournalEventKindV2::BindResult {
+        payments.check_bind(&h, body, read)?;
+    } else {
+        return Err(corrupt("unexpected Assignment control"));
     }
     Ok(None)
 }

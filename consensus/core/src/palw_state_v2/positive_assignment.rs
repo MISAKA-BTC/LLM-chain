@@ -950,9 +950,7 @@ impl TransitionBuilder<'_> {
         relay: Option<CheckedInitialFundingRelayV2>,
         horizon: crate::palw_positive_assignment_horizon_v2::AssignmentHorizonSpecV2,
     ) -> Result<(), PalwStateV2Error> {
-        use crate::palw_positive_court_v2::coordinator::assignment_body::{
-            AssignedResultPayloadV2, scan_assignment_body_v2, scan_assignment_continuation_id_v2,
-        };
+        use crate::palw_positive_court_v2::coordinator::assignment_body::scan_assignment_body_v2;
         use misaka_palw_positive_contract::rows::AcceptedMaterial;
 
         let AssignedCaseInstallV2 { material, expected_assignment, bundle: plan } = install;
@@ -971,16 +969,15 @@ impl TransitionBuilder<'_> {
         material.check_row(expected).map_err(refusal)?;
         let literal = &action.transaction().payload[3..];
         scan_assignment_body_v2(literal, action.rules().body_limits().map_err(refusal)?).map_err(refusal)?;
-        let carried = borsh::from_slice::<AssignedResultPayloadV2>(&literal[69..]).map_err(refusal)?;
-        if scan_assignment_continuation_id_v2(literal).map_err(refusal)? != id
-            || !super::positive_assignment_case::same_bind_signatures(
-                &plan,
-                &carried,
-                &expected.worker_key,
-                &plan.funding.payer_key,
-                action.origin(),
-            )
-        {
+        if !super::positive_assignment_case::same_bind_literal(
+            id,
+            origin,
+            &expected.worker_key,
+            &plan.result,
+            &plan.case,
+            &plan.funding,
+            literal,
+        ) {
             return Err(refusal("BindResult rows differ from the literal carrier"));
         }
         if self.assignment_row_v2(id)?.as_ref() != Some(expected)
@@ -1019,10 +1016,10 @@ impl TransitionBuilder<'_> {
         let output = crate::palw_positive_assignment_funds_v2::qualify_assigned_case_funding_output_v2(
             expected,
             &a_funding,
-            &carried.result,
-            &carried.service,
-            &carried.basis,
-            &carried.consent,
+            &plan.result.result,
+            &plan.case.service,
+            &plan.funding.basis,
+            &plan.funding.consent,
             &plan.funding.payer_key,
             action.transaction(),
             action.current_output(),
@@ -1086,7 +1083,7 @@ impl TransitionBuilder<'_> {
                     origin,
                     original_funding: output.outpoint(),
                     predecessor: None,
-                    original_contract: carried.consent.id().0,
+                    original_contract: plan.funding.consent.id().0,
                     reservation: plan.case.reservation,
                 });
                 self.write_assignment_aux_v2(NativeRowBody::FundingRelayCustody(custody))?;

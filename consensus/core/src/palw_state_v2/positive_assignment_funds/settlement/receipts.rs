@@ -59,17 +59,14 @@ impl AssignmentControlBoundaryV2 {
         used: Option<&misaka_palw_positive_contract::assignment::rows::AssignmentUseRow>,
         rows: impl ExactSizeIterator<Item = Option<AssignmentSettlementRow>>,
     ) -> Result<(), PalwStateV2Error> {
-        use crate::palw_positive_assignment_funds_v2::{assignment_payment_follows_v2, assignment_tx_precedes_v2};
-        if header.kind != AssignmentJournalEventKindV2::Settlement {
+        use crate::palw_positive_assignment_funds_v2::{assignment_payment_follows_v2, follows_assignment_use_v2};
+        if header.kind != AssignmentJournalEventKindV2::Settlement
+            || used.is_some_and(|u| u.assignment != header.assignment || u.binding.origin != u.origin)
+        {
             return Err(mismatch());
         }
-        let case = match used {
-            None => None,
-            Some(u) if u.assignment != header.assignment => return Err(mismatch()),
-            Some(u) if assignment_tx_precedes_v2(u.origin, header.origin) => Some(u.case),
-            Some(u) if assignment_tx_precedes_v2(header.origin, u.origin) => None,
-            Some(_) => return Err(mismatch()),
-        };
+        let after = follows_assignment_use_v2(used.map(|u| u.origin), header.origin).map_err(|_| mismatch())?;
+        let case = used.filter(|_| after).map(|u| u.case);
         let mut previous = None;
         ordered(
             body,

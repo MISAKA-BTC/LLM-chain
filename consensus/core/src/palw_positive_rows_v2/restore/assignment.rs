@@ -686,11 +686,8 @@ impl Reader<'_> {
         bound: Option<AcceptedOrigin>,
         signed_case: bool,
     ) -> Result<(), PositiveRowErrorV2> {
-        match (bound, signed_case) {
-            (None, false) => {}
-            (Some(binding), false) if assignment_tx_precedes_v2(origin, binding) => {}
-            (Some(binding), true) if assignment_tx_precedes_v2(binding, origin) => {}
-            _ => return inconsistent(),
+        if crate::palw_positive_assignment_funds_v2::follows_assignment_use_v2(bound, origin) != Ok(signed_case) {
+            return inconsistent();
         }
         self.control_frame(assignment, origin, AssignmentJournalEventKindV2::JoinProver)
     }

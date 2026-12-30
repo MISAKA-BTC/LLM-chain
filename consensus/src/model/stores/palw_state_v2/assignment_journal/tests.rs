@@ -298,7 +298,7 @@ fn retained_journal_matches_each_literal_control_to_its_original_subject_and_ope
         input_count: 1,
         fee: 1,
     };
-    // Join requires the full enrollment even when the subject prefix matches.
+    // Matching the subject prefix cannot replace a full enrollment or BindResult.
     let read = |kind, op, subject: AssignmentId| {
         let mut inner = vec![2, 0, 1, 0, op];
         if op == 13 {
@@ -313,7 +313,7 @@ fn retained_journal_matches_each_literal_control_to_its_original_subject_and_ope
         })
     };
     for (kind, op) in [(BindResult, 9), (Cancel, 10), (Expire, 11), (Settlement, 12), (JoinProver, 13)] {
-        assert_eq!(read(kind, op, a.id()).is_ok(), matches!(kind, BindResult));
+        assert!(read(kind, op, a.id()).is_err());
         assert!(read(kind, op, AssignmentId(d(91))).is_err());
         assert!(read(kind, if op == 9 { 10 } else { 9 }, a.id()).is_err());
     }

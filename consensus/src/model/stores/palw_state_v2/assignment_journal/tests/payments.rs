@@ -108,12 +108,14 @@ fn retained_partial_receipts_follow_numeric_order_and_the_original_use_in_both_d
     assert!(check(&mut send, origin(7), id, None, &after).is_err());
     assert!(check(&mut send, origin(7), id, Some(CaseId(d(92))), &after).is_err());
     check(&mut send, origin(7), id, Some(case), &after).unwrap();
-    send.finish().unwrap();
+    send.finish_debits().unwrap();
+    assert!(send.finish().is_err()); // receipts alone cannot establish Use
     let mut undo = Payments::open(&aux, &a, 65536, 65536, PaymentOrder::Reopen).unwrap();
     check(&mut undo, origin(7), id, Some(case), &after).unwrap();
     assert!(check(&mut undo, origin(7), id, Some(case), &after).is_err());
     check(&mut undo, origin(5), id, None, &before).unwrap();
-    undo.finish().unwrap();
+    undo.finish_debits().unwrap();
+    assert!(undo.finish().is_err());
 }
 
 #[test]
@@ -236,12 +238,55 @@ fn worker_and_failed_case_refunds_need_a_decision_between_binding_and_debit() {
                 add_row(&mut rows, NativeRowBody::AssignmentSettlement(line));
                 let mut p = Payments::open(&rows, &a, 65536, 65536, order)?;
                 check(&mut p, line.origin, id, Some(case), &[line.receipt])?;
-                p.finish()
+                p.finish_debits()
             };
             run(5).unwrap();
             for wrong in [3, 4, 6, 7] {
                 assert!(run(wrong).is_err());
             }
         }
+    }
+}
+
+#[test]
+fn no_payment_can_substitute_for_bind_or_reopen_a_closed_join_slot() {
+    let mut a = assignment();
+    let id = a.id();
+    let mut aux = Aux::new();
+    let case = CaseId(d(90));
+    let result = ResultId(d(91));
+    a.status = AssignmentStatusV2::Consumed { case, result };
+    for order in [PaymentOrder::Export, PaymentOrder::Reopen] {
+        assert!(Payments::open(&aux, &a, 65536, 65536, order).is_err());
+    }
+    add_row(
+        &mut aux,
+        NativeRowBody::AssignmentUse(AssignmentUseRow {
+            assignment: id,
+            case,
+            result,
+            origin: origin(4),
+            binding: AcceptedMaterial { origin: origin(4), digest: d(31) },
+        }),
+    );
+    let before = a.bundle.terms.result_before_daa;
+    let expired = record(
+        id,
+        AcceptedOrigin { accepted_daa: before, ..origin(7) },
+        AssignmentJournalEventKindV2::Expire,
+        &borsh::to_vec(&(2u16, 1u16, 11u8, id)).unwrap(),
+    );
+    for order in [PaymentOrder::Export, PaymentOrder::Reopen] {
+        a.status = AssignmentStatusV2::Consumed { case, result };
+        let p = Payments::open(&aux, &a, 65536, 65536, order).unwrap();
+        assert!(p.finish().is_err());
+        a.status = AssignmentStatusV2::ExpiredUnconsumed;
+        assert!(Payments::open(&aux, &a, 65536, 65536, order).is_err());
+        let empty = Aux::new();
+        let mut p = Payments::open(&empty, &a, 65536, 65536, order).unwrap();
+        assert_eq!(p.check_join().is_ok(), matches!(order, PaymentOrder::Export));
+        replay(&mut p, &expired).unwrap();
+        assert_eq!(p.check_join().is_ok(), matches!(order, PaymentOrder::Reopen));
+        p.finish().unwrap();
     }
 }

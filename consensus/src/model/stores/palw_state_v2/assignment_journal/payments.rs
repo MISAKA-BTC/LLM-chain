@@ -43,6 +43,10 @@ pub(crate) enum PaymentOrder {
 pub(crate) struct Payments<'a> {
     links: Vec<Link<'a>>,
     used: Option<AssignmentUseRow>,
+    pending_bind: Option<&'a AssignmentRow>,
+    // Export starts before any close. A reverse read of a closed
+    // Assignment may not see a Join until it has crossed that close.
+    after_close: bool,
     close: Option<&'a AssignmentRow>,
     // One decision per unused return, independent of journal walk direction.
     unused_refund: Option<AssignmentSettlementRow>,
@@ -80,6 +84,51 @@ impl<'a> Payments<'a> {
             _ => (None, 0),
         };
         bound(charge, work)?;
+        // A Case can have no payments. The selected Use and immutable
+        // op9 fields must still be reopened before publishing history.
+        let key = NativeRowKey::AssignmentUse(assignment).encode();
+        let stored = aux.get(&(KERNEL_AUX_TABLE, key.clone()));
+        let used = if let AssignmentStatusV2::Consumed { case, result } = a.status {
+            let raw = stored.ok_or_else(|| corrupt("consumed Assignment lacks selected Use"))?;
+            charge = bound(add(charge, raw.len() as u64)?, work)?;
+            let NativeRowBody::AssignmentUse(u) = decode(&key, raw)? else { return Err(corrupt("Assignment Use kind")) };
+            if u.assignment != assignment
+                || u.case != case
+                || u.result != result
+                || u.binding.origin != u.origin
+                || u.origin.accepted_daa >= a.bundle.terms.result_before_daa
+                || !kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(a.origin, u.origin)
+            {
+                return Err(corrupt("Use differs from selected Assignment"));
+            }
+            // Charge before decoding. Missing originals fail the mandatory
+            // bind check. Count both decoding and the byte comparison.
+            for source in [
+                NativeRowKey::Result(result),
+                NativeRowKey::Case(case),
+                NativeRowKey::Funding(case),
+                NativeRowKey::AssignmentFunding(assignment),
+            ] {
+                if let Some(raw) = aux.get(&(KERNEL_AUX_TABLE, source.encode())) {
+                    charge = bound(add(charge, mul(2, raw.len() as u64)?)?, work)?;
+                }
+            }
+            charge = bound(add(charge, 2 * ASSIGNMENT_TERMS_BYTES_V2 + ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64)?, work)?;
+            Some(u)
+        } else {
+            if stored.is_some() {
+                return Err(corrupt("unused Assignment has a selected Use"));
+            }
+            None
+        };
+        let initial = Self {
+            close,
+            after_close: close.is_some() && matches!(order, PaymentOrder::Reopen),
+            used,
+            pending_bind: used.map(|_| a),
+            work: charge,
+            ..Self::default()
+        };
         for (_, raw) in selected() {
             count = add(count, 1)?;
             // Decode once to index and once to compare. Never allocate by
@@ -87,7 +136,7 @@ impl<'a> Payments<'a> {
             charge = bound(add(charge, add(2, mul(2, raw.len() as u64)?)?)?, work)?;
         }
         if count == 0 {
-            return Ok(Self { close, work: charge, ..Self::default() });
+            return Ok(initial);
         }
         let index = bound(mul(count, size_of::<Link<'_>>() as u64)?, heap)?;
         let comparisons = mul(count, u64::from(u64::BITS - count.leading_zeros()))?;
@@ -125,19 +174,7 @@ impl<'a> Payments<'a> {
             PaymentOrder::Export => links.sort_unstable_by_key(|link| (link.at, link.ordinal)),
             PaymentOrder::Reopen => links.sort_unstable_by_key(|link| (std::cmp::Reverse(link.at), link.ordinal)),
         }
-        let used = if let AssignmentStatusV2::Consumed { case, result } = a.status {
-            let key = NativeRowKey::AssignmentUse(assignment).encode();
-            let raw = aux.get(&(KERNEL_AUX_TABLE, key.clone())).ok_or_else(|| corrupt("settlement lacks selected Use"))?;
-            charge = bound(add(charge, raw.len() as u64)?, work)?;
-            let NativeRowBody::AssignmentUse(u) = decode(&key, raw)? else { return Err(corrupt("settlement Use kind")) };
-            if u.assignment != assignment || u.case != case || u.result != result {
-                return Err(corrupt("settlement Use differs from selected Assignment"));
-            }
-            Some(u)
-        } else {
-            None
-        };
-        Ok(Self { links, used, close, unused_refund, next: 0, work: charge, heap: index, _lease: Some(lease) })
+        Ok(Self { links, work: charge, heap: index, _lease: Some(lease), unused_refund, ..initial })
     }
 
     // Cold reads walk backwards before exposing any forward callback.
@@ -161,6 +198,29 @@ impl<'a> Payments<'a> {
         Ok(())
     }
 
+    pub(super) fn check_bind(
+        &mut self,
+        h: &AssignmentJournalHeaderV2,
+        body: &[u8],
+        read: impl FnMut(NativeRowKey) -> Option<NativeRowBody>,
+    ) -> StoreResult<()> {
+        let Some((a, u)) = self.pending_bind.zip(self.used.as_ref()) else {
+            return Err(corrupt("unexpected or duplicate BindResult"));
+        };
+        if !AssignmentControlBoundaryV2::matches_retained_bind_v2(h, a, u, body, read) {
+            return Err(corrupt("BindResult differs from the selected Use, Result or original funding"));
+        }
+        self.pending_bind = None;
+        Ok(())
+    }
+
+    pub(super) fn check_join(&self) -> StoreResult<Option<&AssignmentUseRow>> {
+        if self.after_close {
+            return Err(corrupt("Join after the selected cancellation or expiry"));
+        }
+        Ok(self.used.as_ref())
+    }
+
     pub(crate) fn check_close(&mut self, frame: &AssignmentJournalFrameRow, body: &[u8]) -> StoreResult<()> {
         let a = self.close.ok_or_else(|| corrupt("unexpected or duplicate close"))?;
         use kaspa_consensus_core::palw_positive_assignment_funds_v2::{matches_retained_close_v2, unused_return_matches_v2};
@@ -175,6 +235,7 @@ impl<'a> Payments<'a> {
             return Err(corrupt("unused refund lacks its original, earlier Cancel or Expire"));
         }
         self.close = None;
+        self.after_close = !self.after_close;
         Ok(())
     }
 
@@ -182,6 +243,13 @@ impl<'a> Payments<'a> {
         if self.close.is_some() {
             return Err(corrupt("selected Assignment lacks its close"));
         }
+        if self.pending_bind.is_some() {
+            return Err(corrupt("selected Use lacks its BindResult"));
+        }
+        self.finish_debits()
+    }
+
+    pub(super) fn finish_debits(&self) -> StoreResult<()> {
         if self.next == self.links.len() { Ok(()) } else { Err(corrupt("unreferenced selected Assignment payment")) }
     }
 }

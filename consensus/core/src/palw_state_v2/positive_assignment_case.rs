@@ -128,6 +128,84 @@ impl std::ops::Deref for AssignedCaseAnchorV2 {
     }
 }
 
+/// Compare the accepted op9 itself, without materializing another pair
+/// of signatures. These fields are immutable even when the Case advances,
+/// the initial funding coin has been spent or a prover has retired.
+pub(super) fn same_bind_literal(
+    id: AssignmentId,
+    origin: AcceptedOrigin,
+    worker: &[u8; PUBKEY_BYTES],
+    result: &misaka_palw_positive_contract::rows::ResultRow,
+    case: &CaseRow,
+    funding: &misaka_palw_positive_contract::rows::FundingRow,
+    body: &[u8],
+) -> bool {
+    result.origin == origin
+        && funding.funding_origin == origin
+        && &result.miner_key == worker
+        && canonical_equal(
+            &(
+                2u16,
+                1u16,
+                9u8,
+                id,
+                &result.result,
+                &result.miner_signature,
+                &case.service,
+                &funding.basis,
+                &funding.consent,
+                &funding.payer_signature,
+            ),
+            body,
+        )
+}
+
+impl AssignmentControlBoundaryV2 {
+    /// Literal cold replay. The rooted originals must agree before any
+    /// assignment visitor receives a control. This does not authorize a
+    /// new result or replace role, input or signature verification.
+    pub fn matches_retained_bind_v2(
+        h: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+        a: &AssignmentRow,
+        used: &misaka_palw_positive_contract::assignment::rows::AssignmentUseRow,
+        body: &[u8],
+        mut read: impl FnMut(NativeRowKey) -> Option<NativeRowBody>,
+    ) -> bool {
+        use crate::palw_positive_assignment_funds_v2::{
+            assignment_result_matches_v2, distinct_case_source_v2, matches_poster_open_v2, within_original_case_bounds_v2,
+        };
+        use misaka_palw_positive_contract::assignment::journal::AssignmentJournalEventKindV2 as Kind;
+        if h.kind != Kind::BindResult
+            || h.assignment != used.assignment
+            || !assignment_tx_precedes_v2(a.origin, h.origin)
+            || h.origin != used.origin
+            || used.binding.origin != h.origin
+            || used.binding.digest != h.id()
+            || a.status != (AssignmentStatusV2::Consumed { case: used.case, result: used.result })
+        {
+            return false;
+        }
+        let Some(NativeRowBody::Result(r)) = read(NativeRowKey::Result(used.result)) else { return false };
+        let Some(NativeRowBody::Case(c)) = read(NativeRowKey::Case(used.case)) else { return false };
+        let Some(NativeRowBody::Funding(f)) = read(NativeRowKey::Funding(used.case)) else { return false };
+        let Some(NativeRowBody::AssignmentFunding(poster)) = read(NativeRowKey::AssignmentFunding(used.assignment)) else {
+            return false;
+        };
+        r.result.id() == used.result
+            && c.result == used.result
+            && c.case == used.case
+            && f.consent.case == used.case
+            && f.original_outpoint.transaction == used.origin.carrier_transaction
+            && f.original_outpoint.index == f.consent.funding_output_index
+            && poster.assignment == used.assignment
+            && matches_poster_open_v2(a, &poster)
+            && distinct_case_source_v2(&poster, &f.payer_key, f.original_outpoint)
+            && assignment_result_matches_v2(a, &r, &c)
+            && within_original_case_bounds_v2(&a.bundle, &c, &f)
+            && same_bind_literal(used.assignment, used.origin, &a.worker_key, &r, &c, &f, body)
+    }
+}
+
 // This comparison is separate from fee and liability reconciliation.
 // It must cover all arguments of the miner and funding verifiers.
 pub(super) fn same_bind_signatures(

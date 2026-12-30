@@ -484,6 +484,41 @@ pub(crate) fn matches_join_funding_body_v2(
     crate::palw_positive_funding_relay_v2::canonical_equal(&(2u16, 1u16, 13u8, &funds.consent, &funds.payer_signature), body)
 }
 
+/// A Join or settlement names the Case only if its operation was
+/// accepted after op9. Neither the latest status nor a second event
+/// in the same transaction establishes that ordering.
+pub(crate) fn follows_assignment_use_v2(
+    used: Option<misaka_palw_positive_contract::rows::AcceptedOrigin>,
+    at: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> Result<bool, ContractError> {
+    match used {
+        None => Ok(false),
+        Some(u) if assignment_tx_precedes_v2(at, u) => Ok(false),
+        Some(u) if assignment_tx_precedes_v2(u, at) => Ok(true),
+        _ => Err(ContractError::Identity),
+    }
+}
+
+pub fn retained_join_at_use_v2(
+    header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    body: &[u8],
+    used: Option<&misaka_palw_positive_contract::assignment::rows::AssignmentUseRow>,
+    read: impl FnOnce(misaka_palw_positive_contract::native::NativeRowKey) -> Option<NativeRowBody>,
+) -> Option<u64> {
+    if used.is_some_and(|u| u.assignment != header.assignment || u.binding.origin != u.origin) {
+        return None;
+    }
+    let after = follows_assignment_use_v2(used.map(|u| u.origin), header.origin).ok()?;
+    let expected = used.filter(|_| after).map(|u| (u.case, u.result));
+    retained_join_fee_limit_v2(header, body, |key| {
+        let row = read(key)?;
+        match &row {
+            NativeRowBody::AssignmentProverFunding(f) if f.consent.case == expected => Some(row),
+            _ => None,
+        }
+    })
+}
+
 /// Bind a retained Join to the original signed J row, including a retired
 /// provider. The optional Case changes the prover offset. Decode only the
 /// fixed-size consent, then compare the complete body without allocating a
