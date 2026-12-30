@@ -71,6 +71,16 @@ fn open() -> (PositiveAuxRowsV2, AssignmentRow, AssignmentRoleRow, AssignmentJou
 }
 
 fn handover(a: &AssignmentRow, current: &AssignmentRoleRow, head: AssignmentJournalHeadRow, seed: u8) -> Vec<PalwDeltaEntryV2> {
+    signed_handover(a, current, head, seed, |_| {})
+}
+
+fn signed_handover(
+    a: &AssignmentRow,
+    current: &AssignmentRoleRow,
+    head: AssignmentJournalHeadRow,
+    seed: u8,
+    tune: impl FnOnce(&mut AssignmentProverJoinV2),
+) -> Vec<PalwDeltaEntryV2> {
     let keys = ml::generate_key_pair([seed; 32]);
     let key = *keys.verification_key.as_ref();
     let origin = AcceptedOrigin {
@@ -81,7 +91,7 @@ fn handover(a: &AssignmentRow, current: &AssignmentRoleRow, head: AssignmentJour
     let event = AcceptedMaterial { origin, digest: Digest([seed; 64]) };
     let prover = NativeOutpoint { transaction: NativeHash64([seed + 50; 64]), index: 1 };
     let coin = NativeOutpoint { transaction: origin.carrier_transaction, index: 0 };
-    let consent = AssignmentProverJoinV2 {
+    let mut consent = AssignmentProverJoinV2 {
         version: 2,
         revision: 1,
         assignment: a.id(),
@@ -102,6 +112,7 @@ fn handover(a: &AssignmentRow, current: &AssignmentRoleRow, head: AssignmentJour
         retention_until_daa: a.bundle.terms.reserve_until_daa,
         cancellation_policy: a.bundle.cancellation_policy,
     };
+    tune(&mut consent);
     let signature = *ml::sign(&keys.signing_key, &consent.id().0, ASSIGNMENT_PROVER_JOIN_CONTEXT_V2, [seed; 32]).unwrap().as_ref();
     let role = AssignmentRoleRow {
         assignment: a.id(),
@@ -289,6 +300,88 @@ fn join_replay_preserves_retired_duties_and_requires_the_entire_signed_transitio
     let k = NativeRowKey::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 };
     orphan.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, k.encode()));
     assert!(apply_delta_v2(&orphan, &delta, &params).is_err());
+}
+
+#[test]
+fn restored_join_cannot_raise_a_signed_work_limit_even_with_matching_role_and_funding() {
+    use crate::palw_state_v2::apply_delta_v2;
+    let (rows, a, prior, head) = open();
+    let state = parent(rows.clone());
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0).unwrap();
+    for changed in 0..=4 {
+        let entries = signed_handover(&a, &prior, head, 31, |j| match changed {
+            0 => {}
+            1 => j.max_attempts = a.prover_consent.max_attempts + 1,
+            2 => j.max_build_work = a.prover_consent.max_build_work + 1,
+            3 => j.max_submitted_bytes = a.prover_consent.max_submitted_bytes + 1,
+            _ => j.max_retained_bytes = a.prover_consent.max_retained_bytes + 1,
+        });
+        let mut cold = rows.clone();
+        for e in &entries {
+            let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new: Some(after) } = e else { panic!() };
+            assert_eq!(cold.insert((*table, key.clone()), after.clone()).as_ref(), old.as_ref());
+        }
+        let delta = PalwStateDeltaV2 { point: point(a.origin), entries };
+        assert_eq!(apply_delta_v2(&state, &delta, &params).is_ok(), changed == 0);
+        assert_eq!(validate_positive_aux_restore_v2(&cold).is_ok(), changed == 0);
+    }
+}
+
+#[test]
+fn three_signed_handovers_restore_each_personal_lock_in_all_six_same_daa_orders() {
+    use crate::palw_state_v2::{apply_delta_prefix_v2, apply_delta_v2, revert_delta_v2};
+    let (rows, a, prior, head) = open();
+    let state = parent(rows);
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0).unwrap();
+    for seeds in [[31, 32, 33], [31, 33, 32], [32, 31, 33], [32, 33, 31], [33, 31, 32], [33, 32, 31]] {
+        let mut active = prior.clone();
+        let mut assignment = a.clone();
+        let mut latest = head;
+        let mut delta = PalwStateDeltaV2 { point: point(a.origin), entries: Vec::new() };
+        let mut cuts = Vec::new();
+        for seed in seeds {
+            let writes = handover(&assignment, &active, latest, seed);
+            for entry in &writes {
+                let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(raw), .. } = entry else { panic!() };
+                match native(key, raw).unwrap() {
+                    Body::Assignment(row) => assignment = row,
+                    Body::AssignmentRole(role) if !role.retired => active = role,
+                    Body::AssignmentJournalHead(next) => latest = next,
+                    _ => {}
+                }
+            }
+            delta.entries.extend(writes);
+            cuts.push(delta.entries.len());
+        }
+        let selected = apply_delta_v2(&state, &delta, &params).unwrap();
+        for (n, end) in cuts.into_iter().enumerate() {
+            let i = n + 1;
+            let cut = apply_delta_prefix_v2(&state, &delta, end, &params).unwrap();
+            let aux = &cut.kernel_route.as_ref().unwrap().aux;
+            assert_eq!(validate_positive_aux_restore_v2(aux).unwrap().signature_checks, 3 + i as u64);
+            for (index, seed) in seeds.into_iter().enumerate() {
+                let bond = NativeOutpoint { transaction: NativeHash64([seed + 50; 64]), index: 1 };
+                let get = |kind: NativeRowKey| {
+                    let k = kind.encode();
+                    aux.get(&(KERNEL_AUX_TABLE, k.clone())).map(|raw| native(&k, raw).unwrap())
+                };
+                let role = get(NativeRowKey::AssignmentRole { assignment: a.id(), role: AssignmentRoleV2::Prover, bond });
+                let funds = get(NativeRowKey::AssignmentProverFunding { assignment: a.id(), prover: bond });
+                if index >= i {
+                    assert!(role.is_none() && funds.is_none());
+                    continue;
+                }
+                let Some(Body::AssignmentRole(role)) = role else { panic!() };
+                let Some(Body::AssignmentProverFunding(f)) = funds else { panic!() };
+                assert_eq!(role.retired, index + 1 < i);
+                assert_eq!(f.current_outpoint, Some(NativeOutpoint { transaction: NativeHash64([seed; 64]), index: 0 }));
+                assert_eq!((f.remaining().unwrap(), f.earned_service_due, f.liability_floor), (20, 2, 10));
+            }
+        }
+        let restored = revert_delta_v2(&selected, &delta, &params).unwrap();
+        assert_eq!(restored.state_root(), state.state_root());
+        assert_eq!(apply_delta_v2(&restored, &delta, &params).unwrap().state_root(), selected.state_root());
+    }
 }
 
 #[test]

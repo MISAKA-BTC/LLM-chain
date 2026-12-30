@@ -630,24 +630,19 @@ impl Reader<'_> {
                 if (used.case, used.result) != (case, result) {
                     return inconsistent();
                 }
-                if join.case.is_some() {
-                    let NativeRowBody::Case(current) = self.required(NativeRowKey::Case(case))? else {
-                        return Err(PositiveRowErrorV2::WrongRowKind);
-                    };
-                    // Subsequent attempts may already have consumed this budget.
-                    // Rechecking the original signed cap must not refill it.
-                    if current.result != result
-                        || join.max_attempts > current.service.budget.witness_attempts
-                        || row.origin.accepted_daa >= current.service.deadline
-                        || join.service_before_daa > current.service.deadline
-                    {
-                        return inconsistent();
-                    }
-                }
                 Some(used.origin)
             } else {
                 None
             };
+            let service = if let Some((case, _)) = join.case {
+                let NativeRowBody::Case(current) = self.required(NativeRowKey::Case(case))? else {
+                    return Err(PositiveRowErrorV2::WrongRowKind);
+                };
+                Some(current)
+            } else {
+                None
+            };
+            crate::palw_state_v2::check_retained_join_work_v2(&a, &join, service.as_ref())?;
             self.check_join_frame(row.assignment, row.origin, bound, join.case.is_some())?;
         }
         Ok(())

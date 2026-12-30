@@ -66,6 +66,63 @@ pub(in crate::palw_state_v2) struct SelectedWork {
     personal: Work,
 }
 
+// The same immutable ceilings apply at F and when opening a later snapshot.
+// Only a Join signed after BindResult has the Case's narrower ceiling. Its
+// present usage and terminal status are not the usage or status before F.
+fn contract_work(
+    row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    join: &AssignmentProverJoinV2,
+    max_attempts: u32,
+    case: Option<&misaka_palw_positive_contract::rows::CaseRow>,
+) -> Result<(Work, Work), ContractError> {
+    let prover = row.prover_consent;
+    let source = row.source_consent.budget;
+    let mut deadline = prover.build_before_daa.min(row.source_consent.service_before_daa);
+    let mut cap = Work {
+        attempts: prover.max_attempts.min(source.witness_attempts).min(max_attempts),
+        build: prover.max_build_work.min(source.additional_work),
+        submitted: prover.max_submitted_bytes.min(source.transmitted_bytes),
+        retained: prover.max_retained_bytes.min(source.retained_bytes),
+    };
+    match (join.case, case) {
+        (None, None) => {}
+        (Some((case, result)), Some(c))
+            if row.status == (AssignmentStatusV2::Consumed { case, result })
+                && c.case == case
+                && c.service.case == case
+                && c.result == result =>
+        {
+            let b = c.service.budget;
+            deadline = deadline.min(c.service.deadline);
+            cap.attempts = cap.attempts.min(b.witness_attempts);
+            cap.build = cap.build.min(b.additional_work);
+            cap.submitted = cap.submitted.min(b.transmitted_bytes);
+            cap.retained = cap.retained.min(b.retained_bytes);
+        }
+        _ => return Err(ContractError::Identity),
+    }
+    let personal = Work {
+        attempts: join.max_attempts,
+        build: join.max_build_work,
+        submitted: join.max_submitted_bytes,
+        retained: join.max_retained_bytes,
+    };
+    if join.service_before_daa > deadline || !personal.fits(cap) {
+        return Err(ContractError::Budget);
+    }
+    Ok((cap, personal))
+}
+
+// The original Positive policy is checked against the actual archived
+// prefix during native replay. Structural restore has only the signed caps.
+pub(crate) fn check_retained_join_work_v2(
+    row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    join: &AssignmentProverJoinV2,
+    case: Option<&misaka_palw_positive_contract::rows::CaseRow>,
+) -> Result<(), ContractError> {
+    contract_work(row, join, row.prover_consent.max_attempts, case).map(|_| ())
+}
+
 pub(in crate::palw_state_v2) fn selected_work(
     row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
     join: &AssignmentProverJoinV2,
@@ -81,32 +138,11 @@ pub(in crate::palw_state_v2) fn selected_work(
         return Err(ContractError::Identity);
     }
     let now = at.accepted_daa;
-    let prover = row.prover_consent;
-    let source = row.source_consent.budget;
-    let mut deadline = prover.build_before_daa.min(row.source_consent.service_before_daa);
-    let mut cap = Work {
-        attempts: prover.max_attempts.min(source.witness_attempts).min(max_attempts),
-        build: prover.max_build_work.min(source.additional_work),
-        submitted: prover.max_submitted_bytes.min(source.transmitted_bytes),
-        retained: prover.max_retained_bytes.min(source.retained_bytes),
-    };
+    let (cap, personal) = contract_work(row, join, max_attempts, case)?;
     let used = match (row.status, case) {
-        (AssignmentStatusV2::Open, None) if join.case.is_none() && now < row.bundle.terms.result_before_daa => Work::default(),
-        (AssignmentStatusV2::Consumed { case, result }, Some(c))
-            if join.case == Some((case, result))
-                && c.case == case
-                && c.service.case == case
-                && c.result == result
-                && prior(c.last_event)
-                && case_accepts(c.status, now, c.service.deadline) =>
-        {
-            let b = c.service.budget;
-            c.usage.validate(&b)?;
-            deadline = deadline.min(c.service.deadline);
-            cap.attempts = cap.attempts.min(b.witness_attempts);
-            cap.build = cap.build.min(b.additional_work);
-            cap.submitted = cap.submitted.min(b.transmitted_bytes);
-            cap.retained = cap.retained.min(b.retained_bytes);
+        (AssignmentStatusV2::Open, None) if now < row.bundle.terms.result_before_daa => Work::default(),
+        (AssignmentStatusV2::Consumed { .. }, Some(c)) if prior(c.last_event) && case_accepts(c.status, now, c.service.deadline) => {
+            c.usage.validate(&c.service.budget)?;
             Work {
                 attempts: c.usage.witness_attempts,
                 build: c.usage.additional_work,
@@ -116,16 +152,7 @@ pub(in crate::palw_state_v2) fn selected_work(
         }
         _ => return Err(ContractError::Identity),
     };
-    let personal = Work {
-        attempts: join.max_attempts,
-        build: join.max_build_work,
-        submitted: join.max_submitted_bytes,
-        retained: join.max_retained_bytes,
-    };
-    if now >= join.admission_before_daa
-        || join.service_before_daa > deadline
-        || !personal.fits(cap.remaining(used).ok_or(ContractError::Budget)?)
-    {
+    if now >= join.admission_before_daa || !personal.fits(cap.remaining(used).ok_or(ContractError::Budget)?) {
         return Err(ContractError::Budget);
     }
     Ok(SelectedWork { cap, used, personal })
@@ -1145,6 +1172,23 @@ mod tests {
         let selected = check(&case, handover).unwrap();
         assert_eq!(selected.used.attempts, 1);
         assert_eq!(selected.used.submitted, 9);
+        // Restore sees the later immutable contract, not a replacement's
+        // start-time allowance. Only native prefix replay deducts its usage.
+        let retained = |c: &misaka_palw_positive_contract::rows::CaseRow| check_retained_join_work_v2(&row, &join, Some(c));
+        retained(&case).unwrap();
+        assert!(check_retained_join_work_v2(&row, &join, None).is_err());
+        for index in 0..5 {
+            let mut changed = case.clone();
+            let budget = &mut changed.service.budget;
+            match index {
+                0 => budget.witness_attempts = 0,
+                1 => budget.additional_work = 0,
+                2 => budget.transmitted_bytes = 0,
+                3 => budget.retained_bytes = 0,
+                _ => changed.service.deadline = join.service_before_daa - 1,
+            }
+            assert!(retained(&changed).is_err());
+        }
         assert!(check(&case, debit).is_err());
         assert!(check(&case, AcceptedOrigin { event_ordinal: 1, ..debit }).is_err());
         assert!(selected_work(&row, &join, 2, None, handover).is_err());
@@ -1160,6 +1204,8 @@ mod tests {
         case.usage.additional_work = 0;
         case.status = ClaimStatus::EndedUnverified;
         assert!(check(&case, handover).is_err());
+        case.usage.witness_attempts = case.service.budget.witness_attempts;
+        retained(&case).unwrap();
     }
 
     #[test]
