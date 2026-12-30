@@ -2367,3 +2367,25 @@ consensus/core/src/config/params/t13.rsのcheck_baseはEVM発効を継承しな�
 ### 統合
 
 前回からRust 13ファイル +558/−115、新規回帰4件。新規台帳・DB形式・wire変更なし。累積構文確認はLLMarket Rust 915、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。差分検査と統合枝への仮マージは成功。LLMarket `6172117cb8`、Studio `44faee8`。既存AGENTS.md差分を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予約予算不足でプレビューのみ。TB1初代直接起動・同一任期の次Jobは別途未確認。①が型検査・ビルド・回帰実行と実動、R19独立監査、R63資源実測、R66性能を判定する。公開操作・実資金操作・配備・pushなし。
+
+<a id="handoff211"></a>
+## 第211回　EVM不要の市場、精算と初代Jobの復元
+
+99行は静的な実装確認80、要修正16、検証のみ1、外部待ち2。①の[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds211)は未実行。
+
+### EVMを使わない経路
+
+M01〜M04・S12・C03・R27は実装確認を維持。moe3_orderのaccepted_for_marketはauthenticated_first_payer_keyと入金を検査。対象契約ではresolve_at_fillで元のJobと受付時の契約、受取先を確認し、成熟・責任解除・内部購入後に登録先のwallet_positionへ直接加算する。旧Bond残高は維持。通常の市場利用に中間Transfer、追加口座、Falcon登録、EVM署名、Gas、ブリッジは不要。第210回の市場回帰と実機での自然受賞から売却代金再利用までの一巡は別判定。
+
+T13のcheck_baseはEVM未発効を要求し、APPROVEDはNone。標準DevnetではDAA 0からEVM有効。kaspadは既定でevmを含み、非搭載版は発効済み・発効予定の網での起動を拒否。EVM非搭載での全行程は未実証。既存資産・D07・発効設定は維持。
+
+### 今回の変更と残件
+
+- R01系9件、R03・R04の認可量。`cb3414c4a9` は既存のA・C口と同じ署名照合をJの各支出直前に適用。中間R2回収後も最大2回分を逆順にたどり、それぞれ両署名を確認。重複検査を分離し、1回の走査で2件または4件分を追加計上。回帰は `personal_case_replay_reopens_both_signed_images_at_the_original_rotation_budget`、`personal_replay_prices_each_bound_pair_once_per_case_pass_even_after_retirement`。上限一致と1不足、差替え、欠落を比較。RFC-0010 §11の新版交代用署名とwireの割当は未確定。旧r1を拡張せず、三者の署名付き目録・前任と順序・終端予約、MetadataReceipt・first_archive生成、J実支払から全額精算と両IBDは未完。
+- R06系5件。`3feff006bd` は旧Claimも含めて要求・応答と両参照費の実入力を登録時と復元時に契約原資と突合。逆順と同一更新は供給費確定時に拒否。別出力と撤回後の解放を維持。回帰は `exec_sources_exclude_paid_material_inputs_even_without_a_docket_and_reopen_on_detach`、`a_paid_material_turn_cannot_consume_another_reservations_source`。提供者別の全期間履行と失権、保管料解放は未完。
+- R05・R17。`b5fc09eac6` は単独の既払署名でも、同じブロックの承認済み起点・書出時点とPALW内部状態を照合。過去の書出枝の再選択は不要。回帰は `a_single_receipt_must_match_the_reviewed_anchor_or_export_even_across_archives`、`a_shared_approved_block_keeps_one_inner_root_without_requiring_its_export_to_remain_selected`。独立承認・既払原本と原因別解除条件は未提供。全writerの復帰は未実証。
+- S11。`59458b77f1` は統合枝 `6172117cb8` の初代復旧受付・資金検査・fixtureを7ファイル再利用。`g1_pair_admission_protects_the_first_joint_preparation_to_one_byte`、`initial_service_uses_signed_duty_bounds_without_a_release_daa` も同枝由来。`bcebd8b2e6` で既受理の初代Jobの復元と観測に元世代の復旧原本・4席の鍵開示位置・役務期限・容量を使用。回帰 `retained_initial_job_keeps_its_recovery_keys_and_service_window_after_handover` は世代参照を切替え、欠落・差替え・同じBlueの別枝を確認するfixture。実機の交代、初代直接起動、同一任期の後続Jobは別判定。
+
+### 統合
+
+`c7c2606aa7` からRust 23ファイル +889/−88。統合枝に対する仮マージ前後の実増減は17ファイル +634/−64。新規回帰9件のうち2件は統合枝から再利用。DB・wire・新規台帳の変更なし。累積構文確認はLLMarket Rust 921、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。supply.rsとsupply/spent.rsの既存整形差、AGENTS.mdの既存変更を保全。LLMarket `6172117cb8`、Studio `44faee8` への仮マージは競合なし。Studio専用枝は `0a3d95b` のまま。[合成入力8件](t13-recovery-closure-api.md)は予約予算不足でプレビューのみ。①に型検査・ビルド・対象回帰・実動、R19独立監査、R63資源実測、R66性能を引き継ぐ。公開操作・実資金操作・配備・pushなし。
