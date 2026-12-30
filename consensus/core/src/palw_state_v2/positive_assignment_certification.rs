@@ -968,18 +968,6 @@ fn check_session(
     Ok(case)
 }
 
-/// Purpose-specific opaque approval, never Reward/issuance/DAG/receipt credit.
-/// Native money owner still verifies actual A coin/debit/payee/amount/once.
-pub(super) struct PositiveCertifiedWorkerPaymentV2 {
-    assignment: AssignmentId,
-    result: ResultId,
-    case: CaseId,
-    worker: NativeOutpoint,
-    amount: u64,
-    subject: Digest,
-    receipt: AcceptedMaterial,
-    worker_key: [u8; PUBKEY_BYTES],
-}
 /// Resolve only the destination. A reward decision and the original
 /// accepted Result prefix remain separate prerequisites at both callers.
 pub(super) fn worker_recipient_at_result_v2(
@@ -995,42 +983,6 @@ pub(super) fn worker_recipient_at_result_v2(
     Ok(Digest(original.payout_payload.as_bytes()))
 }
 
-impl PositiveCertifiedWorkerPaymentV2 {
-    pub(super) fn assignment(&self) -> AssignmentId {
-        self.assignment
-    }
-    pub(super) fn result(&self) -> ResultId {
-        self.result
-    }
-    pub(super) fn case(&self) -> CaseId {
-        self.case
-    }
-    pub(super) fn worker(&self) -> NativeOutpoint {
-        self.worker
-    }
-    pub(super) fn amount(&self) -> u64 {
-        self.amount
-    }
-    /// The payee is taken from the worker bond at Result acceptance.
-    pub(super) fn due_v2(
-        &self,
-        accepted_prefix: &PalwChainStateV2,
-    ) -> Result<crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDueV2, PalwStateV2Error> {
-        use misaka_palw_positive_contract::assignment::rows::AssignmentSettlementLegV2;
-        let recipient = worker_recipient_at_result_v2(accepted_prefix, self.worker, &self.worker_key)?;
-        Ok(crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDueV2 {
-            source_leg: 0,
-            kind: AssignmentSettlementLegV2::WorkerPayment,
-            party: principal(&self.worker_key),
-            recipient,
-            amount: self.amount,
-            receipt: self.receipt,
-        })
-    }
-    pub(super) fn subject(&self) -> Digest {
-        self.subject
-    }
-}
 /// Re-evaluate a failed decision at its own clock, never at the later
 /// withdrawal height. The owned row is disposable, not the consensus image.
 fn recheck_failed_p_v2(
@@ -1056,6 +1008,46 @@ fn recheck_failed_p_v2(
     Ok(())
 }
 
+/// The original draw and all votes must be visible at the chosen block.
+/// Do not constrain a later collateral release to the earlier payment.
+fn worker_evidence_at_v2(
+    row: &PositiveCertificationRowV2,
+    block: NativeHash64,
+    daa: u64,
+    blue: u64,
+    debit: Option<AcceptedOrigin>,
+) -> Result<(), PalwStateV2Error> {
+    use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as before;
+    let visible = |a: AcceptedOrigin| {
+        PositiveCertificationDrawOriginV2 { block: a.accepting_block, daa: a.accepted_daa, blue_score: a.accepted_blue_score }
+            .visible_at_v2(block, daa, blue)
+    };
+    if row.draw.as_ref().is_some_and(|d| !d.meta.origin.visible_at_v2(block, daa, blue))
+        || row.votes.iter().any(|v| !visible(v.origin) || debit.is_some_and(|d| !before(v.origin, d)))
+    {
+        return Err(refuse("worker payment precedes its selected P evidence"));
+    }
+    Ok(())
+}
+
+fn check_worker_assignment_v2(
+    h: &PositiveCertificationHeaderV2,
+    backing: &NativeCommittedAssignedCaseV2,
+) -> Result<(), PalwStateV2Error> {
+    let a = backing.assignment();
+    if h.policy != backing.material().certification_policy
+        || h.assignment != a.id()
+        || h.case != backing.pin().case
+        || h.result != backing.pin().result
+        || h.worker != a.bundle.terms.worker
+        || h.worker_key != a.worker_key
+        || h.worker_gain != a.bundle.terms.worker_reward
+    {
+        return Err(refuse("P differs from original Assignment or selected Result"));
+    }
+    Ok(())
+}
+
 /// Validate the historical decision with the original policy and vote
 /// order, not with the clock of this re-read. No release is implied.
 pub(super) fn check_replayed_worker_decision_v2(
@@ -1066,24 +1058,11 @@ pub(super) fn check_replayed_worker_decision_v2(
     debit: AcceptedOrigin,
     success: bool,
 ) -> Result<(), PalwStateV2Error> {
-    use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as before;
-    let subject = certification_subject(&bundle.result.result);
-    let mut owned = read(state, subject, 0)?;
+    let mut owned = read(state, certification_subject(&bundle.result.result), 0)?;
     let row = &mut owned.row;
-    let h = &row.fixed.header;
-    let a = backing.assignment();
+    check_worker_assignment_v2(&row.fixed.header, backing)?;
     check_worker_debit_decision_v2(&row.fixed, &bundle.result, &bundle.case, receipt, debit, success).map_err(refuse)?;
-    let (_, decided) = row.fixed.outcome.ok_or_else(|| refuse("missing worker decision"))?;
-    if h.policy != backing.material().certification_policy
-        || h.assignment != a.id()
-        || h.worker != a.bundle.terms.worker
-        || h.worker_gain != a.bundle.terms.worker_reward
-        || row.draw.as_ref().is_some_and(|d| d.meta.origin.daa > decided || d.meta.origin.blue_score > debit.accepted_blue_score)
-        || row.votes.iter().any(|v| v.origin.accepted_daa > decided || !before(v.origin, debit))
-        || (success && h.policy.veto > 0 && row.negative_positions() >= u32::from(h.policy.veto))
-    {
-        return Err(refuse("worker payment precedes or conflicts with its selected P votes"));
-    }
+    worker_evidence_at_v2(row, debit.accepting_block, debit.accepted_daa, debit.accepted_blue_score, Some(debit))?;
     row.authenticate_votes(&bundle.result.result).map_err(refuse)?;
     if !success {
         recheck_failed_p_v2(row, bundle.case.status, receipt, debit.accepted_daa)?;
@@ -1094,63 +1073,49 @@ pub(super) fn check_replayed_worker_decision_v2(
 /// Called only after replay of the complete selected Case. A failed P
 /// disposes of the success leg only. It says nothing about Panel fault,
 /// earned service, collateral release or any independent Case account.
-pub(super) fn failed_worker_condition_v2(
+/// None is a verified failure. Missing material or pending P is an error.
+pub(super) fn worker_due_v2(
     state: &PalwChainStateV2,
     ctx: &PalwBlockContextV2,
     backing: &NativeCommittedAssignedCaseV2,
     bundle: &crate::palw_positive_rows_v2::PositiveRowBundleV2,
     receipt: AcceptedMaterial,
     session: Option<&NativeAssignedCaseSessionV2>,
-) -> Result<bool, PalwStateV2Error> {
+    debit: Option<AcceptedOrigin>,
+) -> Result<Option<crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDueV2>, PalwStateV2Error> {
+    use crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDueV2;
+    use misaka_palw_positive_contract::assignment::rows::AssignmentSettlementLegV2;
     let mut owned = read(state, certification_subject(&bundle.result.result), 0)?;
     let row = &mut owned.row;
-    if matches!(row.fixed.outcome, Some((PositiveCertificationOutcomeV2::Certified, _))) {
-        return Ok(false);
+    check_worker_assignment_v2(&row.fixed.header, backing)?;
+    let success = matches!(row.fixed.outcome, Some((PositiveCertificationOutcomeV2::Certified, _)));
+    let block = NativeHash64(ctx.block.as_bytes());
+    if let Some(origin) = debit {
+        actual_origin(ctx, origin)?;
+        check_worker_debit_decision_v2(&row.fixed, &bundle.result, &bundle.case, receipt, origin, success).map_err(refuse)?;
+    } else {
+        let finish = receipt.origin;
+        let point = PositiveCertificationDrawOriginV2 {
+            block: finish.accepting_block,
+            daa: finish.accepted_daa,
+            blue_score: finish.accepted_blue_score,
+        };
+        if !point.visible_at_v2(block, ctx.daa_score, ctx.blue_score) {
+            return Err(refuse("worker Finish outside selected prefix"));
+        }
+        check_worker_terminal_v2(&row.fixed, &bundle.result, &bundle.case, receipt, ctx.daa_score, success).map_err(refuse)?;
     }
-    let h = &row.fixed.header;
-    let a = backing.assignment();
-    check_positive_certification_result_links_v2(h, &bundle.result, &bundle.case).map_err(refuse)?;
-    if h.policy != backing.material().certification_policy
-        || h.assignment != a.id()
-        || h.worker != a.bundle.terms.worker
-        || h.worker_key != a.worker_key
-        || h.worker_gain != a.bundle.terms.worker_reward
-        || bundle.case.unresolved_fraud != 0
-        || receipt.origin.accepted_daa > bundle.case.last_event.accepted_daa
-        || receipt.origin.accepted_daa > ctx.daa_score
-        || receipt.origin.accepted_blue_score > ctx.blue_score
-        || row
-            .fixed
-            .finality
-            .is_some_and(|f| f.material != receipt || f.origin != receipt.origin || Some(f.witness) != bundle.case.positive_witness)
-    {
-        return Err(refuse("failed P differs from original Assignment or replayed terminal"));
-    }
+    worker_evidence_at_v2(row, block, ctx.daa_score, ctx.blue_score, debit)?;
     if bundle.case.status == ClaimStatus::PositivePassed {
-        check_session(state, ctx, row, session.ok_or_else(|| refuse("failed P requires actual Finish"))?)?;
+        check_session(state, ctx, row, session.ok_or_else(|| refuse("P requires actual Finish"))?)?;
     } else {
         row.authenticate_votes(&bundle.result.result).map_err(refuse)?;
     }
-    recheck_failed_p_v2(row, bundle.case.status, receipt, ctx.daa_score)?;
-    Ok(true)
-}
-
-pub(super) fn approve_positive_worker_payment_v2(
-    state: &PalwChainStateV2,
-    ctx: &PalwBlockContextV2,
-    session: &NativeAssignedCaseSessionV2,
-) -> Result<PositiveCertifiedWorkerPaymentV2, PalwStateV2Error> {
-    let owned = read(state, certification_subject(session.result()), 0)?;
-    let row = &owned.row;
-    let case = check_session(state, ctx, row, session)?;
-    if !row.fixed.permits_worker_success_v2(case.maturity_daa, ctx.daa_score)
-        || row.fixed.outcome.is_some_and(|(_, at)| {
-            row.votes.iter().any(|v| v.origin.accepted_daa > at || v.origin.accepted_blue_score > ctx.blue_score)
-        })
-        || (row.fixed.header.policy.veto > 0 && row.negative_positions() >= u32::from(row.fixed.header.policy.veto))
-    {
-        return Err(refuse("actual P outcome is not Certified at this worker payment"));
+    if !success {
+        recheck_failed_p_v2(row, bundle.case.status, receipt, ctx.daa_score)?;
+        return Ok(None);
     }
+    let session = session.ok_or_else(|| refuse("missing positive worker session"))?;
     if ctx.daa_score <= session.pending_fraud_bound().latest_decision_daa() {
         return Err(refuse("actual native liability/fraud bound is not closed"));
     }
@@ -1165,16 +1130,17 @@ pub(super) fn approve_positive_worker_payment_v2(
     if a.status != (AssignmentStatusV2::Consumed { case: row.fixed.header.case, result: row.fixed.header.result }) {
         return Err(refuse("Assignment one-use target changed"));
     }
-    Ok(PositiveCertifiedWorkerPaymentV2 {
-        assignment: a.id(),
-        result: row.fixed.header.result,
-        case: row.fixed.header.case,
-        worker: a.bundle.terms.worker,
+    let original = backing.records().first().ok_or_else(|| unavailable("missing Result"))?.carriage();
+    let prefix = original.prefix_state().map_err(|_| unavailable("missing Result prefix"))?;
+    let recipient = worker_recipient_at_result_v2(prefix, a.bundle.terms.worker, &a.worker_key)?;
+    Ok(Some(AssignmentAuthorizedDueV2 {
+        source_leg: 0,
+        kind: AssignmentSettlementLegV2::WorkerPayment,
+        party: principal(&a.worker_key),
+        recipient,
         amount: a.bundle.terms.worker_reward,
-        subject: row.fixed.header.subject,
-        receipt: session.court_material(),
-        worker_key: a.worker_key,
-    })
+        receipt,
+    }))
 }
 
 #[cfg(test)]

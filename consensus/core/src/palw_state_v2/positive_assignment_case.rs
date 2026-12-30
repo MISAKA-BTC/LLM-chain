@@ -2146,7 +2146,7 @@ fn check_replayed_worker_receipt_v2(
     bundle: &PositiveRowBundleV2,
     finish: Option<AcceptedMaterial>,
 ) -> Result<(), PalwStateV2Error> {
-    use crate::palw_positive_assignment_funds_v2::{native_assignment_outpoint_v2, relay_origin_precedes_v2};
+    use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2;
     use misaka_palw_positive_contract::assignment::rows::{AssignmentSettlementFundingV2, AssignmentSettlementLegV2};
     let a = backing.assignment();
     let id = a.id();
@@ -2201,12 +2201,16 @@ fn check_replayed_worker_receipt_v2(
     };
     let NativeRowBody::AssignmentSettlement(s) = value.body else { return Err(refuse("worker settlement key")) };
     let original = backing.records().first().ok_or_else(missing)?.carriage().prefix_state().map_err(|_| missing())?;
-    let worker = original.bond(&PalwBondKeyV2(native_assignment_outpoint_v2(a.bundle.terms.worker))).ok_or_else(missing)?;
+    let recipient =
+        super::positive_assignment_certification::worker_recipient_at_result_v2(original, a.bundle.terms.worker, &a.worker_key)
+            .map_err(|e| match e {
+                PalwStateV2Error::MissingBond(_) => missing(),
+                other => other,
+            })?;
     let route = state.kernel_route_state_v1().ok_or_else(missing)?;
     super::validate_assignment_once_reference_v2(&route.aux, &s).map_err(refuse)?;
-    if worker.pubkey.as_slice() != a.worker_key.as_slice()
-        || s.funding != AssignmentSettlementFundingV2::Poster
-        || s.recipient != Digest(worker.payout_payload.as_bytes())
+    if s.funding != AssignmentSettlementFundingV2::Poster
+        || s.recipient != recipient
         || s.amount != a.bundle.terms.worker_reward
         || s.amount != f.worker.paid
         || Some(s.receipt) != finish
@@ -2514,7 +2518,22 @@ pub fn qualify_worker_payment_candidate_v2(
         return Err(refuse("worker candidate archive does not match the settlement subject"));
     }
     let machine = replay_assigned_court_history_v2(state, backing, &bundle)?;
-    qualify_checked_worker_payment_v2(state, ctx, backing, &machine, transaction, assignment, case, &receipts, input_amounts)
+    qualify_checked_worker_payment_v2(state, ctx, backing, &machine, transaction, assignment, case, &receipts, input_amounts, None)
+}
+
+fn checked_worker(
+    state: &PalwChainStateV2,
+    ctx: &PalwBlockContextV2,
+    backing: &NativeCommittedAssignedCaseV2,
+    bundle: &PositiveRowBundleV2,
+    machine: &NativeAssignedCourtV2,
+    receipt: AcceptedMaterial,
+    debit: Option<AcceptedOrigin>,
+) -> Result<Option<crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDueV2>, PalwStateV2Error> {
+    use misaka_palw_positive_contract::messages::ClaimStatus;
+    let session =
+        (bundle.case.status == ClaimStatus::PositivePassed).then(|| machine.certification_session(state, ctx, backing)).transpose()?;
+    super::positive_assignment_certification::worker_due_v2(state, ctx, backing, bundle, receipt, session.as_ref(), debit)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2528,9 +2547,9 @@ fn qualify_checked_worker_payment_v2(
     case: CaseId,
     receipts: &[AcceptedMaterial],
     input_amounts: &[u64],
+    debit: Option<AcceptedOrigin>,
 ) -> Result<crate::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2, PalwStateV2Error> {
     use crate::palw_positive_assignment_funds_v2::{AssignmentSpendAuthorizationV2, qualify_assignment_spend_v2};
-    use misaka_palw_positive_contract::messages::ClaimStatus;
     let (a, bundle, pin) = rooted_bundle(state, id)?;
     let receipt = machine.accepted_finish.ok_or_else(|| refuse("missing accepted terminal"))?;
     // A later C payment can advance the journal without changing the
@@ -2538,8 +2557,6 @@ fn qualify_checked_worker_payment_v2(
     if &a != backing.assignment() || &pin != backing.pin() || pin.case != case {
         return Err(refuse("Assignment settlement requires its current authenticated terminal receipt"));
     }
-    let session =
-        (bundle.case.status == ClaimStatus::PositivePassed).then(|| machine.certification_session(state, ctx, backing)).transpose()?;
     let policy = &backing.material().assignment_policy;
     let rooted = PositiveRowsV2::new(state).assignment(id).map_err(refuse)?;
     super::positive_assignment::check_poster_open_v2(state, backing.open_carriage(), &a, &rooted.funding)?;
@@ -2552,14 +2569,21 @@ fn qualify_checked_worker_payment_v2(
         backing.material().native_assignment_journal_storage_limit_v2(),
         transaction.payload.len().checked_sub(3).ok_or_else(|| refuse("missing op12 payload"))?,
     )?;
-    let plan = if super::positive_assignment_certification::failed_worker_condition_v2(
-        state,
-        ctx,
-        backing,
-        &bundle,
-        receipt,
-        session.as_ref(),
-    )? {
+    let plan = if let Some(due) = checked_worker(state, ctx, backing, &bundle, machine, receipt, debit)? {
+        let before = rooted.funding;
+        let protected_after = [0, before.fee.remaining, before.capital.remaining, 0];
+        let authorization = AssignmentSpendAuthorizationV2 {
+            before,
+            dues: vec![due],
+            protected_after,
+            daa: ctx.daa_score,
+            max_frame_bytes: policy.max_frame_bytes,
+            max_history_frames: policy.max_history_frames,
+            payload: transaction.payload.clone(),
+        };
+        qualify_assignment_spend_v2(&authorization.before, &authorization, transaction, input_amounts, ctx.daa_score)
+            .map_err(refuse)?
+    } else {
         crate::palw_positive_assignment_funds_v2::check_archived_assignment_funding_v2(
             &a.bundle,
             &rooted.funding,
@@ -2577,30 +2601,6 @@ fn qualify_checked_worker_payment_v2(
             policy.max_history_frames,
         )
         .map_err(refuse)?
-    } else {
-        let session = session.ok_or_else(|| refuse("worker requires actual positive terminal"))?;
-        let payment = super::positive_assignment_certification::approve_positive_worker_payment_v2(state, ctx, &session)?;
-        if payment.assignment() != id || payment.case() != case {
-            return Err(refuse("worker payment differs from the certified Assignment"));
-        }
-        let original = backing.records().first().ok_or_else(missing)?.carriage();
-        let due = payment.due_v2(original.prefix_state().map_err(|_| missing())?)?;
-        if receipts != [due.receipt] {
-            return Err(refuse("worker payment must name the exact certified Finish receipt"));
-        }
-        let before = rooted.funding;
-        let protected_after = [0, before.fee.remaining, before.capital.remaining, 0];
-        let authorization = AssignmentSpendAuthorizationV2 {
-            before,
-            dues: vec![due],
-            protected_after,
-            daa: ctx.daa_score,
-            max_frame_bytes: policy.max_frame_bytes,
-            max_history_frames: policy.max_history_frames,
-            payload: transaction.payload.clone(),
-        };
-        qualify_assignment_spend_v2(&authorization.before, &authorization, transaction, input_amounts, ctx.daa_score)
-            .map_err(refuse)?
     };
     if backing.material().funding_relay.requires_relay() {
         check_poster_relay_v2(state, ctx.daa_score, &rooted.assignment, &plan)?;
@@ -2795,7 +2795,18 @@ impl TransitionBuilder<'_> {
         input_amounts: &[u64],
     ) -> Result<crate::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2, PalwStateV2Error> {
         let (backing, machine, _) = self.prepare_case_subject_v2(action, case, None)?;
-        qualify_checked_worker_payment_v2(&self.state, ctx, backing, &machine, action.transaction(), id, case, receipts, input_amounts)
+        qualify_checked_worker_payment_v2(
+            &self.state,
+            ctx,
+            backing,
+            &machine,
+            action.transaction(),
+            id,
+            case,
+            receipts,
+            input_amounts,
+            Some(action.origin()),
+        )
     }
 
     fn prepare_case_predecessor_v2<'a>(

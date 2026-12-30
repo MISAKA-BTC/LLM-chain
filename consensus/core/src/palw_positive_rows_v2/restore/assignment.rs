@@ -466,8 +466,8 @@ impl Reader<'_> {
     // still re-authenticate all votes and resolve the literal Finish.
     fn check_worker_decision(&mut self, a: &AssignmentRow, payment: &AssignmentSettlementRow) -> Result<(), PositiveRowErrorV2> {
         use crate::palw_positive_certification_v2::{
-            POSITIVE_CERTIFICATION_TABLE_V2, check_worker_debit_decision_v2, checked_positive_projection_v2,
-            positive_certification_key_v2,
+            POSITIVE_CERTIFICATION_TABLE_V2, check_worker_debit_decision_v2, positive_certification_key_v2,
+            worker_projection_at_debit_v2,
         };
         let AssignmentStatusV2::Consumed { case, result } = a.status else { return inconsistent() };
         let result = self.result(result)?;
@@ -476,11 +476,12 @@ impl Reader<'_> {
         add(&mut self.report.reference_reads, 1)?;
         let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(subject));
         let bytes = self.aux.get(&key).ok_or(PositiveRowErrorV2::MissingRequiredRow)?;
-        let fixed = checked_positive_projection_v2(&key.1, bytes, None)?.fixed;
+        let fixed = worker_projection_at_debit_v2(&key.1, bytes, payment.origin)?.fixed;
         add(&mut self.report.decoded_rows, 1)?;
         add(&mut self.report.decoded_row_bytes, bytes.len() as u64)?;
         if fixed.header.assignment != a.id()
             || fixed.header.worker != a.bundle.terms.worker
+            || fixed.header.worker_key != a.worker_key
             || fixed.header.worker_gain != a.bundle.terms.worker_reward
         {
             return inconsistent();

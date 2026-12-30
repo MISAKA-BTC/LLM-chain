@@ -335,6 +335,25 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         released.fixed.liability_release = Some(release);
         install(&mut cold, &released);
         assert_eq!(project(&borsh::to_vec(&released).unwrap()).unwrap().tally.reserved, 0);
+        // The payment projection must use the debit position. A later
+        // liability release must not retroactively invalidate that payment.
+        let mut later = released.clone();
+        later.fixed.liability_release.as_mut().unwrap().point.blue_score = 9;
+        let debit = at_spend(mature);
+        let at_debit = |row: &PositiveCertificationRowV2, origin| {
+            worker_projection_at_debit_v2(&key.1, &borsh::to_vec(row).unwrap(), origin)
+        };
+        assert!(at_debit(&later, debit).is_ok());
+        let mut future_vote = decided.clone();
+        future_vote.votes[0].origin.accepted_blue_score = debit.accepted_blue_score + 1;
+        assert!(project(&borsh::to_vec(&future_vote).unwrap()).is_ok());
+        assert!(at_debit(&future_vote, debit).is_err());
+        assert!(at_debit(&p, origin_at(6)).is_ok());
+        assert!(at_debit(&p, origin_at(5)).is_err());
+        assert!(at_debit(&p, origin_at(4)).is_err());
+        let mut drawn = p.clone();
+        drawn.votes.clear();
+        assert!(at_debit(&drawn, AcceptedOrigin { accepting_block: debit.accepting_block, ..origin() }).is_err());
         let mut wrong_release = released.clone();
         wrong_release.votes[0].liability_amount = 0;
         reject(&mut cold, borsh::to_vec(&wrong_release).unwrap());

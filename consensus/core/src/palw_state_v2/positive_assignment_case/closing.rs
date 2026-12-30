@@ -2,9 +2,7 @@
 //! selected journal. No transaction, auxiliary row or caller can supply this
 //! result. Keep progress, missing history and unresolved per-service rights
 //! distinct from an actual release.
-use super::super::positive_assignment_certification::{
-    approve_positive_worker_payment_v2, failed_worker_condition_v2, reserve_p_workspace,
-};
+use super::super::positive_assignment_certification::reserve_p_workspace;
 use super::*;
 use crate::{
     palw_positive_assignment_funds_v2::{AssignmentAuthorizedDueV2, relay_origin_precedes_v2 as precedes},
@@ -201,33 +199,6 @@ impl ServiceReplayV2 {
 
 fn add(a: u64, b: u64) -> Result<u64, PalwStateV2Error> {
     a.checked_add(b).ok_or_else(|| refuse("Case service arithmetic overflow"))
-}
-
-fn checked_worker(
-    state: &PalwChainStateV2,
-    ctx: &PalwBlockContextV2,
-    backing: &NativeCommittedAssignedCaseV2,
-    bundle: &PositiveRowBundleV2,
-    machine: &NativeAssignedCourtV2,
-    receipt: AcceptedMaterial,
-) -> Result<Option<AssignmentAuthorizedDueV2>, PalwStateV2Error> {
-    let id = backing.assignment().id();
-    let pin = backing.pin();
-    let session =
-        (bundle.case.status == ClaimStatus::PositivePassed).then(|| machine.certification_session(state, ctx, backing)).transpose()?;
-    if failed_worker_condition_v2(state, ctx, backing, bundle, receipt, session.as_ref())? {
-        return Ok(None);
-    }
-    let payment = approve_positive_worker_payment_v2(state, ctx, session.as_ref().ok_or_else(missing)?)?;
-    if payment.assignment() != id || payment.case() != pin.case || payment.result() != pin.result {
-        return Err(refuse("close certification differs from selected Use or Finish"));
-    }
-    let original = backing.records().first().ok_or_else(missing)?.carriage();
-    let due = payment.due_v2(original.prefix_state().map_err(|_| missing())?)?;
-    if due.receipt != receipt {
-        return Err(refuse("close worker due is for a different Finish"));
-    }
-    Ok(Some(due))
 }
 
 #[derive(Default)]
@@ -468,7 +439,7 @@ fn replay_for_close(
     if attestors == AttestorState::Waiting {
         return Ok(None);
     }
-    let worker = checked_worker(state, ctx, backing, &bundle, &machine, finish)?;
+    let worker = checked_worker(state, ctx, backing, &bundle, &machine, finish, None)?;
     let totals = source_totals(state, &a, &bundle, &machine)?;
     let fund = &bundle.funding;
     let unpaid = totals.reconcile(bundle.case.miner_data, bundle.case.usage.fee, fund.fee.paid, fund.fee.remaining)?;

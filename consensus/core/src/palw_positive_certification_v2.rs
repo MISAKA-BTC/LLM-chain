@@ -572,8 +572,34 @@ impl CheckedPositiveProjection {
 #[inline(never)]
 pub(crate) fn checked_positive_projection_v2(
     key: &[u8],
+    raw: &[u8],
+    wanted: Option<Digest>,
+) -> Result<CheckedPositiveProjection, ContractError> {
+    project_positive_row(key, raw, wanted, None)
+}
+
+/// A later liability release may be visible in the restored image.
+/// Only evidence used by the decision must precede the original debit.
+pub(crate) fn worker_projection_at_debit_v2(
+    key: &[u8],
+    raw: &[u8],
+    debit: AcceptedOrigin,
+) -> Result<CheckedPositiveProjection, ContractError> {
+    project_positive_row(key, raw, None, Some(debit))
+}
+
+impl PositiveCertificationDrawOriginV2 {
+    pub(crate) fn visible_at_v2(self, block: NativeHash64, daa: u64, blue: u64) -> bool {
+        if self.block == block { self.daa == daa && self.blue_score == blue } else { self.daa <= daa && self.blue_score < blue }
+    }
+}
+
+#[inline(never)]
+fn project_positive_row(
+    key: &[u8],
     mut raw: &[u8],
     wanted: Option<Digest>,
+    debit: Option<AcceptedOrigin>,
 ) -> Result<CheckedPositiveProjection, ContractError> {
     use ContractError as E;
     if key.len() != 65 || key[0] != b'P' || raw.len() > MAX_POSITIVE_CERTIFICATION_ROW_BYTES_V2 {
@@ -589,6 +615,9 @@ pub(crate) fn checked_positive_projection_v2(
         0 => None,
         1 => {
             let meta = PositiveCertificationDrawMetaV2::deserialize(&mut raw).map_err(|_| E::NonCanonical)?;
+            if debit.is_some_and(|d| !meta.origin.visible_at_v2(d.accepting_block, d.accepted_daa, d.accepted_blue_score)) {
+                return Err(E::Identity);
+            }
             n = u32::deserialize(&mut raw).map_err(|_| E::NonCanonical)? as usize;
             if n > usize::from(fixed.header.policy.m) {
                 return Err(E::Budget);
@@ -601,7 +630,13 @@ pub(crate) fn checked_positive_projection_v2(
         _ => return Err(E::NonCanonical),
     };
     let count = u32::deserialize(&mut raw).map_err(|_| E::NonCanonical)? as usize;
-    let votes = (0..count).map(|_| PositiveCertificationVoteV2::deserialize(&mut raw).map_err(|_| E::NonCanonical));
+    let votes = (0..count).map(|_| {
+        let vote = PositiveCertificationVoteV2::deserialize(&mut raw).map_err(|_| E::NonCanonical)?;
+        if debit.is_some_and(|d| !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(vote.origin, d)) {
+            return Err(E::Identity);
+        }
+        Ok(vote)
+    });
     let tally = check_shape(&fixed, draw.as_ref().map(|d| (d, &positions[..n])), votes, wanted)?;
     if !raw.is_empty() {
         return Err(E::NonCanonical);
@@ -664,6 +699,24 @@ pub(crate) fn check_worker_debit_decision_v2(
     success: bool,
 ) -> Result<(), ContractError> {
     use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as before;
+    if !before(finish.origin, debit) {
+        return Err(ContractError::Identity);
+    }
+    check_worker_terminal_v2(fixed, result, case, finish, debit.accepted_daa, success)
+}
+
+/// Common to tentative qualification, the accepting writer and a historical
+/// debit. A candidate without an assigned transaction ordinal cannot assert
+/// same-block ordering. The writer and replay check that separately.
+pub(crate) fn check_worker_terminal_v2(
+    fixed: &PositiveCertificationFixedV2,
+    result: &ResultRow,
+    case: &CaseRow,
+    finish: AcceptedMaterial,
+    now: u64,
+    success: bool,
+) -> Result<(), ContractError> {
+    use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as before;
     use PositiveCertificationOutcomeV2 as O;
     use misaka_palw_positive_contract::messages::ClaimStatus;
 
@@ -673,9 +726,9 @@ pub(crate) fn check_worker_debit_decision_v2(
     fixed.check_liability_release_v2()?;
     let (outcome, decided) = fixed.outcome.ok_or(ContractError::Identity)?;
     if decided < h.commit_origin.accepted_daa
-        || decided > debit.accepted_daa
+        || decided > now
         || !before(result.origin, finish.origin)
-        || !before(finish.origin, debit)
+        || finish.origin.accepted_daa > now
         || (finish.origin != case.last_event && !before(finish.origin, case.last_event))
         || fixed
             .finality
@@ -685,7 +738,7 @@ pub(crate) fn check_worker_debit_decision_v2(
         return Err(ContractError::Identity);
     }
     let valid = match (success, case.status, outcome) {
-        (true, ClaimStatus::PositivePassed, O::Certified) => fixed.permits_worker_success_v2(case.maturity_daa, debit.accepted_daa),
+        (true, ClaimStatus::PositivePassed, O::Certified) => fixed.permits_worker_success_v2(case.maturity_daa, now),
         // A draw can expire before Finish. No such failure, even with a
         // positive vote, substitutes for release of that voter's collateral.
         (false, ClaimStatus::PositivePassed, O::Expired | O::NoPopulation | O::NotCertified | O::Vetoed) => true,
@@ -902,4 +955,22 @@ pub fn authorize_assigned_p_source_request_v2(
         request_before,
         service_before: bundle.case.service.deadline,
     })
+}
+
+#[cfg(test)]
+mod worker_point_tests {
+    use super::*;
+
+    #[test]
+    fn worker_draw_must_be_visible_on_both_clocks_and_the_same_selected_block_at_a_tie() {
+        let block = NativeHash64([1; 64]);
+        let next = NativeHash64([2; 64]);
+        let point = PositiveCertificationDrawOriginV2 { block, daa: 40, blue_score: 7 };
+        assert!(point.visible_at_v2(block, 40, 7));
+        assert!(point.visible_at_v2(next, 40, 8));
+        assert!(!point.visible_at_v2(next, 40, 7));
+        assert!(!point.visible_at_v2(next, 39, 8));
+        assert!(!point.visible_at_v2(block, 41, 7));
+        assert!(!point.visible_at_v2(block, 40, 8));
+    }
 }
