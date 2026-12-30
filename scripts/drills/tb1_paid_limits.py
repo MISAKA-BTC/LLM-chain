@@ -13,7 +13,8 @@ import time
 from protected_claim_observation import hash64, require, unsigned
 from tb1_session import unique
 
-DAY = 86400
+HALF_DAY = 43_200
+DAY = 2 * HALF_DAY
 WEEK = 7 * DAY
 NS = 1_000_000_000
 
@@ -141,9 +142,12 @@ class SessionClock:
         now = time.time_ns()
         elapsed = now - self.operation['wallNs']
         monotonic = int(time.monotonic() * NS) - self.operation['monotonicNs']
-        for seconds in (DAY, WEEK):
+        # Capture the early observation at the original operation origin.
+        # Neither a wall-clock jump nor a restart can grant 12h of uptime.
+        for seconds in (HALF_DAY, DAY, WEEK):
             path = self.root / f'elapsed-{seconds}.json'
-            if seconds <= self.seconds and max(elapsed, monotonic) >= seconds * NS and not os.path.lexists(path):
+            observed = min(elapsed, monotonic) if seconds == HALF_DAY else max(elapsed, monotonic)
+            if seconds <= self.seconds and observed >= seconds * NS and not os.path.lexists(path):
                 _save(path, dict(self.bound, operationSha256=sha256(_json(self.operation)).hexdigest(),
                                  observedWallNs=now, elapsedNs=elapsed, monotonicElapsedNs=monotonic, resumed=self.resumed,
                                  nodes=[p.poll() for p in children], workers=[p.poll() for p in workers],

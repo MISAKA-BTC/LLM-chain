@@ -94,7 +94,7 @@ class Limits(unittest.TestCase):
         self.assertEqual(resumed.begin(), stop)
         child = Mock()
         child.poll.return_value = None
-        for delta in (bounds.DAY, bounds.WEEK):
+        for delta in (bounds.HALF_DAY, bounds.DAY, bounds.WEEK):
             advance(3000 + delta)
             resumed.sample([child]*8, [child], True)
             row = bounds._load(resumed.root/f'elapsed-{delta}.json')
@@ -106,6 +106,34 @@ class Limits(unittest.TestCase):
         resumed.lock.close()
         with self.assertRaisesRegex(ValueError, 'expired'):
             self.clock(stop)
+
+    @patch('tb1_paid_limits.time')
+    def test_half_day_is_a_checkpoint_not_a_new_lease(self, time):
+        time.monotonic.return_value = 100
+        time.time_ns.return_value = 100 * bounds.NS
+        clock = self.clock(100)
+        stop = clock.begin()
+        live = Mock()
+        live.poll.return_value = None
+        path = clock.root/'elapsed-43200.json'
+        for wall, monotonic in [(43199,43199), (43200,43199), (43199,43200)]:
+            time.monotonic.return_value = 100 + monotonic
+            time.time_ns.return_value = (100 + wall) * bounds.NS
+            clock.sample([live]*8, [live], False)
+            self.assertFalse(path.exists())
+        time.monotonic.return_value = 43300
+        time.time_ns.return_value = 43300 * bounds.NS
+        clock.sample([live]*8, [live], True)
+        first = bounds._load(path)
+        self.assertFalse(first['qualification'])
+        self.assertFalse(first['resumed'])
+        self.assertTrue(first['firstFinalObserved'])
+        self.assertEqual(first['monotonicElapsedNs'], 43200 * bounds.NS)
+        clock.sample([], [], False)
+        self.assertEqual(first, bounds._load(path))
+        self.assertEqual(clock.until, stop)
+        self.assertFalse(clock.expired())
+        self.assertFalse((clock.root/'elapsed-86400.json').exists())
 
     @patch('tb1_paid_limits.time')
     def test_short_preparation_counts_against_total(self, time):
