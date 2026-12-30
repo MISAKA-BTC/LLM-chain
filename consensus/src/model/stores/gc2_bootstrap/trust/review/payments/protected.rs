@@ -72,7 +72,11 @@ impl<'a> Settlements<'a> {
     // A later payment of a formerly pending row can refer to another
     // generation's intermediate point. Group across all archives before
     // reading the first point, and never include orphaned reservations.
-    fn plan<'b>(&'b self, inherited: &'b [Inherited<'b>]) -> io::Result<BTreeMap<Hash64, Requests<'b>>> {
+    fn plan<'b>(
+        &'b self,
+        inherited: &'b [Inherited<'b>],
+        mut ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+    ) -> io::Result<BTreeMap<Hash64, Requests<'b>>> {
         let mut wanted: BTreeSet<_> = self
             .receipts
             .values()
@@ -87,6 +91,41 @@ impl<'a> Settlements<'a> {
             for edge in *path {
                 if wanted.remove(&edge.block) {
                     groups.insert(edge.block, Requests::new());
+                }
+            }
+        }
+        // An obligation still pending at the last shared point can
+        // settle beyond every archived export. Reopen the actual payment
+        // block even if it is not an edge of any reviewed generation.
+        for &(_, paid) in &self.later {
+            if wanted.remove(&paid) {
+                groups.insert(paid, Requests::new());
+            }
+        }
+        // A signature can predate the retained history. For an unknown
+        // point, only extend the read when it follows a selected unpaid
+        // observation of that same request. An orphaned export cannot
+        // establish that lower bound. Coalesce identical history walks.
+        if !wanted.is_empty() && !self.later.is_empty() {
+            let mut checked = BTreeSet::new();
+            for origin in inherited {
+                let (rows, through, selected) = match origin {
+                    Inherited::Selected(rows, through) => (rows, *through, None),
+                    Inherited::Displaced { rows, through, selected } => (rows, *through, Some(selected)),
+                };
+                for row in rows.payouts {
+                    if row.paid.is_some() || selected.is_some_and(|set| !set.contains(&row.block)) {
+                        continue;
+                    }
+                    let Some((receipt, _)) = self.receipts.get(&row.request.id()?) else { continue };
+                    let signed = receipt.prefix.block;
+                    if wanted.contains(&signed)
+                        && checked.insert((through, signed))
+                        && (through == signed || ancestor(through, signed)?)
+                    {
+                        groups.insert(signed, Requests::new());
+                        wanted.remove(&signed);
+                    }
                 }
             }
         }
@@ -134,7 +173,7 @@ impl<'a> Settlements<'a> {
             return Ok(verified);
         }
         owner.reviewing(Progress::ProtectedPayments);
-        for (block, requests) in self.plan(inherited)? {
+        for (block, requests) in self.plan(inherited, |a, b| reader.ancestor(a, b))? {
             owner.reviewing(if requests.values().any(|(_, receipt)| receipt.block == block) {
                 Progress::AcceptedPayments
             } else {
@@ -193,12 +232,15 @@ mod tests {
         for origin in &origins {
             origin.inspect(|_| panic!(), |id| Ok(Some(if id == a { first } else { second })), &mut ledger).unwrap();
         }
-        let groups = ledger.plan(&origins).unwrap();
-        assert_eq!(groups.len(), 1);
+        let groups = ledger.plan(&origins, |_, _| panic!()).unwrap();
+        assert_eq!(groups.len(), 2);
+        // The second payment was made after its reviewed pending point.
+        // Both requests share the same accepting block.
+        assert_eq!(groups[&receipt.block].len(), 2);
         let prefix = receipt.prefix;
         let requests = &groups[&prefix.block];
         assert_eq!(requests.len(), 2);
-        assert!(ledger.plan(&origins[..1]).is_err());
+        assert!(ledger.plan(&origins[..1], |_, _| panic!()).is_err());
         let check = |block, root, daa, prior| {
             check_opening(prefix.block, requests, block, root, daa, |id| {
                 if id == a {
@@ -217,6 +259,55 @@ mod tests {
         for prior in [None, Some(stale), Some(first)] {
             assert!(check(prefix.block, prefix.root, receipt.daa, prior).is_err());
         }
+    }
+
+    #[test]
+    fn a_post_export_settlement_reopens_its_acceptance_and_only_the_retained_signed_point() {
+        let h = Hash64::from_u64_word;
+        let (first, receipt) = payout_fixture();
+        let second = v2::LockRow { request: v2::Request { nonce: 2, source: h(71), ..first.request }, ..first };
+        let later = v2::Payment { tx: h(72), fee_tx: h(73), ..receipt };
+        let rows = [first, second];
+        let external = External { locks: &[], payouts: &rows };
+        let through = h(74);
+        let origins = [
+            Inherited::Selected(external, through),
+            Inherited::Displaced { rows: external, selected: BTreeSet::new(), through: h(75) },
+        ];
+        let a = first.request.id().unwrap();
+        let b = second.request.id().unwrap();
+        let paid = v2::LockRow { paid: Some(receipt), ..first };
+        let other = v2::LockRow { paid: Some(later), ..second };
+        let mut ledger = Settlements::default();
+        origins[0].inspect(|_| panic!(), |id| Ok(Some(if id == a { paid } else { other })), &mut ledger).unwrap();
+        assert!(ledger.replayed.is_empty());
+        for covered in [false, true] {
+            let mut reads = 0;
+            let groups = ledger
+                .plan(&origins, |base, signed| {
+                    reads += 1;
+                    assert_eq!((base, signed), (through, receipt.prefix.block));
+                    Ok(covered)
+                })
+                .unwrap();
+            assert_eq!(reads, 1);
+            assert_eq!(groups.contains_key(&receipt.prefix.block), covered);
+            let accepted = &groups[&receipt.block];
+            assert_eq!(accepted.len(), 2);
+            assert!(accepted.contains_key(&b));
+            let inspect = |row| {
+                check_opening(receipt.block, accepted, receipt.block, h(76), receipt.daa, |id| {
+                    Ok(if id == a { row } else { Some(other) })
+                })
+            };
+            inspect(Some(paid)).unwrap();
+            assert!(inspect(Some(first)).is_err());
+            assert!(inspect(None).is_err());
+            assert!(inspect(Some(v2::LockRow { paid: Some(later), ..first })).is_err());
+        }
+        let failed = ledger.plan(&origins, |_, _| Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(ledger.plan(&origins, |_, _| Ok(true)).unwrap().len(), 2);
     }
 
     #[test]
@@ -271,7 +362,7 @@ mod tests {
         let first = lock.request.id().unwrap();
         ledger.observe(first, &paid, receipt).unwrap();
         ledger.observe(other.request.id().unwrap(), &other, next).unwrap();
-        let groups = ledger.plan(&origins).unwrap();
+        let groups = ledger.plan(&origins, |_, _| panic!()).unwrap();
         assert_eq!(groups.len(), 1);
         let requests = &groups[&receipt.block];
         assert_eq!(requests.len(), 2);
@@ -312,7 +403,7 @@ mod tests {
         let mut ledger = Settlements::default();
         let edge = [Edge { parent: lock.block, block: receipt.prefix.block, coinbase: h(34), drain: &[] }];
         ledger.observe(lock.request.id().unwrap(), &lock, receipt).unwrap();
-        assert!(ledger.plan(&origins).unwrap().is_empty());
+        assert!(ledger.plan(&origins, |_, _| panic!()).unwrap().is_empty());
         ledger.replayed.push(&edge);
         let cut = Publication { tip: h(35), generation: 2, import_epoch: 3 };
         let native = Absent { tip: cut.tip, expected: receipt.prefix.block };
@@ -320,10 +411,18 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(*owner.review_progress.lock().unwrap(), Progress::ProtectedPayments);
         ledger.snapshots.insert(receipt.prefix.block, Snapshot { block: receipt.prefix.block, daa: receipt.daa, rows: &rows });
-        assert!(ledger.plan(&origins).unwrap().is_empty());
+        assert!(ledger.plan(&origins, |_, _| panic!()).unwrap().is_empty());
         let accepted = [Edge { parent: receipt.prefix.block, block: receipt.block, coinbase: h(36), drain: &[] }];
         ledger.replayed.push(&accepted);
         let native = Absent { tip: cut.tip, expected: receipt.block };
+        let error = ledger.open_payment_points(&owner, Reader::Online(&native), cut, &origins).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(*owner.review_progress.lock().unwrap(), Progress::AcceptedPayments);
+
+        // A settled request beyond the original export must use the
+        // same retryable reader even with no archived edge at acceptance.
+        ledger.replayed.clear();
+        ledger.record(h(33), lock.request.id().unwrap(), &lock, receipt).unwrap();
         let error = ledger.open_payment_points(&owner, Reader::Online(&native), cut, &origins).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(*owner.review_progress.lock().unwrap(), Progress::AcceptedPayments);
