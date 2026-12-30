@@ -8,7 +8,9 @@ use crate::{
 use kaspa_consensus_core::Hash64;
 use kaspa_rpc_core::api::rpc::RpcApi;
 use misaka_palw_sdk::{
-    positive_source::{Charge, Observation, Query, selected_source_accounting, selected_source_payment},
+    positive_source::{
+        Charge, Observation, PaymentCandidate, Query, selected_source_accounting, selected_source_candidate, selected_source_payment,
+    },
     resident_job::checked_import,
 };
 use serde_json::{Value, json};
@@ -75,6 +77,22 @@ fn document(network: &str, report: Observation, amounts_only: bool, service_cost
     Ok(doc)
 }
 
+fn candidate_document(candidate: std::io::Result<Option<PaymentCandidate>>) -> Value {
+    match candidate {
+        Ok(Some(c)) => json!({
+            "acceptanceOrder": if c.ordered_carrier_index.is_some() { "gc2Committed" } else { "ownNodeObservation" },
+            "orderedCarrierIndex": c.ordered_carrier_index.map(|n|n.to_string()),
+            "status":"prepared","carrierBlock":c.carrier,"payloadHex":faster_hex::hex_string(&c.payload),
+            "input":{"transactionId":c.debit.transaction_id,"index":c.debit.index.to_string(),"amount":c.input_amount.to_string()},
+            "payment":{"index":"0","recipient":c.recipient,"amount":c.amount.to_string()},
+            "continuation":{"index":"1","reuseInputScript":true,"amount":c.continuation.to_string()},
+            "externalFeeRequired":true,"relayChecked":false,"admissionChecked":false,"selectedSpendRecheckRequired":true
+        }),
+        Ok(None) => json!({"status":"held","reason":"noSelectedUnpaidReceipt"}),
+        Err(_) => json!({"status":"held","reason":"selectedHistoryUnavailableOrChanged"}),
+    }
+}
+
 fn summary(d: &Value) -> String {
     let mut out = format!(
         "Selected block {}\nRequest {}  Result {}  Unit {}\n",
@@ -83,6 +101,18 @@ fn summary(d: &Value) -> String {
         text(&d["result"]),
         text(&d["unit"])
     );
+    if let Some(c) = d.get("paymentCandidate") {
+        if c["status"] == "prepared" {
+            out += &format!(
+                "Unsigned payload prepared · order {} · carrier {} · continuation {} sompi · see --json for payload and inputs\nExternal fee required. Recheck the selected spend, R2 and admission.\n",
+                text(&c["acceptanceOrder"]),
+                text(&c["carrierBlock"]),
+                text(&c["continuation"]["amount"])
+            );
+        } else {
+            out += &format!("Payment candidate held · {}\n", text(&c["reason"]));
+        }
+    }
     if d["found"] != true {
         out += &format!("Observation held · {}\n", text(&d["reason"]));
         return out;
@@ -132,6 +162,7 @@ pub(crate) async fn read(
     json: bool,
     amounts_only: bool,
     service_costs: bool,
+    payment_candidate: bool,
 ) -> CliResult {
     if request == Hash64::default() || result == Hash64::default() {
         return Err(CliError::generic("enter the accepted source RequestId and ResultId"));
@@ -151,6 +182,8 @@ pub(crate) async fn read(
             selected_source_accounting(client, genesis, q).await
         }
         .map_err(|_| CliError::generic("source history unavailable on the configured operator RPC"))?;
+        let candidate =
+            if payment_candidate { Some(selected_source_candidate(client, &reader.params, &observation).await) } else { None };
         if client.get_sink().await.map_err(|_| changed())?.sink != parent
             || checked_import(client, &reader.params).await.map_err(|_| changed())? != epoch
             || observation.status.as_ref().is_ok_and(|s| epoch.is_some_and(|e| e != s.import_epoch))
@@ -158,7 +191,11 @@ pub(crate) async fn read(
         {
             return Err(changed());
         }
-        document(&ctx.network, observation, amounts_only, service_costs)
+        let mut doc = document(&ctx.network, observation, amounts_only, service_costs)?;
+        if let Some(candidate) = candidate {
+            doc["paymentCandidate"] = candidate_document(candidate);
+        }
+        Ok(doc)
     }
     .await;
     let _ = client.disconnect().await;
@@ -184,10 +221,18 @@ mod tests {
         assert_eq!(d["reason"], "missingOriginal");
         assert_eq!(d["unit"], u64::MAX.to_string());
         assert!(d.get("details").is_none() && d["signingAuthorized"] == false && d["spendingAuthorized"] == false);
+        assert!(d.get("paymentCandidate").is_none());
+        for candidate in [Ok(None), Err(std::io::ErrorKind::WouldBlock.into())] {
+            let held = candidate_document(candidate);
+            assert_eq!(held["status"], "held");
+            assert!(held.get("payloadHex").is_none());
+        }
         let request = q.request.to_string();
         let result = q.result.to_string();
         let args = ["misaka", "palw", "positive-source-payment", "--request", &request, "--result", &result, "--unit", "0"];
         assert!(crate::Cli::try_parse_from(args).is_ok());
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--payment-candidate"])).is_ok());
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--payment-candidate", "--amounts-only"])).is_err());
         assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--service-costs"])).is_ok());
         assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--service-costs", "--amounts-only"])).is_err());
         assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--amounts-only"])).is_ok());

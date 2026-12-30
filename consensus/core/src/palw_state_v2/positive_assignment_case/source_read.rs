@@ -1,6 +1,7 @@
 //! Read projection of the same authenticated Case replay used by the writer.
 //! A snapshot alone is not a live service authorization. Consensus must bind it
 //! to its own publication/import generation and current real funding UTXO.
+mod candidate;
 use super::source::capacity;
 use super::*;
 use crate::{
@@ -204,8 +205,17 @@ pub fn replay_assigned_source_projection_v2(
         let amounts = basis
             .reprice(Hash64::from_bytes(quote.schedule.0), &close)
             .ok_or_else(|| refuse("inconsistent Case source reservation"))?;
-        if (amounts.reserved, amounts.unpaid, amounts.paid, amounts.fee_remaining, amounts.unit)
-            != (pending, unpaid, machine.settled_source_fee, funding.fee.remaining, quote.amount)
+        // An overlapping request must point at the same actual first
+        // opening. A matching aggregate cannot by itself place the unit
+        // in the unpaid set after a debit, rollback or import.
+        let group = match charge {
+            PositiveSourceChargeV2::Reserved => reserved,
+            PositiveSourceChargeV2::Earned { payment: Some(_), .. } => paid_units,
+            PositiveSourceChargeV2::Earned { payment: None, .. } => unpaid_units,
+        };
+        if !basis.includes_unit(group)
+            || (amounts.reserved, amounts.unpaid, amounts.paid, amounts.fee_remaining, amounts.unit)
+                != (pending, unpaid, machine.settled_source_fee, funding.fee.remaining, quote.amount)
             || reserved.units.checked_add(paid_units.units).and_then(|n| n.checked_add(unpaid_units.units))
                 != Some(ledger.quoted_units_v2())
         {

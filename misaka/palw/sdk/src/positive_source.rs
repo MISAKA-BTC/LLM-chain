@@ -31,3 +31,6 @@ async fn read(client: &(impl RpcApi + ?Sized), genesis: Hash64, query: Query, ac
     }
     Observation::decode_view(&reply, genesis, query, accounting)
 }
+
+mod candidate;
+pub use candidate::{PaymentCandidate, selected_source_candidate};
