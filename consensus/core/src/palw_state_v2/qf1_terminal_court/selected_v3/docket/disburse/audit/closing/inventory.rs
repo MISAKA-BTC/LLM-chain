@@ -6,14 +6,22 @@ use upload::DepositHistory;
 
 pub(super) struct Inventory {
     scope: court::Scope,
-    publication: Option<Publications>,
+    // Keep the signed carrier identity even for a cut before the first
+    // paid filing. Such a cut has no deposit or storage reserve ID.
+    publication: Option<(Publications, Hash64)>,
     fixed: court::FailureRecord,
     // Keep the per-source identity only, never another copy of part bodies.
     balances: BTreeMap<Hash64, Hash64>,
 }
 
 impl Inventory {
-    fn capture(book: &Book, deposits: &BTreeMap<Hash64, DepositHistory>, fixed: court::FailureRecord, lock: bool) -> io::Result<Self> {
+    fn capture(
+        book: &Book,
+        deposits: &BTreeMap<Hash64, DepositHistory>,
+        fixed: court::FailureRecord,
+        lock: bool,
+        carriers: Hash64,
+    ) -> io::Result<Self> {
         let mut balances = BTreeMap::new();
         if book.entries.len() != deposits.len() {
             return Err(invalid());
@@ -38,12 +46,12 @@ impl Inventory {
                 return Err(invalid());
             }
         }
-        Ok(Self { scope: book.scope, publication: Some(book.times.clone()), fixed, balances })
+        Ok(Self { scope: book.scope, publication: Some((book.times.clone(), carriers)), fixed, balances })
     }
 
     fn check(&self, at: Observed, book: &Book, actual: &Accounts) -> io::Result<()> {
         // A quiet lock need not rewrite an already closed docket.
-        let mut publication = self.publication.clone().ok_or_else(invalid)?;
+        let (mut publication, _) = self.publication.clone().ok_or_else(invalid)?;
         publication.clock = book.times.clock;
         if book.scope != self.scope
             || book.times != publication
@@ -99,11 +107,12 @@ impl Closing {
         book: &Book,
         deposits: &BTreeMap<Hash64, DepositHistory>,
         fixed: court::FailureRecord,
+        carriers: (Hash64, Hash64),
     ) -> io::Result<()> {
         let limits = book.times.limits;
         let claim = book.times.claim;
         let mut retain = |at: Observed, last, lock| {
-            let inventory = Inventory::capture(book, deposits, fixed, lock)?;
+            let inventory = Inventory::capture(book, deposits, fixed, lock, if lock { carriers.1 } else { carriers.0 })?;
             if self.boundary(at, last)?.inventories.insert(claim, inventory).is_some() {
                 return Err(invalid());
             }
@@ -141,13 +150,14 @@ impl CourtPaymentAuditV3 {
             let original = liability::FundingCut::reopen(state, claim)?;
             original.check_retained(expected.scope, expected.fixed, boundary.at)?;
             let journal = read_book(route, claim)?;
-            if expected.publication.is_none() {
+            let Some((_, carriers)) = &expected.publication else {
                 if journal.is_some() || !self.unpublished.contains_key(&claim) {
                     return Err(invalid());
                 }
                 continue;
-            }
+            };
             let j = journal.ok_or_else(invalid)?;
+            receipts::check_cut(*carriers, &j.accepted)?;
             expected.check(boundary.at, &j.book, &j.balances)?;
             // Display an empty miss if the tip contains a later First.
             // A claim with no First anywhere has no service report.
@@ -221,7 +231,7 @@ mod tests {
         let (book, later, fixed, _) = sample(94);
         let claim = book.times.claim;
         let mut closing = Closing::default();
-        closing.retain_cuts(&book, &BTreeMap::new(), fixed).unwrap();
+        closing.retain_cuts(&book, &BTreeMap::new(), fixed, (h(1), h(1))).unwrap();
         let wrong = money::derive(&later).unwrap();
         for at in [fixed.fixed, fixed.lock.unwrap()] {
             let inventory = &closing.edges[&at.block].inventories[&claim];
@@ -236,8 +246,11 @@ mod tests {
     fn a_later_first_requires_the_empty_selected_miss_even_on_a_tied_clock() {
         let (early, tip, fixed, deposits) = sample(94);
         let mut closing = Closing::default();
-        closing.retain_cuts(&tip, &deposits, fixed).unwrap();
+        closing.retain_cuts(&tip, &deposits, fixed, (h(1), h(2))).unwrap();
         let cut = &closing.edges[&fixed.fixed.block].inventories[&tip.times.claim];
+        let lock = &closing.edges[&fixed.lock.unwrap().block].inventories[&tip.times.claim];
+        assert_eq!(cut.publication.as_ref().unwrap().1, h(1));
+        assert_eq!(lock.publication.as_ref().unwrap().1, h(2));
         cut.check(fixed.fixed, &early, &Accounts::new()).unwrap();
         let prefix = tip.service_inventory_id(Some((fixed.fixed.block, fixed.fixed.ms))).unwrap();
         assert_eq!(early.service_inventory_id(None).unwrap(), prefix);
@@ -250,7 +263,7 @@ mod tests {
     #[test]
     fn mixed_grant_reopens_the_original_payee_and_every_held_share_on_the_quiet_lock() {
         let (early, tip, fixed, deposits) = sample(93);
-        let miss = Inventory::capture(&tip, &deposits, fixed, false).unwrap();
+        let miss = Inventory::capture(&tip, &deposits, fixed, false, h(1)).unwrap();
         miss.check(fixed.fixed, &early, &money::derive(&early).unwrap()).unwrap();
         let prefix = tip.service_inventory_id(Some((fixed.fixed.block, fixed.fixed.ms))).unwrap();
         assert_eq!(early.service_inventory_id(None).unwrap(), prefix);
@@ -258,7 +271,7 @@ mod tests {
         other.entries.values_mut().next().unwrap().parts[0].fee_recipient = h(600);
         assert!(miss.check(fixed.fixed, &other, &money::derive(&other).unwrap()).is_err());
         let lock = fixed.lock.unwrap();
-        let end = Inventory::capture(&tip, &deposits, fixed, true).unwrap();
+        let end = Inventory::capture(&tip, &deposits, fixed, true, h(2)).unwrap();
         let mut balances = money::derive(&tip).unwrap();
         end.check(lock, &tip, &balances).unwrap();
         assert!(miss.check(fixed.fixed, &tip, &balances).is_err());

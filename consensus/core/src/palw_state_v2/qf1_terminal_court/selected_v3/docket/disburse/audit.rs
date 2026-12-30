@@ -110,7 +110,8 @@ impl CourtPaymentAuditV3 {
             if let Some(fixed) = failure {
                 let held = reserve_native_pending_requests_v1(closing::empty_cut_bytes(fixed))
                     .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
-                self.prepare_cuts(book, contract, fixed)?;
+                book.check_delivery_carriers(records)?;
+                self.prepare_cuts(book, records, contract, fixed)?;
                 if let Some(lease) = held {
                     lease.materialized_v1();
                     self.leases.push(lease);
@@ -158,7 +159,7 @@ impl CourtPaymentAuditV3 {
         })?;
         self.receipts.bind_storage(book, records, &balances, &self.sources)?;
         if let Some(fixed) = failure {
-            self.prepare_cuts(book, contract, fixed)?;
+            self.prepare_cuts(book, records, contract, fixed)?;
         }
         if self.requested.is_some() {
             self.inventory =

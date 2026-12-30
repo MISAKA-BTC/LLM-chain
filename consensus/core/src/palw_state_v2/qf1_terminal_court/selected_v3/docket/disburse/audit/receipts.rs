@@ -21,6 +21,35 @@ fn fingerprints(prefix: &[Carrier], added: &[Carrier]) -> io::Result<(Hash64, Ha
     Ok((prior, Hash64::from_bytes(hash.finalize().into())))
 }
 
+// Each checked First or Next accounts for exactly one part. The original
+// miss may have just the signed G14 publication, even when a later First
+// has the same clock. The lock covers every accepted delivery. Neither
+// cut can acquire a new publication after the original deadline.
+pub(super) fn cut_carriers(
+    book: &Book,
+    records: &[Carrier],
+    deposits: &BTreeMap<Hash64, upload::DepositHistory>,
+) -> io::Result<(Hash64, Hash64)> {
+    let publications = 1 + usize::from(book.times.economic.is_some());
+    let (mut early, mut full) = (publications, publications);
+    for d in deposits.values() {
+        early = early.checked_add(d.at_failure.map_or(0, |p| p.parts)).ok_or_else(invalid)?;
+        full = full.checked_add(d.current.parts).ok_or_else(invalid)?;
+    }
+    if book.times.g14.is_none() || full != records.len() {
+        return Err(invalid());
+    }
+    let (prefix, later) = records.split_at_checked(early).ok_or_else(invalid)?;
+    fingerprints(prefix, later)
+}
+
+pub(super) fn check_cut(expected: Hash64, selected: &[Carrier]) -> io::Result<()> {
+    if fingerprints(&[], selected)?.1 != expected {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct Receipts {
     deposits: BTreeMap<Hash64, ServiceIds>,
@@ -654,6 +683,54 @@ mod tests {
         let opening = Point { block: start, daa_score: 2, blue_score: 2, subsidy: 0 };
         audit.rewind(&opening, &[credit(to, 5), update(None, initial)], None).unwrap();
         assert_eq!(audit.finish_claim(claim).unwrap(), (1, 5, 15));
+    }
+
+    #[test]
+    fn a_publish_only_cut_preserves_provider_approvals_before_a_later_first_at_the_same_clock() {
+        let h = Hash64::from_u64_word;
+        let start = Position { block: h(94), ms: 2001, group: 0, order: 1 };
+        let (mut book, part) = upload::test_filing_at(Some(start));
+        let (_, _, [mut publish, _, mut first]) = reserved_filing();
+        let entry = &book.entries[&part.case];
+        let s = &entry.start;
+        // Post-admission markers only, as in reserved_filing.
+        let Record::Publish(a, signatures) = &mut publish.record else { unreachable!() };
+        a.lease.providers = vec![s.quote.providers[0].recipient];
+        a.lease.quotes = vec![(s.bytes, s.quote.clone())];
+        signatures.truncate(1);
+        signatures[0].actor = a.lease.providers[0];
+        book.scope.suppliers = a.lease.commitment().unwrap();
+        book.times.lease = book.scope.suppliers;
+        first.at = start;
+        first.locked = Some((s.source, s.quote.total().unwrap()));
+        let Record::First(original, _, _) = &mut first.record else { unreachable!() };
+        *original = s.clone();
+        let records = [publish, first];
+        book.check_delivery_carriers(&records).unwrap();
+        let current = upload::DepositAtCut::current(s.quote.total().unwrap(), entry, None).unwrap();
+        let expected = |block| {
+            let at_failure = book.deposit_at_publication_miss(part.case, block, start.ms).unwrap();
+            let d = upload::DepositHistory { current, at_failure, at_lock: None };
+            cut_carriers(&book, &records, &BTreeMap::from([(s.source, d)])).unwrap()
+        };
+        let (initial, later) = expected(h(93));
+        assert_eq!(expected(start.block), (later, later));
+        check_cut(initial, &records[..1]).unwrap();
+        check_cut(later, &records).unwrap();
+        assert!(check_cut(initial, &records).is_err());
+        assert!(check_cut(initial, &[]).is_err());
+        let mut sibling = records.clone();
+        let Record::Publish(_, approvals) = &mut sibling[0].record else { unreachable!() };
+        approvals[0].signature[0] ^= 1;
+        assert!(check_cut(initial, &sibling[..1]).is_err());
+        assert!(check_cut(later, &sibling).is_err());
+        let mut empty = book.clone();
+        empty.entries.clear();
+        empty.slots.clear();
+        empty.spent.clear();
+        empty.check_delivery_carriers(&records[..1]).unwrap();
+        assert_eq!(cut_carriers(&empty, &records[..1], &BTreeMap::new()).unwrap(), (initial, initial));
+        assert!(cut_carriers(&empty, &[], &BTreeMap::new()).is_err());
     }
 
     #[test]

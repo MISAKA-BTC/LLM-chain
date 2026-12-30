@@ -165,7 +165,13 @@ fn empty(block: Hash64) -> CourtServiceCutV3 {
 }
 
 impl CourtPaymentAuditV3 {
-    pub(super) fn prepare_cuts(&mut self, book: &Book, contract: &Contract, fixed: court::FailureRecord) -> io::Result<()> {
+    pub(super) fn prepare_cuts(
+        &mut self,
+        book: &Book,
+        records: &[Carrier],
+        contract: &Contract,
+        fixed: court::FailureRecord,
+    ) -> io::Result<()> {
         let claim = book.times.claim;
         let at_lock = fixed.terminal == Failure::Inconclusive;
         if book.scope != contract.scope
@@ -183,7 +189,8 @@ impl CourtPaymentAuditV3 {
         let scratch = (contract.sources.len() as u64).checked_mul(256).and_then(|n| n.checked_add(width)).ok_or_else(invalid)?;
         let _temporary = reserve_native_pending_requests_v1(scratch).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
         let mut deposits = book.failure_deposits(&contract.sources, &contract.failure, fixed)?;
-        self.closing.retain_cuts(book, &deposits, fixed)?;
+        let carriers = receipts::cut_carriers(book, records, &deposits)?;
+        self.closing.retain_cuts(book, &deposits, fixed, carriers)?;
         let limits = book.times.limits;
         let mut booked = BTreeSet::new();
         let last_before_lock = limits.lock_ms.checked_sub(1).ok_or_else(invalid)?;
