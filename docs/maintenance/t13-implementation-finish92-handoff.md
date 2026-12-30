@@ -3193,3 +3193,16 @@ EVM非搭載時の有償PQ起動は未達。daemon.rs は非搭載時にEVM発�
 1e7f0364e5からRust 15ファイル +712/−79、回帰8件追加。署名形式・DB・wire変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付が未完。現行のcheck_rowはr1に限り、RFC-0010 §11.1・11.3に従い未割当の搬送番号や署名domainを追加していない。R06系5件は履歴下限前の生成・全期間の履行・失権・全額精算、R05系2件は実配布原本、独立承認、審査済み読取器・再計算器と原因別解除を残す。EVM非搭載時の有償PQ起動は[第259回](#handoff259)と同じ。型検査・ビルド・[全46行とTB1追加6群](t13-recovery-closure-drill.md#funds260)・R19独立監査・R63資源実測・R66性能は①の担当。
 
 構文検査はLLMarket Rust 1105、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio 867deaeは変更なし。差分検査合格。LLMarket 348a9547dc、Studio 44faee8への仮マージで競合なし。既存のAGENTS.md変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予約額不足でプレビューのみ。公開操作、実資金操作、配備、pushなし。
+
+<a id="handoff261"></a>
+## 第261回　native市場の到達点とCourtの原本照合
+
+利用者のnative市場経路はM01〜M04・S12・C03・R27で静的確認済み。moe3_order.rs の accepted_for_market はML-DSA-87の本人入力を検査し、position_fill.rs は対象契約の成熟・責任解除・内部購入後に登録先へ直接加算する。旧Bondを維持し、売却用の中間移転は不要。[第259回](#handoff259)の回帰を継続。EVM非搭載ノードでの有償起動は未達。daemon.rs は非搭載時のEVM発効予定を拒否する。paid_native_pq.rs とconsensus/mod.rs は既存所有者の占有確認にEVMを要求する。照会不能を空きと扱わず、D07を維持。利用者の売却代金再利用までの同一会期実測は未了。
+
+- fb8cde11e4。GC2の全体復元と単一Claim照会で、保存下限のヘッダーが指定する直前親の資料費釣銭は下限の受付時点で初めて生成可能。先行観測、過去の再消費、後の実支出に現れる生成DAAの不一致を拒否。元署名やヘッダーだけで入金済みにしない。①は `archived_security_parent_change_is_created_at_the_checkpoint_not_the_carrier`、`archived_material_change_checks_owner_and_creation_range_without_a_new_drain` を確認。
+- d77c912078。docket::pending は未決終了時の資料解放を正しい原Claim・選択L・公開失敗に結び付ける。欠落・別枝では解放保留。①は `inconclusive_material_release_waits_for_its_selected_lock_and_original_failure` で保管留保5と未使用返金10を区別。
+- bf2b415c16。SDKと既存CLIの候補生成・再開時に過去のop12全入力、受領票ごとのop4・Case・開示長・原単価と各支払額を再読。①は `historical_batch_keeps_fee_sponsors_separate_from_both_service_outputs`、`historical_response_uses_literal_opening_length_and_case_not_outer_bytes` を確認。任意スクリプトの支出認可・他の拘束は元の合意検査に依存。旧op3と各開示の再認証は別途残る。
+
+dc1a2df439からRust 7ファイル +532/−51、回帰4件追加。署名・DB・wire変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件はRFC-0010 §11の交代目録・直前役務と次番号を含む署名・再提示・初回閉鎖とFull通常受付が未完。check_rowは(2,1)限定、prepare_successorとfirst_archiveはその版を拒否。op8・13の未割当領域や旧署名は転用しない。R06系5件は古い履歴の実支出、提供者別の全期間履行・帰責・失権・全額精算、R05系2件は独立配布・承認・審査済み読取器と再計算器・原因別解除を残す。①は型検査・ビルド、[全46行とTB1追加6群](t13-recovery-closure-drill.md#funds261)、R19独立監査、R63資源実測、R66性能を担当。
+
+構文検査はLLMarket Rust 1106、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio 867deaeは変更なし。差分検査合格。LLMarket 348a9547dc、Studio 44faee8への仮マージで競合なし。既存のAGENTS.md変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予約額不足でプレビューのみ。公開操作、資金操作、配備、pushなし。
