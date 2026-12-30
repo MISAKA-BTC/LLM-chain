@@ -6,12 +6,13 @@ use super::*;
 use kaspa_consensus_core::{
     BlockHash,
     palw_native_resource_v1::reserve_native_pending_requests_v1,
+    palw_positive_assignment_material_v2::AssignmentTerminalEstimateV2,
     palw_state_v2::{AssignmentControlBoundaryV2, NativeAssignmentFullHistoryV2, PalwChainStateV2},
 };
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 use std::io::{self, Write};
 
-const KEY_BYTES: usize = 66 + 64 + 4 + 4;
+const KEY_BYTES: usize = AssignmentTerminalEstimateV2::IMAGE_KEY_BYTES;
 type Key = [u8; KEY_BYTES];
 
 fn location(head: Digest, at: AcceptedOrigin) -> Key {
@@ -86,8 +87,7 @@ fn measure(images: &impl Images, index: usize) -> StoreResult<u64> {
 }
 
 fn put_size(bytes: u64) -> StoreResult<u64> {
-    let key_len = KEY_BYTES as u64;
-    add(1 + varint(key_len) + key_len + varint(bytes), bytes)
+    AssignmentTerminalEstimateV2::image_put_bytes_v2(bytes).ok_or_else(|| capacity("terminal put size"))
 }
 
 type Pending = (Key, Vec<u8>);
@@ -121,12 +121,10 @@ fn estimate(
         }
     }
     let total = bound(add(batch.unwrap_or(0) as u64, added)?, limits.batch)?;
-    let index = mul(images.count() as u64, size_of::<Pending>() as u64)?;
-    // Two measurements, one encoding and two pinned reads. Include
-    // all source bytes, copies and the aggregate batch before allocation.
-    let index_work = mul(index, 2 + u64::from(images.count().ilog2()))?;
-    let work = bound(add(mul(bytes, 5)?, index_work)?, limits.work)?;
-    let heap = bound(add(add(mul(bytes, 2)?, index)?, total)?, limits.heap)?;
+    let (heap, work) = AssignmentTerminalEstimateV2::image_store_resources_v2(images.count() as u64, bytes, total)
+        .ok_or_else(|| capacity("terminal store resources"))?;
+    bound(work, limits.work)?;
+    bound(heap, limits.heap)?;
     Ok(Quote { bytes, reserved, work, heap, added })
 }
 
@@ -399,6 +397,28 @@ mod tests {
         assert!(read(origin, (n + 8) as u64).is_err());
         db.put(key, &bytes).unwrap();
         assert_eq!(read(origin, len).unwrap(), (boundary, 11));
+    }
+
+    #[test]
+    fn terminal_image_preflight_prices_the_same_index_and_only_fresh_batch_bytes() {
+        for n in [1, 127, 128, 16_383, 16_384, u32::MAX as u64] {
+            let key = KEY_BYTES as u64;
+            assert_eq!(put_size(n).unwrap(), 1 + varint(key) + key + varint(n) + n);
+        }
+        let full = Fixture { branch: 1, rows: &[b"closed", b"paid-A", b"paid-B"], duplicate: false };
+        let all = estimate_new(&full, LIMITS, Some(24)).unwrap();
+        let cold = estimate_new(&full, LIMITS, None).unwrap();
+        let seen = estimate(&full, LIMITS, Some(24), |_| Ok(true)).unwrap();
+        let index = 3 * size_of::<Pending>() as u64;
+        assert_eq!(all.added, 3 * put_size(6).unwrap());
+        assert_eq!(seen.added, 0);
+        assert_eq!(cold.heap, 2 * cold.bytes + index);
+        assert_eq!(seen.heap, cold.heap + 24);
+        assert_eq!(all.heap, seen.heap + all.added);
+        assert_eq!(all.work, 5 * all.bytes + 3 * index);
+        assert_eq!((seen.work, cold.work), (all.work, all.work));
+        assert!(AssignmentTerminalEstimateV2::image_store_resources_v2(0, 1, 0).is_none());
+        assert!(AssignmentTerminalEstimateV2::image_store_resources_v2(1, 1, u64::MAX).is_none());
     }
 
     #[test]

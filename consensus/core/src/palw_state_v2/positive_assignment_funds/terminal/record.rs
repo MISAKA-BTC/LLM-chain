@@ -372,24 +372,33 @@ impl Closure {
         self.slots.iter().try_fold(0u64, |sum, s| sum.checked_add(s.posted_bytes))
     }
 
-    // Price typed vectors, including retained capacities, independently
-    // of byte extents. Pending accounts are included in this upper bound.
-    pub(super) fn projection_heap(&self) -> Option<u64> {
+    // The cold reader must quote actual vector capacities. The prospective
+    // writer uses the same layout with the maximum contractual counts.
+    pub(super) fn projection_base(slots: usize) -> Option<u64> {
         use std::mem::size_of;
-        let slots = self.slots.capacity().checked_mul(size_of::<Slot>())?;
-        let mut bytes = slots.checked_add(size_of::<Self>())?;
-        for s in &self.slots {
-            let outputs = s.payment.outputs.capacity().checked_mul(size_of::<(Digest, u64)>())?;
-            let lines = s.services.len().checked_add(s.before.len())?.checked_mul(size_of::<batch::Line>())?;
-            let services = s.services.capacity().checked_mul(size_of::<(Unit, bool)>())?;
-            bytes = bytes
-                .checked_add(services)?
-                .checked_add(outputs.checked_mul(2)?)?
-                .checked_add(lines)?
-                .checked_add(size_of::<Posted>())?
-                .checked_add(size_of::<batch::Full>())?;
-        }
+        let bytes = slots.checked_mul(size_of::<Slot>())?.checked_add(size_of::<Self>())?.checked_add(size_of::<archive::Images>())?;
         u64::try_from(bytes).ok()
+    }
+
+    pub(super) fn projection_account(services: usize, capacity: usize, outputs: usize) -> Option<u64> {
+        use std::mem::size_of;
+        // Frozen::lines allocates one position per service and per
+        // original leg even when the eventual payment has fewer lines.
+        let lines = services.checked_add(4)?.checked_mul(size_of::<batch::Line>())?;
+        let bytes = capacity
+            .checked_mul(size_of::<(Unit, bool)>())?
+            .checked_add(outputs.checked_mul(2)?.checked_mul(size_of::<(Digest, u64)>())?)?
+            .checked_add(lines)?
+            .checked_add(size_of::<Posted>())?
+            .checked_add(size_of::<batch::Full>())?;
+        u64::try_from(bytes).ok()
+    }
+
+    pub(super) fn projection_heap(&self) -> Option<u64> {
+        let total = self.slots.iter().try_fold(Self::projection_base(self.slots.capacity())?, |bytes, s| {
+            bytes.checked_add(Self::projection_account(s.services.len(), s.services.capacity(), s.payment.outputs.capacity())?)
+        })?;
+        usize::try_from(total).ok().map(|_| total)
     }
 
     pub(super) fn extent(&self, full: &batch::Full) -> Option<u64> {
@@ -447,7 +456,7 @@ mod tests {
         let point = f.original_outpoint;
         let unit = Unit { account: point, purpose: 0, id: d, party, recipient: d, amount: 1, proof: pin, position: 1 };
         let legs = [f.worker, f.fee, f.capital, f.surplus];
-        let plan = super::super::reservation::estimate(id, pin, 1, 3).unwrap();
+        let plan = super::super::reservation::estimate(id, pin, 3, 3).unwrap();
         let slot = |purpose: Purpose, count: usize, expected: u64| {
             let poster = usize::from(purpose == Purpose::PosterA);
             let payment = Payment { outputs: vec![(d, 1); count + 1 + poster], burned: 0, returned: 1 };
@@ -539,13 +548,90 @@ mod tests {
                 slot(Purpose::PosterA, 2, plan.poster_bytes),
                 slot(Purpose::CaseC, 3, plan.case_bytes),
                 slot(Purpose::ProverJoin, 2, plan.join_bytes),
+                slot(Purpose::ProverJoin, 2, plan.join_bytes),
+                slot(Purpose::ProverJoin, 2, plan.join_bytes),
             ],
         };
+        assert_eq!(closure.projection_heap().unwrap(), plan.maximum_projection().unwrap());
         assert_eq!(borsh::object_length(&closure).unwrap() as u64, plan.closure_bytes);
         closure.check_terminal_plan(&plan).unwrap();
         closure.slots[0].posted_bytes -= 1;
         closure.slots[2].posted_bytes += 1;
         assert!(closure.check_terminal_plan(&plan).is_none());
+    }
+
+    #[test]
+    fn full_inventory_prices_each_actual_balance_and_preserves_earlier_service_debits() {
+        let (row, f, ..) = journal_fixture();
+        let id = row.id();
+        let pin = row.reservation;
+        let plan = super::super::reservation::estimate(id, pin, 3, 3).unwrap();
+        let leg = |n| BalanceLeg { initial: n, remaining: n, paid: 0, burned: 0, refunded: 0 };
+        let mut close = pin;
+        close.origin.accepted_tx_ordinal += 1;
+        let mut total = plan.closure_bytes;
+        for index in 0..5 {
+            let original = NativeOutpoint { index, ..f.original_outpoint };
+            let (purpose, limit, count, legs, refund) = match index {
+                0 => (Purpose::PosterA, plan.poster_bytes, 2, [40, 15, 30, 15], 48),
+                1 => (Purpose::CaseC, plan.case_bytes, 3, [0, 5, 10, 5], 17),
+                _ => (Purpose::ProverJoin, plan.join_bytes, 2, [0, 5, 10, 5], 18),
+            };
+            let units: Vec<_> = (0..count)
+                .map(|n| Unit {
+                    account: original,
+                    purpose: n,
+                    id: Digest([10 * index as u8 + n + 1; 64]),
+                    party: f.authorization.payer,
+                    recipient: Digest([1; 64]),
+                    amount: if index == 0 { 6 } else { 1 },
+                    proof: pin,
+                    position: 1,
+                })
+                .collect();
+            let mut account = Account {
+                assignment: id,
+                purpose,
+                original,
+                current: original,
+                contract: pin.digest,
+                reservation: pin,
+                liability: f.liability,
+                owner: f.authorization.payer,
+                refund: f.authorization.refund_payload,
+                initial: legs.iter().sum(),
+                legs: legs.map(leg),
+                service: &units,
+                burn: [0; 4],
+                outcome: Outcome::Success(Digest([2; 64])),
+                close,
+            };
+            let mut services: Vec<_> = units.iter().map(|u| (*u, false)).collect();
+            let mut issued = Issued::new();
+            let full = account.distributions(&issued).unwrap();
+            assert_eq!(full.returned, refund);
+            let extent = posted_extent(&account, &full, &services).unwrap();
+            assert_eq!(extent, limit);
+            total += extent;
+
+            // A partially spent account requires the matching service
+            // marker. Its smaller payment never creates room on another J.
+            let first = units[0];
+            account.current.index += 10;
+            account.legs[1].paid = first.amount;
+            account.legs[1].remaining -= first.amount;
+            assert!(account.distributions(&issued).is_none());
+            let other = (first.purpose, [99; 64]);
+            issued.insert(other);
+            assert!(account.distributions(&issued).is_none());
+            issued.remove(&other);
+            issued.insert((first.purpose, first.id.0));
+            services[0].1 = true;
+            let remaining = account.distributions(&issued).unwrap();
+            assert_eq!(remaining.returned, refund);
+            assert!(posted_extent(&account, &remaining, &services).unwrap() < limit);
+        }
+        assert_eq!(total, plan.total_bytes);
     }
 
     #[test]

@@ -15,6 +15,12 @@ fn one_record(bytes: u64) -> Option<u64> {
     (bytes != 0 && u32::try_from(bytes).is_ok()).then_some(bytes)
 }
 
+const FIXED_SERVICES: u32 = 2;
+
+fn output_count(services: u32, poster: bool) -> Option<u32> {
+    services.checked_add(1 + u32::from(poster))
+}
+
 #[derive(Clone, Copy)]
 struct Widths {
     closure: u64,
@@ -58,7 +64,7 @@ impl Widths {
         // On A the fourth marker is either a worker payment or its refund.
         // All refunds share one UTXO. Count every service as still payable.
         let lines = services.checked_add(3 + u32::from(poster))?;
-        let outputs = services.checked_add(1 + u32::from(poster))?;
+        let outputs = output_count(services, poster)?;
         let output_bytes = self.output.checked_mul(u64::from(outputs))?;
         let service_bytes = self.service.checked_mul(u64::from(services))?;
         let frozen = self.account.checked_add(output_bytes)?.checked_add(service_bytes)?.checked_add(u64::from(services))?;
@@ -72,9 +78,9 @@ impl Widths {
 
     fn estimate(self, joins: u32, case_units: u32) -> Option<AssignmentTerminalEstimateV2> {
         // Admission and final retention are the only fixed services on A/J.
-        let (a, poster_bytes) = self.account(2, true)?;
+        let (a, poster_bytes) = self.account(FIXED_SERVICES, true)?;
         let (c, case_bytes) = self.account(case_units, false)?;
-        let (j, join_bytes) = self.account(2, false)?;
+        let (j, join_bytes) = self.account(FIXED_SERVICES, false)?;
         let closure_bytes = one_record(self.closure.checked_add(a)?.checked_add(c)?.checked_add(j.checked_mul(u64::from(joins))?)?)?;
         let total_bytes = closure_bytes
             .checked_add(poster_bytes)?
@@ -109,6 +115,13 @@ pub(super) fn estimate(id: AssignmentId, pin: AcceptedMaterial, joins: u32, unit
 }
 
 impl AssignmentAdmissionMaterialV2 {
+    pub(super) fn terminal_image_caps(&self) -> Option<(u64, u64)> {
+        let heap =
+            self.custody.heap_bytes.min(self.assignment_policy.max_heap_bytes).min(self.native_preimages.physical.max_heap_bytes);
+        let work = self.custody.replay_work.min(self.assignment_policy.max_replay_work);
+        [heap, work].iter().all(|n| *n != 0 && *n != u64::MAX).then_some((heap, work))
+    }
+
     /// Worst-case size for the current terminal record layout. The bound
     /// is based on the original policy and source inventory, never on the
     /// number of services still unpaid or the current live prover count.
@@ -139,6 +152,62 @@ impl AssignmentAdmissionMaterialV2 {
 }
 
 impl AssignmentTerminalEstimateV2 {
+    // Same immutable key and temporary (key, value) index as the native
+    // terminal writer. These are local resources, never additional fees.
+    pub const IMAGE_KEY_BYTES: usize = 66 + 64 + 4 + 4;
+
+    pub fn image_put_bytes_v2(bytes: u64) -> Option<u64> {
+        let length = |n: u64| u64::from((u64::BITS - n.leading_zeros()).div_ceil(7));
+        let key = Self::IMAGE_KEY_BYTES as u64;
+        one_record(bytes)?.checked_add(1 + length(key) + key + length(bytes))
+    }
+
+    /// Heap and work of the DB pass only. The caller supplies the actual
+    /// total batch extent, or zero on a cold read. Two measurements, one
+    /// encoding and two pinned reads are charged ahead of allocation.
+    pub fn image_store_resources_v2(count: u64, bytes: u64, batch: u64) -> Option<(u64, u64)> {
+        let stride = std::mem::size_of::<([u8; Self::IMAGE_KEY_BYTES], Vec<u8>)>() as u64;
+        let index = count.checked_mul(stride)?;
+        let index_work = index.checked_mul(2 + u64::from(count.checked_ilog2()?))?;
+        let work = bytes.checked_mul(5)?.checked_add(index_work)?;
+        let heap = bytes.checked_mul(2)?.checked_add(index)?.checked_add(batch)?;
+        Some((heap, work))
+    }
+
+    pub(super) fn maximum_projection(&self) -> Option<u64> {
+        use record::Closure;
+        let joins = self.accounts.checked_sub(2)?;
+        let account = |services: u32, poster| {
+            let outputs = usize::try_from(output_count(services, poster)?).ok()?;
+            let services = usize::try_from(services).ok()?;
+            Closure::projection_account(services, services, outputs)
+        };
+        let a = account(FIXED_SERVICES, true)?;
+        let c = account(self.case_units, false)?;
+        let j = account(FIXED_SERVICES, false)?;
+        Closure::projection_base(usize::try_from(self.accounts).ok()?)?
+            .checked_add(a)?
+            .checked_add(c)?
+            .checked_add(j.checked_mul(u64::from(joins))?)
+    }
+
+    // Prospective capacity for all payments in one fresh image set. The
+    // selected writer still charges its measured records, actual batch,
+    // prior occupancy, delta scans and native inputs separately.
+    fn maximum_images(&self) -> Option<(u64, u64)> {
+        let joins = u64::from(self.accounts.checked_sub(2)?);
+        let batch = Self::image_put_bytes_v2(self.closure_bytes)?
+            .checked_add(Self::image_put_bytes_v2(self.poster_bytes)?)?
+            .checked_add(Self::image_put_bytes_v2(self.case_bytes)?)?
+            .checked_add(Self::image_put_bytes_v2(self.join_bytes)?.checked_mul(joins)?)?;
+        let (heap, work) = Self::image_store_resources_v2(u64::from(self.accounts) + 1, self.total_bytes, batch)?;
+        Some((heap.checked_add(self.maximum_projection()?)?, work.checked_add(self.total_bytes)?))
+    }
+
+    fn fits_images(&self, (heap, work): (u64, u64)) -> bool {
+        self.maximum_images().is_some_and(|(need_heap, need_work)| need_heap <= heap && need_work <= work)
+    }
+
     /// Native Open preflight. Additional retention and replay are the
     /// distinct, cumulative J allowances. Ordinary rows are counted once.
     /// A restore must compare the original custody separately and cannot
@@ -151,7 +220,7 @@ impl AssignmentTerminalEstimateV2 {
         added_retained: u64,
         added_replay: u64,
     ) -> Option<crate::palw_positive_assignment_funds_v2::AssignmentHistoryAllocationV2> {
-        if terminal_bytes < self.total_bytes || terminal_bytes == u64::MAX {
+        if terminal_bytes < self.total_bytes || terminal_bytes == u64::MAX || !self.fits_images(material.terminal_image_caps()?) {
             return None;
         }
         crate::palw_positive_assignment_funds_v2::assignment_history_allocation_v2(
@@ -198,6 +267,29 @@ mod tests {
         assert!(!plan.check_capacity(full, (full, available.1 - 1)));
         assert!(!plan.check_capacity(one.total_bytes, available));
         assert!(!plan.check_capacity(u64::MAX, (u64::MAX, u64::MAX)));
+    }
+
+    #[test]
+    fn maximum_terminal_images_reserve_the_projection_and_store_together_before_open() {
+        let (row, ..) = journal_fixture();
+        let plan = estimate(row.id(), row.reservation, 3, 17).unwrap();
+        let (heap, work) = plan.maximum_images().unwrap();
+        let images = u64::from(plan.accounts) + 1;
+        assert_eq!(images, 6);
+        let (cold_heap, cold_work) = AssignmentTerminalEstimateV2::image_store_resources_v2(images, plan.total_bytes, 0).unwrap();
+        assert!(heap > cold_heap + plan.maximum_projection().unwrap() + plan.total_bytes);
+        assert_eq!(work, cold_work + plan.total_bytes);
+        assert!(work > 6 * plan.total_bytes);
+        assert!(plan.fits_images((heap, work)));
+        assert!(!plan.fits_images((heap - 1, work)));
+        assert!(!plan.fits_images((heap, work - 1)));
+        // Neither a larger replay allowance nor two currently pending
+        // accounts can replace the final simultaneous image set.
+        assert!(plan.check_capacity(plan.total_bytes, (plan.total_bytes, plan.replay_bytes)));
+        let smaller = estimate(row.id(), row.reservation, 1, 17).unwrap();
+        assert!(!plan.fits_images(smaller.maximum_images().unwrap()));
+        assert!(!AssignmentTerminalEstimateV2 { accounts: 1, ..plan }.fits_images((heap, work)));
+        assert!(!AssignmentTerminalEstimateV2 { total_bytes: u64::MAX, ..plan }.fits_images((heap, work)));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::palw_native_resource_v1::{
 };
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 
-struct Images {
+pub(super) struct Images {
     closure: record::Closure,
     posted: Vec<record::Posted>,
     heap: u64,
@@ -96,11 +96,7 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
         if self.loaded.is_some() || !self.selected(parent, selected) {
             return None;
         }
-        let open = self.history.open;
-        let heap =
-            open.custody.heap_bytes.min(open.assignment_policy.max_heap_bytes).min(open.native_preimages.physical.max_heap_bytes);
-        let work = open.custody.replay_work.min(open.assignment_policy.max_replay_work);
-        [heap, work].iter().all(|n| *n != 0 && *n != u64::MAX).then_some((heap, work))
+        self.history.open.terminal_image_caps()
     }
 
     // A projection is DATA only. It cannot be consumed until native
@@ -132,7 +128,7 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
             }
             let extent = u64::try_from(borsh::object_length(&closure).ok()?).ok()?.checked_add(closure.posted_reservation()?)?;
             let mut left = work.min(work_cap).checked_sub(extent)?;
-            let bytes = closure.projection_heap()?.checked_add(std::mem::size_of::<Images>() as u64)?;
+            let bytes = closure.projection_heap()?;
             if extent > reserved || bytes > heap.min(heap_cap) || completed.len() > closure.capacity() {
                 return None;
             }
