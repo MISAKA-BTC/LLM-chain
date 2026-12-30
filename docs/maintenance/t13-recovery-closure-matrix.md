@@ -168,3 +168,5 @@
 第179回 LLMarket `6b00fa347c ec14545529 2384dd1bbb 9272dd1034 2c78f6fbaa`、Studio `e99ccd4`。[先代の原予約、保管料の留保、SCHEDULEの見積、署名停止とWalletへの付与](t13-implementation-finish92-handoff.md#handoff179)。0001・0009・0010・0012・0016・0018・0020。要修正19行を継続。
 
 第180回 LLMarket `bfc8f04ff4 7431dd35ec b0a04c3788 fa035f911d dfce1c21e8 379555656d`、Studio `5760f2d`。[A・C・Jの元出力、Courtの加算と払出し、認可引当て、署名停止と残高再読](t13-implementation-finish92-handoff.md#handoff180)。0001・0009・0010・0012・0016・0018・0020。要修正19行を継続。
+
+第181回 LLMarket `cbc39c0215 9cb8ed4249 0497a1afcc 790639affa af8790a505`、Studio `5760f2d`。[A・C・Jの拘束原本、Courtの署名済み配分、認可合算、送信停止と売り予約中の直接付与](t13-implementation-finish92-handoff.md#handoff181)。0001・0009・0010・0012・0016・0018・0020。要修正19行を継続。

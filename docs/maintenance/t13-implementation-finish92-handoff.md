@@ -1544,3 +1544,33 @@ T13新規Genesis。基点 LLMarket `41ef2d0e8a`、Studio `e99ccd4`。仕様枝 `
 ### 統合
 
 LLMarket Rust 15ファイル +708/−126、新規回帰8件と既存回帰拡張。Studio TS 2ファイル +20/−4。統合先 `8fb7ba0493`、Studio `44faee8`、復旧枝 `84193b6da2` と仕様枝を含む仮マージで競合なし。共有のprocessor.rsは統合後も構文確認。全差分の構文確認はLLMarket Rust 857（関数内断片1件含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予約額不足で8件ともプレビューのみ。回答・採用・課金なし。型検査、ビルド、実動検証、R19独立監査、R63資源実測、R66性能検証は①。T12移行・公開発効・資金操作・配備・pushなし。
+
+<a id="handoff181"></a>
+## 第181回　売り予約中のWallet直接付与、署名済みの原資と返金先
+
+T13新規Genesis。LLMarket基点 `23a51c9df2`、Studio `5760f2d`、仕様 `6261f0c428`。99行は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。[全46項目](t13-recovery-closure-drill.md#funds181)は①の実施待ち。部分修正だけで判定を変更していない。
+
+### M01・03とD07
+
+`af8790a505`。RFC-0016 §5.1・§11.9。成熟候補と成熟時の事前計算、即時・後続の内部購入の書込でfill_accountを共有。直接付与先は従来の適用版と登録受取先から決定。従来はWalletの自由量だけで上限を照合していた。現在は市場照会のchecked_holdingsを再利用し、同じモデル・受取先の売り予約と自由量の合計をその時点のholdersと照合する。残高に加算するのはMiner分だけ。既存の索引を点読し、注文板の走査や新規口座を追加しない。旧版のBond残高、nonce、手数料、署名条件、永久LPの保存形式は維持。
+
+①は `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas` の売り予約中と部分約定後の分岐、`maturity_capacity_rejects_a_destination_above_live_holders_before_debit`、`wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`mdc24_issue_position_and_permanent_lp_share_one_reversible_journal`、`permanent_lp_reopens_original_curve_without_turning_receipt_into_balance`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell` とStudioのposition-observation.test.tsを確認。直接付与の部品回帰は受取先を明示する。自然受賞・認証原本からの受取先復元、実際の払出し・両IBDは別に同一会期で追う。
+
+### R01・02・20〜25・30
+
+`cbc39c0215`。初回A・C・Jと継続の原契約IDをFundingRelayCustodyRowV2のcheck_pairで署名対象と照合。選択履歴の復元に既存のcheck_predecessor_package_v2を用い、A・Cで初回保管が退役しても途中のR2が残る場合は未閉鎖の現出力用の拘束を必須とした。全原本のない旧協調方式を残高からR方式と判定しない。交代時のJの継続予約にはAと同じ算出処理を使い、元のJ予約とJ用の保管予約を入力する。①は `bound_personal_and_case_relays_keep_the_identity_in_the_signed_target`、`native_fixed_row_scanner_matches_all_targets_and_optional_bound_package`、`retained_middle_rotation_requires_the_live_package_after_initial_custody_retires`、`retained_cursor_reopens_the_original_or_rotated_reservation_for_its_own_purpose`。
+
+RFC-0010 §11の新規Open・後継では前任、交代順、追加目録を拘束する版が必要。v2 r1の署名にこれを補完できない。未割当wireや署名domainを捏造せず、r1の新規交代と閉鎖の拒否を維持した。既存のR・R2・Fullと終了予約を再利用する新版の受付から全額支出、役務原本の接続は未完。従来の8〜16人日見積は既存残件分で、今回の共通化とは別。
+
+### R07・09・10・13・14・26
+
+`9cb8ed4249`。Journal::finishで今回の終端についてPublishとFirstを再読してから支払キューに渡す。単独開始、選択済みescrow、裁定でも元の保管者別配分・搬送・裁定費・返金先を照合。①は `first_preflight_binds_the_full_signed_price_even_with_equal_deposits`、`writer_checks_the_signed_storage_split_before_posting_an_abandonment_refund`、`escrow_reopens_the_selected_provider_and_cannot_import_a_forfeiture`。現行Publish・First・Nextには提供者別の保管履行・失権を認証する原本がない。G14応答や入力不足から推定せず、保管料の実払・失権返金は留保する。
+
+### R03・04とR05・17
+
+- `0497a1afcc`。SCHEDULEの同一計画の署名を再送間で合算。TFO2の見積と草案でFPR2受付の順序条件を共有。①は `interleaved_schedule_enrollments_resume_only_their_own_paid_subtotal`、`cold_qualification_binds_the_original_seal_after_ring_rotation`、`history_family_capacity_preserves_both_alias_checks_and_the_actual_inputs`、`family_plan_preserves_payer_shape_and_rejects_missing_or_conflicting_inputs`、`legacy_checks_keep_the_original_gas_domain_until_activation_and_refuse_unbounded_coexistence`。旧CALL最大59回対8回、SCHEDULE初回24件、TFO2履歴付き4役21件＋入力は現行上限に収まらない。発効表は空のまま。
+- `790639affa`。remote minerの試行署名・履歴同期後・保管依頼とブロック送信再開で選択Genesisの権限を再照合。①は `stopped_block_dispatch_distinguishes_a_local_hold_from_an_unknown_delivery` と `stopped_provider_dispatch_never_continues_an_incomplete_signed_frame`。送信前はHeld、待機後はUnreachable。実原本、独立承認、全writer復帰と未採択の解除条件が残る。
+
+### 統合
+
+LLMarket Rust 26ファイル +676/−116、新規回帰8件と既存回帰拡張。Studioは変更なし。統合先 `8fb7ba0493`、Studio `44faee8`、復旧枝 `84193b6da2` と仕様枝を含む仮マージで競合なし。累積差分の構文確認はLLMarket Rust 859（関数内断片1件含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予算残が必要予約額未満で8件ともプレビューのみ。採用・課金なし。型検査、ビルド、実動検証、R19独立監査、R63資源実測、R66性能検証は①。T12移行・公開発効・資金操作・配備・pushなし。
