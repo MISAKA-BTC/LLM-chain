@@ -877,6 +877,7 @@ pub(in crate::model::stores::gc2_bootstrap::trust) struct VerifiedPayments {
     prior_roots: BTreeMap<Hash64, Hash64>,
     intermediate: BTreeMap<Hash64, (Hash64, u64)>,
     later: BTreeMap<Hash64, (v2::Payment, u64)>,
+    reaccepted: BTreeMap<Hash64, v2::LockRow>,
     pending: BTreeSet<Hash64>,
 }
 
@@ -910,8 +911,12 @@ impl Settlements<'_> {
                 pending.remove(&id);
             }
         }
+        // A replacement reservation may have no receipt yet. Keep the
+        // exact unpaid row opened at its acceptance, even after settlement.
+        let mut reaccepted = std::mem::take(&mut self.reaccepted);
+        reaccepted.retain(|id, _| pending.contains(id));
         let prior_roots = self.confirm(tip, accepted)?;
-        Ok(VerifiedPayments { prior_roots, intermediate, later, pending })
+        Ok(VerifiedPayments { prior_roots, intermediate, later, reaccepted, pending })
     }
 }
 
@@ -934,6 +939,18 @@ impl VerifiedPayments {
         // One accepting block may include many of these requests. Only
         // query changed records and visit a detached block once per cut.
         let mut detached = BTreeSet::new();
+        for (id, reservation) in &self.reaccepted {
+            // The payment may be undone independently of its reservation.
+            // Compare the unpaid projection, including the intent and fees.
+            if current.reaccepted.get(id) != Some(reservation)
+                && detached.insert(reservation.block)
+                && (reservation.block == tip || accepted(reservation.block, tip)?)
+            {
+                return Err(super::super::unavailable(
+                    "selected writer lost or changed a replacement reservation verified at restart",
+                ));
+            }
+        }
         for (id, original) in &self.later {
             let (receipt, _) = original;
             if current.receipts.get(id) != Some(original)

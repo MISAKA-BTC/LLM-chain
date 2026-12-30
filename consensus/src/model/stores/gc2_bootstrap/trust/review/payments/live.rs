@@ -253,6 +253,64 @@ fn recovered_writer_counts_reaccepted_requests_once_and_rejects_reused_transacti
 
 #[cfg(test)]
 #[test]
+fn reopened_replacement_keeps_its_original_intent_until_the_reservation_itself_is_detached() {
+    let h = Hash64::from_u64_word;
+    let (archived, payment) = payout_fixture();
+    let rows = [archived];
+    let mut roots = reviewed_fixture();
+    roots.export.block = archived.block;
+    let mut reviewed = points_fixture(roots);
+    reviewed.snapshots[2].rows = &rows;
+    let edge = [Edge { parent: roots.anchor.block, block: archived.block, coinbase: h(76), drain: &[] }];
+    let live = Live {
+        reviewed,
+        rows: External { locks: &[], payouts: &rows },
+        last_paid: None,
+        mandatory: roots.anchor.block,
+        suffix: &edge,
+        index: BTreeMap::from([(archived.block, 0)]),
+    };
+    let lock = v2::LockRow { block: h(80), intent_tx: h(81), ..archived };
+    let paid = v2::LockRow { paid: Some(payment), ..lock };
+    let collect = |row| live.verify(|_| Ok(false), |_| panic!(), |_| Ok(row)).unwrap();
+    let open = |row| collect(Some(row)).reopened(h(82), BTreeMap::new(), |_, _| Ok(true)).unwrap();
+    let unpaid = open(lock);
+    let settled = open(paid);
+    let tip = h(83);
+    unpaid.check(&collect(Some(paid)), tip, |_, _| panic!("only payment changed")).unwrap();
+    settled
+        .check(&collect(Some(lock)), tip, |block, _| {
+            assert_eq!(block, payment.block);
+            Ok(false)
+        })
+        .unwrap();
+
+    // A matching receipt and reservation clock cannot substitute another original.
+    for changed in [
+        v2::LockRow { intent_tx: h(84), ..paid },
+        v2::LockRow { fee: lock.fee + 1, ..paid },
+        v2::LockRow { source_index: lock.source_index + 1, ..paid },
+    ] {
+        assert_ne!(settled, open(changed));
+        let current = collect(Some(changed));
+        let hold = settled.check(&current, tip, |block, selected| {
+            assert_eq!((block, selected), (lock.block, tip));
+            Ok(true)
+        });
+        assert_eq!(hold.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+    let absent = collect(None);
+    assert!(unpaid.check(&absent, lock.block, |_, _| panic!("reservation at tip")).is_err());
+    let retry = unpaid.check(&absent, tip, |_, _| Err(io::ErrorKind::WouldBlock.into()));
+    assert_eq!(retry.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    unpaid.check(&absent, tip, |_, _| Ok(false)).unwrap();
+    let original = live.verify(|_| Ok(true), |_| panic!(), |_| Ok(Some(archived))).unwrap();
+    settled.check(&original, tip, |_, _| Ok(false)).unwrap();
+    assert!(unpaid.check(&absent, tip, |_, _| Ok(true)).is_err());
+}
+
+#[cfg(test)]
+#[test]
 fn later_payout_must_follow_the_last_shared_unpaid_block_even_on_a_detached_export() {
     let h = Hash64::from_u64_word;
     let (lock, receipt) = payout_fixture();
