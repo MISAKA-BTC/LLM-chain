@@ -30,6 +30,8 @@ use kaspa_database::{
 };
 use std::io;
 
+#[path = "gc2_court_restore_capacity.rs"]
+mod capacity;
 #[path = "gc2_court_restore_direct.rs"]
 mod direct;
 #[path = "gc2_court_restore_funding.rs"]
@@ -721,7 +723,11 @@ fn check_material_fee<'a>(
     }
     let debit = material::leg(transactions, main, id, fee)?;
     let extra = pair.map(|other| material::leg(transactions, reference, reference.id(), other)).transpose()?;
-    trail.remember(fee.block, fee.daa, debit, extra)?;
+    if fee.response {
+        trail.remember_as(fee.block, fee.daa, debit, extra, material::Purpose::Delivery(expected.claim))?;
+    } else {
+        trail.remember(fee.block, fee.daa, debit, extra)?;
+    }
     let amount = fee.amount.checked_add(pair.map_or(0, |other| other.amount)).ok_or_else(|| invalid("Court fee overflow"))?;
     Ok((&main.payload, 1 + usize::from(pair.is_some()), amount))
 }

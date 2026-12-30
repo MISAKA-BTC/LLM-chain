@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 
 type Point = (Hash64, u64, u64);
 
-fn side((block, daa, blue): Point, floor: Point, deadline: u64) -> io::Result<Ordering> {
+pub(super) fn side((block, daa, blue): Point, floor: Point, deadline: u64) -> io::Result<Ordering> {
     let order = blue.cmp(&floor.2);
     if daa >= deadline
         || (block == floor.0) != order.is_eq()
@@ -59,6 +59,23 @@ fn capacity_request(claim: Hash64, position: PublicOpening, payload: &[u8]) -> i
 }
 
 impl History<'_> {
+    pub(super) fn capacity_packet(
+        &self,
+        state: &PalwChainStateV2,
+        row: SelectedCourtV3,
+        case: &PanelMaterialCase,
+        position: PublicOpening,
+        body: &Block,
+        payload: &[u8],
+    ) -> io::Result<()> {
+        if capacity_request(row.claim, position, payload)? {
+            let chain = self.vp.palw_network_domain_v2().as_bytes();
+            state.check_gc2_material_request_marker_v3(&row, case.request_block(), chain, body, payload)
+        } else {
+            check_packet(state, row.claim, case, position, payload, false)
+        }
+    }
+
     pub(super) fn direct_deposits(
         &mut self,
         state: &PalwChainStateV2,
@@ -113,12 +130,7 @@ impl History<'_> {
                 if lodged != daa || extra.is_none() {
                     return Err(invalid("Court capacity fee lacks its original position or reference"));
                 }
-                if capacity_request(row.claim, position, &main.payload)? {
-                    let chain = self.vp.palw_network_domain_v2().as_bytes();
-                    state.check_gc2_material_request_marker_v3(&row, block, chain, &body, &main.payload)?;
-                } else {
-                    check_packet(state, row.claim, case, position, &main.payload, false)?;
-                }
+                self.capacity_packet(state, row, case, position, &body, &main.payload)?;
             } else {
                 check_packet(state, row.claim, case, position, &main.payload, retained)?;
             }
@@ -140,7 +152,11 @@ impl History<'_> {
                     }
                 }
             }
-            self.materials.remember(block, daa, main, extra)
+            if notice.is_some() {
+                self.materials.remember(block, daa, main, extra)
+            } else {
+                self.materials.remember_as(block, daa, main, extra, material::Purpose::Delivery(row.claim))
+            }
         })
     }
 }

@@ -265,6 +265,22 @@ impl State {
         check_replacements(route, self.last_point().ok_or_else(invalid)?.block, located, retired)
     }
 
+    /// Replacement fees and resolved notices are both absent from the
+    /// current per-coordinate rows. Check the two sets together, including
+    /// collisions between them, without revisiting every docket per fee.
+    pub fn check_gc2_displaced_fees_v3(
+        &self,
+        replacements: impl Iterator<Item = io::Result<(Hash64, Hash64, Hash64)>> + Clone,
+        notices: impl Iterator<Item = (Hash64, Hash64)> + Clone,
+        retired: Option<&dyn Fn(TransactionOutpoint) -> io::Result<()>>,
+    ) -> io::Result<()> {
+        if replacements.clone().next().is_none() && notices.clone().next().is_none() {
+            return Ok(());
+        }
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        check_displaced(route, self.last_point().ok_or_else(invalid)?.block, replacements, notices, retired)
+    }
+
     /// Check actual request, reply and initial direct inputs, including reference fees.
     /// A reserved response pair or unspent change is not a payment.
     pub fn check_gc2_retired_material_inputs_v3(&self, check: impl Fn(TransactionOutpoint) -> io::Result<()>) -> io::Result<()> {
@@ -283,6 +299,19 @@ fn check_replacements(
     located: impl Iterator<Item = io::Result<(Hash64, Hash64, Hash64)>> + Clone,
     retired: Option<&dyn Fn(TransactionOutpoint) -> io::Result<()>>,
 ) -> io::Result<()> {
+    check_displaced(route, tip, located, std::iter::empty(), retired)
+}
+
+fn check_displaced(
+    route: &Route,
+    tip: Hash64,
+    replacements: impl Iterator<Item = io::Result<(Hash64, Hash64, Hash64)>> + Clone,
+    notices: impl Iterator<Item = (Hash64, Hash64)> + Clone,
+    retired: Option<&dyn Fn(TransactionOutpoint) -> io::Result<()>>,
+) -> io::Result<()> {
+    let located = replacements
+        .map(|row| row.map(|(claim, actor, block)| (claim, Some(actor), block)))
+        .chain(notices.map(|(claim, block)| Ok((claim, None, block))));
     let legs = located.clone().try_fold(0usize, |count, position| {
         position?;
         count.checked_add(2).ok_or_else(invalid)
@@ -301,11 +330,16 @@ fn check_replacements(
     }
     for position in located {
         let (claim, actor, block) = position?;
-        let duty: Duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
-        if duty.request.block == block || duty.reply.is_some() || duty.inconclusive.is_some_and(|cut| cut.block == block) {
+        let fees = charges(route, block)?;
+        if let Some(actor) = actor {
+            let duty: Duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
+            if duty.request.block == block || duty.reply.is_some() || duty.inconclusive.is_some_and(|cut| cut.block == block) {
+                return Err(invalid());
+            }
+        } else if block == tip || fees.1.is_none() || !route.aux.contains_key(&(TABLE, key(CLAIM, claim))) {
+            // A resolved notice necessarily has a distinct selected successor.
             return Err(invalid());
         }
-        let fees = charges(route, block)?;
         spent.deposit(route, claim, fees)?;
         // A tip carrier is still in its pre-spend view. Its selected
         // child or the pending tip reader checks both inputs separately.
@@ -317,8 +351,8 @@ fn check_replacements(
             }
         }
     }
-    // All located replacements share one projection. None can be
-    // its own supplier turn or an initial direct case.
+    // Every displaced fee shares one projection. None can be its
+    // own supplier turn, live capacity notice or initial direct case.
     spent.seal()?;
     // A historical single-claim query has no global custody view. Its
     // trail checks the selected turns without scanning other journals.
@@ -396,6 +430,51 @@ mod tests {
     }
     fn fee(n: u64) -> Debit {
         (h(n), input(n + 100), h(n + 200), 3)
+    }
+
+    #[test]
+    fn resolved_capacity_fees_share_one_retired_input_set_with_selected_replacements() {
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let (claim, actor, block) = (h(20), h(21), h(22));
+        let duty = Duty {
+            owner: (h(3), PalwBondKeyV2(input(4)), 1),
+            deadline: 45,
+            request: at(6),
+            paid: (fee(10), None),
+            reply: None,
+            inconclusive: None,
+        };
+        route.aux.insert((TABLE, key(CLAIM, claim)), vec![]);
+        route.aux.insert((TABLE, index(claim, actor)), borsh::to_vec(&duty).unwrap());
+        let pack =
+            |(transaction, input, payer, fee): Debit| borsh::to_vec(&MaterialPayment { transaction, input, payer, fee }).unwrap();
+        route.aux.insert((TABLE, public_key(MATERIAL_PAYMENT, block)), pack(fee(11)));
+        for (carrier, n) in [(h(14), 30), (h(15), 32)] {
+            route.aux.insert((TABLE, public_key(MATERIAL_PAYMENT, carrier)), pack(fee(n)));
+            route.aux.insert((TABLE, public_key(REFERENCE_PAYMENT, carrier)), pack(fee(n + 1)));
+        }
+        let check = |r: &Route, seen: &dyn Fn(TransactionOutpoint) -> io::Result<()>| {
+            check_displaced(
+                r,
+                block,
+                [(claim, actor, block)].into_iter().map(Ok),
+                [(claim, h(14)), (claim, h(15))].into_iter(),
+                Some(seen),
+            )
+        };
+        let seen = std::cell::RefCell::new(Vec::new());
+        check(&route, &|input| {
+            seen.borrow_mut().push(input);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen.into_inner(), (30..34).map(|n| fee(n).1).collect::<Vec<_>>());
+        let missing = |p| if p == fee(33).1 { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(()) };
+        assert_eq!(check(&route, &missing).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        for n in [10, 11, 30, 31, 32] {
+            route.aux.insert((TABLE, public_key(REFERENCE_PAYMENT, h(15))), pack(fee(n)));
+            assert!(check(&route, &|_| Ok(())).is_err());
+        }
     }
 
     #[test]

@@ -90,7 +90,90 @@ pub(super) fn written(
     Ok(result)
 }
 
+fn removed(claim: Hash64, delivery: &PalwStateDeltaV2) -> io::Result<Option<(usize, &[u8])>> {
+    let key = public_key(OPENING_EXHAUSTED, claim);
+    let mut found = None;
+    for (i, entry) in delivery.entries.iter().enumerate() {
+        let Entry::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
+        if k == &key {
+            let raw = old.as_deref().ok_or_else(invalid)?;
+            if new.is_some() || found.replace((i, raw)).is_some() {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(found)
+}
+
 impl State {
+    /// Each successful delivery can clear at most one paid notice. The
+    /// signed carrier's coordinate was installed immediately before the
+    /// deletion. A later notice for this Claim is a different receipt.
+    pub fn gc2_resolved_capacity_v3(
+        &self,
+        claim: Hash64,
+        delivery: &PalwStateDeltaV2,
+    ) -> io::Result<Option<(PanelMaterialCase, PublicOpening, MaterialPayment, MaterialPayment, u64)>> {
+        use crate::palw_state_v2::qf1_terminal_court::shared_openings;
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        let Some((i, raw)) = removed(claim, delivery)? else { return Ok(None) };
+        let notice = Notice::read(route, claim, raw)?;
+        let Some(Entry::KernelRouteRow { table: TABLE, key: k, old: None, new: Some(record) }) =
+            i.checked_sub(1).and_then(|j| delivery.entries.get(j))
+        else {
+            return Err(invalid());
+        };
+        let (len, bytes) = record.split_first_chunk::<2>().ok_or_else(invalid)?;
+        if shared_openings::record_position(k) != Some(notice.position)
+            || &k[8..72] != claim.as_byte_slice()
+            || usize::from(u16::from_be_bytes(*len)) != bytes.len()
+            || notice.case.request == delivery.point.block
+            || !(notice.daa..notice.case.deadline).contains(&delivery.point.daa_score)
+            || !route.aux.contains_key(&(TABLE, key(CLAIM, claim)))
+        {
+            return Err(invalid());
+        }
+        Ok(Some((notice.case, notice.position, notice.main, notice.reference, notice.daa)))
+    }
+
+    /// Match the exact deleted receipt, not just a pair of similar fees.
+    pub fn check_gc2_capacity_origin_v3(
+        &self,
+        claim: Hash64,
+        delivery: &PalwStateDeltaV2,
+        delta: &PalwStateDeltaV2,
+    ) -> io::Result<()> {
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        let (_, raw) = removed(claim, delivery)?.ok_or_else(invalid)?;
+        let n = Notice::read(route, claim, raw)?;
+        let k = public_key(OPENING_EXHAUSTED, claim);
+        if delta.point.blue_score >= delivery.point.blue_score
+            || (delta.point.block, delta.point.daa_score) != (n.case.request, n.daa)
+            || written(route, &delta.entries, n.case.request, n.daa, false)? != Some((claim, n.fees()?))
+            || !delta.entries.iter().any(|entry| {
+                matches!(entry,
+                Entry::KernelRouteRow {table: TABLE, key, old: None, new: Some(v)} if key == &k && v.as_slice() == raw)
+            })
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    /// Match the pending receipt at the floor without its incoming
+    /// journal. Only a notice lodged on the floor spends on its child.
+    pub fn check_gc2_capacity_snapshot_v3(&self, claim: Hash64, delivery: &PalwStateDeltaV2, snapshot: &Self) -> io::Result<()> {
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        let (_, raw) = removed(claim, delivery)?.ok_or_else(invalid)?;
+        let pin = snapshot.kernel_route.as_ref().ok_or_else(invalid)?;
+        if pin.aux.get(&(TABLE, public_key(OPENING_EXHAUSTED, claim))).map(Vec::as_slice) != Some(raw)
+            || current(pin, claim)?.ok_or_else(invalid)?.fees()? != Notice::read(route, claim, raw)?.fees()?
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     /// Visit only actual signed fee pairs. A capacity notice carries the
     /// lodging DAA and never entitles its payer to a delivery payment.
     pub fn visit_gc2_non_supplier_fees_v3(
@@ -155,6 +238,50 @@ mod tests {
         let mut state = State::genesis();
         state.kernel_route = Some(r);
         (state, PalwStateDeltaV2 { point: Point { block, daa_score: 20, blue_score: 40, subsidy: 0 }, entries })
+    }
+
+    #[test]
+    fn resolved_capacity_reopens_the_removed_coordinate_and_both_original_fees_on_a_tied_daa() {
+        use crate::palw_state_v2::qf1_terminal_court::shared_openings::RECORD;
+        let (pin, original) = fixture();
+        let (mut state, _) = fixture();
+        let claim = h(4);
+        let k = public_key(OPENING_EXHAUSTED, claim);
+        let raw = state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, k.clone())).unwrap();
+        let leaf = [RECORD.as_slice(), claim.as_byte_slice(), &[TreeKind::Trace as u8], &[0; 12]].concat();
+        let mut delivery = PalwStateDeltaV2 {
+            point: Point { block: h(8), daa_score: 20, blue_score: 41, subsidy: 0 },
+            entries: vec![
+                Entry::KernelRouteRow { table: TABLE, key: leaf, old: None, new: Some(vec![0, 1, 5]) },
+                Entry::KernelRouteRow { table: TABLE, key: k, old: Some(raw), new: None },
+            ],
+        };
+        let (case, pos, main, extra, daa) = state.gc2_resolved_capacity_v3(claim, &delivery).unwrap().unwrap();
+        assert_eq!((case.request_block(), pos.index, main.input, extra.input, daa), (h(7), 0, input(30), input(31), 20));
+        state.check_gc2_capacity_origin_v3(claim, &delivery, &original).unwrap();
+        state.check_gc2_capacity_snapshot_v3(claim, &delivery, &pin).unwrap();
+        assert!(state.check_gc2_capacity_snapshot_v3(claim, &delivery, &state).is_err());
+        assert!(state.gc2_resolved_capacity_v3(h(5), &delivery).unwrap().is_none());
+        for i in 0..3 {
+            let mut missing = original.clone();
+            missing.entries.remove(i);
+            assert!(state.check_gc2_capacity_origin_v3(claim, &delivery, &missing).is_err());
+        }
+        delivery.point.blue_score = 40;
+        assert!(state.check_gc2_capacity_origin_v3(claim, &delivery, &original).is_err());
+        delivery.point.blue_score = 41;
+        delivery.point.daa_score = 71;
+        assert!(state.gc2_resolved_capacity_v3(claim, &delivery).is_err());
+        delivery.point.daa_score = 70;
+        state.gc2_resolved_capacity_v3(claim, &delivery).unwrap().unwrap();
+        delivery.entries.swap(0, 1);
+        assert!(state.gc2_resolved_capacity_v3(claim, &delivery).is_err());
+        delivery.entries.swap(0, 1);
+        let Entry::KernelRouteRow { key, .. } = &mut delivery.entries[0] else { unreachable!() };
+        *key.last_mut().unwrap() = 1;
+        assert!(state.gc2_resolved_capacity_v3(claim, &delivery).is_err());
+        delivery.entries.pop();
+        assert!(state.gc2_resolved_capacity_v3(claim, &delivery).unwrap().is_none());
     }
 
     #[test]

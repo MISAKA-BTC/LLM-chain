@@ -120,10 +120,20 @@ impl VirtualStateProcessor {
         {
             return Err(invalid("Court fee carrier is not on the candidate parent"));
         }
+        self.retained_fee_journal(block)
+    }
+
+    pub(super) fn retained_fee_journal(
+        &self,
+        block: Hash64,
+    ) -> io::Result<kaspa_consensus_core::palw_native_resource_v1::NativeStateDeltaV1> {
         let header = self.headers_store.get_header(block).map_err(reader_store_io_error)?;
         check_history_header_v1(&header, block)?;
         let store = self.palw_state_v2_store.try_read().ok_or(io::ErrorKind::WouldBlock)?.clone();
-        let (_, delta) = store.delta_of_retained_v1(block).map_err(reader_store_io_error)?;
+        let (_, delta) = store.delta_of_retained_v1(block).map_err(|error| match error {
+            StoreError::KeyNotFound(_) => missing_history_v1("missing selected Court fee journal"),
+            other => reader_store_io_error(other),
+        })?;
         if (delta.point.block, delta.point.daa_score, delta.point.blue_score) != (block, header.daa_score, header.blue_score) {
             return Err(invalid("Court fee journal and header differ"));
         }
@@ -138,7 +148,10 @@ impl History<'_> {
         retired: Option<&dyn Fn(TransactionOutpoint) -> io::Result<()>>,
     ) -> io::Result<()> {
         let Pending { mut slots, bounds } = std::mem::take(&mut self.replacements);
-        let Some((first, last)) = bounds else { return Ok(()) };
+        let Some((first, last)) = bounds else {
+            self.reopen_resolved_notices(state)?;
+            return state.check_gc2_displaced_fees_v3(std::iter::empty(), self.materials.resolved_notices(), retired);
+        };
         let floor = self.selected.court_history_floor_v3();
         if first <= floor.1 {
             self.boundary_replacements(state, &mut slots, floor)?;
@@ -202,7 +215,7 @@ impl History<'_> {
                     if self.selected.court_event(block, daa, None)? != blue {
                         return Err(invalid("replacement moved on the selected branch"));
                     }
-                    self.materials.remember(block, daa, main, extra)?;
+                    self.materials.remember_as(block, daa, main, extra, material::Purpose::Delivery(claim))?;
                     entry.found = Some(Located::Selected(block));
                 }
             }
@@ -214,7 +227,8 @@ impl History<'_> {
         let selected = slots.iter().filter_map(|(&(claim, actor), slot)| {
             spend_position(slot.found, slot.retained).transpose().map(|position| position.map(|block| (claim, actor, block)))
         });
-        state.check_gc2_replacement_conflicts_v3(selected, retired)
+        self.reopen_resolved_notices(state)?;
+        state.check_gc2_displaced_fees_v3(selected, self.materials.resolved_notices(), retired)
     }
 }
 

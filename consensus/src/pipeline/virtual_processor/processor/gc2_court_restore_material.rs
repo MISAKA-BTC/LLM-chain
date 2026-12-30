@@ -54,7 +54,15 @@ fn prior_matches(prior: Option<Prior>, created: u64, reward: bool) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Purpose {
+    Ordinary,
+    Delivery(Hash64),
+    ResolvedNotice(Hash64),
+}
+
 struct Turn {
+    purpose: Purpose,
     daa: u64,
     main: Leg,
     reference: Option<Leg>,
@@ -71,7 +79,16 @@ impl Turn {
         if reference.is_some_and(|r| r.id == main.id || r.input == main.input || r.ordinal == main.ordinal) {
             return Err(invalid("material transaction and reference overlap"));
         }
-        Ok(Self { daa, main, reference, prior: [None; 2], spent: [None; 2], change: [Change::Unclaimed; 2], observed_by: [None; 2] })
+        Ok(Self {
+            purpose: Purpose::Ordinary,
+            daa,
+            main,
+            reference,
+            prior: [None; 2],
+            spent: [None; 2],
+            change: [Change::Unclaimed; 2],
+            observed_by: [None; 2],
+        })
     }
     fn accepted(&self, parent: Hash64, groups: &AcceptanceData) -> io::Result<()> {
         // GC2 places the security parent first. An equal id in a
@@ -230,7 +247,36 @@ impl Trail {
     }
 
     pub(super) fn remember(&mut self, block: Hash64, daa: u64, main: Leg, reference: Option<Leg>) -> io::Result<()> {
-        let turn = Turn::new(daa, main, reference)?;
+        self.remember_as(block, daa, main, reference, Purpose::Ordinary)
+    }
+
+    // Only signed deliveries are candidates for a notice removal. The
+    // inserted notice itself never becomes another search candidate.
+    pub(super) fn next_delivery(&self, previous: Option<Hash64>) -> Option<(Hash64, u64, Hash64)> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        self.turns.range((previous.map_or(Unbounded, Excluded), Unbounded)).find_map(|(&block, (turn, _))| {
+            let Purpose::Delivery(claim) = turn.purpose else { return None };
+            Some((block, turn.daa, claim))
+        })
+    }
+
+    pub(super) fn resolved_notices(&self) -> impl Iterator<Item = (Hash64, Hash64)> + Clone + '_ {
+        self.turns.iter().filter_map(|(&block, (turn, _))| {
+            let Purpose::ResolvedNotice(claim) = turn.purpose else { return None };
+            Some((claim, block))
+        })
+    }
+
+    pub(super) fn remember_as(
+        &mut self,
+        block: Hash64,
+        daa: u64,
+        main: Leg,
+        reference: Option<Leg>,
+        purpose: Purpose,
+    ) -> io::Result<()> {
+        let mut turn = Turn::new(daa, main, reference)?;
+        turn.purpose = purpose;
         if self.turns.contains_key(&block) {
             return Err(invalid("two material payments in the same selected block"));
         }
@@ -483,6 +529,31 @@ mod tests {
 
     fn coin(daa: u64) -> UtxoEntry {
         UtxoEntry::new(14, p2pkh_mldsa87_spk(&h(5).as_bytes()), daa, false)
+    }
+
+    #[test]
+    fn resolved_capacity_pairs_enter_the_physical_trail_once_without_extending_the_delivery_search() {
+        let mut trail = Trail::default();
+        trail.remember(h(2), 11, fixture(1), None).unwrap();
+        let mut carriers = [h(5), h(8)];
+        carriers.sort_unstable();
+        for (block, leg) in carriers.into_iter().zip([fixture(2), fixture(5)]) {
+            trail.remember_as(block, 12, leg, None, Purpose::Delivery(h(9))).unwrap();
+        }
+        assert_eq!(trail.next_delivery(None), Some((carriers[0], 12, h(9))));
+        let (main, extra) = (fixture(3), fixture(4));
+        trail.remember_as(h(7), 12, main, Some(extra), Purpose::ResolvedNotice(h(9))).unwrap();
+        assert!(trail.remember_as(h(7), 12, main, Some(extra), Purpose::ResolvedNotice(h(9))).is_err());
+        assert_eq!(trail.next_delivery(Some(carriers[0])), Some((carriers[1], 12, h(9))));
+        assert!(trail.next_delivery(Some(carriers[1])).is_none());
+        assert_eq!(trail.resolved_notices().collect::<Vec<_>>(), vec![(h(9), h(7))]);
+        let (mut turn, _lease) = trail.turns.remove(&h(7)).unwrap();
+        turn.observe(12, true, main.input, coin(11)).unwrap();
+        assert!(turn.finish().is_err());
+        let mut both = Turn::new(12, main, Some(extra)).unwrap();
+        both.observe(12, true, extra.input, coin(11)).unwrap();
+        both.observe(12, true, main.input, coin(11)).unwrap();
+        both.finish().unwrap();
     }
 
     #[test]
