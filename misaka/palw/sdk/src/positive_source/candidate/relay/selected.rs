@@ -1,6 +1,7 @@
 //! Reopen selected C coins using the observed acceptance positions. The
 //! caller still owns the external fee coin, permission and submission.
 use super::*;
+mod batch;
 pub(super) mod fee;
 use crate::positive_source::selected_relay_inputs;
 use fee::FeeSource;
@@ -437,6 +438,9 @@ impl PaymentCandidate {
             Request::Prepare(window) => Some(window),
             Request::Reopen(_) | Request::Exact(..) => None,
         };
+        let mut history =
+            batch::History::new(s, f, open.material.native_preimages.source_policy, open.material.native_preimages.case_fees)?;
+        let pin = (report.query.selected_parent, s.import_epoch, s.generation);
         drop(open);
         let mut prior_spends = Vec::new();
         prior_spends.try_reserve_exact(count).map_err(|_| capacity())?;
@@ -446,37 +450,44 @@ impl PaymentCandidate {
         let mut prior = input.assignment.origin;
         for (i, origin) in std::iter::once(f.funding_origin).chain(input.spends.iter().copied()).enumerate() {
             let location = checked_position(prior, origin, s.close.now_daa)?;
-            let (_, _, tx) = accepted_carrier(client, params, report, s, &location, |carrier, tx| {
+            let scope = (i != 0).then_some(InputScope::HistoricalCase(limits.max_body_bytes));
+            let (_, _, (tx, receipts)) = accepted_with_scope(client, params, pin, &location, scope, |carrier, tx, entries| {
                 if carrier.as_bytes() != origin.carrier_block.0 {
                     return Err(held());
                 }
                 room.retain(tx, limits, &schedule, i == 0)?;
                 if i == 0 {
                     check_deposit(&input, tx, limits)?;
-                } else {
-                    let body = decode_assignment_body_v2(tx.payload.get(3..).ok_or_else(held)?, limits).map_err(|_| held())?;
-                    let PositiveAssignmentNativeOperationV2::SettleAssignment { receipts, .. } = body.operation else {
+                    return Ok((tx.clone(), Vec::new()));
+                }
+                let body = decode_assignment_body_v2(tx.payload.get(3..).ok_or_else(held)?, limits).map_err(|_| held())?;
+                let PositiveAssignmentNativeOperationV2::SettleAssignment { assignment, case: Some(case), receipts } = body.operation
+                else {
+                    return Err(held());
+                };
+                if assignment != input.assignment.id() || case != input.case.case {
+                    return Err(held());
+                }
+                for &receipt in &receipts {
+                    if !assignment_tx_precedes_v2(f.funding_origin, receipt.origin) {
                         return Err(held());
-                    };
-                    for receipt in receipts {
-                        if !assignment_tx_precedes_v2(f.funding_origin, receipt.origin) {
-                            return Err(held());
-                        }
-                        paid_responses.record(origin, receipt)?;
                     }
-                    if i == count {
-                        let registration = input.bound.0.origin;
-                        if !assignment_tx_precedes_v2(prior, registration) || !registration.in_earlier_block_than(origin) {
-                            return Err(held());
-                        }
+                    paid_responses.record(origin, receipt)?;
+                }
+                if i == count {
+                    let registration = input.bound.0.origin;
+                    if !assignment_tx_precedes_v2(prior, registration) || !registration.in_earlier_block_than(origin) {
+                        return Err(held());
                     }
                 }
-                Ok(tx.clone())
+                history.spend(params, &mut room, tx, entries, (prior, origin), &receipts)?;
+                Ok((tx.clone(), receipts))
             })
             .await?;
             if i == 0 {
                 deposit = Some(tx);
             } else {
+                Box::pin(history.responses(client, params, pin, &mut room, &tx, &receipts)).await?;
                 prior_spends.push(tx);
             }
             prior = origin;
@@ -485,6 +496,7 @@ impl PaymentCandidate {
             return Err(held());
         }
         paid_responses.finish(basis.paid.units)?;
+        history.finish(f)?;
         let deposit = deposit.ok_or_else(held)?;
         let archive = CaseRelayArchive {
             assignment: &input.assignment,

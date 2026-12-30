@@ -122,6 +122,23 @@ impl Position {
     }
 }
 
+// Wallet-built payments pin one or two inputs. Earlier native op12
+// transactions can use several ordinary sponsors, within the network cap.
+#[derive(Clone, Copy)]
+enum InputScope {
+    Exact(usize),
+    HistoricalCase(u64),
+}
+
+impl InputScope {
+    fn allows(self, count: usize, cap: usize) -> bool {
+        match self {
+            Self::Exact(n) => (1..=2).contains(&n) && n == count,
+            Self::HistoricalCase(_) => (1..=cap).contains(&count),
+        }
+    }
+}
+
 // Compare just the first selected edge. Later pages may have grown by
 // the second RPC. The chained ID root alone does not commit to order.
 async fn locate(
@@ -129,7 +146,7 @@ async fn locate(
     params: &Params,
     (parent_tip, import_epoch, generation): (Hash64, u64, u64),
     r: &Position,
-    populated: Option<usize>,
+    populated: Option<InputScope>,
 ) -> io::Result<(Hash64, Hash64, Option<u32>, Option<kaspa_rpc_core::RpcOptionalTransaction>)> {
     let raw = client.get_block(r.accepting_block, false).await.map_err(|_| held())?;
     let h = Header::try_from(&raw.header).map_err(|_| held())?;
@@ -171,8 +188,30 @@ async fn locate(
         .and_then(|g| g.accepted_transactions.get(r.tx_ordinal as usize))
         .ok_or_else(held)?;
     let signed = accepted.verbose_data.as_ref().and_then(|v| v.hash).ok_or_else(held)?;
-    if populated.is_some_and(|n| !(1..=2).contains(&n) || accepted.inputs.len() != n) {
+    if populated.is_some_and(|scope| !scope.allows(accepted.inputs.len(), params.max_tx_inputs)) {
         return Err(held());
+    }
+    // Bound the additional Full copy before retaining the optional
+    // transaction. The raw block below must still match all signed fields.
+    if let Some(InputScope::HistoricalCase(max_body)) = populated {
+        let body = accepted.payload.as_deref().and_then(|p| p.strip_prefix(&[1, 0, 176])).ok_or_else(held)?;
+        if body.len() as u64 > max_body
+            || accepted.outputs.len() > params.max_tx_outputs
+            || accepted
+                .outputs
+                .iter()
+                .any(|o| o.script_public_key.as_ref().is_none_or(|pk| pk.script().len() > params.max_script_public_key_len))
+            || accepted.inputs.iter().any(|i| {
+                i.signature_script.as_ref().is_none_or(|v| v.len() > params.max_signature_script_len)
+                    || i.verbose_data
+                        .as_ref()
+                        .and_then(|v| v.utxo_entry.as_ref())
+                        .and_then(|e| e.script_public_key.as_ref())
+                        .is_none_or(|pk| pk.script().len() > params.max_script_public_key_len)
+            })
+        {
+            return Err(held());
+        }
     }
     let (accepting, carrier) = ActionCheckpoint::verify_history_page(client, parent, &ids, &details, Some((r.transaction, signed)))
         .await
@@ -204,7 +243,9 @@ async fn locate(
 // Full history supplies the inputs at acceptance, never the virtual
 // unspent set. Require every attribute and the literal signed body.
 fn populated_entries(row: kaspa_rpc_core::RpcOptionalTransaction, tx: &Transaction) -> io::Result<Vec<UtxoEntry>> {
-    if row.inputs.len() != tx.inputs.len() || !(1..=2).contains(&row.inputs.len()) || row.mass != Some(tx.mass()) {
+    // The reader checks the applicable count bound before cloning the
+    // Full row. Require the same input order and signed body from the block.
+    if row.inputs.len() != tx.inputs.len() || row.inputs.is_empty() || row.mass != Some(tx.mass()) {
         return Err(held());
     }
     let entries = row
@@ -250,7 +291,18 @@ async fn accepted_with_inputs<T>(
     count: Option<usize>,
     inspect: impl FnOnce(Hash64, &Transaction, Vec<UtxoEntry>) -> io::Result<T>,
 ) -> io::Result<(Hash64, Option<u32>, T)> {
-    let (carrier, signed, ordered_carrier_index, full) = locate(client, params, pin, r, count).await?;
+    accepted_with_scope(client, params, pin, r, count.map(InputScope::Exact), inspect).await
+}
+
+async fn accepted_with_scope<T>(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    pin: (Hash64, u64, u64),
+    r: &Position,
+    scope: Option<InputScope>,
+    inspect: impl FnOnce(Hash64, &Transaction, Vec<UtxoEntry>) -> io::Result<T>,
+) -> io::Result<(Hash64, Option<u32>, T)> {
+    let (carrier, signed, ordered_carrier_index, full) = locate(client, params, pin, r, scope).await?;
     {
         let raw = client.get_block(carrier, true).await.map_err(|_| held())?;
         if raw.header.hash != carrier {
