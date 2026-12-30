@@ -2,6 +2,7 @@
 //! already be pending in that state. Compare it with the next bound pair,
 //! even if the first relay has since been collected at the current tip.
 use super::*;
+mod confirmed;
 use kaspa_consensus_core::{
     palw_positive_assignment_material_v2::AssignmentRelayOpenV2, palw_positive_rows_v2::PositiveRowsV2,
     palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
@@ -60,13 +61,21 @@ impl Trace {
         Ok(Self { open, pending: None })
     }
 
-    fn connect(&mut self, auth: &Authorization, custody: &Custody) -> io::Result<()> {
+    fn connect(&mut self, auth: &Authorization, custody: &Custody, last: bool) -> io::Result<()> {
         let bound = custody.binding.ok_or_else(held)?;
         if let Some(mut pending) = self.pending.take() {
             if pending.0 != *auth {
                 return Err(held());
             }
-            installed(&mut pending.1, custody)?;
+            if last {
+                // The final bound pair was matched with the committed
+                // state when the original response index was built.
+                installed(&mut pending.1, custody)?;
+            } else if pending.1 != *custody {
+                // Every intermediate binding must have been installed
+                // in the immediate child, before this later snapshot.
+                return Err(held());
+            }
         } else if bound.predecessor.is_some() {
             return Err(held());
         }
@@ -155,7 +164,7 @@ impl Trace {
         )?;
         let old = registration::case::predecessor(params, before, &f, t, amount)?;
         self.open.check_case_predecessor_v2(a, &case, &f, &old.0, &old.1).map_err(|_| held())?;
-        self.connect(&old.0, &old.1)?;
+        self.connect(&old.0, &old.1, false)?;
         self.pending = Some(Box::new((auth, custody)));
         Ok(old)
     }
@@ -166,7 +175,7 @@ impl Trace {
         if self.pending.is_none() != input.spends.is_empty() {
             return Err(held());
         }
-        self.connect(&input.bound.0, &input.bound.1)
+        self.connect(&input.bound.0, &input.bound.1, true)
     }
 }
 
@@ -291,4 +300,35 @@ fn historical_rotation_preserves_every_pending_custody_field_when_bound() {
     let mut changed = bound;
     changed.funding_outpoint.index = 1;
     assert!(installed(&mut pending.clone(), &changed).is_err());
+}
+
+// Reuse the already opened child only when it is the next accepting
+// header itself. A score match alone cannot identify a selected edge.
+pub(super) fn adjacent((hash, daa, blue): (Hash64, u64, u64), parent_daa: u64, next: AcceptedOrigin) -> io::Result<bool> {
+    if hash.as_bytes() != next.accepting_block.0 {
+        return Ok(false);
+    }
+    if daa != next.accepted_daa || blue != next.accepted_blue_score || parent_daa > daa {
+        return Err(held());
+    }
+    Ok(true)
+}
+
+#[test]
+fn intermediate_child_reuse_requires_the_exact_accepting_block_and_both_scores() {
+    let next = AcceptedOrigin {
+        accepting_block: NativeHash64([22; 64]),
+        carrier_block: NativeHash64([21; 64]),
+        carrier_transaction: NativeHash64([20; 64]),
+        accepted_tx_ordinal: 3,
+        event_ordinal: 0,
+        accepted_daa: 17,
+        accepted_blue_score: 25,
+    };
+    let block = Hash64::from_bytes(next.accepting_block.0);
+    assert!(adjacent((block, 17, 25), 17, next).unwrap());
+    assert!(!adjacent((Hash64::from_bytes(next.carrier_block.0), 17, 25), 17, next).unwrap());
+    assert!(adjacent((block, 16, 25), 16, next).is_err());
+    assert!(adjacent((block, 17, 24), 16, next).is_err());
+    assert!(adjacent((block, 17, 25), 18, next).is_err());
 }

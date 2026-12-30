@@ -77,6 +77,28 @@ impl Room {
     }
 }
 
+fn reserve_read(room: &mut Room, schedule: &AssignmentWorkScheduleV2, bytes: usize) -> io::Result<()> {
+    let bytes = u64::try_from(bytes).map_err(|_| capacity())?;
+    room.reserve(0, bytes, bytes, schedule.source_preparation_read_work_v2(bytes).map_err(|_| capacity())?, 0)
+}
+
+// The bounded carriage reader authenticates each whole checkpoint.
+// Budget the logical rows consumed here before decoding their bodies.
+#[inline(never)]
+fn committed_body(
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    room: &mut Room,
+    schedule: &AssignmentWorkScheduleV2,
+    key: misaka_palw_positive_contract::native::NativeRowKey,
+) -> io::Result<misaka_palw_positive_contract::rows::NativeRowBody> {
+    use misaka_palw_positive_contract::{native::KERNEL_AUX_TABLE, rows::NativeRowValue};
+    let aux = &state.kernel_route_state_v1().ok_or_else(held)?.aux;
+    let k = (KERNEL_AUX_TABLE, key.encode());
+    let raw = aux.get(&k).ok_or_else(missing_history)?;
+    reserve_read(room, schedule, k.1.len().checked_add(raw.len()).ok_or_else(capacity)?)?;
+    NativeRowValue::decode(&k.1, raw).map(|r| r.body).map_err(|_| held())
+}
+
 fn checked_position(prior: AcceptedOrigin, origin: AcceptedOrigin, now: u64) -> io::Result<Position> {
     if origin.event_ordinal != 0
         || origin.accepted_tx_ordinal == 0
@@ -408,10 +430,17 @@ impl PaymentCandidate {
         let mut deposit = None;
         let mut roots = None;
         let mut prior = input.assignment.origin;
+        let mut adjacent = None;
         for (i, origin) in std::iter::once(f.funding_origin).chain(input.spends.iter().copied()).enumerate() {
             let location = checked_position(prior, origin, s.close.now_daa)?;
             let scope = (i != 0).then_some(InputScope::HistoricalCase(limits.max_body_bytes));
-            let before = if i == 0 { None } else { Some(Box::pin(sponsor::required_parent(client, params, &location)).await?) };
+            let before = if i == 0 {
+                None
+            } else if let Some(verified) = adjacent.take() {
+                Some(verified)
+            } else {
+                Some(Box::pin(sponsor::required_parent(client, params, &location)).await?)
+            };
             let (_, _, (tx, receipts)) = accepted_with_scope(client, params, pin, &location, scope, |carrier, tx, entries| {
                 if carrier.as_bytes() != origin.carrier_block.0 {
                     return Err(held());
@@ -452,10 +481,23 @@ impl PaymentCandidate {
             if i == 0 {
                 deposit = Some(tx);
                 if count != 0 {
-                    Box::pin(history.load_duties(client, params, pin, &mut room, &input, roots.take().ok_or_else(held)?)).await?;
+                    Box::pin(history.load_duties(client, params, pin, &mut room, &input, &rotations, roots.take().ok_or_else(held)?))
+                        .await?;
                 }
             } else {
                 Box::pin(history.responses(client, params, pin, &mut room, (&tx, origin), &receipts)).await?;
+                if let Some(&next) = input.spends.get(i) {
+                    // i=0 is the initial deposit. Here i is also the
+                    // zero-based index of the next op12, if any.
+                    let (after, header) =
+                        Box::pin(registration::after_with_header(client, params, location.accepting_block, location.accepted_daa))
+                            .await?;
+                    rotations.intermediate(&after, &input, &mut room, &schedule, origin, &tx, receipts.len())?;
+                    history.check_postings(&after.state, &mut room, &input, &receipts)?;
+                    if rotation::adjacent((header.hash, header.daa_score, header.blue_score), after.parent_daa, next)? {
+                        adjacent = Some(Box::new(after));
+                    }
+                }
                 prior_spends.push(tx);
             }
             prior = origin;

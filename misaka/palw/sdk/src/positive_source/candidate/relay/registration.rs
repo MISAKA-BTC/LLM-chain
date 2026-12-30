@@ -356,17 +356,29 @@ pub(super) async fn after_settlement(
     accepting_block: Hash64,
     accepted_daa: u64,
 ) -> io::Result<PalwStateCarriageVerifiedV1> {
+    let (view, _) = Box::pin(after_with_header(client, params, accepting_block, accepted_daa)).await?;
+    Ok(view)
+}
+
+// A consecutive Case debit can reuse this same published parent.
+// Keep the child header so its acceptance scores are checked as well.
+pub(super) async fn after_with_header(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    accepting_block: Hash64,
+    accepted_daa: u64,
+) -> io::Result<(PalwStateCarriageVerifiedV1, RpcHeader)> {
     let path = client.get_virtual_chain_from_block(accepting_block, false, Some(0)).await.map_err(|_| missing_history())?;
     if !path.removed_chain_block_hashes.is_empty() {
         return Err(held());
     }
     let child = path.added_chain_block_hashes.first().copied().ok_or_else(missing_history)?;
     drop(path);
-    let (after, _) = Box::pin(checkpoint(client, params, child)).await?;
+    let (after, header) = Box::pin(checkpoint(client, params, child)).await?;
     if after.parent != accepting_block || after.parent_daa != accepted_daa {
         return Err(held());
     }
-    Ok(after)
+    Ok((after, header))
 }
 
 mod assignment;

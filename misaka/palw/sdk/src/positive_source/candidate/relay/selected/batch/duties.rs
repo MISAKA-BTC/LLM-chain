@@ -3,7 +3,7 @@
 //! last debit. A later overlapping request is not a substitute.
 use super::*;
 use kaspa_consensus_core::palw_settlement_once_v1::{PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementObligationV1};
-use kaspa_consensus_core::{palw_positive_rows_v2::PositiveRowsV2, palw_state_v2::PalwChainStateV2};
+use kaspa_consensus_core::palw_state_v2::PalwChainStateV2;
 use misaka_palw_positive_contract::{
     identity::principal,
     messages::{SourceKind, SourceRequest},
@@ -23,6 +23,13 @@ pub(super) struct Due {
 // Compare each with its own actual first input and worker output, and
 // verify that neither the marker nor a paid row predates this spend.
 impl Due {
+    fn confirm(&self, response: AcceptedMaterial, row: ServiceReceiptRow, debit: (TransactionOutpoint, u64)) -> io::Result<()> {
+        if self.row != row || row.response != response || self.debit != debit {
+            return Err(held());
+        }
+        Ok(())
+    }
+
     fn check_prefix(
         &self,
         prior: Option<ServiceReceiptRow>,
@@ -40,11 +47,6 @@ impl Due {
         }
         Ok(())
     }
-}
-
-fn reserve_read(room: &mut Room, schedule: &AssignmentWorkScheduleV2, bytes: usize) -> io::Result<()> {
-    let bytes = u64::try_from(bytes).map_err(|_| capacity())?;
-    room.reserve(0, bytes, bytes, schedule.source_preparation_read_work_v2(bytes).map_err(|_| capacity())?, 0)
 }
 
 fn literal(m: AcceptedMaterial) -> bool {
@@ -149,6 +151,47 @@ impl History {
         Ok(())
     }
 
+    // Intermediate op12 batches must post every first response and
+    // once marker in that exact child, not merely by the last payment.
+    pub(in super::super) fn check_postings(
+        &self,
+        state: &PalwChainStateV2,
+        room: &mut Room,
+        input: &CaseRelayInputsV2,
+        receipts: &[AcceptedMaterial],
+    ) -> io::Result<()> {
+        let aux = &state.kernel_route_state_v1().ok_or_else(held)?.aux;
+        let schedule = &self.policy.work;
+        let bits = u64::from(usize::BITS - self.duties.len().leading_zeros());
+        let work = schedule
+            .charge(AssignmentWorkQuantitiesV2 {
+                elements: bits.checked_mul(receipts.len() as u64).ok_or_else(capacity)?,
+                codec_steps: 0,
+                hash_bytes: 0,
+                signatures: 0,
+                terms: 0,
+                io_bytes: 0,
+                controls: 0,
+            })
+            .map_err(|_| capacity())?;
+        room.reserve(0, std::mem::size_of_val(receipts) as u64, 0, work, 0)?;
+        let assignment = input.assignment.id();
+        for response in receipts {
+            let index = self.duties.binary_search_by_key(&response.digest.0, |d| d.row.response.digest.0).map_err(|_| held())?;
+            let due = &self.duties[index];
+            let key = NativeRowBody::ServiceReceipt(due.row).key();
+            let body = committed_body(state, room, schedule, key)?;
+            let NativeRowBody::ServiceReceipt(row) = body else { return Err(held()) };
+            let raw = aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, due.marker_key.to_vec())).ok_or_else(missing_history)?;
+            reserve_read(room, schedule, due.marker_key.len().checked_add(raw.len()).ok_or_else(capacity)?)?;
+            let obligation = PalwSettlementObligationV1::assignment_service_v2(assignment, response.digest, row.provider);
+            let paid = row.settlement.ok_or_else(held)?;
+            let debit = posted::posted_debit(Some(raw.as_slice()), obligation, paid.origin.accepted_daa)?;
+            due.confirm(*response, row, debit)?;
+        }
+        Ok(())
+    }
+
     fn index(
         &mut self,
         state: &PalwChainStateV2,
@@ -158,10 +201,6 @@ impl History {
     ) -> io::Result<()> {
         let case = input.case.case;
         let f = &input.funding;
-        let actual = PositiveRowsV2::new(state).read(NativeRowKey::Funding(case)).map_err(|_| held())?.ok_or_else(held)?;
-        if !matches!(actual.body, NativeRowBody::Funding(ref found) if found == f) {
-            return Err(held());
-        }
         let mut left = self.catalog.min(self.policy.max_responses);
         if room.units > left {
             return Err(held());
@@ -227,6 +266,7 @@ impl History {
         pin: (Hash64, u64, u64),
         room: &mut Room,
         input: &CaseRelayInputsV2,
+        rotations: &rotation::Trace,
         roots: (Digest, Digest),
     ) -> io::Result<()> {
         let f = &input.funding;
@@ -234,6 +274,7 @@ impl History {
         let after =
             Box::pin(registration::after_settlement(client, params, Hash64::from_bytes(at.accepting_block.0), at.accepted_daa))
                 .await?;
+        rotations.last(&after, input, room, &self.policy.work)?;
         self.index(&after.state, room, input, roots)?;
         drop(after);
 
@@ -330,6 +371,19 @@ mod tests {
             debit: (TransactionOutpoint::new(Hash64::from_u64_word(15), 1), 7),
             request: Some(request),
         }
+    }
+
+    #[test]
+    fn intermediate_batch_requires_the_same_paid_row_and_once_debit_at_both_checkpoints() {
+        let item = due();
+        let row = item.row;
+        let check = |r, debit| item.confirm(row.response, r, debit);
+        check(row, item.debit).unwrap();
+        assert!(check(ServiceReceiptRow { settlement: None, ..row }, item.debit).is_err());
+        assert!(check(ServiceReceiptRow { settlement: Some(event(4)), ..row }, item.debit).is_err());
+        assert!(check(ServiceReceiptRow { duty: event(6), ..row }, item.debit).is_err());
+        assert!(check(row, (item.debit.0, item.debit.1 + 1)).is_err());
+        assert!(check(row, (TransactionOutpoint::new(item.debit.0.transaction_id, 0), item.debit.1)).is_err());
     }
 
     #[test]
