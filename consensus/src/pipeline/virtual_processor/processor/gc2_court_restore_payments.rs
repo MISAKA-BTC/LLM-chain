@@ -81,6 +81,15 @@ impl VirtualStateProcessor {
         // Physical retention pins the adopted predecessor, not the moving
         // serving snapshot. Every new First has a post-activation source.
         // The separate acceptance replay verifies the actual UTXO value.
+        let retired = |point| {
+            if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            check_retired(point, diff, &selected)
+        };
+        // The material tip was opened against the selected pre-spend
+        // state. Only earlier payments have a selected accepting child.
+        state.check_gc2_retired_material_inputs_v3(&retired)?;
         let mut cached: Option<Block> = None;
         state.visit_gc2_court_retired_with_debits_v3(
             |event, first, (source, daa, order, id)| {
@@ -115,15 +124,10 @@ impl VirtualStateProcessor {
                 // for an abandoned First without a paid ruling. Resolve
                 // its committed source separately from the service input.
                 // Neither absence establishes a fee amount.
-                check_retired(event.retained_ordinary_input(tx)?, diff, &selected)?;
+                retired(event.retained_ordinary_input(tx)?)?;
                 Ok(Some(point))
             },
-            |point| {
-                if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                check_retired(point, diff, &selected)
-            },
+            &retired,
         )
     }
 }

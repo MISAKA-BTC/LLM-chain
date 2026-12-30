@@ -176,6 +176,32 @@ pub(in super::super) fn check_fee_sources(route: &Route, conflicts: impl Fn(Hash
     check_debits(route, |_, _, _, point| Ok(conflicts(source(point)?)))
 }
 
+// A material transaction is accepted on its carrier's selected child.
+// Even at equal DAA the tip's own inputs still belong to the pre-spend
+// view. The same request may be named by several coordinates, so this
+// predicate only checks custody and never accumulates paid amounts.
+fn check_retired(route: &Route, tip: (Hash64, u64), check: impl Fn(TransactionOutpoint) -> io::Result<()>) -> io::Result<()> {
+    check_debits(route, |_, at, _, point| {
+        if at.daa > tip.1 || at.block == tip.0 && at.daa != tip.1 {
+            return Err(invalid());
+        }
+        if at.block != tip.0 {
+            check(point)?;
+        }
+        Ok(false)
+    })
+}
+
+impl State {
+    /// Check only the actual request, reply and reference inputs.
+    /// A reserved response pair or unspent change is not a payment.
+    pub fn check_gc2_retired_material_inputs_v3(&self, check: impl Fn(TransactionOutpoint) -> io::Result<()>) -> io::Result<()> {
+        let Some(route) = &self.kernel_route else { return Ok(()) };
+        let tip = self.last_point().ok_or_else(invalid)?;
+        check_retired(route, (tip.block, tip.daa_score), check)
+    }
+}
+
 fn check_debits(
     route: &Route,
     conflicts: impl Fn(Hash64, Observed, Hash64, TransactionOutpoint) -> io::Result<bool>,
@@ -309,6 +335,36 @@ mod tests {
             quiet.edge(&a.receipts, Observed { block: h(9), ..at(8) }, at(6)).unwrap();
             assert!(quiet.inputs.is_empty() && quiet.ids.is_empty());
         }
+    }
+
+    #[test]
+    fn selected_child_retires_both_material_inputs_but_not_tip_debits_or_change() {
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let request = at(6);
+        let reply = Observed { block: h(7), ..request };
+        let duty = Duty {
+            owner: (h(3), PalwBondKeyV2(input(4)), 1),
+            deadline: 50,
+            request,
+            paid: (fee(10), Some(fee(11))),
+            reply: Some((reply, (fee(12), Some(fee(13))))),
+            inconclusive: None,
+        };
+        let key = (TABLE, index(h(20), h(21)));
+        route.aux.insert(key.clone(), borsh::to_vec(&duty).unwrap());
+        let check =
+            |tip: Observed, live| check_retired(&route, (tip.block, tip.daa), |p| if p == live { Err(invalid()) } else { Ok(()) });
+        for n in 10..=13 {
+            assert_eq!(check(reply, fee(n).1).is_ok(), n >= 12);
+            assert!(check(at(8), fee(n).1).is_err());
+            check(at(8), input(n)).unwrap();
+        }
+        assert!(check(Observed { daa: 43, ..reply }, input(10)).is_err());
+        let busy = check_retired(&route, (reply.block, reply.daa), |_| Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(busy.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        // Detaching the answer returns the request to the pre-spend tip.
+        route.aux.insert(key, borsh::to_vec(&Duty { reply: None, ..duty }).unwrap());
+        check_retired(&route, (request.block, request.daa), |_| unreachable!()).unwrap();
     }
 
     #[test]

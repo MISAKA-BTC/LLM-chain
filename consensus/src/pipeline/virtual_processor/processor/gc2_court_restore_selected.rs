@@ -558,16 +558,42 @@ fn check_material_totals(
     Ok(())
 }
 
-// An old Original may still have a paid request or reply above the
-// retained boundary. Reopen only that suffix. The earlier request of
-// a retained reply has no incoming edge here and is not recharged.
+// A material payment is spent on the outgoing edge of its carrier.
+// Unlike an accepted First, the exact floor still has that edge if a
+// selected child exists. Without one the tip custody check owns its
+// unspent input. Never ask for an incoming edge below the floor.
+fn material_fee_boundary(
+    account: &MaterialAccount,
+    floor: (Hash64, u64, u64),
+    tip: Hash64,
+    anchor: impl FnOnce(CourtPointV3) -> io::Result<bool>,
+) -> io::Result<Option<CourtPointV3>> {
+    let Some(fee) = account.charges.values().find(|fee| fee.block == floor.0) else { return Ok(None) };
+    if fee.daa != floor.1 {
+        return Err(invalid("Court material carrier differs from the pinned clock"));
+    }
+    let at = CourtPointV3 { block: fee.block, daa: fee.daa, ms: fee.ms };
+    Ok((tip != floor.0 && anchor(at)?).then_some(at))
+}
+
+// An old Original may still have a paid request or reply in the
+// retained suffix. An older request is not recharged for a later reply.
 fn retained_material_fees(
     account: &MaterialAccount,
     floor: (Hash64, u64, u64),
+    boundary: Option<CourtPointV3>,
     mut header: impl FnMut(Hash64) -> io::Result<(u64, u64)>,
     mut inspect: impl FnMut(Hash64, &MaterialCharge, CourtPointV3) -> io::Result<(usize, usize)>,
 ) -> io::Result<()> {
     let mut retained = |at: CourtPointV3| {
+        if at.block == floor.0
+            && let Some(pinned) = boundary
+        {
+            if at != pinned {
+                return Err(invalid("Court material turn changed its pinned position"));
+            }
+            return Ok(true);
+        }
         service_history_retained(at, floor, || {
             let (daa, blue) = header(at.block)?;
             if daa != at.daa {
@@ -1143,9 +1169,10 @@ impl<'a> History<'a> {
         // Even a claim without a Publish can own paid material turns.
         // Keep them on the shared selected walk: payment occurs on the
         // next selected child, not in the block carrying the request.
+        let boundary = material_fee_boundary(&account, floor, self.tip, |at| self.anchor_service(floor, at))?;
         let mut reference = None;
-        retained_material_fees(&account, floor, header, |id, fee, at| {
-            if self.position(at, row.original.daa, through)? <= floor.2 {
+        retained_material_fees(&account, floor, boundary, header, |id, fee, at| {
+            if Some(at) != boundary && self.position(at, row.original.daa, through)? <= floor.2 {
                 return Err(invalid("Court material payment precedes the retained interval"));
             }
             let original = match reference {
@@ -2091,18 +2118,19 @@ mod tests {
         account.duties.insert(h(7), duty);
         let header = |block| Ok((10, if block == h(1) { 11 } else { 13 }));
         let mut opened = Vec::new();
-        retained_material_fees(&account, floor, header, |id, charge, at| {
+        retained_material_fees(&account, floor, None, header, |id, charge, at| {
             assert!(!charge.reference && charge.response);
             opened.push((id, at));
             Ok((2, 0))
         })
         .unwrap();
         assert_eq!(opened, vec![(h(12), point(3))]);
-        assert!(retained_material_fees(&account, floor, header, |_, _, _| Ok((1, 0))).is_err());
-        assert!(retained_material_fees(&account, floor, header, |_, _, _| Ok((2, 1))).is_err());
-        let missing = retained_material_fees(&account, floor, header, |_, _, _| Err(io::ErrorKind::WouldBlock.into()));
+        assert!(retained_material_fees(&account, floor, None, header, |_, _, _| Ok((1, 0))).is_err());
+        assert!(retained_material_fees(&account, floor, None, header, |_, _, _| Ok((2, 1))).is_err());
+        let missing = retained_material_fees(&account, floor, None, header, |_, _, _| Err(io::ErrorKind::WouldBlock.into()));
         assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        let missing_tie = retained_material_fees(&account, floor, |_| Err(io::ErrorKind::WouldBlock.into()), |_, _, _| unreachable!());
+        let missing_tie =
+            retained_material_fees(&account, floor, None, |_| Err(io::ErrorKind::WouldBlock.into()), |_, _, _| unreachable!());
         assert_eq!(missing_tie.unwrap_err().kind(), io::ErrorKind::WouldBlock);
         // Two coordinates sharing a later request still own one debit.
         account.duties.insert(h(10), MaterialDuty { reply: None, ..duty });
@@ -2110,12 +2138,71 @@ mod tests {
         retained_material_fees(
             &account,
             earlier,
+            None,
             |_| unreachable!(),
             |_, charge, _| Ok(if charge.response { (2, 0) } else { (1, 2) }),
         )
         .unwrap();
         let old = (h(14), 11, 15);
-        retained_material_fees(&account, old, |_| unreachable!(), |_, _, _| unreachable!()).unwrap();
+        retained_material_fees(&account, old, None, |_| unreachable!(), |_, _, _| unreachable!()).unwrap();
+    }
+
+    #[test]
+    fn material_response_on_the_floor_needs_its_selected_child_and_exact_paid_pair() {
+        use kaspa_consensus_core::{palw_gc2::court_v3::MaterialDuty, palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+        let h = Hash64::from_u64_word;
+        let floor = (h(2), 10, 12);
+        let at = CourtPointV3 { block: h(2), daa: 10, ms: 99 };
+        let mut account = MaterialAccount::default();
+        let fee = MaterialCharge {
+            block: at.block,
+            daa: at.daa,
+            ms: at.ms,
+            response: true,
+            reference: false,
+            input: TransactionOutpoint::new(h(5), 0),
+            payer: h(6),
+            amount: 3,
+        };
+        account.charges.insert(h(11), fee);
+        account.charges.insert(h(12), MaterialCharge { input: TransactionOutpoint::new(h(5), 1), reference: true, ..fee });
+        account.duties.insert(
+            h(7),
+            MaterialDuty {
+                offence: h(8),
+                bond: PalwBondKeyV2(TransactionOutpoint::new(h(9), 0)),
+                lot: 1,
+                requested: CourtPointV3 { block: h(1), daa: 9, ms: 90 },
+                deadline_exclusive_daa: 15,
+                reply: Some(at),
+                inconclusive: None,
+            },
+        );
+        let pending = material_fee_boundary(&account, floor, floor.0, |_| unreachable!()).unwrap();
+        assert_eq!(pending, None);
+        retained_material_fees(&account, floor, pending, |_| unreachable!(), |_, _, _| unreachable!()).unwrap();
+        assert_eq!(material_fee_boundary(&account, floor, h(3), |_| Ok(false)).unwrap(), None);
+        let busy = material_fee_boundary(&account, floor, h(3), |_| Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(busy.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let pinned = material_fee_boundary(&account, floor, h(3), |point| Ok(point == at)).unwrap();
+        assert_eq!(pinned, Some(at));
+        let mut reopened = 0;
+        retained_material_fees(
+            &account,
+            floor,
+            pinned,
+            |_| unreachable!(),
+            |id, charge, point| {
+                assert_eq!((id, charge, point), (h(11), &fee, at));
+                reopened += 1;
+                Ok((2, 0))
+            },
+        )
+        .unwrap();
+        assert_eq!(reopened, 1);
+        assert!(retained_material_fees(&account, floor, pinned, |_| unreachable!(), |_, _, _| Ok((1, 0))).is_err());
+        account.charges.get_mut(&h(12)).unwrap().ms += 1;
+        assert!(retained_material_fees(&account, floor, pinned, |_| unreachable!(), |_, _, _| Ok((2, 0))).is_err());
     }
 
     #[test]
