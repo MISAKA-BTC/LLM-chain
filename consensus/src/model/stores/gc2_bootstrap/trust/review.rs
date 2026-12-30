@@ -107,6 +107,17 @@ fn lookup<'a>(rows: &'a [Approved<'a>], installed: Release, sha256: &str, correc
     {
         return Err(invalid("ambiguous or mismatched recovery issuer pair"));
     }
+    // A release may list several cause records before all of their paid
+    // openings have shipped. Check their immutable pins here too, so a
+    // partially populated payment index cannot mask a disagreement.
+    for other in rows.iter().filter(|other| other.corrected == row.corrected) {
+        if (row.profile, row.anchor, row.state, row.certified, row.liabilities, row.paid_reference)
+            != (other.profile, other.anchor, other.state, other.certified, other.liabilities, other.paid_reference)
+            || (row.generation_sha256 == other.generation_sha256 && row.paid != other.paid)
+        {
+            return Err(invalid("independent records disagree on the corrected anchor or the same paid export"));
+        }
+    }
     Ok(row)
 }
 
@@ -1482,6 +1493,59 @@ mod tests {
         confirm_publication(a, a).unwrap();
         for b in [Publication { tip: h(4), ..a }, Publication { generation: 5, ..a }, Publication { import_epoch: 6, ..a }] {
             assert_eq!(confirm_publication(a, b).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+    }
+
+    #[test]
+    fn both_recovery_readers_reject_competing_paid_pins_before_the_second_opening_arrives() {
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let old = local(temp.path()).release;
+        let h = Hash64::from_u64_word;
+        let corrected = Release { digest: h(110), ..old };
+        let one = Approved {
+            old,
+            corrected,
+            local_handoff: false,
+            decoder: None,
+            record: Original { sha256: "cause-a", bytes: 1 },
+            generation_sha256: "inventory-a",
+            original_end_ms: 12345,
+            paid_reference: h(111),
+            profile: h(112),
+            anchor: h(113),
+            state: h(114),
+            certified: h(115),
+            liabilities: h(116),
+            paid: h(117),
+            causes: &[],
+        };
+        let two = Approved { record: Original { sha256: "cause-b", bytes: 2 }, local_handoff: true, ..one };
+        let later = Approved { generation_sha256: "inventory-b", paid: h(118), ..two };
+        for sibling in [two, later] {
+            for rows in [[one, sibling], [sibling, one]] {
+                for (installed, updated) in [(old, false), (corrected, true)] {
+                    let pinned = lookup(&rows, installed, one.record.sha256, updated).unwrap();
+                    assert!(!pinned.local_handoff);
+                    assert_eq!(pinned.paid, one.paid);
+                    assert_eq!(lookup(&rows, installed, sibling.record.sha256, updated).unwrap().paid, sibling.paid);
+                }
+            }
+        }
+        for conflict in [
+            Approved { paid: h(120), ..two },
+            Approved { paid_reference: h(120), ..later },
+            Approved { profile: h(120), ..later },
+            Approved { anchor: h(120), ..later },
+            Approved { state: h(120), ..later },
+            Approved { certified: h(120), ..later },
+            Approved { liabilities: h(120), ..later },
+        ] {
+            for rows in [[one, conflict], [conflict, one]] {
+                for record in [one.record.sha256, conflict.record.sha256] {
+                    assert!(lookup(&rows, old, record, false).is_err());
+                    assert!(lookup(&rows, corrected, record, true).is_err());
+                }
+            }
         }
     }
 

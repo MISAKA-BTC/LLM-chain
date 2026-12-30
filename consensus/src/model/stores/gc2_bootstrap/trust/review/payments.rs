@@ -158,16 +158,12 @@ pub(super) fn independent(approved: &Approved<'_>) -> io::Result<Opening<'static
 }
 
 fn lookup<'a>(rows: &[Opening<'a>], requested: Binding<'_>, anchor: Hash64) -> io::Result<Opening<'a>> {
-    let mut matching = rows.iter().filter(|entry| {
-        let key = entry.key;
-        (key.old, key.corrected) == (requested.old, requested.corrected) && key.record_sha256 == requested.record_sha256
-    });
+    // The decoded independent record itself names both manifests.
+    // Filtering by those manifests first would hide a second opening
+    // that reuses the same original for an incompatible issuer pair.
+    let mut matching = rows.iter().filter(|entry| entry.key.record_sha256 == requested.record_sha256);
     let opening = *matching.next().ok_or_else(|| super::super::unavailable("missing independent paid commitment originals"))?;
-    if matching.next().is_some()
-        || requested.commitment == Hash64::default()
-        || requested.commitment != opening.key.commitment
-        || requested.generation_sha256 != opening.key.generation_sha256
-    {
+    if matching.next().is_some() || requested.commitment == Hash64::default() || requested != opening.key {
         return Err(invalid("ambiguous or mismatched independent paid history"));
     }
     // A different cause inventory can have a different record hash. For
@@ -242,6 +238,25 @@ fn a_paid_pin_needs_an_independent_opening_for_both_issuers_record_and_export() 
         ..separate
     };
     assert!(lookup(&[opening, later], key, h(8)).is_ok());
+}
+
+#[cfg(test)]
+#[test]
+fn one_independent_payment_record_cannot_reopen_under_two_manifest_pairs() {
+    let h = Hash64::from_u64_word;
+    let empty = External { locks: &[], payouts: &[] };
+    let key = Binding { old: h(1), corrected: h(2), record_sha256: "original", generation_sha256: "inventory", commitment: h(3) };
+    let original =
+        Opening { key, verifier: None, payments: &[], prior_external: empty, corrected_external: empty, exported_external: None };
+    for changed in [Binding { old: h(4), ..key }, Binding { corrected: h(5), ..key }, Binding { old: h(4), corrected: h(5), ..key }] {
+        let other = Opening { key: changed, ..original };
+        for rows in [[original, other], [other, original]] {
+            assert!(lookup(&rows, key, h(8)).is_err());
+            assert!(lookup(&rows, changed, h(8)).is_err());
+        }
+        let distinct = Opening { key: Binding { record_sha256: "other", ..changed }, ..other };
+        assert!(lookup(&[original, distinct], key, h(8)).is_ok());
+    }
 }
 
 #[cfg(all(test, unix))]
