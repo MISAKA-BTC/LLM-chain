@@ -343,9 +343,10 @@ async fn tick(
     journal: Option<&Journal>,
     binding: Hash64,
     selected_parent: Hash64,
+    pass: &mut Pass,
 ) -> Result<Progress, CliError> {
     let root = inventory::root()?;
-    let saved = members(&root, journal, binding, series.units.len())?;
+    let saved = pass.record(members(&root, journal, binding, series.units.len()))?;
     let client = &node.client;
     let session = client.read_session();
     let epoch = checked_import(client, &node.params).await.map_err(error)?;
@@ -356,11 +357,22 @@ async fn tick(
     for (index, g) in saved.iter().enumerate() {
         let query = Query { selected_parent, request: g.request, result: g.result, unit: g.unit };
         let o = selected_source_accounting(client, g.genesis, query).await.map_err(error)?;
+        if let Err(reason) = o.status {
+            if !args.submit || args.follow_seconds == 0 {
+                return Err(held());
+            }
+            let state = pass.record(waiting(reason))?;
+            if client.get_server_info().await.map_err(error)?.virtual_daa_score >= series.before_daa {
+                return Err(error("Case series ended before the saved payment history could be confirmed"));
+            }
+            return Ok(Progress { state, paid: index, spend: Some(g.spend_id) });
+        }
+        pass.observe(&o);
         prefix.observe(&o)?;
         if epoch.is_some_and(|e| o.status.as_ref().map_or(true, |s| s.import_epoch != e)) {
             return Err(held());
         }
-        series.check_member(&o, cursor, g)?;
+        pass.record(series.check_member(&o, cursor, g))?;
         let paid = matches!(o.status.map_err(|_| held())?.charge, Charge::Paid { .. });
         // If a paid prefix disappeared, never use a later member's present
         // balance or an old ACK to repair it or send the successor.
@@ -374,7 +386,7 @@ async fn tick(
             if s.basis.ok_or_else(held)?.current_locked != locked {
                 return Err(held());
             }
-            let state = Box::pin(selected_step(node, g, &unit_args, Some((&o, &session)))).await?;
+            let state = Box::pin(selected_step(node, g, &unit_args, Some((&o, &session)), pass)).await?;
             return Ok(Progress { state, paid: index, spend: last });
         }
         let tx = Box::pin(paid_carrier(node, &o, g, &unit_args.journal)).await?;
@@ -389,13 +401,7 @@ async fn tick(
         match selected_next_source_payment(client, series.genesis, q).await.map_err(error)?.status {
             Ok(value) => value,
             Err(reason) => {
-                let state = match reason {
-                    Hold::MissingOriginal => "missingOriginal",
-                    Hold::Budget => "waitingForCapacity",
-                    Hold::Unavailable => "sourceUnavailable",
-                    Hold::Changed => "selectionChanged",
-                    other => return Err(error(format!("Case series held for selected source history ({other:?})"))),
-                };
+                let state = pass.record(waiting(reason))?;
                 if client.get_server_info().await.map_err(error)?.virtual_daa_score >= series.before_daa {
                     return Err(error("Case series ended before the source history could be confirmed"));
                 }
@@ -419,6 +425,7 @@ async fn tick(
         }
         return Ok(Progress { state: "awaitingFirstResponse", paid, spend: None });
     };
+    pass.observe(&o);
     prefix.observe(&o)?;
     if o.query.selected_parent != selected_parent || epoch.is_some_and(|e| o.status.as_ref().map_or(true, |s| s.import_epoch != e)) {
         return Err(held());
@@ -436,10 +443,10 @@ async fn tick(
     }
     {
         let _writer = node.writer()?;
-        freeze(&root, journal.ok_or_else(held)?, binding, paid, &g)?;
+        pass.record(freeze(&root, journal.ok_or_else(held)?, binding, paid, &g))?;
     }
     let unit_args = member_args(args, paid, true);
-    let state = Box::pin(selected_step(node, &g, &unit_args, Some((&o, &session)))).await?;
+    let state = Box::pin(selected_step(node, &g, &unit_args, Some((&o, &session)), pass)).await?;
     Ok(Progress { state, paid, spend })
 }
 
@@ -469,10 +476,11 @@ pub(super) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(u64::from(args.follow_seconds));
     loop {
         let parent = node.client.get_sink().await.map_err(error)?.sink;
-        let result = Box::pin(tick(&node, &args, &series, journal.as_ref(), binding, parent)).await;
+        let mut pass = Pass { parent: Some(parent), ..Pass::default() };
+        let result = Box::pin(tick(&node, &args, &series, journal.as_ref(), binding, parent, &mut pass)).await;
         // A changed selection invalidates this entire pass. Always start
         // again with the original grant and consumed-stage markers.
-        if node.client.get_sink().await.map_err(error)?.sink != parent {
+        if pass.refresh(&node, result.is_err()).await? {
             println!("{}", serde_json::json!({"status":"selectionChanged","series":binding,"selectedPayments":null}));
             if !args.submit || tokio::time::Instant::now() >= deadline {
                 return Err(held());

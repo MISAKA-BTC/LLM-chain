@@ -338,8 +338,78 @@ async fn paid_carrier(node: &NodeView, o: &Observation, g: &Grant, dir: &Path) -
     Ok(tx)
 }
 
+// A retry only restarts observation. Never classify an arbitrary SDK
+// error (e.g. a missing coin) as a new selection by its error text.
+#[derive(Default)]
+struct Pass {
+    parent: Option<Hash64>,
+    first: Option<(Query, u64, u64)>,
+    stopped: bool,
+}
+
+impl Pass {
+    fn observe(&mut self, o: &Observation) {
+        if let Ok(s) = &o.status {
+            self.first.get_or_insert((o.query, s.generation, s.import_epoch));
+        }
+    }
+
+    fn changed(&self, query: Query, version: Result<(u64, u64), Hold>) -> bool {
+        !self.stopped
+            && self.first.is_some_and(|(first, generation, epoch)| {
+                first == query
+                    && match version {
+                        Ok(value) => value != (generation, epoch),
+                        Err(reason) => reason == Hold::Changed,
+                    }
+            })
+    }
+
+    // Check the first unit again on failure only. The selected parent
+    // can survive both a virtual publication change and a fresh import.
+    async fn refresh(&self, node: &NodeView, failed: bool) -> Result<bool, CliError> {
+        let Some(parent) = self.parent else { return Ok(false) };
+        if failed && self.stopped {
+            return Ok(false);
+        }
+        if node.client.get_sink().await.map_err(error)?.sink != parent {
+            return Ok(true);
+        }
+        if failed
+            && let Some((query, _, _)) = self.first
+            && let Ok(o) = selected_source_accounting(&node.client, node.params.genesis.hash, query).await
+        {
+            return Ok(self.changed(o.query, o.status.map(|s| (s.generation, s.import_epoch))));
+        }
+        Ok(false)
+    }
+
+    // An ambiguous local write or dispatch is never a stale read.
+    fn record<T>(&mut self, result: Result<T, CliError>) -> Result<T, CliError> {
+        if result.is_err() {
+            self.stopped = true;
+        }
+        result
+    }
+}
+
+fn waiting(reason: Hold) -> Result<&'static str, CliError> {
+    match reason {
+        Hold::MissingOriginal => Ok("missingOriginal"),
+        Hold::Budget => Ok("waitingForCapacity"),
+        Hold::Unavailable => Ok("sourceUnavailable"),
+        Hold::Changed => Ok("selectionChanged"),
+        other => Err(error(format!("Case series held for selected source history ({other:?})"))),
+    }
+}
+
 async fn step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'static str, CliError> {
-    Box::pin(selected_step(node, g, args, None)).await
+    let mut pass = Pass::default();
+    let result = Box::pin(selected_step(node, g, args, None, &mut pass)).await;
+    if result.is_err() && args.submit && args.follow_seconds > 0 && pass.refresh(node, true).await? {
+        return Ok("selectionChanged");
+    }
+    result
 }
 
 async fn selected_step(
@@ -347,6 +417,7 @@ async fn selected_step(
     g: &Grant,
     args: &Args,
     pinned: Option<(&Observation, &ReadSession)>,
+    pass: &mut Pass,
 ) -> Result<&'static str, CliError> {
     let client = &node.client;
     let params = &node.params;
@@ -356,13 +427,21 @@ async fn selected_step(
     let session = client.read_session();
     let epoch = checked_import(client, params).await.map_err(error)?;
     let parent = client.get_sink().await.map_err(error)?.sink;
+    pass.parent.get_or_insert(parent);
     let query = Query { selected_parent: parent, request: g.request, result: g.result, unit: g.unit };
     let report = match pinned {
         Some((prior, connection)) if prior.query == query && client.same_read_session(connection) => prior.clone(),
         Some(_) => return Err(error("selected Case series changed during review; reopen its original journal")),
         None => selected_source_accounting(client, g.genesis, query).await.map_err(error)?,
     };
-    g.check(&report)?;
+    pass.observe(&report);
+    if let Err(reason) = report.status
+        && args.submit
+        && args.follow_seconds > 0
+    {
+        return waiting(reason);
+    }
+    pass.record(g.check(&report))?;
     let s = report.status.map_err(|_| held())?;
     if epoch.is_some_and(|e| e != s.import_epoch) {
         return Err(held());
@@ -377,8 +456,8 @@ async fn selected_step(
     // A retained grant must reopen all earlier literal packets before
     // extending the chain, including after the C cursor has moved.
     let resumed = if inventory::held(g.genesis, g.debit)? {
-        let out = Outbox::open(g, &args.journal, false)?;
-        let saved = Saved::read(&out, g)?;
+        let out = pass.record(Outbox::open(g, &args.journal, false))?;
+        let saved = pass.record(Saved::read(&out, g))?;
         Some((out, saved))
     } else {
         None
@@ -431,8 +510,8 @@ async fn selected_step(
     let (out, Saved { consent, reg, payment }) = if let Some(prior) = resumed {
         prior
     } else {
-        let out = Outbox::open(g, &args.journal, true)?;
-        let saved = Saved::read(&out, g)?;
+        let out = pass.record(Outbox::open(g, &args.journal, true))?;
+        let saved = pass.record(Saved::read(&out, g))?;
         (out, saved)
     };
     if vacant && (payment.is_some() || out.saved("send-registration")?.is_some()) {
@@ -460,11 +539,11 @@ async fn selected_step(
             saved
         } else {
             read.ready(g, &plan, None).await?;
-            out.once(node, g, "consents", || {
+            pass.record(out.once(node, g, "consents", || {
                 let a = sign(key, purpose, FUNDING_RELAY_REGISTER_CONTEXT_V2)?;
                 let b = sign(key, template, MLDSA87_TX_CONTEXT)?;
                 Ok(faster_hex::hex_string(&plan.registration_payload(a, b).map_err(error)?))
-            })?
+            }))?
         };
         let mut bytes = vec![0; payload.len() / 2];
         faster_hex::hex_decode(payload.as_bytes(), &mut bytes).map_err(error)?;
@@ -484,7 +563,9 @@ async fn selected_step(
             tx.clone()
         } else {
             read.ready(g, &plan, None).await?;
-            decode(&out.once(node, g, "registration", || encode(&authorize(key, quote.transaction(), &[quote.signing_hash()])?))?)?
+            decode(&pass.record(
+                out.once(node, g, "registration", || encode(&authorize(key, quote.transaction(), &[quote.signing_hash()])?)),
+            )?)?
         };
         quote.verify_signed(&tx).map_err(error)?;
         ("send-registration", tx)
@@ -493,9 +574,9 @@ async fn selected_step(
             tx
         } else {
             read.ready(g, &plan, previous).await?;
-            decode(
-                &out.once(node, g, "payment", || encode(&authorize(key, plan.spend(), &plan.payer_spend_hashes().map_err(error)?)?))?,
-            )?
+            decode(&pass.record(
+                out.once(node, g, "payment", || encode(&authorize(key, plan.spend(), &plan.payer_spend_hashes().map_err(error)?)?)),
+            )?)?
         };
         plan.verify_payer_spend(&tx).map_err(error)?;
         ("send-payment", tx)
@@ -503,6 +584,7 @@ async fn selected_step(
     read.ready(g, &plan, previous).await?;
     // Consume the sole delivery right before the first RPC poll. Loss of
     // the response leaves the exact signed packet for selection checks.
+    pass.stopped = true;
     out.once(node, g, dispatch, || encode(&signed))?;
     if !client.same_read_session(&read.session) {
         return Err(held());
@@ -544,6 +626,36 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn case_follow_reopens_only_a_changed_publication_of_the_same_unit() {
+        let h = Hash64::from_u64_word;
+        let query = Query { selected_parent: h(1), request: h(2), result: h(3), unit: 4 };
+        let mut pass = Pass { parent: Some(query.selected_parent), first: Some((query, 7, 8)), stopped: false };
+        assert!(!pass.changed(query, Ok((7, 8))));
+        assert!(!pass.changed(Query { unit: 5, ..query }, Ok((8, 8))));
+        assert!(!pass.changed(Query { request: h(9), ..query }, Ok((8, 8))));
+        assert!(!pass.changed(query, Err(Hold::Unavailable)));
+        assert!(pass.changed(query, Err(Hold::Changed)));
+        assert!(pass.changed(query, Ok((8, 8))));
+        assert!(pass.changed(query, Ok((7, 9))));
+        pass.record(Ok(())).unwrap();
+        assert!(pass.changed(query, Ok((8, 9))));
+        assert!(pass.record::<()>(Err(held())).is_err());
+        assert!(!pass.changed(query, Ok((8, 9))));
+        assert!(!pass.changed(query, Err(Hold::Changed)));
+    }
+
+    #[test]
+    fn case_follow_never_treats_a_scope_or_deadline_error_as_a_pending_receipt() {
+        for reason in [Hold::Inactive, Hold::Mismatch, Hold::OutOfRange, Hold::Deadline, Hold::Unsupported] {
+            assert!(waiting(reason).is_err());
+        }
+        assert_eq!(waiting(Hold::Changed).unwrap(), "selectionChanged");
+        assert_eq!(waiting(Hold::MissingOriginal).unwrap(), "missingOriginal");
+        assert_eq!(waiting(Hold::Unavailable).unwrap(), "sourceUnavailable");
+        assert_eq!(waiting(Hold::Budget).unwrap(), "waitingForCapacity");
+    }
+
     #[test]
     fn case_resume_links_the_exact_consent_registration_and_two_payment_inputs() {
         use kaspa_consensus_core::tx::TransactionInput;
