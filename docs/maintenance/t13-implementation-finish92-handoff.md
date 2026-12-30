@@ -2894,3 +2894,18 @@ kaspad既定はevm搭載。非搭載時は `kaspad/src/daemon.rs` が発効予�
 8ca69ac86f以降のRust差分は23ファイル +1363/−122、回帰11件追加。新しい通貨台帳・DB形式・署名形式なし。静的確認はLLMarket Rust 1074、Python 116、TOML 8、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30とTS/TSX 30。AGENTS.mdの既存差分は保全。[合成入力8件](t13-recovery-closure-api.md)は共通予約額に届かず未送信。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代の署名目録・再提示・閉鎖・Fullの通常受付と原本取得、R06系5件は外部原資とlotの対応・提供者別全期間履行・失権・全額精算、R05系2件は独立配布・承認原本・審査済みの読取器と再計算器・原因別解除が残る。未採択の権限とEVM非搭載時の起動条件は変更なし。①が型検査、ビルド、[対象回帰・全46行とTB1追加6群](t13-recovery-closure-drill.md#funds242)、R19・R63・R66を判定。公開発効、署名、資金操作、配備、pushなし。
+
+<a id="handoff243"></a>
+## 第243回　EVMなしの到達点とC口精算原本
+
+通常市場のM01〜M04・S12・C03・R27は静的確認済み。moe3_orderのaccepted_for_marketは先頭入力のML-DSA-87を確認する。新契約の採掘報酬は自然受賞、成熟、必要な責任解除、内部購入成立後に登録先のwallet_positionへ直接加算。中間Transfer・追加口座・Falcon登録・EVM Gas・ブリッジを通常売買に要求しない。旧残高とD07の認可条件を保全。
+
+EVM非搭載の有償チェーンは起動段階に制約がある。consensus/src/consensus/mod.rsはnative PQ登録に選択枝のEVMアドレス占有確認を要求し、consensus/core/src/config/paid_native_pq.rsもEVM発効予定なしを拒否。設定だけで空きとみなさない。T13新規Genesisは未承認。自然受賞から売却代金の再利用、再編・再起動・両IBDまでの非搭載一巡は未実証。
+
+- a93270beed・ece9654969。op227の運用者向け positive-source-relay-inputs-v2 で既存のOpen、登録・費用原本、受理済みop12の順序を取得。SDKのprepare_selected_case_relayとreopen_selected_case_relayでop9の両署名と支払履歴を照合。512 KiB単位、総量64 MiB上限。選択枝・取込世代の変更や本文欠落で保留。対象は `relay_pages_keep_the_exact_crossing_and_refuse_oversized_open_lengths`、`case_archive_checks_the_paid_transaction_count_order_and_end_without_equating_units`、`relay_pages_require_the_same_publication_pending_coin_and_exact_suffix`、`relay_archive_keeps_only_later_literal_carriers_on_the_same_clock`、`selected_r2_heap_retains_transactions_and_only_reuses_decode_scratch`、`selected_r2_counts_batched_receipts_separately_from_prior_spends`。外部手数料入力の選定と現物確認、無人署名・提出は未完。
+- 8e16716d25。P2席に対するGC2の実回収とpool解放を分け、撤回・再適用でlotと残責任を照合。対象は `selected_p2_slot_keeps_its_exact_lot_until_the_separate_pool_release`。
+- e6136f52af。独立復旧の原本と後継支払を共有親の次回払出列で照合。対象は `recovery_export_and_successor_must_agree_on_the_selected_parents_next_drain_only`。
+
+e623360c2e以降のRust差分は19ファイル +1410/−32、回帰8件追加。通貨台帳、DB、署名形式は維持。静的確認はLLMarket Rust 1078、Python 116、TOML 8、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30とTS/TSX 30。既存AGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は共通予算の予約不足で未送信。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代の署名目録・再提示・閉鎖・Full通常受付、R06系5件は外部原資とlotの対応・提供者別全期間履行・失権・全額精算、R05系2件は独立原本配布・審査済みの読取と再計算・独立承認と原因別解除が残る。①は型検査、ビルド、[対象回帰・全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds243)、R19・R63・R66を判定。公開発効、署名、資金操作、配備、pushなし。

@@ -375,3 +375,5 @@
 第241回 LLMarket `7ccd254c3f 0ee4e85380 364528ffdc 351302e9d6 e83442e349`、Studio `867deae`。[Case受付順と未払候補、回収時の拘束、復旧時の再計算結果](t13-implementation-finish92-handoff.md#handoff241)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
 
 第242回 LLMarket `d7a9f897bb beaa04dc78 ceb8ecc0ad 8f20893f4b ac1f48c09c 867c1dd688`、Studio `867deae`。[未払の自動選択とR2の再開、Firstの発効順、再編前の払出列](t13-implementation-finish92-handoff.md#handoff242)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第243回 LLMarket `a93270beed ece9654969 8e16716d25 e6136f52af`、Studio `867deae`。[C口の精算原本取得、P2席の担保解放と共有親の払出列](t13-implementation-finish92-handoff.md#handoff243)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
