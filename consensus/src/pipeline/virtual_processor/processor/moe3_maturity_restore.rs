@@ -58,16 +58,19 @@ impl VirtualStateProcessor {
             }
             Some(header)
         };
-        state.check_listing_contract_v1(header.as_ref().and_then(|h| params.listing_contract_at(h.daa_score)))
-            .map_err(bmr1_restore::state_error)?;
+        let listing = header.as_ref().and_then(|h| params.listing_contract_at(h.daa_score));
+        state.check_listing_contract_v1(listing).map_err(bmr1_restore::state_error)?;
         let expected = header.as_ref().and_then(|h| params.palw_market_book_at(h.daa_score));
-        if kaspa_consensus_core::pq_accounts::fresh_falcon_profile(params).is_none() {
+        // T13-MARKET-1 owns native rewards and queued payments even without
+        // a Falcon launch. Keep the old checkpoint for earlier contracts.
+        let fresh_accounts = kaspa_consensus_core::pq_accounts::fresh_falcon_profile(params).is_some();
+        if listing.is_none() && !fresh_accounts {
             return state.check_market_checkpoint_v1(expected).map_err(bmr1_restore::state_error);
         }
         let holdings = state.selected_holdings_v1(tip.block, expected).map_err(bmr1_restore::state_error)?;
         // Genesis installs the native objects, but never executes an EVM block.
         let Some(header) = header else { return Ok(()) };
-        if holdings.daa < self.evm_activation_daa_score {
+        if !fresh_accounts || holdings.daa < self.evm_activation_daa_score {
             return Ok(());
         }
         #[cfg(not(feature = "evm"))]

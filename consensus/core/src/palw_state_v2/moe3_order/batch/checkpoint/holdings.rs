@@ -373,6 +373,20 @@ mod tests {
     }
 
     #[test]
+    fn native_restore_reopens_unmoved_rewards_even_when_the_book_balances() {
+        let h = Hash64::from_u64_word;
+        let mut s = selected();
+        let block = h(90);
+        let original = s.vesting_counters.moved;
+        s.vesting_counters.moved = 1;
+        s.check_market_checkpoint_v1(None).unwrap();
+        assert!(s.selected_holdings_v1(block, None).is_err());
+        s.vesting_counters.moved = original;
+        assert_eq!(s.selected_holdings_v1(block, None).unwrap().vesting_sompi, 0);
+        assert!(s.selected_holdings_v1(h(91), None).is_err());
+    }
+
+    #[test]
     fn reporter_award_survives_queue_transition_on_exactly_one_side() {
         let h = Hash64::from_u64_word;
         let mut s = selected();
