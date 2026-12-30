@@ -136,10 +136,8 @@ impl<'a> History<'a, ()> {
             || actual.selected_parent().as_bytes() != control.selected_parent.0
             || actual.fee() != control.fee
             || usize::try_from(control.input_count).ok() != Some(actual.entries().len())
-            || actual.selected_parent() != first.selected_parent()
-            || actual.fee() != first.fee()
-            || actual.transaction() != first.transaction()
-            || actual.entries() != first.entries()
+            || !first.matches_signed_carrier_v2(actual.transaction(), actual.entries(), actual.fee(), actual.selected_parent())
+            || first.prefix_state().map_err(|_| missing())?.state_root().as_bytes() != control.pre_event_root.0
             || actual.transaction().payload.get(3..) != Some(body)
             || actual.prefix_state().map_err(|_| missing())?.state_root().as_bytes() != control.pre_event_root.0
             || records.last().is_none_or(|entry| entry.carriage().origin() != row.last_event)

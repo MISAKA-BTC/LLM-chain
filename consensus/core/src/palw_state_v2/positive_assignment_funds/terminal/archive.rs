@@ -279,7 +279,13 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
     }
 
     pub fn boundaries_v2(&self) -> impl ExactSizeIterator<Item = AssignmentControlBoundaryV2> + '_ {
-        self.images.as_ref().map_or(&[][..], |i| i.posted.as_slice()).iter().map(|entry| entry.boundary)
+        self.debit_boundaries_v2().map(|(boundary, _)| boundary)
+    }
+
+    /// The exclusive end comes from the frozen account's derived writes.
+    /// A forward importer cannot pick a shorter interval to compare.
+    pub fn debit_boundaries_v2(&self) -> impl ExactSizeIterator<Item = (AssignmentControlBoundaryV2, usize)> + '_ {
+        self.images.as_ref().map_or(&[][..], |i| i.posted.as_slice()).iter().map(|entry| (entry.boundary, entry.interval.end))
     }
 
     fn reopen<'a>(&'a self, selected: &PalwChainStateV2, originals: &'a [Original]) -> Option<record::Recovered<'a>> {

@@ -70,6 +70,12 @@ impl NativeAcceptedCaseCarriageV2 {
     pub fn prefix_state(&self) -> Result<&PalwChainStateV2, NativeAssignedCaseBackingErrorV2> {
         Ok(&***self.native_prefix_owner_v2()?)
     }
+    /// Compare the literal signed carrier and ordered funding images. A
+    /// transaction id alone does not pin its unlocking scripts. The caller
+    /// checks the event position separately (an admission has a child event).
+    pub fn matches_signed_carrier_v2(&self, tx: &Transaction, inputs: &[UtxoEntry], fee: u64, parent: BlockHash) -> bool {
+        self.selected_parent == parent && self.fee == fee && self.transaction() == tx && self.entries() == inputs
+    }
     pub fn transaction(&self) -> &Transaction {
         &self.transaction
     }

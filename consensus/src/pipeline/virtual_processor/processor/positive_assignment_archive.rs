@@ -76,6 +76,28 @@ pub(in crate::pipeline::virtual_processor) struct NativeAssignmentIbdOriginalV2<
 }
 
 impl<'a> NativeAssignmentIbdOriginalV2<'a> {
+    /// The ordinary archive reader verifies the selected prefix separately.
+    /// Compare exactly this debit before installing the reopened originals.
+    fn check_debit(
+        self,
+        interval: std::ops::Range<usize>,
+        archived: &kaspa_consensus_core::palw_state_v2::PalwStateDeltaV2,
+        populated: &PopulatedTransaction<'_>,
+        fee: u64,
+        parent: BlockHash,
+    ) -> Result<(), NativeAssignmentArchiveErrorV2> {
+        use NativeAssignmentArchiveErrorV2 as E;
+        let writes = self.delta.entries.get(interval.clone()).ok_or(E::Invalid("IBD debit extends beyond native writes"))?;
+        if writes.is_empty()
+            || self.delta.point != archived.point
+            || archived.entries.get(interval) != Some(writes)
+            || !self.carriage.matches_signed_carrier_v2(populated.tx, &populated.entries, fee, parent)
+        {
+            return Err(E::Invalid("IBD signed transaction, inputs or debit interval differs from selected archive"));
+        }
+        Ok(())
+    }
+
     fn prefix(self, b: AssignmentControlBoundaryV2) -> Result<NativeAssignmentIbdPrefixV2<'a>, NativeAssignmentArchiveErrorV2> {
         use NativeAssignmentArchiveErrorV2 as E;
         let point = self.delta.point;
@@ -146,13 +168,16 @@ enum NativeArchiveBoundaryV2<'a> {
     ),
     // Only an already reconstructed Open/Join can own this secondary event.
     Admission(
-        AssignmentControlBoundaryV2, AssignmentJournalFrameRow, AssignmentMetadataReceiptV2,
-        &'a NativeAcceptedCaseCarriageV2, &'a AssignmentAdmissionMaterialV2,
+        AssignmentControlBoundaryV2,
+        AssignmentJournalFrameRow,
+        AssignmentMetadataReceiptV2,
+        &'a NativeAcceptedCaseCarriageV2,
+        &'a AssignmentAdmissionMaterialV2,
     ),
     Case(AssignmentCaseBoundaryV2, CaseJournalRecordView<'a>),
     // A sealed request may retain the very same delta used by this loader.
     // No journal opcode or empty receipt dispatches to this branch.
-    Full(AssignmentControlBoundaryV2, &'a mut Option<NativeStateDeltaV1>, Option<NativeAssignmentIbdPrefixV2<'a>>, u64),
+    Full(AssignmentControlBoundaryV2, &'a mut Option<NativeStateDeltaV1>, Option<(NativeAssignmentIbdOriginalV2<'a>, usize)>, u64),
     Tfp1Original(Tfp1OriginalHistoryBoundaryV1),
 }
 impl NativeArchiveBoundaryV2<'_> {
@@ -902,7 +927,8 @@ impl VirtualStateProcessor {
                 charge_archive_work_v2(remaining_work, work)?;
                 let previous = AssignmentJournalRecordViewV2::decode(bytes, maximum_record)
                     .map_err(|_| E::Invalid("missing original admission carrier"))?;
-                boundary.check_admission_inputs_v2(&frame.header, &receipt, &previous)
+                boundary
+                    .check_admission_inputs_v2(&frame.header, &receipt, &previous)
                     .map_err(|_| E::Invalid("admission differs from preceding Open or Join"))?;
                 if previous.header().origin != original.origin() || original.origin().event_ordinal != 0 {
                     return Err(E::Invalid("admission predecessor is not the original native operation"));
@@ -910,8 +936,11 @@ impl VirtualStateProcessor {
                 // Reconstruct the new prefix with its own leases and Full
                 // check. Never clone the original lease or reuse its root.
                 self.load_positive_accepted_carriage_v2(
-                    parent, state, NativeArchiveBoundaryV2::Admission(boundary, frame, receipt, original, &open.material),
-                    *remaining_heap, *remaining_work,
+                    parent,
+                    state,
+                    NativeArchiveBoundaryV2::Admission(boundary, frame, receipt, original, &open.material),
+                    *remaining_heap,
+                    *remaining_work,
                 )?
             } else {
                 self.load_positive_assignment_carriage_v2(
@@ -1834,7 +1863,7 @@ impl VirtualStateProcessor {
             return Err(E::Unavailable("full archive index allocation exceeds quote"));
         }
         lease.materialized_v1();
-        for (i, boundary) in history.boundaries_v2().enumerate() {
+        for (i, (boundary, debit_end)) in history.debit_boundaries_v2().enumerate() {
             if heap == 0 || work == 0 {
                 return Err(E::Unavailable("no remaining full archive budget"));
             }
@@ -1845,7 +1874,7 @@ impl VirtualStateProcessor {
                 NativeArchiveBoundaryV2::Full(
                     boundary,
                     &mut original,
-                    ibd.map(|p| p[i].prefix(boundary)).transpose()?,
+                    ibd.map(|p| (p[i], debit_end)),
                     terminal_debit_passes_v2(i, count)?,
                 ),
                 heap,
@@ -1904,7 +1933,8 @@ impl VirtualStateProcessor {
             || match &boundary {
                 NativeArchiveBoundaryV2::Admission(_, frame, receipt, original, _) => {
                     receipt.purpose != AssignmentMetadataPurposeV2::Admission
-                        || frame.header.origin != origin || !frame.header.is_receipt_of(original.origin())
+                        || frame.header.origin != origin
+                        || !frame.header.is_receipt_of(original.origin())
                 }
                 _ => origin.event_ordinal != 0,
             }
@@ -1963,11 +1993,11 @@ impl VirtualStateProcessor {
         let replay_heap =
             maximum_heap.checked_sub(retained_heap).ok_or(E::Unavailable("retained original inputs exhaust the archive heap cap"))?;
         let forward = match &boundary {
-            NativeArchiveBoundaryV2::Full(_, _, prefix, _) => *prefix,
+            NativeArchiveBoundaryV2::Full(b, _, Some((ibd, end)), _) => Some((ibd.prefix(*b)?, *ibd, *end)),
             _ => None,
         };
         let mut restored = None;
-        let (parent, parent_heap, delta, delta_heap, delta_bytes) = if let Some(ibd) = forward {
+        let (parent, parent_heap, delta, delta_heap, delta_bytes) = if let Some((ibd, ..)) = forward {
             let (delta, heap, bytes) = self.read_archive_delta_v2(accepting, replay_heap, &mut remaining_work)?;
             (ibd.parent, 0, delta, heap, bytes)
         } else {
@@ -2010,10 +2040,19 @@ impl VirtualStateProcessor {
         let end = usize::try_from(before_delta_end).map_err(|_| E::Invalid("prefix position address space"))?;
         let root = Hash64::from_bytes(pre_event_root);
         let prefix_heap = native_delta_replay_requests_v1(parent, &delta).map_err(E::Resource)?;
-        let prefix = if let Some(ibd) = forward {
+        let prefix = if let Some((ibd, original, debit_end)) = forward {
             if prefix_heap > replay_heap {
                 return Err(E::Unavailable("IBD full debit prefix heap cap"));
             }
+            // Reserve a pass over the retained carrier, inputs and delta
+            // before comparing. No second decoded image or DB read.
+            let work = carrier
+                .heap
+                .checked_add(retained_heap)
+                .and_then(|n| n.checked_add(delta_bytes))
+                .ok_or(E::Invalid("IBD signed debit comparison overflow"))?;
+            charge_archive_work_v2(&mut remaining_work, work)?;
+            original.check_debit(end..debit_end, &delta, &populated, actual_fee, selected_parent)?;
             ibd.checked(selected_parent, root, end, &delta.entries)?
         } else {
             let applied = delta.entries.get(..end).ok_or(E::Invalid("archive prefix exceeds delta"))?;
@@ -2084,9 +2123,7 @@ impl VirtualStateProcessor {
             }
             NativeArchiveBoundaryV2::Admission(b, frame, receipt, original, material) => {
                 charge_debit(4)?;
-                if original.transaction() != tx || original.entries() != populated.entries.as_slice()
-                    || original.fee() != actual_fee || original.selected_parent() != selected_parent
-                {
+                if !original.matches_signed_carrier_v2(tx, &populated.entries, actual_fee, selected_parent) {
                     return Err(E::Invalid("admission differs from the original signed transaction or inputs"));
                 }
                 b.check_archived_admission_v2(&prefix, frame, receipt, &delta, material, original)
@@ -3115,8 +3152,8 @@ mod archive_fault_tests {
         assert_eq!((again.transaction.id(), extent, again.heap), (id, bytes, heap));
     }
 
-    #[test]
-    fn full_ibd_takes_the_prefix_from_the_executed_carriage_and_accepting_delta() {
+    fn executed_ibd_debit() -> (Arc<NativeChainStateV1>, NativeAcceptedCaseCarriageV2, NativeStateDeltaV1, AssignmentControlBoundaryV2)
+    {
         use kaspa_consensus_core::{
             palw_native_resource_v1::reserve_native_pending_requests_v1,
             palw_state_v2::{PalwStateCarriageV2, PalwStateDeltaV2, PalwStateParamsV2},
@@ -3173,6 +3210,15 @@ mod archive_fault_tests {
         .unwrap();
         assert!(NativeAssignmentIbdOriginalV2 { parent: &owner, carriage: &carriage, delta: &delta }.prefix(boundary).is_err());
         let carriage = carriage.with_native_prefix_state_v2(owner.clone(), root).unwrap();
+        (owner, carriage, delta, boundary)
+    }
+
+    #[test]
+    fn full_ibd_takes_the_prefix_from_the_executed_carriage_and_accepting_delta() {
+        let (owner, carriage, delta, boundary) = executed_ibd_debit();
+        let origin = carriage.origin();
+        let parent = carriage.selected_parent();
+        let root = owner.state_root();
         let originals = NativeAssignmentIbdOriginalV2 { parent: &owner, carriage: &carriage, delta: &delta };
         let prefix = originals.prefix(boundary).unwrap();
         assert!(Arc::ptr_eq(&prefix.checked(parent, root, 0, &delta.entries).unwrap(), &owner));
@@ -3180,6 +3226,39 @@ mod archive_fault_tests {
         assert!(originals.prefix(AssignmentControlBoundaryV2 { before_delta_end: 2, ..boundary }).is_err());
         let wrong = AcceptedOrigin { accepted_tx_ordinal: 2, ..origin };
         assert!(originals.prefix(AssignmentControlBoundaryV2 { origin: wrong, ..boundary }).is_err());
+    }
+
+    #[test]
+    fn full_ibd_reopens_the_signed_inputs_and_exact_debit_even_when_the_transaction_id_matches() {
+        let (owner, carriage, delta, _) = executed_ibd_debit();
+        let original = NativeAssignmentIbdOriginalV2 { parent: &owner, carriage: &carriage, delta: &delta };
+        let parent = carriage.selected_parent();
+        let tx = carriage.transaction();
+        let mut populated = PopulatedTransaction::new(tx, carriage.entries().to_vec());
+        let mut archived = (*delta).clone();
+        let changed = PalwDeltaEntryV2::LastPoint { old: None, new: None };
+        archived.entries.push(changed.clone());
+        // Later unrelated writes are outside the frozen debit.
+        original.check_debit(0..1, &archived, &populated, 10, parent).unwrap();
+        for interval in [0..0, 0..2, 1..2] {
+            assert!(original.check_debit(interval, &archived, &populated, 10, parent).is_err());
+        }
+        assert!(original.check_debit(0..1, &archived, &populated, 9, parent).is_err());
+        assert!(original.check_debit(0..1, &archived, &populated, 10, Hash64::from_u64_word(81)).is_err());
+        let mut other = tx.clone();
+        other.inputs[0].signature_script.push(1);
+        other.finalize();
+        assert_eq!(other.id(), tx.id());
+        let different = PopulatedTransaction::new(&other, carriage.entries().to_vec());
+        assert!(original.check_debit(0..1, &archived, &different, 10, parent).is_err());
+        populated.entries[0].amount += 1;
+        assert!(original.check_debit(0..1, &archived, &populated, 10, parent).is_err());
+        populated.entries[0].amount -= 1;
+        archived.point.subsidy += 1;
+        assert!(original.check_debit(0..1, &archived, &populated, 10, parent).is_err());
+        archived.point = delta.point;
+        archived.entries[0] = changed;
+        assert!(original.check_debit(0..1, &archived, &populated, 10, parent).is_err());
     }
 
     #[test]

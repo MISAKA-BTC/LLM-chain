@@ -227,11 +227,12 @@ impl Originals<'_> {
                             0 => open,
                             n => controls.get(usize::try_from(n.checked_sub(1)?).ok()?)?.carriage(),
                         };
-                        if admitted.transaction() != carrier.transaction()
-                            || admitted.entries() != carrier.entries()
-                            || admitted.fee() != carrier.fee()
-                            || admitted.selected_parent() != carrier.selected_parent()
-                        {
+                        if !admitted.matches_signed_carrier_v2(
+                            carrier.transaction(),
+                            carrier.entries(),
+                            carrier.fee(),
+                            carrier.selected_parent(),
+                        ) {
                             return None;
                         }
                     }
