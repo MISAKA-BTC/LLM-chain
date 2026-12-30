@@ -2,9 +2,37 @@
 //! selected point. Journal, relay and once-marker validation still owns the
 //! payment history. In particular, an absent coin never closes an account.
 use super::*;
+use crate::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1};
 use crate::palw_settlement_once_v1::{PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementDebitV1, PalwSettlementOnceRowV1};
 use crate::palw_state_v2::{PalwBondKeyV2, PalwChainStateV2};
 use std::io;
+
+// Admit the cold scratch maps only when they grow. No deletions occur
+// during the walk. Keep the previous allocation charged while rehashing.
+// Allow for spare buckets, controls and group alignment. This is a local
+// memory estimate, independent of the contract tariff and consensus limits.
+fn reserve_slots<V>(
+    map: &mut HashMap<TransactionOutpoint, V>,
+    additional: usize,
+    owner: &mut Option<NativeDemandLeaseV1>,
+) -> io::Result<()> {
+    if map.capacity() - map.len() >= additional {
+        return Ok(());
+    }
+    let retry = || io::Error::new(io::ErrorKind::WouldBlock, "Assignment restore scratch capacity");
+    let count = map.len().checked_add(additional).ok_or_else(retry)?;
+    let slots = count.max(2).checked_mul(2).and_then(usize::checked_next_power_of_two).ok_or_else(retry)?;
+    let stride = std::mem::size_of::<(TransactionOutpoint, V)>().checked_add(1).ok_or_else(retry)?;
+    let bytes = slots.checked_mul(stride).and_then(|n| n.checked_add(64)).ok_or_else(retry)?;
+    let next = reserve_native_pending_requests_v1(u64::try_from(bytes).map_err(|_| retry())?)
+        .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
+    map.try_reserve(additional).map_err(|_| retry())?;
+    if let Some(lease) = &next {
+        lease.materialized_v1();
+    }
+    *owner = next;
+    Ok(())
+}
 
 enum Cursor {
     Live { original: TransactionOutpoint, amount: u64 },
@@ -27,6 +55,7 @@ type Rotations = HashMap<TransactionOutpoint, Rotation>;
 impl Rotation {
     fn record(
         all: &mut Rotations,
+        owner: &mut Option<NativeDemandLeaseV1>,
         state: &PalwChainStateV2,
         custody: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,
     ) -> io::Result<()> {
@@ -47,14 +76,11 @@ impl Rotation {
         if previous == funding || binding.original_funding == funding || edge.1 == 0 {
             return Err(invalid("invalid restored R2 cursor"));
         }
-        all.try_reserve(2).map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "Assignment rotation restore capacity"))?;
-        for (point, incoming) in [(previous, false), (funding, true)] {
-            let slot = all.entry(native_assignment_outpoint_v2(point)).or_insert(Self {
-                original,
-                incoming: None,
-                outgoing: None,
-                debit: None,
-            });
+        let endpoints = [(native_assignment_outpoint_v2(previous), false), (native_assignment_outpoint_v2(funding), true)];
+        let added = endpoints.iter().filter(|(point, _)| !all.contains_key(point)).count();
+        reserve_slots(all, added, owner)?;
+        for (point, incoming) in endpoints {
+            let slot = all.entry(point).or_insert(Self { original, incoming: None, outgoing: None, debit: None });
             let side = if incoming { &mut slot.incoming } else { &mut slot.outgoing };
             if slot.original != original || side.replace(edge).is_some() {
                 return Err(invalid("restored R2 has competing sources or successors"));
@@ -124,14 +150,15 @@ impl SelectedFundingV2 {
         state: &PalwChainStateV2,
         mut selected: impl FnMut(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
     ) -> io::Result<()> {
+        let (mut funding_owner, mut rotation_owner) = (None, None);
         let mut seen = HashMap::new();
         let mut rotations = Rotations::new();
         for row in Self::rows(state, Through::All) {
             let row = row.map_err(|_| invalid("invalid selected Assignment account or role"))?;
             if let NativeRowBody::FundingRelayCustody(custody) = &row {
-                Rotation::record(&mut rotations, state, custody)?;
+                Rotation::record(&mut rotations, &mut rotation_owner, state, custody)?;
             }
-            check_row(&row, &mut seen, state, &mut selected)?;
+            check_row(&row, &mut seen, &mut funding_owner, state, &mut selected)?;
         }
         if seen.is_empty() && rotations.is_empty() {
             return Ok(());
@@ -293,6 +320,7 @@ pub(super) fn funding_cursor(row: &NativeRowBody) -> Result<Option<FundingCursor
 fn check_row(
     row: &NativeRowBody,
     seen: &mut HashMap<TransactionOutpoint, Cursor>,
+    funding_owner: &mut Option<NativeDemandLeaseV1>,
     state: &PalwChainStateV2,
     selected: &mut impl FnMut(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
 ) -> io::Result<()> {
@@ -315,7 +343,7 @@ fn check_row(
     // One retained original and at most one live continuation per source.
     // They must not alias any other purpose, even when both pay the same key.
     let mut claim = |point, status| -> io::Result<()> {
-        seen.try_reserve(1).map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "Assignment funding restore capacity"))?;
+        reserve_slots(seen, 1, funding_owner)?;
         if seen.insert(point, status).is_some() || state.bond(&PalwBondKeyV2(point)).is_some() {
             return Err(invalid("Assignment funding outpoint has another owner"));
         }
@@ -347,6 +375,22 @@ fn check_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_scratch_failure_keeps_the_existing_owner_and_allows_retry() {
+        let mut owner = None;
+        let mut slots = Rotations::new();
+        reserve_slots(&mut slots, 2, &mut owner).unwrap();
+        let prior = owner.as_ref().unwrap().memory_v1();
+        let capacity = slots.capacity();
+        let error = reserve_slots(&mut slots, usize::MAX, &mut owner).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(slots.capacity(), capacity);
+        assert_eq!(owner.as_ref().unwrap().memory_v1(), prior);
+        reserve_slots(&mut slots, capacity + 1, &mut owner).unwrap();
+        assert!(slots.capacity() > capacity);
+        assert!(owner.unwrap().memory_v1() > prior);
+    }
 
     #[test]
     fn retained_rotations_cannot_offset_another_sources_missing_debit() {
