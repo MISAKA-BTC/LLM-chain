@@ -744,16 +744,22 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
                 // A fresh publication at the same selected tip can follow
                 // recovery. Keep physical witnesses local to each observer.
                 let wire = RpcTransaction::from(tx);
+                let permit = || {
+                    let lease = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit().map_err(error)?;
+                    if nodes.iter().zip(&sessions).any(|(n, s)| !n.client.same_read_session(s)) {
+                        return Err(error("observer reconnected during payout"));
+                    }
+                    Ok(lease)
+                };
+                let Some(protected) = protected_readers else {
+                    guard.withhold(shot)?;
+                    return Err(error("missing payout observer publication"));
+                };
                 let submit = async {
-                    let protected = protected_readers.ok_or_else(|| error("missing payout observer publication"))?;
                     let send = submission::once(protected, || {
                         guard.verify_dispatch(&journal, shot)?;
                         wallet::ordinary_locks::check_local(&nodes[0], &inputs)?;
-                        let lease = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit().map_err(error)?;
-                        if nodes.iter().zip(&sessions).any(|(n, s)| !n.client.same_read_session(s)) {
-                            return Err(error("observer reconnected during payout"));
-                        }
-                        Ok(lease)
+                        permit()
                     }, async { nodes[0].client.submit_transaction(wire, false).await });
                     if protected {
                         tokio::time::timeout(Duration::from_secs(30), send).await.unwrap_or(Ok(None))
@@ -774,8 +780,11 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
                     Some(Ok(_)) if !refresh(&nodes, &ids, &sessions, &points).await.into_iter().all(|fresh| fresh) => "submissionUnknown",
                     Some(Ok(_)) => {
                         guard.verify_dispatch(&journal, shot)?;
-                        guard.acknowledge(shot)?;
-                        "submitted"
+                        if submission::acknowledge(protected, permit, || guard.acknowledge(shot))? {
+                            "submitted"
+                        } else {
+                            "submissionUnknown"
+                        }
                     },
                     Some(Err(_)) | None => "submissionUnknown",
                 }

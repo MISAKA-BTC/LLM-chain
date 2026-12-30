@@ -103,14 +103,19 @@ async fn guarded_block_send<P, T>(
     let mut request = std::pin::pin!(request);
     let mut started = false;
     std::future::poll_fn(|cx| {
-        let _lease = match acquire() {
+        let lease = match acquire() {
             Ok(Some(lease)) => lease,
             _ if started => return Poll::Ready(Err(Reply::Unreachable("issuer stopped; reconcile the original block".into()))),
             Err(e) => return Poll::Ready(Err(Reply::Held(e.to_string()))),
             Ok(None) => return Poll::Ready(Err(Reply::Held("issuer binding lost".into()))),
         };
         started = true;
-        request.as_mut().poll(cx).map(Ok)
+        let result = request.as_mut().poll(cx);
+        drop(lease);
+        if result.is_ready() && !matches!(acquire(), Ok(Some(_))) {
+            return Poll::Ready(Err(Reply::Unreachable("issuer stopped during dispatch, reconcile the original block".into())));
+        }
+        result.map(Ok)
     })
     .await
 }
@@ -294,7 +299,14 @@ impl RemoteNode for WrpcNode<'_> {
         let Ok(destination) = self.network.parse::<NetworkId>() else {
             return Reply::Held("unknown block destination".into());
         };
-        let acquire = || trust_anchor::dispatch_permit(self.network_domain, destination);
+        let session = self.client.read_session();
+        let acquire = || {
+            let lease = trust_anchor::dispatch_permit(self.network_domain, destination)?;
+            if lease.is_some() && !self.client.same_read_session(&session) {
+                return Err(std::io::Error::other("protected block submission connection changed"));
+            }
+            Ok(lease)
+        };
         let guarded = match acquire() {
             Ok(lease) => lease.is_some(),
             Err(e) => return Reply::Held(e.to_string()),
@@ -1341,6 +1353,18 @@ mod tests {
         assert_eq!(polls, 1);
         let live = guarded_block_send(async { 7 }, || Ok(Some(())));
         assert!(matches!(std::pin::pin!(live).as_mut().poll(&mut cx), Poll::Ready(Ok(7))));
+    }
+
+    #[test]
+    fn a_block_reply_across_issuer_withdrawal_is_not_an_acceptance_or_peer_refusal() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+        let mut cx = Context::from_waker(Waker::noop());
+        for accepted in [false, true] {
+            let mut grant = Some(());
+            let result = guarded_block_send(async { accepted }, || Ok(grant.take()));
+            assert!(matches!(std::pin::pin!(result).as_mut().poll(&mut cx), Poll::Ready(Err(Reply::Unreachable(_)))));
+        }
     }
 
     #[test]

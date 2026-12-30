@@ -19,16 +19,37 @@ pub(super) async fn once<T, P>(
     let mut dispatch = std::pin::pin!(dispatch);
     let mut started = false;
     std::future::poll_fn(|cx| {
-        let _lease = match acquire() {
+        let lease = match acquire() {
             Ok(lease) if lease.is_some() == protected => lease,
             _ if started => return Poll::Ready(Ok(None)),
             Err(e) => return Poll::Ready(Err(e)),
             Ok(_) => return Poll::Ready(Err(error("payout issuer differs from its local binding"))),
         };
         started = true;
-        dispatch.as_mut().poll(cx).map(|reply| Ok(Some(reply)))
+        let result = dispatch.as_mut().poll(cx);
+        drop(lease);
+        if result.is_ready() && protected && !matches!(acquire(), Ok(Some(_))) {
+            return Poll::Ready(Ok(None));
+        }
+        result.map(|reply| Ok(Some(reply)))
     })
     .await
+}
+
+// The four observer reads can span a local stop. A stale receipt leaves
+// the consumed dispatch intact, without an acknowledgment or withholding.
+pub(super) fn acknowledge<P>(
+    protected: bool,
+    acquire: impl FnOnce() -> Result<Option<P>, CliError>,
+    write: impl FnOnce() -> Result<(), CliError>,
+) -> Result<bool, CliError> {
+    let Ok(lease) = acquire() else { return Ok(false) };
+    if lease.is_some() != protected {
+        return Ok(false);
+    }
+    write()?;
+    drop(lease);
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -45,6 +66,19 @@ mod tests {
         for changed in [None, Some((digest, 13)), Some((Hash64::from_u64_word(8), 12))] {
             assert!(protected([anchor, anchor, changed, anchor]).is_err());
         }
+    }
+
+    #[test]
+    fn a_payout_reply_and_later_acknowledgment_each_require_the_same_live_binding() {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut lease = Some(());
+        let result = once(true, || Ok(lease.take()), async { 7 });
+        assert!(matches!(std::pin::pin!(result).as_mut().poll(&mut cx), Poll::Ready(Ok(None))));
+        for missing in [Ok(None::<()>), Err(error("stopped"))] {
+            assert!(matches!(acknowledge(true, || missing, || panic!("stale ack")), Ok(false)));
+        }
+        assert!(matches!(acknowledge(true, || Ok(Some(())), || Ok(())), Ok(true)));
+        assert!(matches!(acknowledge(false, || Ok(None::<()>), || Ok(())), Ok(true)));
     }
 
     #[test]

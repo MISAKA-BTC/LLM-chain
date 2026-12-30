@@ -41,6 +41,11 @@ fn guarded_frame<P>(
     frame.extend_from_slice(body);
     let mut remaining = frame.as_slice();
     loop {
+        // The previous permit may predate response serialization or a
+        // blocking socket write. Renew before even the first length byte.
+        let current = acquire()?.ok_or_else(|| io::Error::other("missing original signer binding"))?;
+        drop(lease);
+        lease = current;
         match out.write(remaining) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(n) => remaining = remaining.get(n..).ok_or(io::ErrorKind::InvalidData)?,
@@ -50,8 +55,6 @@ fn guarded_frame<P>(
         if remaining.is_empty() {
             return out.flush();
         }
-        drop(lease);
-        lease = acquire()?.ok_or_else(|| io::Error::other("missing original signer binding"))?;
     }
 }
 
@@ -70,6 +73,15 @@ mod tests {
     }
 
     #[test]
+    fn withdrawal_during_signer_serialization_withholds_even_the_frame_prefix() {
+        let mut out = Vec::new();
+        assert!(guarded_frame(&mut out, b"consumed", (), || Ok(None)).is_err());
+        assert!(out.is_empty());
+        assert!(guarded_frame(&mut out, b"consumed", (), || Err(io::ErrorKind::WouldBlock.into())).is_err());
+        assert!(out.is_empty());
+    }
+
+    #[test]
     fn a_short_signer_write_requires_fresh_custody_before_sending_the_tail() {
         struct Split(Vec<u8>);
         impl io::Write for Split {
@@ -84,11 +96,14 @@ mod tests {
         }
         let mut out = Split(Vec::new());
         let body = b"result";
-        let denied = guarded_frame(&mut out, body, (), || Err(io::ErrorKind::Interrupted.into()));
+        let mut first = Some(());
+        let denied =
+            guarded_frame(&mut out, body, (), || first.take().map(Some).ok_or_else(|| io::Error::from(io::ErrorKind::Interrupted)));
         assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::Interrupted);
         assert_eq!(out.0, (body.len() as u32).to_be_bytes());
         out.0.clear();
-        assert!(guarded_frame(&mut out, body, (), || Ok(None)).is_err());
+        let mut first = Some(());
+        assert!(guarded_frame(&mut out, body, (), || Ok(first.take())).is_err());
         assert_eq!(out.0.len(), 4);
         out.0.clear();
         guarded_frame(&mut out, body, (), || Ok(Some(()))).unwrap();
