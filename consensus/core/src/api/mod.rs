@@ -1520,6 +1520,19 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Check a single sale or refund at original coinbase acceptance,
+    /// including outputs that have since been spent. No spending authority.
+    fn palw_market_credit_v1(
+        &self,
+        _tip: BlockHash,
+        _payment: BlockHash,
+        _credit: crate::palw_autonomous_income::credit::PaymentAcceptance,
+        _point: TransactionOutpoint,
+        _row: crate::palw_state_v2::PalwPayoutV2,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Diagnostic rebuild against one checked publication. Never reserves orders.
     fn palw_market_capacity_v1(
         &self, _publication: (u64, BlockHash, BlockHash),

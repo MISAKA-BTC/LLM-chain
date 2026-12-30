@@ -4557,6 +4557,17 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.market_payment_v1(tip, block, parent, order, leg)
     }
 
+    fn palw_market_credit_v1(
+        &self,
+        tip: BlockHash,
+        payment: BlockHash,
+        credit: kaspa_consensus_core::palw_autonomous_income::credit::PaymentAcceptance,
+        point: TransactionOutpoint,
+        row: kaspa_consensus_core::palw_state_v2::PalwPayoutV2,
+    ) -> std::io::Result<()> {
+        self.virtual_processor.check_market_credit_v1(tip, payment, credit, point, row)
+    }
+
     /// Diagnostic rebuild against one checked publication. Never reserves orders.
     fn palw_market_capacity_v1(
         &self, publication: (u64, BlockHash, BlockHash),

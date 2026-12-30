@@ -114,6 +114,28 @@ fn check_acceptance(
     Ok(())
 }
 
+// The queue rank distinguishes equal outputs. A removal with the
+// coinbase id would replace an earlier output, even at another index.
+fn observe_market_credit(
+    target: TransactionOutpoint,
+    expected: &UtxoEntry,
+    seen: &mut bool,
+    removed: bool,
+    point: TransactionOutpoint,
+    coin: &UtxoEntry,
+) -> Result<(), kaspa_database::prelude::StoreError> {
+    if point.transaction_id != target.transaction_id {
+        return Ok(());
+    }
+    if removed || (point == target && (*seen || coin != expected)) {
+        return Err(kaspa_database::prelude::StoreError::DataInconsistency(
+            "market coinbase output disagrees with original UTXO change".into(),
+        ));
+    }
+    *seen |= point == target;
+    Ok(())
+}
+
 // Only the consumed rows matter. A key can be credited again by the very
 // same transition. Preserve multiplicity even for identical recipients.
 fn matches_drain(entries: &[PalwDeltaEntryV2], outputs: &[TransactionOutput]) -> bool {
@@ -251,6 +273,59 @@ impl VirtualStateProcessor {
         // also open the ordered drain against the actual, authenticated body.
         let Some(state) = state else { return Ok(()) };
         self.check_payout_drain_v1(state, &block, coinbase)
+    }
+
+    /// Queue, body and exact acceptance are checked by the caller on
+    /// one publication. Reopen the original UTXO addition, never the
+    /// current unspent set or the virtual child's provisional DAA.
+    pub(crate) fn check_market_credit_v1(
+        &self,
+        tip: BlockHash,
+        payment: BlockHash,
+        credit: kaspa_consensus_core::palw_autonomous_income::credit::PaymentAcceptance,
+        point: TransactionOutpoint,
+        row: kaspa_consensus_core::palw_state_v2::PalwPayoutV2,
+    ) -> io::Result<()> {
+        use kaspa_database::prelude::StoreError;
+        self.gc2_checked_history_read_v1(|| {
+            let params = &self.native_redemption_params_v33;
+            let limits = params.palw_tx_profile_at(credit.utxo_daa).ok_or(io::ErrorKind::Unsupported)?.market;
+            let profile = params.isolated_gc2_profile_at(credit.utxo_daa).ok_or(io::ErrorKind::Unsupported)?;
+            if !limits.valid() || row.amount == 0 {
+                return Err(invalid("invalid market credit or replay limits"));
+            }
+            let link = self.gc2_accepted_link_inner_checked_v1(credit.block)?;
+            if link.parent() != payment || link.profile() != profile.id()
+                || !self.gc2_is_chain_ancestor_inner_checked_v1(credit.block, tip)?
+            {
+                return Err(invalid("market credit is not on the paying branch"));
+            }
+            let _script = reserve_native_requests_v1(69).map_err(unavailable)?;
+            let expected = UtxoEntry::new(row.amount, p2pkh_mldsa87_spk(&row.payload.as_bytes()), credit.utxo_daa, true);
+            let maximum = limits.max_io_bytes.min(limits.max_ram_bytes / 2);
+            let start = std::time::Instant::now();
+            let expired = || start.elapsed() > std::time::Duration::from_millis(limits.max_replay_millis);
+            let mut remaining = limits.max_replay_ops;
+            self.reopen_debits_v3(
+                link, credit.utxo_daa, Some(maximum), false,
+                |seen, removed, at, coin| {
+                    if remaining == 0 || expired() {
+                        return Err(StoreError::LocalResourceUnavailable("market UTXO replay budget exhausted".into()));
+                    }
+                    remaining -= 1;
+                    observe_market_credit(point, &expected, seen, removed, at, &coin)
+                },
+                |seen| {
+                    if expired() {
+                        return Err(unavailable("market UTXO replay timed out"));
+                    }
+                    if !seen {
+                        return Err(invalid("accepted market payout missing from original UTXO additions"));
+                    }
+                    Ok(())
+                },
+            )
+        })
     }
 
     /// The served point has no synthetic virtual child. Check the award,
@@ -420,6 +495,41 @@ mod tests {
         assert!(!matches_drain(&entries, &[output(8, 23), output(7, 23)]));
         entries.swap(0, 1);
         assert!(!matches_drain(&entries, &tx.outputs));
+    }
+
+    #[test]
+    fn historical_market_credit_is_the_ranked_addition_at_the_accepting_daa() {
+        let tx = paid();
+        let old = accept(&tx, 28);
+        let replacement = accept(&tx, 34);
+        let target = TransactionOutpoint::new(tx.id(), 1);
+        let sibling = TransactionOutpoint::new(tx.id(), 0);
+        let expected = &old.utxo_diff.add[&target];
+        let observe = |seen: &mut bool, removed, point, entry: &UtxoEntry| {
+            observe_market_credit(target, expected, seen, removed, point, entry)
+        };
+        let mut seen = false;
+        // The same script and amount at a different rank cannot prove this sale.
+        observe(&mut seen, false, sibling, &old.utxo_diff.add[&sibling]).unwrap();
+        assert!(!seen);
+        assert!(observe(&mut seen, false, target, &replacement.utxo_diff.add[&target]).is_err());
+        assert!(observe(&mut seen, true, sibling, expected).is_err());
+        for wrong in [
+            UtxoEntry { is_coinbase: false, ..expected.clone() },
+            UtxoEntry { amount: 24, ..expected.clone() },
+            UtxoEntry { script_public_key: output(8, 23).script_public_key, ..expected.clone() },
+        ] {
+            assert!(observe(&mut seen, false, target, &wrong).is_err());
+        }
+        assert!(!seen);
+        observe(&mut seen, false, target, expected).unwrap();
+        assert!(seen);
+        assert!(observe(&mut seen, false, target, expected).is_err());
+        // After undo the same output id can be accepted at a different DAA.
+        let mut fresh = false;
+        let replaced = &replacement.utxo_diff.add[&target];
+        observe_market_credit(target, replaced, &mut fresh, false, target, replaced).unwrap();
+        assert!(fresh);
     }
 
     #[test]

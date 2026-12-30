@@ -6,7 +6,8 @@ use kaspa_consensus_core::{
     palw_native_resource_v1::NativeDecodeErrorV1,
     errors::consensus::ConsensusError,
     header::GC2_HEADER_VERSION,
-    palw_autonomous_income::{checked_income_block, credit::payment_acceptance},
+    palw_autonomous_income::{checked_income_block, credit::{PaymentAcceptance, payment_acceptance}},
+    tx::TransactionOutpoint,
     palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2,
     palw_state_v2::PalwPayoutV2,
 };
@@ -415,7 +416,7 @@ fn read(
             {
                 return Err(bad("market coinbase accepting parent mismatch"));
             }
-            break End::Credited { payment: next, coinbase: id, index, accepting: credit.block, daa: credit.utxo_daa };
+            break credited(api, tip, next, credit, TransactionOutpoint::new(id, index), current)?;
         }
         if steps.len() == limit {
             // The next call starts a new page. Bind the outgoing edge
@@ -435,6 +436,22 @@ fn read(
         block = next;
     };
     Ok((row.ok_or(ErrorKind::InvalidData)?, steps, end))
+}
+
+// Keep an unavailable original addition retryable even if the selected
+// coinbase id, amount and acceptance have already been verified.
+fn credited(
+    api: &dyn ConsensusApi,
+    tip: Hash64,
+    payment: Hash64,
+    credit: PaymentAcceptance,
+    point: TransactionOutpoint,
+    row: PalwPayoutV2,
+) -> io::Result<End> {
+    api.palw_market_credit_v1(tip, payment, credit, point, row)?;
+    Ok(End::Credited {
+        payment, coinbase: point.transaction_id, index: point.index, accepting: credit.block, daa: credit.utxo_daa,
+    })
 }
 
 #[cfg(test)]
@@ -463,6 +480,37 @@ mod tests {
         fn is_pruning_point_anticone_fully_synced(&self) -> bool {
             true
         }
+    }
+
+    #[test]
+    fn market_refund_and_sale_wait_for_the_original_addition_after_a_reorg() {
+        struct History(Option<ErrorKind>);
+        impl ConsensusApi for History {
+            fn palw_market_credit_v1(
+                &self, tip: Hash64, payment: Hash64, credit: PaymentAcceptance,
+                point: TransactionOutpoint, row: PalwPayoutV2,
+            ) -> io::Result<()> {
+                let h = Hash64::from_u64_word;
+                assert_eq!((tip, payment, credit.block, credit.utxo_daa), (h(9), h(5), h(6), 17));
+                assert_eq!(point, TransactionOutpoint::new(h(4), 3));
+                assert_eq!((row.payload, row.amount), (h(2), 120));
+                match self.0 {
+                    None => Ok(()),
+                    Some(kind) => Err(kind.into()),
+                }
+            }
+        }
+        let h = Hash64::from_u64_word;
+        let read = |error| credited(
+            &History(error), h(9), h(5), PaymentAcceptance { block: h(6), utxo_daa: 17 },
+            TransactionOutpoint::new(h(4), 3), PalwPayoutV2 { payload: h(2), amount: 120 },
+        );
+        for kind in [ErrorKind::WouldBlock, ErrorKind::InvalidData, ErrorKind::Unsupported] {
+            assert_eq!(read(Some(kind)).unwrap_err().kind(), kind);
+        }
+        assert_eq!(read(None).unwrap(), End::Credited {
+            payment: h(5), coinbase: h(4), index: 3, accepting: h(6), daa: 17,
+        });
     }
 
     #[test]
