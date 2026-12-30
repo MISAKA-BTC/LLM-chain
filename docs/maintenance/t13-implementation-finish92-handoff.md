@@ -3111,3 +3111,17 @@ f7f88e1940からRust 17ファイル +878/−191、回帰7件追加。既存の�
 e594715807からRust 16ファイル +662/−114、回帰4件追加。新規台帳・DB・署名・wire変更なし。実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は上記新版、R06系5件は提供者別全期間の履行・回収・失権・全額精算、R05系2件は独立承認表・審査済み読取器と再計算器・原因別解除を残す。①が型検査、ビルド、実行、[全46行とTB1追加6群](t13-recovery-closure-drill.md#funds254)、R19独立監査・R63資源実測・R66性能を別判定。
 
 累積構文検査はLLMarket Rust 1099、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio専用枝867deaeは変更なし。差分検査、LLMarket 348a9547dc・Studio 44faee8ea8への仮マージは競合なし。AGENTS.mdの既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予約額不足でプレビューのみ。公開操作・実資金操作・配備・pushなし。
+
+<a id="handoff255"></a>
+## 第255回　EVM利用の境界と返金の原本
+
+市場のM01〜M04・S12・C03・R27は静的確認。通常売買はmoe3_order.rsのaccepted_for_marketで本人の先頭入力をML-DSA-87認証。新契約は自然受賞・成熟・責任解除・内部購入後にposition_fill.rsで登録先のwallet_positionへ直接加算する。利用者のEVM口座・Gas・ブリッジ・市場用Falcon登録と中間移転は不要。旧Bond別残高は維持。EVM非搭載の有償PQ構成は未達。daemon.rsは非搭載時にEVM発効予定を拒否し、paid_native_pq.rsは占有確認のため発効予定を要求。consensus/mod.rsでもnative PQ登録・有償Falconを拒否する。D07の既存所有者保護を維持。[第249回](#handoff249)の起動回帰と直接付与回帰を分ける。
+
+- 009647610e。Assignment journalの出力と逆順復元で未消費Aの本人返金を元の取消・失効と突合。支出は異なる後続取引に限る。二内訳は同一決定・同一支出に限定。使用後の報酬と返金は根付き行の時系列検査を共用。旧契約の署名と原資・金額・onceの検査を継続。①は `unused_refund_requires_the_selected_earlier_close_in_both_directions`、`worker_and_failed_case_refunds_need_a_decision_between_binding_and_debit`、拡張した `retained_refund_has_one_literal_decision_and_cannot_hide_a_second_input_or_orphan_row` を確認。
+- e02cb4a9ef。SDKで必要額ちょうどのop14登録を復元。保存プランから登録と返金を照合するときはFullの実入力を再読。CLIでは取得済みの両取引を再利用。①は `exact_registration_charge_has_no_change_but_a_refund_cannot_omit_its_outputs`、`resumed_poster_payment_reopens_the_registration_and_both_payment_inputs_after_selection_changes` で釣銭なしと必須出力欠落を区別。実入力が取得できない場合は保留。
+- a5301c2bdd。GC2の保管解除後に残る元の応答枠を再読。①は `released_empty_turn_requires_the_original_slot_and_a_later_same_daa_reply` で原期限と同一DAAの前後を照合。保存範囲外の欠落から帰責を推定しない。
+- 5d5c489409。復旧中に別枝で再受理したV1未決依頼を元取引・時計と照合。①は `cold_recovery_opens_a_reaccepted_v1_obligation_on_the_replacement_branch_only`、`recovered_v1_writer_reopens_only_the_new_acceptance_after_a_branch_change` で起動時と次の更新時の原本不足・改変を拒否することを確認。
+
+df7f621247からRust 13ファイル +584/−71、回帰7件追加。DB・署名・wire変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付、R06系5件は保存下限前の実支出と既払、提供者別全期間履行・失権・全額精算、R05系2件は配布原本、審査済み読取器・再計算器、独立承認と原因別解除が残る。①が型検査・ビルド・実行、[全46行とTB1追加6群](t13-recovery-closure-drill.md#funds255)、R19独立監査・R63資源実測・R66性能を別判定する。
+
+累積構文検査はLLMarket Rust 1099、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio専用枝867deaeは変更なし。差分検査、LLMarket 348a9547dc・Studio 44faee8ea8への仮マージで競合なし。既存のAGENTS.md変更は保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビューのみ。公開操作・実資金操作・配備・pushなし。
