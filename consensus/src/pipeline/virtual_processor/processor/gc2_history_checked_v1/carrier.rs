@@ -76,6 +76,19 @@ impl CarrierFloorV1 {
         Ok(())
     }
 
+    // GC2 debit replay needs the same authenticated link as the parent
+    // walk. Keep its page budget and pinned checks, without re-opening the
+    // whole accepted order and sidecar a second time for the same edge.
+    pub(in super::super) fn accepted_link(&mut self, vp: &VirtualStateProcessor, block: BlockHash) -> io::Result<Gc2AcceptedLink> {
+        self.charge(block, |floor| {
+            std::thread::yield_now();
+            floor.check(vp)
+        })?;
+        let header = vp.headers_store.get_header(block).map_err(reader_store_io_error)?;
+        check_history_header_v1(&header, block)?;
+        vp.gc2_accepted_link_inner_checked_v1(block)
+    }
+
     pub(in super::super) fn parent(&mut self, vp: &VirtualStateProcessor, block: BlockHash) -> io::Result<BlockHash> {
         self.charge(block, |floor| {
             std::thread::yield_now();

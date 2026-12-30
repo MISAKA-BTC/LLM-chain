@@ -14,6 +14,8 @@ fn scoped(tag: &[u8; 8], claim: Hash64, actor: Hash64) -> Vec<u8> {
 
 // The empty observation can be unfunded. A funded observation always
 // records both values and their ordered input pair on the very same edge.
+type Stock = (Pair, [u64; 2]);
+
 fn read_turn(
     route: &Route,
     claim: Hash64,
@@ -22,7 +24,7 @@ fn read_turn(
     end: u64,
     reply: Option<Observed>,
     grant: SupplierFunding,
-) -> io::Result<Option<(Hash64, u64, Option<Pair>)>> {
+) -> io::Result<Option<(Hash64, u64, Option<Stock>)>> {
     let empty: Option<(Hash64, u64)> = get(route, scoped(MATERIAL_EMPTY_BLOCK, claim, actor))?;
     let inputs: Option<(Hash64, Pair)> = get(route, scoped(MATERIAL_FUNDED_INPUTS, claim, actor))?;
     let values: Option<(Hash64, u64, u64)> = get(route, scoped(MATERIAL_FUNDED_BLOCK, claim, actor))?;
@@ -47,11 +49,55 @@ fn read_turn(
         (Some((from, pair)), Some((at, main, reference)))
             if from == block && at == block && pair[0] != pair[1] && main > grant.fees[0] && reference > grant.fees[1] =>
         {
-            Some(pair)
+            Some((pair, [main, reference]))
         }
         _ => return Err(invalid()),
     };
     Ok(Some((block, daa, pair)))
+}
+
+impl State {
+    /// Reopen physical balances separately from the selected snapshot.
+    /// Use the signer frozen at Original even after the bond, assignments
+    /// or material cache were released. Other QF1 contracts share these
+    /// row tags but have no GC2CRT03 response registration.
+    pub fn visit_gc2_funded_turns_v3(
+        &self,
+        mut visit: impl FnMut(Hash64, u64, Hash64, [TransactionOutpoint; 2], [u64; 2]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(()) };
+        // Most restores have no funded empty turn at all.
+        let mut funded = route.aux.range((TABLE, MATERIAL_FUNDED_BLOCK.to_vec())..);
+        if !funded.next().is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(MATERIAL_FUNDED_BLOCK)) {
+            return Ok(());
+        }
+        for (claim, raw) in rows(route, RESPONSE) {
+            let prefix = public_key(MATERIAL_FUNDED_BLOCK, claim);
+            let mut signer = None;
+            for ((_, k), _) in
+                route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix))
+            {
+                let actor = Hash64::from_bytes(k[prefix.len()..].try_into().map_err(|_| invalid())?);
+                let (payer, grant) = match signer {
+                    Some(verified) => verified,
+                    None => {
+                        let (_, key, _, grant): Frozen = borsh::from_slice(raw)?;
+                        let owner = kaspa_hashes::blake2b_512_address_payload(&key);
+                        signer = Some((owner, grant));
+                        (owner, grant)
+                    }
+                };
+                let duty: Duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
+                let Some((block, daa, Some((points, gross)))) =
+                    read_turn(route, claim, actor, duty.request, duty.deadline, duty.reply.map(|v| v.0), grant)?
+                else {
+                    return Err(invalid());
+                };
+                visit(block, daa, payer, points, gross)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 // A quiet turn cannot rotate response change or consume the allowance.
@@ -116,7 +162,7 @@ pub(super) fn check(
         else {
             continue;
         };
-        if let Some(pair) = pair {
+        if let Some((pair, _)) = pair {
             check_history(account, payer, grant, pair, daa)?;
         }
         if let Some(at) = point {
@@ -124,7 +170,7 @@ pub(super) fn check(
                 return Err(invalid());
             }
             if block == at.block
-                && let Some(pair) = pair
+                && let Some((pair, _)) = pair
             {
                 check_pair(route, claim, grant, pair)?;
             }
@@ -192,7 +238,7 @@ impl Edge {
         if !removed {
             return Err(invalid());
         }
-        if let Some(pair) = pair {
+        if let Some((pair, _)) = pair {
             check_pair(route, claim, grant, pair)?;
         }
         Ok(())

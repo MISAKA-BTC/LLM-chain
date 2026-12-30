@@ -274,6 +274,16 @@ fn supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_
         old: Some(borsh::to_vec(&(claim, actor)).unwrap()),
         new: None,
     };
+    let funded_turns = |r: &Route| {
+        let mut state = State::genesis();
+        state.kernel_route = Some(r.clone());
+        let mut found = Vec::new();
+        state.visit_gc2_funded_turns_v3(|block, daa, payer, points, gross| {
+            found.push((block, daa, payer, points, gross));
+            Ok(())
+        })?;
+        Ok::<_, io::Error>(found)
+    };
     let check = |r: &Route, at| observations::check(r, claim, grant, &account, h(2), Some(at));
     // An unused assignment or a genuinely unfunded empty observation
     // cannot create a supplier debit or a missing two-input obligation.
@@ -290,6 +300,7 @@ fn supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_
     };
     append(&mut r, &mut edge, MATERIAL_EMPTY_BLOCK, borsh::to_vec(&(now.block, now.daa)).unwrap());
     check(&r, now).unwrap();
+    assert!(funded_turns(&r).unwrap().is_empty());
     assert!(check_edge(&r, &edge).is_err());
     edge.entries.push(due.clone());
     check_edge(&r, &edge).unwrap();
@@ -297,6 +308,8 @@ fn supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_
     append(&mut r, &mut edge, MATERIAL_FUNDED_INPUTS, borsh::to_vec(&(now.block, grant.inputs)).unwrap());
     assert!(check(&r, now).is_err());
     append(&mut r, &mut edge, MATERIAL_FUNDED_BLOCK, borsh::to_vec(&(now.block, 8u64, 5u64)).unwrap());
+    let payer = kaspa_hashes::blake2b_512_address_payload(&origin.1);
+    assert_eq!(funded_turns(&r).unwrap(), [(now.block, now.daa, payer, grant.inputs, [8, 5])]);
     edge.entries.push(due);
     check_edge(&r, &edge).unwrap();
     for i in 0..4 {
@@ -337,5 +350,6 @@ fn supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_
     for invalid in [(h(80), 8u64, 5u64), (now.block, 7, 5), (now.block, 8, 4)] {
         r.aux.insert((TABLE, scoped(MATERIAL_FUNDED_BLOCK)), borsh::to_vec(&invalid).unwrap());
         assert!(check(&r, at(80)).is_err());
+        assert!(funded_turns(&r).is_err());
     }
 }

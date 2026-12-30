@@ -13,6 +13,9 @@ use kaspa_consensus_core::{
     tx::Transaction,
 };
 
+#[path = "gc2_material_turns.rs"]
+mod turns;
+
 // Fixed-size projection of a checked body. Holding this through a walk
 // does not keep the original payload or the input script in memory.
 #[derive(Clone, Copy)]
@@ -81,10 +84,13 @@ pub(super) fn check_tip(
     mut read: impl FnMut(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
 ) -> io::Result<()> {
     let tip = state.last_point().ok_or_else(|| invalid("missing material funding view"))?;
-    let Some(main) = state.qf1_material_payment(tip.block) else { return Ok(()) };
     if state.gc2_protocol_manifest()?.is_none() {
         return Ok(());
     }
+    // An empty service opportunity can be the last selected block.
+    // It need not include, or ever be followed by, a material payment.
+    turns::check(vp, state, (tip.block, tip.daa_score), &mut read)?;
+    let Some(main) = state.qf1_material_payment(tip.block) else { return Ok(()) };
     let body = vp.restored_body_v1(tip.block)?;
     let transactions = &body.transactions;
     let (award, reference) = Moe2AwardSource::from_transactions_with_carrier(transactions.iter()).map_err(|e| invalid(e.reason()))?;
