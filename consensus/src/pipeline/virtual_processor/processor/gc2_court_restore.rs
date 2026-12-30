@@ -171,7 +171,11 @@ impl VirtualStateProcessor {
         finish(audit, &state, header.palw_state_root, point.daa_score)
     }
 
-    pub(super) fn check_retained_gc2_court_v1(&self, state: &NativeChainStateV1, inputs: TipInputs) -> io::Result<Option<serde_json::Value>> {
+    pub(super) fn check_retained_gc2_court_v1(
+        &self, state: &NativeChainStateV1, inputs: TipInputs,
+        diff: Option<&kaspa_consensus_core::utxo::utxo_diff::UtxoDiff>,
+        selected: impl Fn(&kaspa_consensus_core::tx::TransactionOutpoint) -> io::Result<Option<kaspa_consensus_core::tx::UtxoEntry>>,
+    ) -> io::Result<Option<serde_json::Value>> {
         if state.gc2_protocol_manifest()?.is_none() { return Ok(None); }
         let target = probe::target(self);
         let mut observed = None;
@@ -327,7 +331,14 @@ impl VirtualStateProcessor {
                     }
                     after = Some(next);
                 }
-                if let Some(history) = selected_history { history.finish(state, inputs)?; }
+                if let Some(history) = selected_history {
+                    history.finish(state, inputs, &|point| {
+                        if self.is_consensus_exiting.load(Ordering::Acquire) {
+                            return Err(io::ErrorKind::Interrupted.into());
+                        }
+                        payments::check_retired(point, diff, &selected)
+                    })?;
+                }
                 return Ok(observed);
             };
             if cursor.is_some_and(|previous| previous >= next) {

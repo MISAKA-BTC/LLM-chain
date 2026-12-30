@@ -68,7 +68,7 @@ fn contributor<T>(
     }
 }
 
-fn check_retired(
+pub(super) fn check_retired(
     point: TransactionOutpoint,
     diff: Option<&UtxoDiff>,
     selected: impl FnOnce(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,

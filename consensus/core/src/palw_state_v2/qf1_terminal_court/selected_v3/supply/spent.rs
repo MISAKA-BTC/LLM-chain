@@ -250,6 +250,18 @@ pub(super) fn check_retired(
 }
 
 impl State {
+    /// Reject reuse of the fees of replacements located in selected
+    /// history. This is a negative check only. The caller still owns
+    /// carrier authentication, selected acceptance and the UTXO fold.
+    pub fn check_gc2_replacement_conflicts_v3(
+        &self,
+        located: impl Iterator<Item = io::Result<(Hash64, Hash64, Hash64)>> + Clone,
+        retired: Option<&dyn Fn(TransactionOutpoint) -> io::Result<()>>,
+    ) -> io::Result<()> {
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        check_replacements(route, self.last_point().ok_or_else(invalid)?.block, located, retired)
+    }
+
     /// Check actual request, reply and initial direct inputs, including reference fees.
     /// A reserved response pair or unspent change is not a payment.
     pub fn check_gc2_retired_material_inputs_v3(&self, check: impl Fn(TransactionOutpoint) -> io::Result<()>) -> io::Result<()> {
@@ -257,6 +269,61 @@ impl State {
         let tip = self.last_point().ok_or_else(invalid)?;
         check_retired(route, (tip.block, tip.daa_score), check)
     }
+}
+
+// The native case of a late replacement still names the original
+// request. Use only the independently reopened block, never that request
+// or the presence of a payment row, to identify the replacement fees.
+fn check_replacements(
+    route: &Route,
+    tip: Hash64,
+    located: impl Iterator<Item = io::Result<(Hash64, Hash64, Hash64)>> + Clone,
+    retired: Option<&dyn Fn(TransactionOutpoint) -> io::Result<()>>,
+) -> io::Result<()> {
+    let legs = located.clone().try_fold(0usize, |count, position| {
+        position?;
+        count.checked_add(2).ok_or_else(invalid)
+    })?;
+    if legs == 0 {
+        return Ok(());
+    }
+    let bytes = legs.checked_mul(std::mem::size_of::<[Hash64; 2]>()).ok_or_else(invalid)?;
+    let lease = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(bytes as u64)
+        .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
+    let mut spent = Spent::default();
+    spent.inputs.try_reserve_exact(legs).map_err(|_| io::ErrorKind::OutOfMemory)?;
+    spent.ids.try_reserve_exact(legs).map_err(|_| io::ErrorKind::OutOfMemory)?;
+    if let Some(held) = &lease {
+        held.materialized_v1();
+    }
+    for position in located {
+        let (claim, actor, block) = position?;
+        let duty: Duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
+        if duty.request.block == block || duty.reply.is_some() || duty.inconclusive.is_some_and(|cut| cut.block == block) {
+            return Err(invalid());
+        }
+        let fees = charges(route, block)?;
+        spent.deposit(route, claim, fees)?;
+        // A tip carrier is still in its pre-spend view. Its selected
+        // child or the pending tip reader checks both inputs separately.
+        if block != tip
+            && let Some(check) = retired
+        {
+            for (_, point, _, _) in std::iter::once(fees.0).chain(fees.1) {
+                check(point)?;
+            }
+        }
+    }
+    // All located replacements share one projection. None can be
+    // its own supplier turn or an initial direct case.
+    spent.seal()?;
+    // A historical single-claim query has no global custody view. Its
+    // trail checks the selected turns without scanning other journals.
+    if retired.is_none() {
+        return Ok(());
+    }
+    check_debits(route, |_, _, tx, point| Ok(spent.overlaps(tx, source(point)?, None)))?;
+    docket::check_consumed(route, &mut spent)
 }
 
 fn check_debits(route: &Route, conflicts: impl Fn(Hash64, PaidAt, Hash64, TransactionOutpoint) -> io::Result<bool>) -> io::Result<()> {
@@ -320,6 +387,66 @@ mod tests {
     }
     fn fee(n: u64) -> Debit {
         (h(n), input(n + 100), h(n + 200), 3)
+    }
+
+    #[test]
+    fn selected_replacement_retires_both_inputs_only_after_its_child_and_reopens_on_detach() {
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let duty = Duty {
+            owner: (h(3), PalwBondKeyV2(input(4)), 1),
+            deadline: 45,
+            request: at(6),
+            paid: (fee(10), None),
+            reply: None,
+            inconclusive: None,
+        };
+        let (claim, actor, block) = (h(20), h(21), h(22));
+        let selected = [(claim, actor, block)];
+        let next = h(23);
+        route.aux.insert((TABLE, index(claim, actor)), borsh::to_vec(&duty).unwrap());
+        let pack =
+            |(transaction, input, payer, fee): Debit| borsh::to_vec(&MaterialPayment { transaction, input, payer, fee }).unwrap();
+        let main = (TABLE, public_key(MATERIAL_PAYMENT, block));
+        let extra = (TABLE, public_key(REFERENCE_PAYMENT, block));
+        let accept = |_: TransactionOutpoint| Ok(());
+        let check = |route: &Route| check_replacements(route, next, selected.into_iter().map(Ok), Some(&accept));
+        route.aux.insert(extra.clone(), pack(fee(12)));
+        assert!(check(&route).is_err());
+        route.aux.insert(main.clone(), pack(fee(11)));
+        check(&route).unwrap();
+        let never = |_: TransactionOutpoint| -> io::Result<()> { panic!("no accepting child") };
+        check_replacements(&route, block, selected.into_iter().map(Ok), Some(&never)).unwrap();
+        check_replacements(&route, next, std::iter::empty().map(Ok), Some(&never)).unwrap();
+        assert!(check_replacements(&route, next, selected.into_iter().chain(selected).map(Ok), Some(&accept)).is_err());
+        for n in 11..=12 {
+            let point = fee(n).1;
+            let busy = |p| if p == point { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(()) };
+            let error = check_replacements(&route, next, selected.into_iter().map(Ok), Some(&busy)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+            let booked = (TABLE, key(SOURCE, source(point).unwrap()));
+            route.aux.insert(booked.clone(), borsh::to_vec(&h(71)).unwrap());
+            assert!(check(&route).is_err());
+            route.aux.remove(&booked);
+            let assigned = (TABLE, supplier_input_key(point));
+            route.aux.insert((TABLE, key(RESPONSE, h(72))), Vec::new());
+            route.aux.insert(assigned.clone(), borsh::to_vec(&h(72)).unwrap());
+            assert!(check(&route).is_err());
+            route.aux.remove(&assigned);
+            check(&route).unwrap();
+        }
+        // The old request and its later replacement remain distinct
+        // expenses. One may not borrow the other's tx or input.
+        for duplicate in [(h(10), input(80), h(50), 1), (h(80), fee(10).1, h(50), 1)] {
+            route.aux.insert(extra.clone(), pack(duplicate));
+            assert!(check(&route).is_err());
+        }
+        route.aux.remove(&extra);
+        check(&route).unwrap();
+        // A locator without the independently selected payment does not
+        // turn the original request itself into a replacement.
+        route.aux.insert((TABLE, public_key(MATERIAL_PAYMENT, duty.request.block)), pack(fee(13)));
+        let prior = [(claim, actor, duty.request.block)];
+        assert!(check_replacements(&route, next, prior.into_iter().map(Ok), Some(&accept)).is_err());
     }
 
     #[test]

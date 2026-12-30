@@ -12,13 +12,29 @@ use std::collections::BTreeMap;
 mod boundary;
 
 type Key = (Hash64, Hash64);
+#[derive(Clone, Copy)]
+enum Located {
+    // The checkpoint parent can constrain later change. It does not
+    // establish the missing incoming spend.
+    Archived,
+    Selected(Hash64),
+}
+
+fn spend_position(found: Option<Located>, retained: bool) -> io::Result<Option<Hash64>> {
+    match found {
+        Some(Located::Selected(block)) => Ok(Some(block)),
+        _ if retained => Err(missing_history_v1("retained replacement lacks its selected deposit edge")),
+        Some(Located::Archived) | None => Ok(None),
+    }
+}
+
 struct Candidate {
     case: PanelMaterialCase,
     position: PublicOpening,
     hard: u64,
     cut: Option<CourtPointV3>,
     retained: bool,
-    found: bool,
+    found: Option<Located>,
     lease: Option<NativeDemandLeaseV1>,
 }
 
@@ -56,7 +72,7 @@ impl Pending {
             let std::collections::btree_map::Entry::Vacant(slot) = self.slots.entry((row.claim, actor)) else {
                 return Err(invalid("duplicate pending replacement coordinate"));
             };
-            let entry = slot.insert(Candidate { case, position, hard, cut: duty.inconclusive, retained, found: false, lease });
+            let entry = slot.insert(Candidate { case, position, hard, cut: duty.inconclusive, retained, found: None, lease });
             if let Some(held) = &entry.lease {
                 held.materialized_v1();
             }
@@ -85,7 +101,11 @@ fn eligible(
 }
 
 impl History<'_> {
-    pub(super) fn reopen_replacements(&mut self, state: &PalwChainStateV2) -> io::Result<()> {
+    pub(super) fn reopen_replacements(
+        &mut self,
+        state: &PalwChainStateV2,
+        retired: Option<&dyn Fn(TransactionOutpoint) -> io::Result<()>>,
+    ) -> io::Result<()> {
         let Pending { mut slots, bounds } = std::mem::take(&mut self.replacements);
         let Some((first, last)) = bounds else { return Ok(()) };
         let floor = self.selected.court_history_floor_v3();
@@ -108,7 +128,7 @@ impl History<'_> {
             }
             if daa <= last
                 && !self.materials.has_turn(block)
-                && let Some(paid) = state.qf1_material_payment(block)
+                && (state.qf1_material_payment(block).is_some() || state.qf1_material_reference_payment(block).is_some())
             {
                 let store = self
                     .vp
@@ -128,7 +148,7 @@ impl History<'_> {
                     let before_cut = eligible(entry.case.deadline(), entry.hard, daa, blue, entry.cut, |id| {
                         self.vp.headers_store.get_blue_score(id).map_err(reader_store_io_error)
                     })?;
-                    if entry.found || !before_cut {
+                    if entry.found.is_some() || !before_cut {
                         return Err(invalid("duplicate or out-of-window direct replacement"));
                     }
                     let row = state.gc2_selected_court_v3(claim)?.ok_or_else(|| invalid("missing replacement Claim"))?;
@@ -142,6 +162,7 @@ impl History<'_> {
                         return Err(invalid("signed replacement differs from the selected record"));
                     }
                     direct::check_packet(state, claim, &entry.case, entry.position, &main.payload, entry.retained)?;
+                    let paid = state.qf1_material_payment(block).ok_or_else(|| invalid("missing replacement payment"))?;
                     let main = material::signed_leg(txs, main, paid)?;
                     let extra = state
                         .qf1_material_reference_payment(block)
@@ -151,7 +172,7 @@ impl History<'_> {
                         return Err(invalid("replacement moved on the selected branch"));
                     }
                     self.materials.remember(block, daa, main, extra)?;
-                    entry.found = true;
+                    entry.found = Some(Located::Selected(block));
                 }
             }
             child = Some((daa, blue));
@@ -159,16 +180,28 @@ impl History<'_> {
         }
         // Bulk release makes an empty slot indistinguishable from an
         // absent coordinate. Never infer either delivery or default.
-        if slots.values().any(|s| s.retained && !s.found) {
-            return Err(missing_history_v1("retained replacement lacks its selected deposit edge"));
-        }
-        Ok(())
+        let selected = slots.iter().filter_map(|(&(claim, actor), slot)| {
+            spend_position(slot.found, slot.retained).transpose().map(|position| position.map(|block| (claim, actor, block)))
+        });
+        state.check_gc2_replacement_conflicts_v3(selected, retired)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_archived_parent_or_empty_slot_never_selects_replacement_fees() {
+        let block = Hash64::from_u64_word(19);
+        for status in [None, Some(Located::Archived)] {
+            assert_eq!(spend_position(status, false).unwrap(), None);
+            assert!(spend_position(status, true).is_err());
+        }
+        for held in [false, true] {
+            assert_eq!(spend_position(Some(Located::Selected(block)), held).unwrap(), Some(block));
+        }
+    }
 
     #[test]
     fn replacement_starts_at_the_original_due_and_stops_before_a_tied_lock() {

@@ -100,8 +100,9 @@ impl VirtualStateProcessor {
         &self, state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         store: &DbUtxoSetStore, virtual_state: Option<&VirtualState>,
     ) -> io::Result<Option<serde_json::Value>> {
-        let inputs = material::check_tip(self, state, selected_reader(store, virtual_state))?;
-        self.check_retained_gc2_court_v1(state, inputs)
+        let selected = selected_reader(store, virtual_state);
+        let inputs = material::check_tip(self, state, selected)?;
+        self.check_retained_gc2_court_v1(state, inputs, virtual_state.map(|v| &v.utxo_diff), selected)
     }
 
     pub(super) fn check_restored_custody_v1(

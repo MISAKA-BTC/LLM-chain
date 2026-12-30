@@ -30,7 +30,7 @@ impl History<'_> {
         if slots.values().any(|slot| (slot.case.deadline()..=slot.hard).contains(&floor.1)) {
             self.boundary_carrier(tip, slots, floor, floor.0)?;
         }
-        if slots.values().any(|slot| !slot.found && slot.case.deadline() <= floor.1) {
+        if slots.values().any(|slot| slot.found.is_none() && slot.case.deadline() <= floor.1) {
             let parent = self.vp.gc2_declared_parent_inner_checked_v1(floor.0)?;
             if parent == floor.0 {
                 return Err(invalid("replacement floor is its own parent"));
@@ -76,7 +76,7 @@ impl History<'_> {
         }
         let Some(actor) = matched else { return Ok(()) };
         let entry = slots.get_mut(&(claim, actor)).ok_or_else(|| invalid("missing pinned replacement coordinate"))?;
-        if entry.found
+        if entry.found.is_some()
             || !eligible(entry.case.deadline(), entry.hard, daa, blue, entry.cut, |id| {
                 self.vp.headers_store.get_blue_score(id).map_err(reader_store_io_error)
             })?
@@ -115,7 +115,7 @@ impl History<'_> {
                 self.materials.archived.remember(leg, block, daa, blue)?;
             }
         }
-        entry.found = true;
+        entry.found = Some(if at_floor { Located::Selected(block) } else { Located::Archived });
         Ok(())
     }
 }

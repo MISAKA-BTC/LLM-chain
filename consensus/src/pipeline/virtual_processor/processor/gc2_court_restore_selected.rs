@@ -22,7 +22,7 @@ use kaspa_consensus_core::{
     palw_tb1::panel_material::{OriginalMaterial, PUBLIC_END_REQUEST_TAG, REPLY_TAG, REQUEST_TAG},
     palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy as Clock,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
-    tx::Transaction,
+    tx::{Transaction, TransactionOutpoint},
 };
 use kaspa_database::{
     prelude::{DbKey, StoreError},
@@ -728,7 +728,7 @@ fn check_material_fee<'a>(
 
 enum Settlement<'a> {
     Accepted(Hash64),
-    Pending(&'a super::TipInputs),
+    Pending(&'a super::TipInputs, &'a dyn Fn(TransactionOutpoint) -> io::Result<()>),
 }
 
 impl<'a> History<'a> {
@@ -753,8 +753,13 @@ impl<'a> History<'a> {
         })
     }
 
-    pub(super) fn finish(self, state: &super::NativeChainStateV1, inputs: super::TipInputs) -> io::Result<()> {
-        self.walk(state, Settlement::Pending(&inputs))?.finish()
+    pub(super) fn finish(
+        self,
+        state: &super::NativeChainStateV1,
+        inputs: super::TipInputs,
+        retired: &dyn Fn(TransactionOutpoint) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.walk(state, Settlement::Pending(&inputs, retired))?.finish()
     }
 
     pub(super) fn single_claim(vp: &'a VirtualStateProcessor, state: &PalwChainStateV2, claim: Hash64) -> io::Result<Self> {
@@ -794,7 +799,13 @@ impl<'a> History<'a> {
     }
 
     fn walk(mut self, state: &super::NativeChainStateV1, settlement: Settlement<'_>) -> io::Result<CourtPaymentAuditV3> {
-        if let Err(error) = self.reopen_replacements(state) {
+        let retired = match settlement {
+            Settlement::Pending(_, check) => Some(check),
+            // A historical query has no right to substitute today's
+            // UTXOs. Its own selected edges still prove acceptance.
+            Settlement::Accepted(_) => None,
+        };
+        if let Err(error) = self.reopen_replacements(state, retired) {
             if let Some(owner) = &self.publication_floor {
                 self.vp.check_palw_historical_state_v1(owner)?;
             }
@@ -823,7 +834,7 @@ impl<'a> History<'a> {
         // one step to join all payouts and material inputs in one scan.
         let mut accepting = match settlement {
             Settlement::Accepted(child) => Some(child),
-            Settlement::Pending(inputs) => {
+            Settlement::Pending(inputs, _) => {
                 trail.unspent_tip(self.tip, inputs)?;
                 None // No synthetic child for a checkpoint or the virtual tip.
             }
