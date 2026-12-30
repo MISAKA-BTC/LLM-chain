@@ -68,7 +68,10 @@ pub struct Lease {
 
 impl Lease {
     pub fn commitment(&self) -> io::Result<Hash64> {
-        hash(TAG, self)
+        // Stream the same canonical bytes when reopening long price tables.
+        let mut digest = Sha3_512::new().chain_update(TAG);
+        borsh::to_writer(&mut digest, self)?;
+        Ok(Hash64::from_bytes(digest.finalize().into()))
     }
 
     pub(crate) fn check(&self, c: &registration::Contract, authority: &registration::Release) -> io::Result<()> {

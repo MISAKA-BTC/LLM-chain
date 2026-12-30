@@ -33,10 +33,26 @@ impl Progress {
     }
 }
 
+// Native admission used the ordered principal map. Rejoin that exact
+// signer list without re-verifying signatures or allocating another map.
+fn matches_filing_signers(start: &Start, approvals: &[Approval]) -> bool {
+    let (a, b) = (start.claimant, start.payer);
+    match approvals {
+        [one] => a == b && one.actor == a,
+        [left, right] => a != b && left.actor == a.min(b) && right.actor == a.max(b),
+        _ => false,
+    }
+}
+
 impl upload::Book {
+    pub(crate) fn check_delivery_carriers(&self, records: &[Carrier]) -> io::Result<()> {
+        self.checked_deliveries(records).map(drop)
+    }
+
     // Only one cursor per occupied slot, even after many retired filings.
     // Match the full retained prefix before exposing the first reserve.
-    pub(crate) fn check_delivery_carriers(&self, records: &[Carrier]) -> io::Result<()> {
+    pub(super) fn checked_deliveries<'a>(&self, records: &'a [Carrier]) -> io::Result<[Option<SignedSupply<'a>>; 2]> {
+        let mut announcements = [None, None];
         let count = self.slots.len();
         if count > self.times.limits.parts.cases_per_claim as usize {
             return Err(invalid());
@@ -56,10 +72,24 @@ impl upload::Book {
         let mut filings = self.entries.len();
         for row in records {
             let (e, index, data) = match &row.record {
-                Record::Publish(..) => continue,
-                Record::First(s, _, body) => {
+                Record::Publish(a, signatures) => {
+                    let supply = (row, a, signatures.as_slice());
+                    check_publication(self, supply, announcements[0])?;
+                    if announcements[usize::from(a.economic.is_some())].replace(supply).is_some() {
+                        return Err(invalid());
+                    }
+                    continue;
+                }
+                Record::First(s, approvals, body) => {
                     let e = self.entries.get(&s.case).ok_or_else(invalid)?;
-                    if &e.start != s
+                    let (publication, a, _) = announcements[usize::from(s.economic)].ok_or_else(invalid)?;
+                    let lease = &a.lease;
+                    let price = lease.quotes.binary_search_by_key(&s.bytes, |q| q.0).map_err(|_| invalid())?;
+                    if publication.at != e.window.origin
+                        || !matches_filing_signers(s, approvals)
+                        || lease.quotes[price].1 != s.quote
+                        || lease.providers.iter().copied().ne(s.quote.providers.iter().map(|p| p.recipient))
+                        || &e.start != s
                         || e.ordinary_source != row.ordinary
                         || e.origin != row.at
                         || row.actor != s.payer
@@ -91,17 +121,37 @@ impl upload::Book {
             progress[i].1.accept(e.start.generation, index, e.parts.len(), data.len(), e.stored)?;
         }
         if filings != 0
+            || announcements[0].is_some() != self.times.g14.is_some()
+            || announcements[1].is_some() != self.times.economic.is_some()
             || progress.iter().zip(self.slots.values()).any(|((_, p), slot)| p.generation != slot.generation || p.next != p.parts)
         {
             return Err(invalid());
         }
-        Ok(())
+        Ok(announcements)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filing_approvers_are_ordered_and_collapse_only_for_the_same_principal() {
+        let (book, last) = upload::test_filing_prefix();
+        let mut start = book.entries[&last.case].start.clone();
+        let mut principals = [start.claimant, start.payer].map(|actor| Approval { actor, signature: vec![1] });
+        principals.sort_by_key(|p| p.actor);
+        assert!(matches_filing_signers(&start, &principals));
+        std::mem::swap(&mut start.claimant, &mut start.payer);
+        assert!(matches_filing_signers(&start, &principals));
+        assert!(!matches_filing_signers(&start, &principals[..1]));
+        start.claimant = principals[0].actor;
+        start.payer = start.claimant;
+        assert!(matches_filing_signers(&start, &principals[..1]));
+        assert!(!matches_filing_signers(&start, &principals[1..]));
+        assert!(!matches_filing_signers(&start, &principals));
+        assert!(!matches_filing_signers(&start, &[]));
+    }
 
     #[test]
     fn an_older_part_cannot_follow_a_new_slot_generation_even_at_the_same_clock() {

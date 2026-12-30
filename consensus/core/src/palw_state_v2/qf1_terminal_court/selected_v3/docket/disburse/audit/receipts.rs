@@ -208,7 +208,11 @@ mod tests {
             ordinary: e.ordinary_source,
             receiver: to,
             locked: Some((source, s.quote.total().unwrap())),
-            record: Record::First(s.clone(), vec![], e.parts[0].data.clone()),
+            record: Record::First(
+                s.clone(),
+                [s.claimant, s.payer].map(|actor| upload::Approval { actor, signature: vec![3] }).into(),
+                e.parts[0].data.clone(),
+            ),
             authenticated_input: None,
         };
         let announcement = Announcement {
@@ -226,6 +230,8 @@ mod tests {
             },
             economic: Some((h(24), first.times.g14.unwrap().origin)),
         };
+        first.scope.suppliers = announcement.lease.commitment().unwrap();
+        first.times.lease = first.scope.suppliers;
         let publication = Carrier {
             at: e.window.origin,
             tx: h(62),
@@ -396,6 +402,44 @@ mod tests {
         assert!(visit_holds(&correct.book, &records, &redirected, Some(at), |_| Ok(())).is_err());
         visit_holds(&correct.book, &records, &correct.balances, Some(Position { block: h(92), ..at }), |_| panic!("old release"))
             .unwrap();
+    }
+
+    #[test]
+    fn first_delivery_reopens_the_registered_lease_and_original_approvers_before_release() {
+        let h = Hash64::from_u64_word;
+        let (book, part, records) = reserved_filing();
+        let before = money::derive(&book).unwrap();
+        let cut = Observed { block: part.origin.block, daa: 2, ms: part.origin.ms };
+        let mut selected = journal(&book, &before, &records);
+        selected.finish(cut).unwrap();
+        assert!(selected.book.releases.is_empty());
+        assert_eq!(selected.balances, before);
+        let bytes = borsh::to_vec(&selected).unwrap();
+        for mutation in 0..6 {
+            let mut changed: Journal = borsh::from_slice(&bytes).unwrap();
+            match mutation {
+                0 => {
+                    // Both original statements still agree, including their
+                    // price and provider shares, but name a different currency.
+                    changed.lease.currency = h(90);
+                    for pubrow in &mut changed.accepted[..2] {
+                        let Record::Publish(a, _) = &mut pubrow.record else { unreachable!() };
+                        a.lease.currency = h(90);
+                    }
+                }
+                1 => changed.book.times.lease = h(90),
+                2 => changed.accepted.swap(1, 2),
+                _ => {
+                    let Record::First(_, approvals, _) = &mut changed.accepted[2].record else { unreachable!() };
+                    match mutation {
+                        3 => approvals.swap(0, 1),
+                        4 => approvals.truncate(1),
+                        _ => approvals[1].actor = h(90),
+                    }
+                }
+            }
+            assert!(changed.finish(cut).is_err());
+        }
     }
 
     #[test]

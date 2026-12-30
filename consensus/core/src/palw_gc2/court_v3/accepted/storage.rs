@@ -61,7 +61,14 @@ fn check_publication(
     }
     let origin = book.times.g14.ok_or_else(invalid)?.origin;
     match a.economic {
-        None if initial.is_none() && carrier.at == origin => Ok(()),
+        None if initial.is_none() && carrier.at == origin => {
+            // Both publications could agree on an alternative table.
+            // Reopen the signed registration once, before any First earns fees.
+            if book.times.lease != book.scope.suppliers || lease.commitment()? != book.scope.suppliers {
+                return Err(invalid());
+            }
+            Ok(())
+        }
         Some((certificate, start)) => {
             let (first, statement, _) = initial.ok_or_else(invalid)?;
             if start != first.at
@@ -152,7 +159,7 @@ impl<'a> StorageOriginals<'a> {
         at: Option<Position>,
         mut visit: impl FnMut(Self) -> io::Result<()>,
     ) -> io::Result<()> {
-        book.check_delivery_carriers(records)?;
+        let announcements = book.checked_deliveries(records)?;
         // The writer needs only the releases on this exact edge. Older
         // releases keep their independent allocation, even at a tied clock.
         let expected = match at {
@@ -162,22 +169,9 @@ impl<'a> StorageOriginals<'a> {
         if at.is_some() && expected == 0 {
             return Ok(());
         }
-        let mut announcements: [Option<SignedSupply<'a>>; 2] = [None, None];
         let mut closed = 0usize;
         for first in records {
-            let (s, filing_approvals) = match &first.record {
-                Record::Publish(a, signatures) => {
-                    let i = usize::from(a.economic.is_some());
-                    let supply = (first, a, signatures.as_slice());
-                    check_publication(book, supply, announcements[0])?;
-                    if announcements[i].replace(supply).is_some() {
-                        return Err(invalid());
-                    }
-                    continue;
-                }
-                Record::Next { .. } => continue,
-                Record::First(s, signatures, _) => (s, signatures),
-            };
+            let Record::First(s, filing_approvals, _) = &first.record else { continue };
             let Some(release) = book.releases.get(&s.case) else { continue };
             if at.is_some_and(|cut| release.accepted != cut) {
                 continue;
@@ -187,13 +181,7 @@ impl<'a> StorageOriginals<'a> {
             let (publication, announcement, signatures) = announcements[usize::from(s.economic)].ok_or_else(invalid)?;
             let opening = s.quote.total()?;
             let latest_generation = book.latest_generation(s.case)?;
-            let lease = &announcement.lease;
-            let price = lease.quotes.binary_search_by_key(&s.bytes, |q| q.0).map_err(|_| invalid())?;
-            if publication.at != entry.window.origin
-                || lease.quotes[price].1 != s.quote
-                || lease.providers.iter().copied().ne(s.quote.providers.iter().map(|p| p.recipient))
-                || !release.failed.is_empty()
-            {
+            if !release.failed.is_empty() {
                 return Err(invalid());
             }
             let balance = upload::DepositAtCut::current(opening, entry, Some(release))?;
@@ -266,6 +254,11 @@ mod tests {
             },
             economic: None,
         };
+        let signed = hash(TAG, &announcement.lease).unwrap();
+        assert_eq!(announcement.lease.commitment().unwrap(), signed);
+        book.scope.suppliers = signed;
+        book.times.lease = signed;
+        let approvals = [s.claimant, s.payer].map(|actor| Approval { actor, signature: vec![8] });
         let first = Carrier {
             profile: book.scope.profile,
             source_daa: 1,
@@ -276,7 +269,7 @@ mod tests {
             ordinary: e.ordinary_source,
             receiver: e.parts[0].fee_recipient,
             locked: Some((s.source, s.quote.total().unwrap())),
-            record: Record::First(s.clone(), vec![], e.parts[0].data.clone()),
+            record: Record::First(s.clone(), approvals.to_vec(), e.parts[0].data.clone()),
             authenticated_input: None,
         };
         let publish = |a, at, n| Carrier {
@@ -362,10 +355,12 @@ mod tests {
         // supplies both roles. No second signature or reserve is owed.
         let start_at = Position { block: h(75), ms: book.times.g14.unwrap().notice_end, ..records[2].at };
         let (mut early, tail) = upload::test_filing_at(Some(start_at));
+        early.scope.suppliers = signed;
+        early.times.lease = signed;
         let mut initial = records[2].clone();
         let e = &early.entries[&tail.case];
         initial.at = e.origin;
-        initial.record = Record::First(e.start.clone(), vec![], e.parts[0].data.clone());
+        initial.record = Record::First(e.start.clone(), approvals.to_vec(), e.parts[0].data.clone());
         early.sweep(Position { ms: tail.accepted.ms + 1, ..at }, &[(tail.case, BTreeSet::new())].into()).unwrap();
         let mut early_shares = 0;
         StorageOriginals::visit(&early, &[records[0].clone(), initial], None, |item| {
@@ -378,7 +373,9 @@ mod tests {
         .unwrap();
         assert_eq!(early_shares, 1);
 
-        let (_, reused, prior) = upload::test_reused_slot();
+        let (_, mut reused, prior) = upload::test_reused_slot();
+        reused.scope.suppliers = signed;
+        reused.times.lease = signed;
         let mut old = records[2].clone();
         old.at = reused.entries[&prior.case].origin;
         let mut current = old.clone();
@@ -387,7 +384,7 @@ mod tests {
         current.tx = h(88);
         current.ordinary = fresh.ordinary_source;
         current.locked = Some((fresh.start.source, 30));
-        current.record = Record::First(fresh.start.clone(), vec![], fresh.parts[0].data.clone());
+        current.record = Record::First(fresh.start.clone(), approvals.to_vec(), fresh.parts[0].data.clone());
         let history = [records[0].clone(), records[1].clone(), old, current];
         let mut rows = Vec::new();
         StorageOriginals::visit(&reused, &history, None, |item| {
