@@ -17,6 +17,7 @@ import re
 import sys
 
 import devnet_verification as matrix
+import devnet_suites as suites
 from devnet_verification import require, text, unique
 from devnet_network_parity import compare, digest
 from devnet_tb1_handover import identity
@@ -64,7 +65,7 @@ def extras():
 
 def create(session, commit, binary):
     require(digest(commit, 40) and digest(binary), "invalid fixed candidate")
-    return dict(matrix.create(session), commit=commit, binarySha256=binary, tb1=extras())
+    return dict(matrix.create(session), commit=commit, binarySha256=binary, tb1=extras(), suites=suites.plan(GROUPS))
 
 
 def paid_final(item):
@@ -158,6 +159,12 @@ def receipt_for(root, data, row):
     raw = (root / name).read_bytes()
     require(hashlib.sha256(raw).hexdigest() == pins.pop(name), f"{case} changed receipt")
     doc = json.loads(raw, object_pairs_hook=unique)
+    if "sourceLedgerSha256" in data:
+        require(name == data["suites"][doc["suite"]]["file"], "wrong suite file")
+        doc = suites.extract(doc, data, case)
+        if case == "C05":
+            require(digest(data.get("launchSha256")), "missing launch pin")
+            suites.verify_clock(root, data, doc)
     require(type(doc) is dict and doc["case"] == case and all(doc[k] == data[k] for k in
             ("session", "profile", "commit", "binarySha256")), f"{case} different session or candidate")
     require(doc["ordinary"] is True and all(doc[k] is False for k in (
@@ -180,6 +187,8 @@ def audit(path, *, ready=False, close=False, complete=False):
     data = json.loads(original, object_pairs_hook=unique)
     template = create(data["session"], data["commit"], data["binarySha256"])
     root = path.resolve().parent
+    if data["schema"] == matrix.SCHEMA:
+        require(data.get("suites") == template["suites"], "changed integrated suite plan")
     extra = data["tb1"]
     require(type(extra) is list and len(extra) == len(GROUPS), "missing TB1 groups")
     groups = {state: [] for state in matrix.STATES}
@@ -206,13 +215,21 @@ def audit(path, *, ready=False, close=False, complete=False):
         award, payment, reinvest = (receipts[k] for k in ("C01", "C03", "C05"))
         require(award["awardBlock"] == payment["awardBlock"] and award["job"] == reinvest["job"]
                 and payment["settledOutput"] == reinvest["reinvestedInput"], "different reward lineage")
+    if "sourceLedgerSha256" in data:
+        require(matrix.evidence_digest(root, data["openingLedger"]) == data["sourceLedgerSha256"],
+                "changed opening ledger")
     passed = report["allReportedPass"] and len(groups["PASS"]) == len(GROUPS)
     if passed:
+        if data["schema"] == matrix.SCHEMA and "launchSha256" in data:
+            require("sourceLedgerSha256" in data, "missing five-suite run evidence")
+        if "sourceLedgerSha256" in data:
+            report["overlapMs"] = suites.overlap(root, data)
         parity = compare(path, receipts["D11"]["index"], data["commit"])
         require(parity["profiles"]["devnet"]["binarySha256"] == data["binarySha256"], "different D11 binary")
     require(path.read_bytes() == original, "ledger changed during audit")
     return dict(report, commit=data["commit"], binarySha256=data["binarySha256"], tb1=groups,
-                allReportedPass=passed, activationAuthorized=False, requiresEvidenceReview=True)
+                suites=suites.summary(rows, GROUPS), allReportedPass=passed,
+                activationAuthorized=False, requiresEvidenceReview=True)
 
 
 def ready_for_launch(path, manifest, *, launch_digest):
@@ -223,6 +240,7 @@ def ready_for_launch(path, manifest, *, launch_digest):
             and report["binarySha256"] == manifest["nodeBinary"]["sha256"]
             and report["session"] == manifest["session"], "another Devnet session or candidate")
     data = json.loads(raw, object_pairs_hook=unique)
+    require("sourceLedgerSha256" not in data, "closed suite snapshot cannot start a new session")
     require(digest(launch_digest) and data["launchSha256"] == launch_digest, "another launch manifest")
     require(len(report["groups"]["NOT_RUN"]) == len(matrix.IDS)
             and len(report["tb1"]["NOT_RUN"]) == len(GROUPS), "new launch requires a fresh ledger")

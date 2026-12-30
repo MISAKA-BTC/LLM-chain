@@ -45,7 +45,7 @@ def inventory():
     paths = authority.review_paths() | set(ops.glob('testnet12_tb1_*.py'))
     paths.update(ops/name for name in ('t13_recovery_latency.py', 't13_initial_readback.py',
                                         't13_initial_job_readback.py', 'testnet12_mad2_payments.py'))
-    paths.update(drills/name for name in ('tb1_session.py', 'tb1_short_plan.py', 'mac_paid_devnet_genesis.py',
+    paths.update(drills/name for name in ('tb1_session.py', 'devnet_suites.py', 'tb1_short_plan.py', 'mac_paid_devnet_genesis.py',
                                            'testnet12_lifecycle_preflight.py', 'devnet_network_parity.py'))
     return {str(p): digest(p) for p in sorted(paths)}
 

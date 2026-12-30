@@ -1703,13 +1703,28 @@ if __name__ == '__main__':
         timing = None
         if args.inference_timing:
             timing = start_timing(args.inference_timing, manifest, pin, workers, args.award_report)
+        # The same fleet runs all workers. Close the five observers after
+        # shutdown, including incomplete sessions, without reusing a result.
+        long_run = "longRunLimits" in manifest
+        completed = False
         try:
-            supervise(pin, nodes, specs, workers, award_workers, review, args.award_report, restart, delay, reorg, args.fresh_awards, timing,
-                      first_final=first_final)
+            try:
+                supervise(pin, nodes, specs, workers, award_workers, review, args.award_report, restart, delay, reorg,
+                          args.fresh_awards, timing, first_final=first_final)
+            finally:
+                if timing:
+                    timing.check_capture(stopped=True)
             if first_final is not None:
                 require(first_final.child.returncode == 0, 'first Final not observed before supervisor exit')
                 if not first_final.clock.long:
                     first_final.tick()
+            completed = True
         finally:
-            if timing:
-                timing.check_capture(stopped=True)
+            if long_run:
+                from devnet_suites import collect
+                output = args.session_ledger.with_name(f"integrated-{time.time_ns()}.json")
+                report = collect(args.session_ledger, output, interrupted=not completed)
+                print(json.dumps(dict(ledger=str(output), suites=report["suites"], passed=report["allReportedPass"]),
+                                 ensure_ascii=False), flush=True)
+                if completed:
+                    require(report["allReportedPass"], "incomplete integrated Devnet verification")
