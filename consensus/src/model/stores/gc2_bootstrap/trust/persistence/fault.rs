@@ -80,8 +80,7 @@ impl Guard {
         if self.finish_fault_copy(&name)? {
             return Ok(());
         }
-        let bytes = borsh::to_vec(&(self.manifest, selected()?))?;
-        self.resume_fault_intent(&name, &bytes, None)
+        self.resume_fault_intent(&name, || borsh::to_vec(&(self.manifest, selected()?)))
     }
 
     // Cold recovery may complete the original issuer's own durable
@@ -97,41 +96,59 @@ impl Guard {
         if self.corrected.is_none() || self.published.load(Ordering::Acquire) || !(1..=4096).contains(&approved.1) {
             return Err(invalid("pinned fault completion requires an unpublished corrected reader"));
         }
+        self.resume_fault_intent(&format!("{FAULT}{block}"), || {
+            let bytes = borsh::to_vec(&(self.manifest, selected()?))?;
+            if bytes.len() as u64 != approved.1 || sha256_reader(bytes.as_slice())? != approved.0 {
+                return Err(invalid("selected Court fault differs from the independent original"));
+            }
+            Ok(bytes)
+        })
+    }
+
+    // A selected read can wait for history. Pin the actual unfinished
+    // save across that wait without holding any inventory or writer lock.
+    // A new save with the same digest must get its own observation.
+    fn resume_fault_intent(&self, name: &str, selected: impl FnOnce() -> io::Result<Vec<u8>>) -> io::Result<()> {
         self.check_stopped_owner()?;
-        let name = format!("{FAULT}{block}");
-        let (source, pending) = self.incident_path(&name)?;
-        if !pending || source == self.evidence.join(&name) {
+        let (source, pending) = self.incident_path(name)?;
+        if !pending || source == self.evidence.join(name) {
             return Err(super::unavailable("only an interrupted fault stage may be extended"));
         }
         let intent_path = self.evidence.join(format!("{}{name}", super::INTENT));
-        let mut intent = File::open(&intent_path)?;
-        super::private(&intent, &intent_path)?;
+        let mut retained = File::open(&intent_path)?;
+        super::private(&retained, &intent_path)?;
         let mut committed = [0; 32];
-        if intent.metadata()?.len() != 32 {
+        if retained.metadata()?.len() != 32 {
             return Err(super::unavailable("missing complete predecessor fault intent"));
         }
-        intent.read_exact(&mut committed)?;
-        let bytes = borsh::to_vec(&(self.manifest, selected()?))?;
-        if bytes.len() as u64 != approved.1 || sha256_reader(bytes.as_slice())? != approved.0 {
-            return Err(invalid("selected Court fault differs from the independent original"));
-        }
-        self.resume_fault_intent(&name, &bytes, Some((&intent, committed)))
-    }
-
-    fn resume_fault_intent(&self, name: &str, bytes: &[u8], retained: Option<(&File, [u8; 32])>) -> io::Result<()> {
-        check_fault(self.manifest, name, bytes)?;
+        retained.read_exact(&mut committed)?;
+        let stage = if regular(&source)? {
+            let file = File::options().read(true).append(true).open(&source)?;
+            super::private(&file, &source)?;
+            Some(file)
+        } else {
+            None
+        };
+        let bytes = selected()?;
+        check_fault(self.manifest, name, &bytes)?;
         let _inventory = self.incident_inventory(Inventory::Maintenance)?;
         let _writers = self.writers.try_write().map_err(|_| super::unavailable("Court fault writer active"))?;
         self.check_stopped_owner()?;
-        let incident = super::Pending::new(&self.evidence, name, &[bytes])?;
+        let incident = super::Pending::new(&self.evidence, name, &[&bytes])?;
         let intent = incident.begin(self, true)?;
-        if let Some((retained, committed)) = retained {
-            mounted::same(retained, &incident.intent)?;
-            if committed != incident.digest || self.published.load(Ordering::Acquire) || regular(&incident.original)? {
-                return Err(super::unavailable("stopped fault owner changed during completion"));
-            }
+        mounted::same(&retained, &incident.intent)?;
+        if committed != incident.digest
+            || self.published.load(Ordering::Acquire) != self.corrected.is_none()
+            || regular(&incident.original)?
+        {
+            return Err(super::unavailable("stopped fault owner changed during completion"));
         }
-        self.finish_stop(super::Reservation { pending: incident, intent: Some(intent), staged: None }, &[bytes])?;
+        let staged = match stage {
+            Some(file) => file,
+            None => File::options().read(true).write(true).create_new(true).open(&incident.data)?,
+        };
+        incident.stage_from(self, &staged, &[&bytes])?;
+        self.finish_stop(super::Reservation { pending: incident, intent: Some(intent), staged: Some(staged) }, &[&bytes])?;
         self.check_stopped_owner()
     }
 
@@ -445,6 +462,43 @@ fn stopped_monitor_retries_only_the_existing_fault_intent_without_a_new_virtual_
     guard.retry_fault_original(other.accepting_block(), || panic!("detached local receipt is complete")).unwrap();
     assert_eq!(fs::read(&complete.original).unwrap(), later);
     assert!(!guard.custody_loss.load(Ordering::Acquire));
+    assert!(guard.is_held() && guard.permit().is_err());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn stopped_fault_retry_reopens_history_after_an_identical_intent_or_partial_copy_is_replaced() {
+    use super::super::{fs, tests::local};
+    use super::Pending;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let active = dir.path().canonicalize().unwrap();
+    let guard = local(&active);
+    let pin = guard.manifest;
+    guard.seal(true).unwrap();
+    guard.publish_companion().unwrap();
+    guard.stop_conflict(pin, ManifestV1 { expires_ms: pin.expires_ms + 1, ..pin }).unwrap();
+    guard.published.store(true, Ordering::Release);
+    let receipt = fault_fixture(pin, 108);
+    let block = receipt.accepting_block();
+    let bytes = borsh::to_vec(&(pin, receipt)).unwrap();
+    let pending = Pending::new(&active, &format!("{FAULT}{block}"), &[&bytes]).unwrap();
+    drop(pending.begin(&guard, false).unwrap());
+    fs::write(&pending.data, &bytes[..17]).unwrap();
+    for path in [&pending.intent, &pending.data] {
+        let attempt = guard.retry_fault_original(block, || {
+            let replacement = active.join("replacement");
+            fs::copy(path, &replacement)?;
+            fs::rename(replacement, path)?;
+            Ok(receipt)
+        });
+        assert_eq!(attempt.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read(&pending.intent).unwrap(), pending.digest);
+        assert_eq!(fs::read(&pending.data).unwrap(), &bytes[..17]);
+        assert!(!pending.original.exists());
+    }
+    guard.retry_fault_original(block, || Ok(receipt)).unwrap();
+    assert_eq!(fs::read(&pending.original).unwrap(), bytes);
+    assert!(!pending.intent.exists() && !pending.data.exists());
     assert!(guard.is_held() && guard.permit().is_err());
 }
 
