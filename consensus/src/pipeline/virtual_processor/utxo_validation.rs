@@ -140,24 +140,80 @@ pub(crate) mod crescendo {
     }
 }
 
-/// Keep only Full-accepted Case payments, in their actual acceptance order.
-/// Candidate maps are per merge member and expire before the PALW fold.
-#[derive(Default)]
-pub(super) struct AcceptedCasePaymentsV2 {
-    ordered: Vec<kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>,
-    owner: Option<NativeDemandLeaseV1>,
+/// The A and C previews share a per-merge-member index. Replacing a
+/// duplicate txid retains the bucket and returns the displaced payload.
+fn index_payment<T>(
+    spends: &mut std::collections::HashMap<TransactionId, T>,
+    owner: &mut Option<NativeDemandLeaseV1>,
+    id: TransactionId,
+    spend: T,
+) -> Result<Option<T>, NativeCoverageV1> {
+    if let Some(previous) = spends.get_mut(&id) {
+        return Ok(Some(std::mem::replace(previous, spend)));
+    }
+    let unavailable = |why| NativeCoverageV1::unsupported::<T>("qualified payment index", why);
+    let bytes = (4 * size_of::<(TransactionId, T)>()) as u64;
+    match owner {
+        Some(lease) => lease.grow_pending_memory_v1(bytes)?,
+        None => *owner = Some(reserve_native_pending_requests_v1(bytes)?.ok_or_else(|| unavailable("index owner"))?),
+    }
+    spends.try_reserve(1).map_err(|_| unavailable("index allocation"))?;
+    let previous = spends.insert(id, spend);
+    owner.as_ref().ok_or_else(|| unavailable("index owner"))?.materialized_v1();
+    Ok(previous)
 }
 
-impl AcceptedCasePaymentsV2 {
-    fn push(
-        &mut self,
-        spend: kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2,
-    ) -> Result<(), NativeCoverageV1> {
+/// Full-accepted payments in acceptance order. A plans own additional
+/// variable data, moved intact from the preview index into this list.
+pub(super) struct AcceptedPaymentsV2<T> {
+    ordered: Vec<T>,
+    owner: Option<NativeDemandLeaseV1>,
+    payload: Option<NativeDemandLeaseV1>,
+}
+
+impl<T> Default for AcceptedPaymentsV2<T> {
+    fn default() -> Self {
+        Self { ordered: Vec::new(), owner: None, payload: None }
+    }
+}
+
+impl<T: kaspa_consensus_core::palw_native_resource_v1::NativeHeapV1> AcceptedPaymentsV2<T> {
+    fn payload_bytes(plan: &T) -> Result<u64, NativeCoverageV1> {
+        let quote = plan.native_heap_v1("Assignment payment data");
+        quote.bytes().ok_or(quote)
+    }
+
+    fn hold_payload(&mut self, plan: &T) -> Result<(), NativeCoverageV1> {
+        let bytes = Self::payload_bytes(plan)?;
+        if bytes != 0 {
+            match &mut self.payload {
+                Some(owner) => owner.grow_pending_memory_v1(bytes)?,
+                None => self.payload = reserve_native_pending_requests_v1(bytes)?,
+            }
+            self.payload.as_ref().ok_or_else(|| NativeCoverageV1::unsupported::<T>("Assignment payment", "payload owner"))?
+                .materialized_v1();
+        }
+        Ok(())
+    }
+
+    fn discard(&mut self, plan: T) -> Result<(), NativeCoverageV1> {
+        let bytes = Self::payload_bytes(&plan)?;
+        drop(plan);
+        if bytes != 0 {
+            let owner = self.payload.as_mut().ok_or_else(|| NativeCoverageV1::unsupported::<T>("Assignment payment", "payload owner"))?;
+            drop(owner.split_memory_v1(bytes)?);
+        }
+        Ok(())
+    }
+}
+
+impl<T> AcceptedPaymentsV2<T> {
+    fn push(&mut self, spend: T) -> Result<(), NativeCoverageV1> {
         if self.ordered.len() == self.ordered.capacity() {
-            let overflow = || NativeCoverageV1::overflow::<Self>("accepted Case payment list");
+            let overflow = || NativeCoverageV1::overflow::<Self>("accepted payment list");
             let capacity = self.ordered.len().checked_mul(2).ok_or_else(overflow)?.max(1);
             let bytes = capacity.checked_mul(std::mem::size_of_val(&spend)).ok_or_else(overflow)?;
-            let unavailable = |why| NativeCoverageV1::unsupported::<Self>("accepted Case payments", why);
+            let unavailable = |why| NativeCoverageV1::unsupported::<Self>("accepted payments", why);
             // Reserve the replacement while the previous allocation is still owned.
             let owner = reserve_native_pending_requests_v1(bytes as u64)?.ok_or_else(|| unavailable("list owner"))?;
             self.ordered.try_reserve_exact(capacity - self.ordered.len()).map_err(|_| unavailable("list allocation"))?;
@@ -172,10 +228,8 @@ impl AcceptedCasePaymentsV2 {
     }
 
     /// Caller keeps the returned reservation through every use of the extras.
-    pub(super) fn take(
-        &mut self,
-    ) -> (Vec<kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>, Option<NativeDemandLeaseV1>) {
-        (std::mem::take(&mut self.ordered), self.owner.take())
+    pub(super) fn take(&mut self) -> (Vec<T>, (Option<NativeDemandLeaseV1>, Option<NativeDemandLeaseV1>)) {
+        (std::mem::take(&mut self.ordered), (self.owner.take(), self.payload.take()))
     }
 }
 
@@ -366,8 +420,8 @@ pub(super) struct UtxoProcessingContext<'a> {
     /// The qualified escrow spends this block accepted, in acceptance order — handed to the fold as
     /// `PalwTransitionExtrasV1::funded_escrow_settlements`, so the row settles in the same rooted delta as the UTXO spend.
     pub palw_escrow_settlements: Vec<kaspa_consensus_core::palw_funded_escrow_v1::PalwEscrowSettlementFactV1>,
-    pub(super) palw_case_payments: AcceptedCasePaymentsV2,
-    pub palw_assignment_settlements: Vec<kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2>,
+    pub(super) palw_case_payments: AcceptedPaymentsV2<kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>,
+    pub(super) palw_assignment_settlements: AcceptedPaymentsV2<kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2>,
 }
 
 /// **G14 lane escrow-rfc08 (RFC-0035 A): what the funded-escrow half of the spend filter reads.**
@@ -668,8 +722,8 @@ impl<'a> UtxoProcessingContext<'a> {
         self.palw_round_fee_incomes.clear();
         self.palw_escrow_locks.provisional.clear();
         self.palw_escrow_settlements.clear();
-        self.palw_assignment_settlements = Vec::new();
-        self.palw_case_payments = AcceptedCasePaymentsV2::default();
+        self.palw_assignment_settlements = Default::default();
+        self.palw_case_payments = Default::default();
         std::mem::take(&mut self.mergeset_acceptance_data)
     }
 
@@ -736,8 +790,8 @@ impl<'a> UtxoProcessingContext<'a> {
             palw_round_fee_incomes: Vec::new(),
             palw_escrow_locks: Default::default(),
             palw_escrow_settlements: Vec::new(),
-            palw_assignment_settlements: Vec::new(),
-            palw_case_payments: AcceptedCasePaymentsV2::default(),
+            palw_assignment_settlements: Default::default(),
+            palw_case_payments: Default::default(),
         }
     }
 
@@ -1397,10 +1451,7 @@ impl VirtualStateProcessor {
         NativeCoverageV1,
     > {
         use crate::pipeline::virtual_processor::processor::positive_assignment_archive::NativeAssignmentArchiveErrorV2 as E;
-        use kaspa_consensus_core::{
-            palw_native_resource_v1::reserve_native_pending_requests_v1,
-            palw_state_v2::{PalwStateV2Error, QualifiedCaseSourceSpendV2, qualify_case_source_spend_v2},
-        };
+        use kaspa_consensus_core::palw_state_v2::{PalwStateV2Error, qualify_case_source_spend_v2};
         let mut spends = std::collections::HashMap::new();
         let mut owner: Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1> = None;
         let Some(state) = state else {
@@ -1473,16 +1524,7 @@ impl VirtualStateProcessor {
             {
                 continue;
             }
-            let bytes = (4 * size_of::<(TransactionId, QualifiedCaseSourceSpendV2)>()) as u64;
-            match &mut owner {
-                Some(lease) => lease.grow_pending_memory_v1(bytes)?,
-                None => {
-                    owner = Some(reserve_native_pending_requests_v1(bytes)?.ok_or_else(|| unavailable("qualified spend map owner"))?)
-                }
-            }
-            spends.try_reserve(1).map_err(|_| unavailable("qualified spend map allocation"))?;
-            spends.insert(tx.id(), spend);
-            owner.as_ref().ok_or_else(|| unavailable("qualified spend map owner"))?.materialized_v1();
+            let _ = index_payment(&mut spends, &mut owner, tx.id(), spend)?;
         }
         Ok((spends, owner))
     }
@@ -1697,6 +1739,7 @@ impl VirtualStateProcessor {
                 pov_daa_score,
                 &ctx.palw_escrow_locks,
             )?;
+            let mut worker_map_owner = None;
             let mut worker_spends = std::collections::HashMap::new();
             if let Some(state) = case_source_state
                 && !ctx.palw_escrow_locks.assignment.is_empty()
@@ -1723,7 +1766,10 @@ impl VirtualStateProcessor {
                     if let Some(plan) =
                         self.prepare_worker_payment_v2(state, selected_parent, tx, &amounts, pov_daa_score, &ctx.palw_escrow_locks)?
                     {
-                        worker_spends.insert(tx.id(), plan);
+                        ctx.palw_assignment_settlements.hold_payload(&plan)?;
+                        if let Some(previous) = index_payment(&mut worker_spends, &mut worker_map_owner, tx.id(), plan)? {
+                            ctx.palw_assignment_settlements.discard(previous)?;
+                        }
                     }
                 }
             }
@@ -2128,12 +2174,12 @@ impl VirtualStateProcessor {
                     )
                     .map_err(|_| NativeCoverageV1::unsupported::<Self>("accepted Assignment payment", "populated carrier changed"))
                 };
-                if let Some(plan) = worker_spends.get(&validated_tx.tx.id()) {
+                if let Some(plan) = worker_spends.remove(&validated_tx.tx.id()) {
                     if let Some(point) = plan.new.current_outpoint {
                         new_provisional_escrows
                             .push(kaspa_consensus_core::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(point));
                     }
-                    ctx.palw_assignment_settlements.push(accepted_assignment(plan.clone())?);
+                    ctx.palw_assignment_settlements.push(accepted_assignment(plan)?)?;
                 } else if !ctx.palw_escrow_locks.assignment.is_empty() {
                     let amounts: Vec<u64> = validated_tx.entries.iter().map(|entry| entry.amount).collect();
                     for input in &validated_tx.tx.inputs {
@@ -2154,7 +2200,8 @@ impl VirtualStateProcessor {
                             escrow_burned = escrow_burned
                                 .checked_add(plan.burned_now)
                                 .expect("the shared filter checked the combined fee/burn allocation");
-                            ctx.palw_assignment_settlements.push(accepted_assignment(plan)?);
+                            ctx.palw_assignment_settlements.hold_payload(&plan)?;
+                            ctx.palw_assignment_settlements.push(accepted_assignment(plan)?)?;
                         }
                     }
                 }
@@ -2255,7 +2302,7 @@ impl VirtualStateProcessor {
                 // REDIRECTION to the block's miner rather than a destruction, and `slashed`'s own
                 // documentation ("enters circulation nowhere") would still be false. Burned by
                 // don't-mint, the mechanism the §F service share already uses.
-                let owed = bond_filter.map(|f| f.burn_owed(validated_tx.tx)).unwrap_or(0).saturating_add(escrow_burned);
+                let owed = palw_bond_burn_owed(validated_tx.tx, &ctx.palw_v2_bond_burns).saturating_add(escrow_burned);
                 if collect_carrier_fees {
                     palw_record_accepted_carrier_fees_v1(
                         validated_tx,
@@ -2393,6 +2440,9 @@ impl VirtualStateProcessor {
             }
             if let Some(body) = manifest_body {
                 manifest_pass.as_mut().expect("Manifest body has a pass owner").commit_body_v3(body)?;
+            }
+            for rejected in worker_spends.into_values() {
+                ctx.palw_assignment_settlements.discard(rejected)?;
             }
             ctx.palw_escrow_locks.provisional.extend(new_provisional_escrows);
 
@@ -5549,6 +5599,34 @@ mod tests {
     use smallvec::smallvec;
 
     use super::*;
+
+    #[test]
+    fn accepted_assignment_lists_move_payload_and_release_rejected_candidates_on_rewind() {
+        let mut accepted = AcceptedPaymentsV2::<Vec<u8>>::default();
+        let mut owner = None;
+        let mut candidates = std::collections::HashMap::new();
+        let id = BlockHash::from_u64_word;
+        for (key, value) in [(1, 10), (2, 20), (3, 30), (1, 11)] {
+            let plan = vec![value; 8];
+            accepted.hold_payload(&plan).unwrap();
+            if let Some(previous) = index_payment(&mut candidates, &mut owner, id(key), plan).unwrap() {
+                assert_eq!(previous, vec![10; 8]);
+                accepted.discard(previous).unwrap();
+            }
+        }
+        let address = candidates[&id(2)].as_ptr();
+        for key in [2, 1] {
+            accepted.push(candidates.remove(&id(key)).unwrap()).unwrap();
+        }
+        accepted.discard(candidates.remove(&id(3)).unwrap()).unwrap();
+        assert!(accepted.discard(vec![0; 24]).is_err());
+        let (plans, (list, payload)) = accepted.take();
+        assert!(list.is_some() && payload.is_some());
+        assert_eq!(plans, [vec![20; 8], vec![11; 8]]);
+        assert_eq!(plans[0].as_ptr(), address);
+        let (empty, (list, payload)) = accepted.take();
+        assert!(empty.is_empty() && list.is_none() && payload.is_none());
+    }
 
     #[test]
     fn gc2_profile_cannot_execute_a_legacy_context_without_its_order() {
