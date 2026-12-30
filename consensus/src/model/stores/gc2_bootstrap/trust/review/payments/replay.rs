@@ -221,7 +221,7 @@ impl<'a> Opening<'a> {
             palw: export.palw,
             inner: Some(export.inner),
             liabilities: export.liabilities,
-            materials: export.materials,
+            materials: Materials::Export(export.materials),
         };
         guard.reviewing(Progress::ExternalPayments);
         let expected = self.corrected_external.installed(target.block, export.block, self.exported_external)?;

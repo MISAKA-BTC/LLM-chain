@@ -140,6 +140,38 @@ fn declared<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(input: D) -> 
 }
 
 impl Manifest {
+    // Both import and independently reviewed exports name a complete
+    // generation. A review checks the declarations without fetching pages
+    // or accepting the export as a substitute for selected native replay.
+    fn inventory(&self, limit: u64) -> io::Result<u64> {
+        self.exporter.validate()?;
+        self.layout()?;
+        let roots = &self.roots;
+        if self.version != 1
+            || self.state_schema != PALW_STATE_V2_STORE_SCHEMA_VERSION
+            || self.class_schema != PALW_CLASS_CARRIAGE_SCHEMA_VERSION
+            || roots.timestamp_ms == 0
+            || roots.required_source_pairs > roots.source_references
+            || [
+                roots.block,
+                roots.pruning_point,
+                roots.pruning_utxo,
+                roots.inner,
+                roots.palw,
+                roots.utxo,
+                roots.effective_order,
+                roots.certified_index,
+                roots.secure_head,
+                roots.confirmed_head,
+                roots.pending_liabilities,
+                roots.retained_material,
+            ].contains(&Hash64::default())
+        {
+            return Err(invalid("incomplete GC2 generation inventory"));
+        }
+        pages::validate(&self.pages, limit)
+    }
+
     fn layout(&self) -> io::Result<(u16, bool, bool)> {
         use crate::consensus::factory::{LATEST_DB_VERSION, PRE_GC2_COMPACTION_DB_VERSION};
         let (links, deltas, bodies) = match self.db_version {
@@ -195,39 +227,18 @@ impl Recovery {
         https::validate(&self.https_mirrors)?;
         let raw = kaspa_consensus_core::config::gc2_input::read_pinned_bytes_io(&self.manifest, &self.sha256, pages::MANIFEST_MAX)?;
         let manifest: Manifest = serde_json::from_slice(&raw).map_err(invalid)?;
-        manifest.exporter.validate()?;
-        manifest.layout()?;
+        let bytes = manifest.inventory(self.max_bytes)?;
         let roots = &manifest.roots;
-        if manifest.version != 1
-            || manifest.state_schema != PALW_STATE_V2_STORE_SCHEMA_VERSION
-            || manifest.class_schema != PALW_CLASS_CARRIAGE_SCHEMA_VERSION
-            || manifest.network != params.net.to_string()
+        if manifest.network != params.net.to_string()
             || manifest.genesis != params.genesis.hash
             || manifest.profile != profile.id()
             || manifest.predecessor != profile.manifest().bootstrap.block
             || roots.block != block
             || roots.blue <= profile.manifest().bootstrap.blue_score
             || !profile.active_at(roots.daa)
-            || roots.timestamp_ms == 0
-            || [
-                roots.block,
-                roots.pruning_point,
-                roots.pruning_utxo,
-                roots.inner,
-                roots.palw,
-                roots.utxo,
-                roots.effective_order,
-                roots.certified_index,
-                roots.secure_head,
-                roots.confirmed_head,
-                roots.pending_liabilities,
-                roots.retained_material,
-            ]
-            .contains(&Hash64::default())
         {
             return Err(invalid("GC2 recovery differs from local chain, activation, schema or checkpoint"));
         }
-        let bytes = pages::validate(&manifest.pages, self.max_bytes)?;
         let mut protected = audit_paths(sources);
         protected.push(self.manifest.clone());
         protected.extend(self.mirrors.iter().cloned());
@@ -320,7 +331,7 @@ pub(super) struct ReviewTip {
     pub(super) inner: Hash64,
     pub(super) palw: Hash64,
     pub(super) liabilities: Hash64,
-    pub(super) materials: Hash64,
+    pub(super) materials: kaspa_consensus_core::api::Gc2ReviewedMaterialsV3,
     pub(super) predecessor: Hash64,
     pub(super) schedule: String,
     pub(super) certified_index: Hash64,
@@ -337,16 +348,12 @@ pub(super) fn check_review_candidate(
 ) -> io::Result<ReviewTip> {
     let raw = kaspa_consensus_core::config::gc2_input::read_pinned_bytes_io(path, sha256, pages::MANIFEST_MAX)?;
     let candidate: Manifest = serde_json::from_slice(&raw).map_err(invalid)?;
-    candidate.exporter.validate()?;
-    candidate.layout()?;
+    candidate.inventory(u64::MAX)?;
     let roots = &candidate.roots;
-    if candidate.state_schema != PALW_STATE_V2_STORE_SCHEMA_VERSION || candidate.class_schema != PALW_CLASS_CARRIAGE_SCHEMA_VERSION
-        || roots.timestamp_ms == 0 || roots.daa < target.daa || roots.blue < target.position
-        || roots.block == Hash64::default() || paid_reference == Hash64::default()
-        || candidate.version != 1 || candidate.network != target.network.to_string() || candidate.genesis != target.genesis
+    if roots.daa < target.daa || roots.blue < target.position || paid_reference == Hash64::default()
+        || candidate.network != target.network.to_string() || candidate.genesis != target.genesis
         || candidate.params != target.params.to_string() || candidate.profile != target.roots.policy
         || roots.pruning_point != target.block || roots.pruning_utxo != target.roots.utxo
-        || [roots.effective_order, roots.certified_index, roots.secure_head, roots.confirmed_head].contains(&Hash64::default())
         || roots.certified_index != target.roots.authorization_index || roots.pruning_inner != Some(paid_reference)
         || (roots.block == target.block && (roots.palw != target.roots.state || roots.pending_liabilities != target.roots.liabilities
             || roots.inner != paid_reference || roots.blue != target.position || roots.daa != target.daa
@@ -357,7 +364,11 @@ pub(super) fn check_review_candidate(
     Ok(ReviewTip {
         block: roots.block, timestamp: roots.timestamp_ms, daa: roots.daa, blue: roots.blue,
         utxo: roots.utxo, evm: roots.evm, inner: roots.inner, palw: roots.palw,
-        liabilities: roots.pending_liabilities, materials: roots.retained_material, predecessor: candidate.predecessor, schedule: candidate.schedule,
+        liabilities: roots.pending_liabilities,
+        materials: kaspa_consensus_core::api::Gc2ReviewedMaterialsV3 {
+            root: roots.retained_material, source_references: roots.source_references, required_source_pairs: roots.required_source_pairs,
+        },
+        predecessor: candidate.predecessor, schedule: candidate.schedule,
         certified_index: roots.certified_index, effective_order: roots.effective_order,
         secure_head: roots.secure_head, confirmed_head: roots.confirmed_head,
     })

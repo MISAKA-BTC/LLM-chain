@@ -185,6 +185,7 @@ mod tests {
 
     #[test]
     fn staged_review_compares_all_four_roots_on_the_exact_owner_cut() {
+        use kaspa_consensus_core::api::Gc2ReviewedMaterialsV3;
         let h = Hash64::from_u64_word;
         let mut export = ReviewTip {
             block: h(2),
@@ -196,7 +197,7 @@ mod tests {
             inner: h(5),
             palw: h(6),
             liabilities: h(7),
-            materials: h(8),
+            materials: Gc2ReviewedMaterialsV3 { root: h(8), source_references: 4, required_source_pairs: 2 },
             predecessor: h(1),
             schedule: String::new(),
             certified_index: h(10),

@@ -4233,17 +4233,21 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.gc2_submit_notice_v3(original, bytes)
     }
 
-    fn gc2_review_materials_v3(&self, tip: BlockHash, block: BlockHash) -> std::io::Result<BlockHash> {
-        let mut root = None;
+    fn gc2_review_material_inventory_v3(
+        &self, tip: BlockHash, block: BlockHash,
+    ) -> std::io::Result<kaspa_consensus_core::api::Gc2ReviewedMaterialsV3> {
+        let mut observed = None;
         self.virtual_processor.palw_read_schedule_state_checked_v2(tip, block, &mut |state| {
-            if root.is_some() || state.last_point().map(|p| p.block) != Some(block) {
+            if observed.is_some() || state.last_point().map(|p| p.block) != Some(block) {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
             self.virtual_processor.gc2_review_execution_v3(block, None)?;
-            root = Some(crate::model::stores::gc2_bootstrap::recovery::materials(&self.db, state, &self.config.params)?.0);
+            let (root, source_references, required_source_pairs) =
+                crate::model::stores::gc2_bootstrap::recovery::materials(&self.db, state, &self.config.params)?;
+            observed = Some(kaspa_consensus_core::api::Gc2ReviewedMaterialsV3 { root, source_references, required_source_pairs });
             Ok(())
         })?;
-        root.ok_or_else(|| std::io::ErrorKind::WouldBlock.into())
+        observed.ok_or_else(|| std::io::ErrorKind::WouldBlock.into())
     }
 
     fn gc2_review_generation_v3(

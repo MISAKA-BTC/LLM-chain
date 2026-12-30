@@ -386,6 +386,47 @@ mod tests {
     }
 
     #[test]
+    fn live_lease_cannot_complete_a_writer_review_after_replacing_the_pinned_generation() {
+        use super::super::ManifestV1;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let active = root.join("active");
+        fs::create_dir(&active).unwrap();
+        let previous = fixture();
+        let current = ManifestV1 { generation: previous.generation + 1, previous: previous.digest().unwrap(), ..previous };
+        let release = Release {
+            network: current.network,
+            genesis: current.genesis,
+            params: current.params,
+            verifier: current.verifier,
+            digest: current.digest().unwrap(),
+        };
+        let mut retained = record(&root, "a");
+        retained.operator_digest = release.digest;
+        fs::remove_file(retained.adopt.archive.join(RETAINED)).unwrap();
+        fs::write(&retained.manifest, borsh::to_vec(&current).unwrap()).unwrap();
+        fs::write(active.join(OWNER), borsh::to_vec(&current).unwrap()).unwrap();
+        fs::write(active.join(MARKER), current.genesis.as_byte_slice()).unwrap();
+        let rows = [retained];
+        let watch = || Watch::for_writer(&active, release, &rows).unwrap();
+        let publisher = regular(&active.join(OWNER)).unwrap();
+        publisher.try_lock_shared().unwrap();
+        let daemon = watch();
+        let lease = File::create_new(daemon.path()).unwrap();
+        lease.try_lock().unwrap();
+        let mut reader = Reader::open(active.clone(), release, current.roots.policy).unwrap();
+        reader.recovery = Some(watch());
+        drop(reader.check_against(&[release]).unwrap());
+        let (marker, owner) = reader.review().unwrap();
+        let generation = &rows[0].generation;
+        fs::rename(generation, root.join("retained-generation")).unwrap();
+        fs::write(generation, b"generation").unwrap();
+        daemon.confirm_lease(&lease).unwrap();
+        assert!(reader.finish(marker, owner).is_err());
+        assert!(reader.check_against(&[release]).is_err());
+    }
+
+    #[test]
     fn stopped_signer_and_payment_bindings_require_fresh_readers_and_the_same_recovered_lease() {
         use super::super::{BINDING, Binding, BindingMode, ManifestV1};
         let dir = tempfile::tempdir().unwrap();

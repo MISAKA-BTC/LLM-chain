@@ -238,6 +238,10 @@ impl Reader {
         self.check_state()?;
         self.check_publication(&marker, &owner)?;
         if let Some(recovery) = &self.recovery {
+            // A retained approval or payment source may change after the
+            // first scan while the daemon still holds the same lease.
+            // Recheck the exact inventory before the final lease probe.
+            recovery.confirm()?;
             recovery.check_lease()?;
         } else {
             // Only a never-recovered publication holds the owner exclusively.

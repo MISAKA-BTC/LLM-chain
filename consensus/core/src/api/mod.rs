@@ -382,6 +382,16 @@ pub enum ChainAncestorSliceV1 {
 /// from a different block. Only the bool authorizes retention or release.
 pub type PalwMaterialGcObservationV1 = (bool, Option<(Hash64, u64)>, &'static str);
 
+/// One local read of the retained material set at the requested point.
+/// Existing protected manifests carry only the root. Generation exports
+/// additionally declare both counts, including genuine zero counts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Gc2ReviewedMaterialsV3 {
+    pub root: BlockHash,
+    pub source_references: u64,
+    pub required_source_pairs: u64,
+}
+
 /// Abstracts the consensus external API
 #[allow(unused_variables)]
 pub trait ConsensusApi: Send + Sync {
@@ -393,7 +403,11 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     /// Reopen all retained sources required at the protected history point.
-    fn gc2_review_materials_v3(&self, _tip: BlockHash, _block: BlockHash) -> std::io::Result<BlockHash> {
+    fn gc2_review_materials_v3(&self, tip: BlockHash, block: BlockHash) -> std::io::Result<BlockHash> {
+        self.gc2_review_material_inventory_v3(tip, block).map(|observed| observed.root)
+    }
+    /// A root-only implementation cannot certify an exported inventory.
+    fn gc2_review_material_inventory_v3(&self, _tip: BlockHash, _block: BlockHash) -> std::io::Result<Gc2ReviewedMaterialsV3> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     /// Local comparison only. Never exposes safe heads or grants a held

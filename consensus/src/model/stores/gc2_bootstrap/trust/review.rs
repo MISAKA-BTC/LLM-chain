@@ -4,7 +4,7 @@ use super::super::recovery::ReviewTip;
 use super::{Decision, Guard, Hash64, ManifestV1, Path, PathBuf, Release, companion, fs, invalid, io, read};
 use crate::model::stores::gc2_ledger::{Gc2VirtualPublication, Gc2VirtualSidecarV2};
 use kaspa_consensus_core::{
-    api::ConsensusApi,
+    api::{ConsensusApi, Gc2ReviewedMaterialsV3},
     config::{gc2_input::sha256_reader, params::Params},
     palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2,
 };
@@ -564,6 +564,29 @@ fn continuity<const N: usize>(points: [Hash64; N], mut ancestor: impl FnMut(Hash
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum Materials {
+    Protected(Hash64),
+    Export(Gc2ReviewedMaterialsV3),
+}
+
+impl Materials {
+    fn check(
+        self,
+        protected: impl FnOnce() -> io::Result<Hash64>,
+        export: impl FnOnce() -> io::Result<Gc2ReviewedMaterialsV3>,
+    ) -> io::Result<()> {
+        let matched = match self {
+            Self::Protected(expected) => protected()? == expected,
+            Self::Export(expected) => export()? == expected,
+        };
+        if !matched {
+            return Err(invalid("reviewed retained sources differ from the protected originals"));
+        }
+        Ok(())
+    }
+}
+
 struct Point {
     block: Hash64,
     blue: u64,
@@ -574,7 +597,7 @@ struct Point {
     palw: Hash64,
     inner: Option<Hash64>,
     liabilities: Hash64,
-    materials: Hash64,
+    materials: Materials,
 }
 
 impl Point {
@@ -589,7 +612,7 @@ impl Point {
             palw: m.roots.state,
             inner,
             liabilities: m.roots.liabilities,
-            materials: m.roots.materials,
+            materials: Materials::Protected(m.roots.materials),
         }
     }
 
@@ -627,9 +650,8 @@ impl Point {
             Ok(())
         })?;
         let observation = observation.ok_or_else(|| super::unavailable("selected recovery history unavailable"))?;
-        if native.gc2_review_materials_v3(tip, self.block)? != self.materials {
-            return Err(invalid("reviewed retained sources differ from the protected originals"));
-        }
+        self.materials
+            .check(|| native.gc2_review_materials_v3(tip, self.block), || native.gc2_review_material_inventory_v3(tip, self.block))?;
         Ok((header.timestamp, observation))
     }
 }
@@ -1273,6 +1295,81 @@ mod tests {
             assert!(checked_import_epoch(clear.clone(), transition.clone()).is_err());
             assert!(checked_import_epoch(transition, clear.clone()).is_err());
         }
+    }
+
+    #[test]
+    fn pinned_review_requires_a_complete_generation_and_preserves_the_export_material_counts() {
+        use crate::model::stores::{
+            gc2_bootstrap::recovery::check_review_candidate, palw_class_carriage::PALW_CLASS_CARRIAGE_SCHEMA_VERSION,
+            palw_state_v2::PALW_STATE_V2_STORE_SCHEMA_VERSION,
+        };
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let target = local(d.path()).manifest;
+        let path = d.path().canonicalize().unwrap().join("generation");
+        let h = Hash64::from_u64_word;
+        let paid = h(15);
+        let mut raw = serde_json::json!({
+            "version": 1, "dbVersion": 10, "stateSchema": PALW_STATE_V2_STORE_SCHEMA_VERSION,
+            "classSchema": PALW_CLASS_CARRIAGE_SCHEMA_VERSION,
+            "exporter": {"packageVersion":"1", "commit":"a".repeat(40), "binarySha256":"b".repeat(64)},
+            "network": target.network.to_string(), "genesis": target.genesis, "params": target.params.to_string(),
+            "schedule": "fixture", "profile": target.roots.policy, "predecessor": h(17),
+            "pages": [{"rows": 1, "bytes": 10, "sha256": "c".repeat(64)}],
+            "roots": {
+                "block": h(20), "timestampMs": 17, "daa": 6, "blue": 5, "pruningPoint": target.block,
+                "pruningUtxo": target.roots.utxo, "pruningInner": paid, "inner": h(21), "palw": h(22),
+                "utxo": h(23), "evm": Hash64::default(), "effectiveOrder": h(24),
+                "certifiedIndex": target.roots.authorization_index, "secureHead": h(19), "confirmedHead": target.block,
+                "pendingLiabilities": h(25), "retainedMaterial": h(26), "sourceReferences": 5, "requiredSourcePairs": 3
+            }
+        });
+        let inspect = |v: &serde_json::Value| {
+            let input = serde_json::to_vec(v).unwrap();
+            fs::write(&path, &input).unwrap();
+            check_review_candidate(&path, &sha256_reader(input.as_slice()).unwrap(), &target, paid)
+        };
+        let expected = Gc2ReviewedMaterialsV3 { root: h(26), source_references: 5, required_source_pairs: 3 };
+        assert_eq!(inspect(&raw).unwrap().materials, expected);
+        raw["dbVersion"] = 11.into();
+        raw["maxLinkVersion"] = 3.into();
+        raw["multisetDeltas"] = true.into();
+        raw["packedBodies"] = true.into();
+        assert_eq!(inspect(&raw).unwrap().materials, expected);
+        for field in ["inner", "palw", "utxo", "pendingLiabilities", "retainedMaterial"] {
+            let mut changed = raw.clone();
+            changed["roots"][field] = serde_json::json!(Hash64::default());
+            assert!(inspect(&changed).is_err());
+        }
+        let mut changed = raw.clone();
+        changed["roots"]["requiredSourcePairs"] = 6.into();
+        assert!(inspect(&changed).is_err());
+        for pages in [
+            serde_json::json!([]),
+            serde_json::json!([{"rows": 2, "bytes": 10, "sha256": "c".repeat(64)}]),
+            serde_json::json!([{"rows": 1, "bytes": 10, "sha256": "invalid"}]),
+        ] {
+            raw["pages"] = pages;
+            assert!(inspect(&raw).is_err());
+        }
+    }
+
+    #[test]
+    fn export_review_never_infers_retention_counts_from_a_root_only_reader() {
+        let h = Hash64::from_u64_word;
+        let expected = Gc2ReviewedMaterialsV3 { root: h(1), source_references: 3, required_source_pairs: 1 };
+        let export = Materials::Export(expected);
+        export.check(|| panic!(), || Ok(expected)).unwrap();
+        assert!(export.check(|| Ok(expected.root), || Err(io::ErrorKind::Unsupported.into())).is_err());
+        for observed in [
+            Gc2ReviewedMaterialsV3 { root: h(2), ..expected },
+            Gc2ReviewedMaterialsV3 { source_references: 4, ..expected },
+            Gc2ReviewedMaterialsV3 { required_source_pairs: 0, ..expected },
+        ] {
+            assert!(export.check(|| panic!(), || Ok(observed)).is_err());
+        }
+        let empty = Gc2ReviewedMaterialsV3 { source_references: 0, required_source_pairs: 0, ..expected };
+        Materials::Export(empty).check(|| panic!(), || Ok(empty)).unwrap();
+        Materials::Protected(expected.root).check(|| Ok(expected.root), || panic!()).unwrap();
     }
 
     #[test]
