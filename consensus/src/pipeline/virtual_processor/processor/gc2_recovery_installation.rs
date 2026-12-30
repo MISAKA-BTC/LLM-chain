@@ -65,6 +65,9 @@ impl VirtualStateProcessor {
         version: u64,
         reviewed: Option<Gc2VirtualSidecarV2>,
     ) -> io::Result<Gc2VirtualSidecarV2> {
+        // The final writer confirmation runs under the same issuer gate
+        // as signal_exit. An exit before the first binding must win too.
+        self.check_shutdown_boundary().map_err(|_| io::Error::from(ErrorKind::Interrupted))?;
         let _stores = self.virtual_stores.try_read().ok_or(ErrorKind::WouldBlock)?;
         self.gc2_recovery_row_locked_v3(tip, version, reviewed)
     }
@@ -142,6 +145,21 @@ impl VirtualStateProcessor {
 mod tests {
     use super::*;
     use crate::model::stores::gc2_ledger::Gc2VirtualSidecarV1;
+
+    #[test]
+    fn a_retired_processor_cannot_confirm_an_initial_recovery_publication() {
+        use crate::consensus::test_consensus::TestConsensus;
+        use kaspa_consensus_core::config::{ConfigBuilder, params::MAINNET_PARAMS};
+        let config = ConfigBuilder::new(MAINNET_PARAMS).skip_proof_of_work().build();
+        let consensus = TestConsensus::new(&config);
+        let handles = consensus.init();
+        let processor = consensus.virtual_processor().clone();
+        consensus.shutdown(handles);
+        // Even with a retained processor handle, exit takes precedence
+        // over any attempt to inspect or publish an installed sidecar.
+        let result = processor.gc2_recovery_publication_v3(config.params.genesis.hash, 1, None);
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::Interrupted);
+    }
 
     #[test]
     fn cold_payment_edges_resume_separately_and_reject_a_changed_pruning_point() {

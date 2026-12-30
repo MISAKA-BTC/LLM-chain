@@ -67,6 +67,21 @@ impl<T> Owner<T> {
             .ok_or_else(|| unavailable("missing selected writer payment history"))
     }
 
+    // Serialize the shutdown flag with the first binding as well as
+    // republication. A staged processor can exit while the incumbent
+    // still has a live lease. Never withdraw on a matching tip alone.
+    fn exiting(&self, reader: &T, guard: &Guard, signal: impl FnOnce()) {
+        let mut gate = guard.companion.lock().unwrap_or_else(|e| e.into_inner());
+        if self.owns(reader) && self.0.get().is_some_and(|owner| owner.payments.is_some()) {
+            // Process retirement is not a new incident. Drop both issuer
+            // locks without touching the durable marker or waiting on the
+            // local signer lock. A restart must repeat cold verification.
+            guard.writer_withdrawn.store(true, Ordering::Release);
+            drop(gate.take());
+        }
+        signal();
+    }
+
     fn owns(&self, reader: &T) -> bool {
         self.0.get().is_some_and(|installed| std::ptr::eq(installed.processor.as_ptr(), reader))
     }
@@ -127,6 +142,14 @@ impl Guard {
 }
 
 impl VerifiedBootstrapV1 {
+    pub(crate) fn on_processor_exit(processor: &VirtualStateProcessor, signal: impl FnOnce()) {
+        if let Some(owner) = super::super::VERIFIED.get().and_then(|proof| proof.anchor.as_deref()) {
+            owner.selection.exiting(processor, owner, signal);
+        } else {
+            signal();
+        }
+    }
+
     pub(crate) fn writer_veto(
         &self,
         processor: &VirtualStateProcessor,
@@ -213,6 +236,40 @@ fn published_payout_origins_cannot_be_replaced_or_inherited_by_another_processor
     assert!(binding.prior_root(h(6)).is_err());
     drop(active);
     assert!(binding.prior_root(h(3)).is_err());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn only_the_bound_processor_exit_withdraws_the_native_and_companion_writer_leases() {
+    use super::{File, HEALTHY, companion, tests::local};
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let guard = local(d.path());
+    guard.seal(true).unwrap();
+    guard.prepare_initial_issuer().unwrap();
+    let binding = Owner::<u64>::default();
+    let active = Arc::new(7);
+    let other = Arc::new(7);
+    let mut staged_exit = false;
+    binding.exiting(&other, &guard, || staged_exit = true);
+    assert!(staged_exit);
+    guard.publish_writer(|| binding.bind(&active, &Arc::default())).unwrap();
+    let file = File::open(guard.evidence.join(companion::OWNER)).unwrap();
+    binding.exiting(&other, &guard, || assert!(!guard.is_held()));
+    assert!(file.try_lock_shared().is_err());
+    let in_flight = guard.permit().unwrap();
+    let mut signalled = false;
+    binding.exiting(&active, &guard, || {
+        assert!(guard.is_held());
+        file.try_lock_shared().unwrap();
+        signalled = true;
+    });
+    assert!(signalled);
+    drop(in_flight);
+    assert!(guard.permit().is_err());
+    assert!(guard.publish_writer(|| panic!("exiting writer cannot republish")).is_err());
+    assert!(guard.evidence.join(HEALTHY).is_file());
+    assert!(!guard.evidence.join("stopped-v1").exists());
+    assert!(!guard.evidence.join("lost-custody-v1").exists());
 }
 
 #[cfg(all(test, unix))]

@@ -1417,8 +1417,10 @@ impl Consensus {
     }
 
     pub fn signal_exit(&self) {
-        self.processors_started.store(false, Ordering::Release);
-        self.is_consensus_exiting.store(true, Ordering::Relaxed);
+        crate::model::stores::gc2_bootstrap::VerifiedBootstrapV1::on_processor_exit(&self.virtual_processor, || {
+            self.processors_started.store(false, Ordering::Release);
+            self.is_consensus_exiting.store(true, Ordering::Release);
+        });
         kaspa_utils::shutdown_trace::record(format_args!(
             "event=exit_requested db={} shared_submitted={} queued={}",
             self.db.shutdown_trace_id(),
