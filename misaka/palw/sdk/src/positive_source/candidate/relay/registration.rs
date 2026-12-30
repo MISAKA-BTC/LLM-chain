@@ -177,6 +177,44 @@ impl CaseRelayPlan {
         gross_fee_cap: u64,
         fixed: Option<TransactionOutpoint>,
     ) -> io::Result<CaseRelayRegistration> {
+        self.check_registration_payload(payload)?;
+        self.quote_selected(client, params, report, payload, fee_key, gross_fee_cap, fixed).await
+    }
+
+    /// Check sufficient ordinary funding before asking for either consent.
+    /// Only the fixed serialized length matters here. No packet is exported.
+    pub async fn check_payer_registration_cost(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+        cap: u64,
+        point: Option<TransactionOutpoint>,
+    ) -> io::Result<(TransactionOutpoint, u64)> {
+        let body = FundingRelayRegistrationBodyV2 {
+            version: CONTRACT_VERSION,
+            revision: CONTRACT_REVISION,
+            operation: FUNDING_RELAY_OPERATION_V2,
+            terms: self.terms,
+            purpose_signature: [0; SIGNATURE_BYTES],
+            relay_signature: [0; SIGNATURE_BYTES],
+        };
+        let mut payload = vec![1, 0, 176];
+        borsh::to_writer(&mut payload, &body)?;
+        let plan = self.quote_selected(client, params, report, &payload, &self.key, cap, point).await?;
+        Ok((plan.transaction().inputs[0].previous_outpoint, plan.gross_fee()))
+    }
+
+    async fn quote_selected(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+        payload: &[u8],
+        fee_key: &[u8; PUBKEY_BYTES],
+        gross_fee_cap: u64,
+        fixed: Option<TransactionOutpoint>,
+    ) -> io::Result<CaseRelayRegistration> {
         let s = report.status.as_ref().map_err(|_| held())?;
         let now = s.close.now_daa;
         if self.quote.fee == 0
@@ -189,7 +227,6 @@ impl CaseRelayPlan {
         {
             return Err(unavailable());
         }
-        self.check_registration_payload(payload)?;
         let fee_point = self.spend.inputs.get(1).ok_or_else(invalid)?.previous_outpoint;
         let window = CaseRelayWindow {
             registration_daa: now,

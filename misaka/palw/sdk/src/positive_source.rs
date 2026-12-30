@@ -102,4 +102,7 @@ async fn selected_fee_coin(
 }
 
 mod candidate;
-pub use candidate::{CaseRelayArchive, CaseRelayPlan, CaseRelayWindow, PaymentCandidate, selected_source_candidate};
+pub use candidate::{
+    CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration, CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2, PaymentCandidate,
+    check_selected_case_payment, selected_source_candidate,
+};

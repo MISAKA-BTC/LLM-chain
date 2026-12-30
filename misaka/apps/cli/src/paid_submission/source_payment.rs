@@ -1,0 +1,492 @@
+//! A private grant covers one selected response, its op14 and one partial
+//! op12. The ordinary wallet's shared book survives an outbox rollback.
+use super::{
+    error, grant_inventory as inventory,
+    signing_journal::{self, Journal, Step, digest},
+};
+use crate::{
+    CliError, CliResult,
+    node::Ctx,
+    wallet::{self, NodeView},
+};
+use kaspa_consensus_core::{
+    Hash64,
+    constants::MAX_SOMPI,
+    hashing::sighash_type::SIG_HASH_ALL,
+    mldsa87_primitives::MLDSA87_SIGNATURE_LEN as WIDTH,
+    pq_accounts::trust_anchor::sign_leaf,
+    tx::{Transaction, TransactionOutpoint as Point},
+};
+use kaspa_rpc_core::{RpcTransaction, api::rpc::RpcApi};
+use kaspa_txscript::{MLDSA87_TX_CONTEXT, script_builder::ScriptBuilder};
+use kaspa_wrpc_client::client::ReadSession;
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair as Key};
+use misaka_input_reservations::{Mode, shared::RequiredHold};
+use misaka_palw_sdk::{positive_source::*, resident_job::checked_import};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use zeroize::Zeroizing;
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct Args {
+    /// Private JSON approval for the exact native spend and separate registration fee.
+    #[arg(long)]
+    grant: String,
+    #[arg(long)]
+    journal: PathBuf,
+    #[arg(long, requires = "submit")]
+    payer_key_file: Option<String>,
+    /// Allow one signing and delivery per approved stage. Otherwise reconcile only.
+    #[arg(long, requires = "payer_key_file")]
+    submit: bool,
+    /// Seconds to follow selected tips. No retry replenishes an approval.
+    #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u16).range(0..=600))]
+    follow_seconds: u16,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Grant {
+    genesis: Hash64,
+    assignment: Hash64,
+    request: Hash64,
+    result: Hash64,
+    unit: u64,
+    duty: Receipt,
+    response: Receipt,
+    debit: Point,
+    fee_input: Point,
+    registration_input: Point,
+    external_fee: u64,
+    max_registration_fee: u64,
+    max_metadata_fee: u64,
+    register_before_daa: u64,
+    funding_admission_before_daa: u64,
+    custody_until_daa: u64,
+    spend_id: Hash64,
+    terms_id: Hash64,
+}
+
+fn held() -> CliError {
+    error("Case grant or selected payment changed; retain the original journal and input reservations")
+}
+
+impl Grant {
+    fn inputs(&self) -> [Point; 3] {
+        [self.debit, self.fee_input, self.registration_input]
+    }
+    fn check(&self, o: &Observation) -> CliResult {
+        let s = o.status.as_ref().map_err(|_| held())?;
+        let (duty, response) = match s.charge {
+            Charge::Unpaid { duty, response } if s.current == Some(self.debit) => (duty, response),
+            Charge::Paid { duty, response, debit, output, .. } if debit == self.debit && output == Point::new(self.spend_id, 0) => {
+                (duty, response)
+            }
+            _ => return Err(held()),
+        };
+        let [a, b, c] = self.inputs();
+        if self.genesis != o.genesis
+            || s.assignment != self.assignment
+            || self.duty != duty
+            || self.response != response
+            || self.request != o.query.request
+            || self.unit != o.query.unit
+            || self.result != o.query.result
+            || a == b
+            || a == c
+            || b == c
+            || [b, c].contains(&s.original)
+            || [self.external_fee, self.max_registration_fee, self.max_metadata_fee].iter().any(|n| *n == 0 || *n > MAX_SOMPI)
+            || self.register_before_daa > self.funding_admission_before_daa
+            || self.custody_until_daa == u64::MAX
+            || self.funding_admission_before_daa > self.custody_until_daa
+        {
+            return Err(held());
+        }
+        Ok(())
+    }
+    fn operation(&self) -> Result<Hash64, CliError> {
+        // A second request covering the same unit cannot buy it again.
+        digest(&("case-payment-v2", self.genesis, self.assignment, self.result, self.unit))
+    }
+    fn window(&self, now: u64) -> CaseRelayWindow {
+        CaseRelayWindow {
+            registration_daa: now,
+            register_before_daa: self.register_before_daa,
+            funding_admission_before_daa: self.funding_admission_before_daa,
+            custody_until_daa: self.custody_until_daa,
+            max_metadata_fee: self.max_metadata_fee,
+        }
+    }
+}
+
+fn sign(key: &Key, hash: Hash64, context: &[u8]) -> Result<[u8; WIDTH], CliError> {
+    let signature = sign_leaf(&key.signing_key, hash.as_byte_slice(), context, [0; 32]).map_err(error)?;
+    Ok(*signature.as_ref())
+}
+
+fn authorize(key: &Key, unsigned: &Transaction, hashes: &[Hash64]) -> Result<Transaction, CliError> {
+    let mut tx = unsigned.clone();
+    if hashes.len() != tx.inputs.len() || hashes.is_empty() {
+        return Err(held());
+    }
+    for (input, h) in tx.inputs.iter_mut().zip(hashes) {
+        let mut data = sign(key, *h, MLDSA87_TX_CONTEXT)?.to_vec();
+        data.push(SIG_HASH_ALL.to_u8());
+        input.signature_script =
+            ScriptBuilder::new().add_data(&data).and_then(|b| b.add_data(key.verification_key.as_slice())).map_err(error)?.drain();
+    }
+    tx.finalize();
+    Ok(tx)
+}
+
+const LIMIT: usize = 512 << 10;
+struct Outbox<'a> {
+    journal: Journal,
+    binding: Hash64,
+    operation: Hash64,
+    directory: &'a Path,
+    _lock: File,
+}
+
+fn stage_hold(operation: Hash64, binding: Hash64, name: &str) -> Result<RequiredHold, CliError> {
+    Ok(RequiredHold { owner: digest(&("case-stage-v2", binding, name))?, keys: vec![digest(&("case-once-v2", operation, name))?] })
+}
+
+impl<'a> Outbox<'a> {
+    fn open(g: &Grant, directory: &'a Path, enroll: bool) -> Result<Self, CliError> {
+        let operation = g.operation()?;
+        let binding = digest(&("case-grant-v2", g))?;
+        let existing = inventory::held(g.genesis, g.debit)?;
+        let journal = if existing {
+            Journal::resume(directory, binding)?
+        } else if enroll {
+            Journal::open(directory, binding)?
+        } else {
+            return Err(held());
+        };
+        let lock = File::open(directory).map_err(error)?;
+        lock.try_lock().map_err(|_| error("Case grant already in use"))?;
+        if !existing {
+            inventory::client_grant(g.genesis, directory, "case-payment-v2", operation, binding, g.inputs(), false)?;
+        }
+        let this = Self { journal, operation, binding, directory, _lock: lock };
+        this.check(g)?;
+        Ok(this)
+    }
+    fn check(&self, g: &Grant) -> CliResult {
+        inventory::client_held(g.genesis, self.directory, "case-payment-v2", self.operation, self.binding, g.inputs())
+    }
+    fn saved(&self, name: &str) -> Result<Option<String>, CliError> {
+        let value = self.journal.inspect::<String>(name, &self.binding, LIMIT)?;
+        let hold = stage_hold(self.operation, self.binding, name)?;
+        let root = inventory::root()?;
+        if value.is_some() {
+            hold.verify(&root).map_err(error)?;
+        } else if misaka_input_reservations::occupied(&root, &hold.keys[0].as_bytes()).map_err(error)? {
+            return Err(error("Case journal lost a consumed stage; recover the original before continuing"));
+        }
+        Ok(value)
+    }
+    fn once(
+        &self,
+        node: &NodeView,
+        g: &Grant,
+        name: &str,
+        action: impl FnOnce() -> Result<String, CliError>,
+    ) -> Result<String, CliError> {
+        self.check(g)?;
+        let _writer = node.writer()?;
+        let Step::Fresh(intent) = self.journal.begin::<String>(name, &self.binding, LIMIT)? else { return Err(held()) };
+        let root = inventory::root()?;
+        stage_hold(self.operation, self.binding, name)?.prepare(&root, Mode::Fresh).and_then(|p| p.commit()).map_err(error)?;
+        let value = action()?;
+        intent.complete(&value)?;
+        if self.saved(name)?.as_ref() != Some(&value) {
+            return Err(held());
+        }
+        Ok(value)
+    }
+}
+
+fn encode(tx: &Transaction) -> Result<String, CliError> {
+    Ok(faster_hex::hex_string(&borsh::to_vec(tx).map_err(error)?))
+}
+fn decode(value: &str) -> Result<Transaction, CliError> {
+    let mut bytes = vec![0; value.len() / 2];
+    faster_hex::hex_decode(value.as_bytes(), &mut bytes).map_err(error)?;
+    let tx: Transaction = borsh::from_slice(&bytes).map_err(error)?;
+    if !tx.id_is_current() || encode(&tx)? != value {
+        return Err(held());
+    }
+    Ok(tx)
+}
+struct Read<'a> {
+    node: &'a NodeView,
+    session: ReadSession,
+    epoch: Option<u64>,
+    report: Observation,
+}
+
+impl Read<'_> {
+    async fn current(&self) -> CliResult {
+        let client = &self.node.client;
+        if selected_source_accounting(client, self.report.genesis, self.report.query).await.map_err(error)? != self.report
+            || checked_import(client, &self.node.params).await.map_err(error)? != self.epoch
+            || client.get_sink().await.map_err(error)?.sink != self.report.query.selected_parent
+            || !client.same_read_session(&self.session)
+        {
+            return Err(held());
+        }
+        Ok(())
+    }
+    async fn ready(&self, g: &Grant, plan: &CaseRelayPlan, registration: Option<&Transaction>) -> CliResult {
+        let node = self.node;
+        let client = &node.client;
+        let (fee, entry, _) = plan.payer_fee_coin().map_err(error)?;
+        let mut ordinary = vec![fee];
+        if let Some(tx) = registration {
+            plan.check_exact_registration(client, &node.params, &self.report, tx).await.map_err(error)?;
+        } else {
+            plan.check_unregistered(client, &self.report).await.map_err(error)?;
+            plan.check_payer_registration_cost(client, &node.params, &self.report, g.max_registration_fee, Some(g.registration_input))
+                .await
+                .map_err(error)?;
+            ordinary.push(g.registration_input);
+        }
+        wallet::ordinary_locks::check_node(node, None, ordinary.iter().copied()).await?;
+        ordinary.push(g.debit);
+        wallet::ordinary_locks::check_local(node, &ordinary)?;
+        let address = kaspa_txscript::extract_script_pub_key_address(&entry.script_public_key, node.params.prefix()).map_err(error)?;
+        let pending = client.get_mempool_entries_by_addresses(vec![address], true, false).await.map_err(error)?;
+        if pending.iter().flat_map(|a| a.sending.iter().chain(&a.receiving)).any(|e| {
+            e.transaction
+                .inputs
+                .iter()
+                .any(|i| ordinary.iter().any(|p| i.previous_outpoint == kaspa_rpc_core::RpcTransactionOutpoint::from(*p)))
+        }) {
+            return Err(error("Case input already pending"));
+        }
+        self.current().await
+    }
+}
+
+fn signed_stage(out: &Outbox<'_>, name: &str, dispatch: &str) -> Result<Option<Transaction>, CliError> {
+    let tx = out.saved(name)?.as_deref().map(decode).transpose()?;
+    if let Some(saved) = out.saved(dispatch)? {
+        if tx.as_ref().map(encode).transpose()?.as_ref() != Some(&saved) {
+            return Err(held());
+        }
+    }
+    Ok(tx)
+}
+
+async fn step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'static str, CliError> {
+    let client = &node.client;
+    let params = &node.params;
+    if !params.is_paid_devnet() || g.genesis != params.genesis.hash {
+        return Err(error("Case payments require the approved paid Devnet profile"));
+    }
+    let session = client.read_session();
+    let epoch = checked_import(client, params).await.map_err(error)?;
+    let parent = client.get_sink().await.map_err(error)?.sink;
+    let query = Query { selected_parent: parent, request: g.request, result: g.result, unit: g.unit };
+    let report = selected_source_accounting(client, g.genesis, query).await.map_err(error)?;
+    g.check(&report)?;
+    let s = report.status.map_err(|_| held())?;
+    if epoch.is_some_and(|e| e != s.import_epoch) {
+        return Err(held());
+    }
+    let read = Read { node, session, epoch, report };
+    let o = &read.report;
+    if matches!(s.charge, Charge::Paid { .. }) {
+        let out = Outbox::open(g, &args.journal, false)?;
+        let tx = signed_stage(&out, "payment", "send-payment")?.ok_or_else(held)?;
+        check_selected_case_payment(client, params, o, &tx).await.map_err(error)?;
+        read.current().await?;
+        return Ok("selectedPayment");
+    }
+    let candidate = selected_source_candidate(client, params, o).await.map_err(error)?.ok_or_else(held)?;
+    let vacant = candidate.vacant_registration(client, o, g.spend_id).await.map_err(error)?;
+    let now = s.close.now_daa;
+    if now >= g.funding_admission_before_daa || (vacant && now >= g.register_before_daa) {
+        return Err(error("Case window closed; retain reservations for selected-history reconciliation"));
+    }
+    let plan = if vacant {
+        candidate.pinned_payer_relay(client, params, o, g.window(now), g.fee_input, g.external_fee).await
+    } else {
+        candidate.resume_selected_payer_relay(client, params, o, g.external_fee, g.fee_input).await
+    }
+    .map_err(error)?;
+    let (purpose, template) = plan.signing_hashes().map_err(error)?;
+    if purpose != g.terms_id || plan.spend().id() != g.spend_id || plan.payer_fee_coin().map_err(error)?.0 != g.fee_input {
+        return Err(held());
+    }
+    let fresh = !inventory::held(g.genesis, g.debit)?;
+    if fresh {
+        if !vacant || !args.submit {
+            return Err(held());
+        }
+        read.ready(g, &plan, None).await?;
+    }
+    let pair = if args.submit {
+        let path = args.payer_key_file.as_ref().ok_or_else(held)?;
+        crate::keys::require_key_file_mode(path)?;
+        let seed = Zeroizing::new(crate::keys::KeySource { key_file: Some(path.clone()), key_stdin: false }.resolve()?);
+        let pair = ml_dsa_87::generate_key_pair(*seed);
+        if pair.verification_key.as_slice() != plan.payer_key().as_slice() {
+            return Err(held());
+        }
+        Some(pair)
+    } else {
+        None
+    };
+    let out = Outbox::open(g, &args.journal, fresh)?;
+    let reg = signed_stage(&out, "registration", "send-registration")?;
+    let payment = signed_stage(&out, "payment", "send-payment")?;
+    let consent = out.saved("consents")?;
+    if reg.is_some() && consent.is_none() || payment.is_some() && reg.is_none() {
+        return Err(held());
+    }
+    if vacant && (payment.is_some() || out.saved("send-registration")?.is_some()) {
+        read.current().await?;
+        return Ok("awaitingSelectedRegistration");
+    }
+    let previous = if vacant { None } else { Some(reg.as_ref().ok_or_else(held)?) };
+    if let Some(prior) = previous {
+        plan.check_exact_registration(client, params, o, prior).await.map_err(error)?;
+        if let Some(tx) = &payment {
+            plan.verify_payer_spend(tx).map_err(error)?
+        }
+        if out.saved("send-payment")?.is_some() {
+            read.current().await?;
+            return Ok("awaitingSelectedPayment");
+        }
+    }
+    let Some(key) = pair.as_ref() else {
+        read.current().await?;
+        return Ok(if vacant { "registrationNotSelected" } else { "registrationSelected" });
+    };
+    let (dispatch, signed) = if vacant {
+        let payload = if let Some(saved) = consent {
+            saved
+        } else {
+            read.ready(g, &plan, None).await?;
+            out.once(node, g, "consents", || {
+                let a = sign(key, purpose, FUNDING_RELAY_REGISTER_CONTEXT_V2)?;
+                let b = sign(key, template, MLDSA87_TX_CONTEXT)?;
+                Ok(faster_hex::hex_string(&plan.registration_payload(a, b).map_err(error)?))
+            })?
+        };
+        let mut bytes = vec![0; payload.len() / 2];
+        faster_hex::hex_decode(payload.as_bytes(), &mut bytes).map_err(error)?;
+        let quote = plan
+            .prepare_selected_registration(
+                client,
+                params,
+                o,
+                &bytes,
+                plan.payer_key(),
+                g.max_registration_fee,
+                Some(g.registration_input),
+            )
+            .await
+            .map_err(error)?;
+        let tx = if let Some(tx) = reg.as_ref() {
+            tx.clone()
+        } else {
+            read.ready(g, &plan, None).await?;
+            decode(&out.once(node, g, "registration", || encode(&authorize(key, quote.transaction(), &[quote.signing_hash()])?))?)?
+        };
+        quote.verify_signed(&tx).map_err(error)?;
+        ("send-registration", tx)
+    } else {
+        let tx = if let Some(tx) = payment {
+            tx
+        } else {
+            read.ready(g, &plan, previous).await?;
+            decode(
+                &out.once(node, g, "payment", || encode(&authorize(key, plan.spend(), &plan.payer_spend_hashes().map_err(error)?)?))?,
+            )?
+        };
+        plan.verify_payer_spend(&tx).map_err(error)?;
+        ("send-payment", tx)
+    };
+    read.ready(g, &plan, previous).await?;
+    // Consume the sole delivery right before the first RPC poll. Loss of
+    // the response leaves the exact signed packet for selection checks.
+    out.once(node, g, dispatch, || encode(&signed))?;
+    if !client.same_read_session(&read.session) {
+        return Err(held());
+    }
+    let ack = node
+        .writer()?
+        .submit(RpcTransaction::from(&signed))
+        .await
+        .map_err(|_| error("Case dispatch uncertain; retain journal and reconcile selected bytes"))?;
+    if ack != signed.id() {
+        return Err(held());
+    }
+    Ok(if vacant { "awaitingSelectedRegistration" } else { "awaitingSelectedPayment" })
+}
+
+pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
+    crate::keys::require_key_file_mode(&args.grant)?;
+    let g: Grant = signing_journal::read(Path::new(&args.grant), 32 << 10)?.ok_or_else(held)?;
+    let node = wallet::connect(ctx).await?;
+    let start = tokio::time::Instant::now();
+    let limit = Duration::from_secs(u64::from(args.follow_seconds));
+    loop {
+        let status = step(&node, &g, &args).await?;
+        println!("{}", serde_json::json!({"status":status,"spendId":g.spend_id,"termsId":g.terms_id}));
+        if status == "selectedPayment" || start.elapsed() >= limit || !args.submit {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if start.elapsed() > limit {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn case_stage_is_single_use_across_journal_rollback_and_fee_replacement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("book");
+        let h = Hash64::from_u64_word;
+        let first = stage_hold(h(1), h(2), "send-registration").unwrap();
+        first.prepare(&root, Mode::Fresh).unwrap().commit().unwrap();
+        first.verify(&root).unwrap();
+        assert!(first.prepare(&root, Mode::Fresh).is_err());
+        let other = stage_hold(h(1), h(3), "send-registration").unwrap();
+        assert!(other.verify(&root).is_err());
+        assert!(other.prepare(&root, Mode::Fresh).is_err());
+        stage_hold(h(1), h(2), "send-payment").unwrap().prepare(&root, Mode::Fresh).unwrap().commit().unwrap();
+    }
+    #[test]
+    fn case_delivery_needs_both_submit_and_payer_but_reconciliation_needs_neither() {
+        use clap::Parser;
+        let args = ["misaka", "palw", "source-payment", "--grant", "grant", "--journal", "directory"];
+        assert!(crate::Cli::try_parse_from(args).is_ok());
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--submit"])).is_err());
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--payer-key-file", "file"])).is_err());
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--submit", "--payer-key-file", "file"])).is_ok());
+    }
+    #[test]
+    fn case_packet_roundtrip_preserves_mass_and_rejects_trailing_bytes() {
+        let mut tx = Transaction::default();
+        tx.finalize();
+        tx.set_mass(123);
+        let bytes = encode(&tx).unwrap();
+        assert_eq!(decode(&bytes).unwrap().mass(), 123);
+        assert!(decode(&(bytes + "00")).is_err());
+    }
+}

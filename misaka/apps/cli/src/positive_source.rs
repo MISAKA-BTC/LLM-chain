@@ -24,19 +24,22 @@ pub(crate) struct RelayOptions {
     /// Quote a new R2 within this metadata cap (sompi) using the original refund deadline.
     #[arg(long,requires="external_fee",conflicts_with="resume_fee_input",value_parser=clap::value_parser!(u64).range(1..))]
     max_metadata_fee: Option<u64>,
+    /// Include the separate op14 fee selection and exact grant fields for review.
+    #[arg(long,requires="max_metadata_fee",value_parser=clap::value_parser!(u64).range(1..))]
+    max_registration_fee: Option<u64>,
     /// Reopen a selected pending registration with its original fee input (txid:index).
     #[arg(long, requires = "external_fee")]
     resume_fee_input: Option<String>,
 }
 enum Relay {
-    Prepare(u64, u64),
+    Prepare(u64, u64, Option<u64>),
     Reopen(u64, TransactionOutpoint),
 }
 impl RelayOptions {
     fn resolve(self) -> Result<Option<Relay>, CliError> {
         match (self.external_fee, self.max_metadata_fee, self.resume_fee_input) {
             (None, None, None) => Ok(None),
-            (Some(f), Some(cap), None) if cap < u64::MAX => Ok(Some(Relay::Prepare(f, cap))),
+            (Some(f), Some(cap), None) if cap < u64::MAX => Ok(Some(Relay::Prepare(f, cap, self.max_registration_fee))),
             (Some(f), None, Some(p)) => Ok(Some(Relay::Reopen(f, crate::bond::parse_outpoint(&p)?))),
             _ => Err(CliError::generic("provide --external-fee with either a finite --max-metadata-fee or --resume-fee-input")),
         }
@@ -52,16 +55,32 @@ impl Relay {
         c: &PaymentCandidate,
     ) -> std::io::Result<Value> {
         let plan = match self {
-            Self::Prepare(fee, cap) => c.plan_selected_payer_relay(client, params, o, *fee, *cap).await?,
+            Self::Prepare(fee, cap, _) => c.plan_selected_payer_relay(client, params, o, *fee, *cap).await?,
             Self::Reopen(fee, point) => c.resume_selected_payer_relay(client, params, o, *fee, *point).await?,
         };
         let (point, entry, fee) = plan.payer_fee_coin()?;
         let change = entry.amount.checked_sub(fee).ok_or(std::io::ErrorKind::InvalidData)?;
         let terms = plan.terms();
         let registered = matches!(self, Self::Reopen(..));
+        let registration = if let Self::Prepare(_, _, Some(cap)) = self {
+            plan.check_unregistered(client, o).await?;
+            let (funding, gross) = plan.check_payer_registration_cost(client, params, o, *cap, None).await?;
+            let s = o.status.as_ref().map_err(|_| std::io::ErrorKind::WouldBlock)?;
+            let Charge::Unpaid { duty, response } = s.charge else { return Err(std::io::ErrorKind::WouldBlock.into()) };
+            Some(json!({"grossFee":gross.to_string(),"unsignedGrant":{
+                "genesis":o.genesis,"assignment":s.assignment,"request":o.query.request,"result":o.query.result,"unit":o.query.unit,
+                "duty":duty,"response":response,"debit":c.debit,"feeInput":point,"registrationInput":funding,
+                "externalFee":fee,"maxRegistrationFee":cap,"maxMetadataFee":terms.max_metadata_fee,
+                "registerBeforeDaa":terms.register_before_daa,"fundingAdmissionBeforeDaa":terms.funding_admission_before_daa,
+                "custodyUntilDaa":terms.custody_until_daa,"spendId":plan.spend().id(),"termsId":plan.signing_hashes()?.0
+            }}))
+        } else {
+            None
+        };
         Ok(json!({
+            "registration":registration,
             "status":if registered{"pendingRegistrationVerified"}else{"quoted"},
-            "spendId":plan.spend().id(), "feeInput":format!("{}:{}",point.transaction_id,point.index),
+            "termsId":plan.signing_hashes()?.0, "spendId":plan.spend().id(), "feeInput":format!("{}:{}",point.transaction_id,point.index),
             "feeInputAmount":entry.amount.to_string(), "externalFee":fee.to_string(), "payerChange":change.to_string(),
             "metadataFee":plan.quote().fee.to_string(),"maxMetadataFee":terms.max_metadata_fee.to_string(),
             "registerBeforeDaa":terms.register_before_daa.to_string(),
@@ -347,7 +366,12 @@ mod tests {
             crate::Cli::try_parse_from(args.into_iter().chain(["--max-metadata-fee", "80", "--resume-fee-input", &input])).is_err()
         );
         assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--max-metadata-fee", "0"])).is_err());
-        let mut flags = RelayOptions { external_fee: Some(500), max_metadata_fee: None, resume_fee_input: None };
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--max-registration-fee", "90"])).is_err());
+        assert!(
+            crate::Cli::try_parse_from(args.into_iter().chain(["--max-metadata-fee", "80", "--max-registration-fee", "90"])).is_ok()
+        );
+        let mut flags =
+            RelayOptions { external_fee: Some(500), max_metadata_fee: None, max_registration_fee: None, resume_fee_input: None };
         assert!(flags.clone().resolve().is_err());
         flags.max_metadata_fee = Some(u64::MAX);
         assert!(flags.clone().resolve().is_err());

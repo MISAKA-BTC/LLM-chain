@@ -2672,6 +2672,9 @@ enum PalwCmd {
     /// Review selected GC2 Court records. Funding needs a separate exact grant and journal.
     #[cfg(unix)]
     Gc2Court(paid_submission::gc2_court::Args),
+    /// Apply a single private Case grant on paid Devnet. Retain the journal after a branch change.
+    #[cfg(unix)]
+    SourcePayment(paid_submission::source_payment::Args),
     /// Inspect one page of pending provider storage reservations on the selected GC2 Court ledger.
     #[cfg(unix)]
     Gc2CourtStorage(paid_submission::gc2_court::storage::Args),
@@ -4427,7 +4430,7 @@ async fn run_cli() -> std::process::ExitCode {
                     | PalwCmd::DeliveryReceipt(_) | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionHoldings { .. }
                     | PalwCmd::TraceCache(_) | PalwCmd::PositionAccount { .. } | PalwCmd::Gc2Sync { .. } | PalwCmd::Gc2Materials { .. } | PalwCmd::Gc2CourtStorage(_)
                     | PalwCmd::PositionTransfer { .. } | PalwCmd::PositionApprove { .. } | PalwCmd::PositionTransferFrom { .. }
-                    | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::PositiveSourcePayment{..} | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::MarketCapacityContract
+                    | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::SourcePayment(_) | PalwCmd::PositiveSourcePayment{..} | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::MarketCapacityContract
                     | PalwCmd::PositionResume { .. } | PalwCmd::PositionReceipt { .. } | PalwCmd::OrderReadContract | PalwCmd::OrderSettlement{..} | PalwCmd::AuctionStatus{..} | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
@@ -5481,6 +5484,8 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { palw_panel::readiness_prove(ctx, &class, &bond).await })
         }
         Command::Palw(PalwCmd::MaterialSession(cmd)) => Box::pin(async move { palw_material_session::run(ctx, cmd) }),
+        #[cfg(unix)]
+        Command::Palw(PalwCmd::SourcePayment(args)) => Box::pin(paid_submission::source_payment::run(ctx,args)),
         #[cfg(unix)]
         Command::Palw(PalwCmd::Gc2Court(args)) => Box::pin(paid_submission::gc2_court::run(ctx, args)),
         #[cfg(unix)]
