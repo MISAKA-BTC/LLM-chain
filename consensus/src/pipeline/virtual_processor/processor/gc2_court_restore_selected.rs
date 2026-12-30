@@ -144,17 +144,29 @@ fn check_reference(main: &MaterialCharge, reference: &MaterialCharge) -> io::Res
 // The request and its separately charged reference may cover several
 // coordinates. Deduct their exact pair once, using the actual selected
 // order even when the DAA and millisecond clocks tie across the cut.
-fn charge_failure(
-    balances: &mut [u64; 2],
-    cut: (u64, Hash64),
-    block: (u64, Hash64),
-    amount: u64,
-) -> io::Result<()> {
+fn charge_failure(balances: &mut [u64; 2], cut: (u64, Hash64), block: (u64, Hash64), amount: u64) -> io::Result<()> {
     if amount == 0 || (cut.0 == block.0) != (cut.1 == block.1) {
         return Err(invalid("Court fee differs from selected failure edge"));
     }
     let slot = &mut balances[usize::from(block.0 > cut.0)];
     *slot = slot.checked_sub(amount).ok_or_else(|| invalid("Court fee exceeds its original failure balance"))?;
+    Ok(())
+}
+
+fn check_material_totals(
+    account: &MaterialAccount,
+    remaining: Option<[u64; 2]>,
+    charges: usize,
+    requests: usize,
+    replies: usize,
+) -> io::Result<()> {
+    if remaining.is_some_and(|due| due != [0; 2])
+        || charges != account.charges.len()
+        || requests != account.duties.len()
+        || replies != account.duties.values().filter(|d| d.reply.is_some()).count()
+    {
+        return Err(invalid("Court material archive does not cover the exact paid turns"));
+    }
     Ok(())
 }
 
@@ -328,36 +340,17 @@ impl<'a> History<'a> {
         let account = state
             .gc2_court_material_account_v3(row.claim)?
             .ok_or_else(|| invalid("retained GC2 Court lost its paid material account"))?;
-        // Each selected block has exactly one material transaction. Its
-        // distinct ID and the canonical ordering within a request make
-        // these counts exact without a second unbounded coordinate index.
-        let mut failure = if let Some(f) = account.failure {
-            let score = self.vp.headers_store.get_blue_score(f.fixed.block).map_err(reader_store_io_error)?;
-            Some(((score, f.fixed.block), [f.native_fees_at_cut, f.native_fees_after_cut]))
-        } else {
-            None
-        };
         let mut material = None;
-        let (mut charges, mut requests, mut replies) = (0usize, 0usize, 0usize);
-        for (&id, fee) in account.charges.iter().filter(|(_, p)| !p.reference) {
-            let at = CourtPointV3 { block: fee.block, daa: fee.daa, ms: fee.ms };
-            let blue = self.position(at, from, through)?;
-            if blue < origin {
-                return Err(invalid("Court charge precedes Original"));
-            }
-            let body = self.vp.restored_body_v1(at.block)?;
-            let (packet, count, amount) = check_material_fee(reference, &body.transactions, &account, id, fee, &mut self.materials)?;
-            if let Some((cut, remaining)) = &mut failure {
-                charge_failure(remaining, *cut, (blue, at.block), amount)?;
-            }
-            charges = charges.checked_add(count).ok_or_else(|| invalid("Court payment count overflow"))?;
+        let single = self.subject == Some(row.claim);
+        let vp = self.vp;
+        self.reconcile_payments(state, &clock, reference, &account, |fee, at, body, packet| {
             if fee.response {
                 match released {
-                    Some(cut) if self.subject == Some(row.claim) => cut.check_reply_v3(&account, at, &body)?,
+                    Some(cut) if single => cut.check_reply_v3(&account, at, body)?,
                     Some(_) => return Err(invalid("archive lookup is restricted to one selected payment history")),
-                    None => account.check_retained_reply_v3(state, row.claim, at, &body)?,
+                    None => account.check_retained_reply_v3(state, row.claim, at, body)?,
                 }
-                replies += 1;
+                Ok(0)
             } else {
                 if material.is_none() {
                     material = OriginalMaterial::from_accepted(original, row.original.block).map_err(|e| match e {
@@ -366,30 +359,15 @@ impl<'a> History<'a> {
                     })?;
                 }
                 let source = material.as_ref().ok_or_else(|| invalid("Court material Original is unavailable"))?;
-                let chain = self.vp.palw_network_domain_v2().as_bytes();
-                let n = account.check_retained_request_v3(state, source, &row, at, chain, &body, packet)?;
-                requests = requests.checked_add(n).ok_or_else(|| invalid("Court opening count overflow"))?;
+                let chain = vp.palw_network_domain_v2().as_bytes();
+                account.check_retained_request_v3(state, source, &row, at, chain, body, packet)
             }
-        }
-        if failure.is_some_and(|(_, remaining)| remaining != [0; 2])
-            || charges != account.charges.len()
-            || requests != account.duties.len()
-            || replies != account.duties.values().filter(|d| d.reply.is_some()).count()
-        {
-            return Err(invalid("Court material archive does not cover the exact paid turns"));
-        }
+        })?;
         if let Some(claim) = self.subject {
             if claim != row.claim || self.fee_basis.is_some() {
                 return Err(invalid("material history contains another Claim"));
             }
             self.fee_basis = account.fee_basis_v3(claim)?;
-        }
-        check_material_order(row.original, origin, row.locked, &account, |at| self.position(at, from, through))?;
-        if let Some((decision, _)) = row.adverse
-            && self.cash.include_reporters(state, row.claim, decision)?
-        {
-            let blue = self.vp.headers_store.get_blue_score(decision.block).map_err(reader_store_io_error)?;
-            self.payments.include(blue, decision.block)?;
         }
         let mut published = false;
         state.visit_gc2_court_funding_v3(row.claim, |book, records, contract| {
@@ -402,6 +380,58 @@ impl<'a> History<'a> {
             // when no claim in this batch has a pending queue entry.
             self.cash.include_unpublished(state, row, fixed)?;
             self.payments.include(origin, row.original.block)?;
+        }
+        Ok(())
+    }
+
+    // Selected G14 fees and funded reporter awards outlive the payload
+    // lease. Use the same physical payment trails and original failure cut
+    // on both sides of release. They never fund a provider's storage hold.
+    fn reconcile_payments(
+        &mut self,
+        state: &PalwChainStateV2,
+        clock: &FilingClock,
+        reference: Moe2AwardReference,
+        account: &MaterialAccount,
+        mut inspect: impl FnMut(&MaterialCharge, CourtPointV3, &Block, &[u8]) -> io::Result<usize>,
+    ) -> io::Result<()> {
+        let FilingClock { row, origin, through, .. } = *clock;
+        // Each selected block has exactly one material transaction. Its
+        // distinct ID and the canonical ordering within a request make
+        // these counts exact without a second unbounded coordinate index.
+        let mut failure = if let Some(f) = account.failure {
+            let score = self.vp.headers_store.get_blue_score(f.fixed.block).map_err(reader_store_io_error)?;
+            Some(((score, f.fixed.block), [f.native_fees_at_cut, f.native_fees_after_cut]))
+        } else {
+            None
+        };
+        let (mut charges, mut requests, mut replies) = (0usize, 0usize, 0usize);
+        for (&id, fee) in account.charges.iter().filter(|(_, p)| !p.reference) {
+            let at = CourtPointV3 { block: fee.block, daa: fee.daa, ms: fee.ms };
+            let blue = if at == row.original { origin } else { self.position(at, row.original.daa, through)? };
+            if blue < origin {
+                return Err(invalid("Court charge precedes Original"));
+            }
+            let body = self.vp.restored_body_v1(at.block)?;
+            let (packet, count, amount) = check_material_fee(reference, &body.transactions, account, id, fee, &mut self.materials)?;
+            if let Some((cut, remaining)) = &mut failure {
+                charge_failure(remaining, *cut, (blue, at.block), amount)?;
+            }
+            charges = charges.checked_add(count).ok_or_else(|| invalid("Court payment count overflow"))?;
+            let count = inspect(fee, at, &body, packet)?;
+            if fee.response {
+                replies += 1;
+            } else {
+                requests = requests.checked_add(count).ok_or_else(|| invalid("Court opening count overflow"))?;
+            }
+        }
+        check_material_totals(account, failure.map(|(_, remaining)| remaining), charges, requests, replies)?;
+        check_material_order(row.original, origin, row.locked, account, |at| self.position(at, row.original.daa, through))?;
+        if let Some((decision, _)) = row.adverse
+            && self.cash.include_reporters(state, row.claim, decision)?
+        {
+            let blue = self.vp.headers_store.get_blue_score(decision.block).map_err(reader_store_io_error)?;
+            self.payments.include(blue, decision.block)?;
         }
         Ok(())
     }
@@ -475,7 +505,11 @@ impl<'a> History<'a> {
         };
         let clock = self.filing_clock(row, contract.limits, through, origin)?;
         let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
-        check_material_order(row.original, origin, row.locked, &account, |at| self.position(at, row.original.daa, through))?;
+        let reference = state.gc2_post_custody_reference_v3(&row)?;
+        let chain = self.vp.palw_network_domain_v2().as_bytes();
+        self.reconcile_payments(state, &clock, reference, &account, |_, at, body, packet| {
+            account.check_post_custody_turn_v3(state, &row, at, chain, body, packet)
+        })?;
         self.filings(state, &clock, account.failure, book, records, contract)
     }
 
@@ -662,6 +696,53 @@ mod tests {
             Ok(12)
         })
         .unwrap();
+    }
+
+    #[test]
+    fn post_custody_rewind_cannot_drop_a_paid_reference_or_move_a_balance_across_the_miss() {
+        use kaspa_consensus_core::{palw_gc2::court_v3::MaterialDuty, palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+        let h = Hash64::from_u64_word;
+        let requested = CourtPointV3 { block: h(1), daa: 9, ms: 30 };
+        let reply = CourtPointV3 { block: h(2), ..requested };
+        let mut account = MaterialAccount::default();
+        let main = MaterialCharge {
+            block: requested.block,
+            daa: requested.daa,
+            ms: requested.ms,
+            response: false,
+            reference: false,
+            input: TransactionOutpoint::new(h(3), 0),
+            payer: h(4),
+            amount: 3,
+        };
+        account.charges.insert(h(5), main);
+        account.charges.insert(h(6), MaterialCharge { reference: true, input: TransactionOutpoint::new(h(3), 1), ..main });
+        account
+            .charges
+            .insert(h(7), MaterialCharge { response: true, block: reply.block, input: TransactionOutpoint::new(h(3), 2), ..main });
+        account.duties.insert(
+            h(8),
+            MaterialDuty {
+                offence: h(9),
+                bond: PalwBondKeyV2(TransactionOutpoint::new(h(10), 0)),
+                lot: 1,
+                requested,
+                deadline_exclusive_daa: 15,
+                reply: Some(reply),
+                inconclusive: None,
+            },
+        );
+        let check = |due, charges, requests, replies| check_material_totals(&account, Some(due), charges, requests, replies);
+        let cut = (7, requested.block);
+        let mut due = [6, 3];
+        charge_failure(&mut due, cut, cut, 6).unwrap();
+        assert!(check(due, 3, 1, 1).is_err());
+        charge_failure(&mut due, cut, (8, reply.block), 3).unwrap();
+        check(due, 3, 1, 1).unwrap();
+        assert!(check([1, 0], 3, 1, 1).is_err());
+        assert!(check(due, 2, 1, 1).is_err());
+        assert!(check(due, 3, 2, 1).is_err());
+        assert!(check(due, 3, 1, 0).is_err());
     }
 
     #[test]

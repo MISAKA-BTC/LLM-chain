@@ -104,15 +104,18 @@ impl PublicMaterialTerms {
     }
 }
 
-impl OriginalMaterial {
-    // Replay the immutable admission marker, not today's filing window or
-    // the shortened response deadline assigned after admission.
-    pub(crate) fn retained_request_matches(&self, chain: [u8; 64], end: u64, block: &Block, packet: &[u8]) -> bool {
-        let Some(body) = packet.strip_prefix(PUBLIC_END_REQUEST_TAG) else { return false };
-        let duty = public_original_duty(chain, self.reference.claim, self.block);
-        qf1_marker(block) == Some(opening_request_marker(chain, duty, self.block, end, body))
-    }
+// Replay the immutable admission marker, not today's filing window or
+// the shortened response deadline assigned after admission. All inputs
+// survive legitimate release of the Original payload.
+pub(crate) fn retained_request_marker(
+    chain: [u8; 64], claim: Hash64, original: Hash64, end: u64, packet: &[u8],
+) -> Option<[u8; 64]> {
+    let body = packet.strip_prefix(PUBLIC_END_REQUEST_TAG)?;
+    let duty = public_original_duty(chain, claim, original);
+    Some(opening_request_marker(chain, duty, original, end, body))
+}
 
+impl OriginalMaterial {
     pub fn from_accepted(original: &Block, expected: Hash64) -> Result<Option<Self>, crate::palw_native_resource_v1::NativeDecodeErrorV1<()>> {
         super::verify_accepted_body(original, expected)?;
         Ok(Self::decode(original))
@@ -1103,9 +1106,9 @@ mod retained_request_tests {
         let mut full = PublicOpening::encode_batch(h(1), &pair).unwrap();
         full[PUBLIC_END_REQUEST_TAG.len() + 64] = 0x82;
         let marker = |chain, claim, block, end, bytes: &[u8]| {
-            let duty = public_original_duty(chain, claim, block);
-            opening_request_marker(chain, duty, block, end, bytes.strip_prefix(PUBLIC_END_REQUEST_TAG).unwrap())
+            retained_request_marker(chain, claim, block, end, bytes).unwrap()
         };
+        assert!(retained_request_marker([7; 64], h(1), h(2), 80, &packet[8..]).is_none());
         let expected = marker([7; 64], h(1), h(2), 80, &packet);
         let duty = Sha3_512::new().chain_update(b"MISAKA/PALW/G14/public-original/v1")
             .chain_update([7; 64]).chain_update(h(1).as_bytes()).chain_update(h(2).as_bytes()).finalize();
