@@ -471,6 +471,13 @@ impl Calendar {
     }
 }
 
+/// A payment-history read of a Claim whose heavy material has been
+/// released. It cannot be serialized or applied to another selected state.
+pub struct ReleasedPaymentMaterial<'a> {
+    pub(crate) state: &'a crate::palw_state_v2::PalwChainStateV2,
+    pub(crate) claim: Hash64,
+}
+
 /// Selected G14 material charges are native transaction fees already paid.
 /// They never enter a split-filing fee quote, a recovery or a new transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

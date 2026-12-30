@@ -2,6 +2,7 @@
 //! supplier turn. Neither a direct deposit nor an ordinary PANEL request
 //! created these retained obligations.
 use super::*;
+mod archive;
 use crate::{
     block::Block,
     palw_tb1::panel_material::{OriginalMaterial, PublicOpening},
@@ -64,7 +65,13 @@ impl court::MaterialAccount {
         })
     }
 
-    pub fn check_retained_reply_v3(&self, state: &State, claim: Hash64, at: Observed, body: &Block) -> io::Result<()> {
+    fn selected_reply<'a>(
+        &self,
+        state: &State,
+        claim: Hash64,
+        at: Observed,
+        body: &'a Block,
+    ) -> io::Result<(PublicOpening, &'a [u8], &'a [u8])> {
         let (actor, case, _) = state.material_reply_terms(claim, body).ok_or_else(invalid)?;
         let duty = self.duties.get(&actor).ok_or_else(invalid)?;
         let position = case.public_position(claim, actor).ok_or_else(invalid)?;
@@ -76,6 +83,11 @@ impl court::MaterialAccount {
             return Err(invalid());
         }
         let (record, siblings) = state.qf1_answered_public_opening(claim, body, position).ok_or_else(invalid)?;
+        Ok((position, record, siblings))
+    }
+
+    pub fn check_retained_reply_v3(&self, state: &State, claim: Hash64, at: Observed, body: &Block) -> io::Result<()> {
+        let (position, record, siblings) = self.selected_reply(state, claim, at, body)?;
         let (kept, path) = state.qf1_retained_opening(claim, position).ok_or_else(invalid)?;
         if record != kept || siblings != path.as_ref() {
             return Err(invalid());

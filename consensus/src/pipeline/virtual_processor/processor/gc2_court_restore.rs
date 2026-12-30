@@ -89,8 +89,20 @@ fn check_event(
     Ok(())
 }
 
+// Only an absent, legitimately released source can use the block store.
+// Corrupt native rows and temporary read failures must remain visible.
+fn payment_body<T>(
+    retained: io::Result<Option<T>>, released: bool, archived: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    match retained? {
+        Some(body) => Ok(body),
+        None if released => archived(),
+        None => Err(io::Error::new(io::ErrorKind::WouldBlock, "Court payment source still under custody")),
+    }
+}
+
 impl VirtualStateProcessor {
-    /// Operator-only view of one retained Claim at the *parent* committed
+    /// Operator-only view of one selected Claim at the *parent* committed
     /// by the selected header, exactly like the state-carriage RPC. Reuse
     /// cold replay's carrier checks and coinbase walk, never the probe or a
     /// caller-supplied delta. Any gap invalidates the entire observation.
@@ -137,15 +149,24 @@ impl VirtualStateProcessor {
         }
         let (origin, _) = state.qf1_original_receipt(claim).ok_or_else(missing)?;
         let close = state.qf1_source_close(claim).ok_or_else(missing)?;
-        let original = state.qf1_retained_source_body(origin)?.ok_or_else(missing)?;
-        let exec = state.qf1_retained_source_body(close)?.ok_or_else(missing)?;
+        let released = state.gc2_released_payment_material_v3(claim)?;
+        let limit = state.qf1_deadlines(claim).ok_or_else(missing)?.source_body_bytes;
+        let load = |id| payment_body(state.qf1_retained_source_body(id), released.is_some(), || {
+            let block = self.restored_body_v1(id)?;
+            if kaspa_consensus_core::palw_tb1::winner_clock::source_body_size(&block).is_none_or(|size| size > limit) {
+                return Err(invalid("historical Court source exceeds the original reservation"));
+            }
+            Ok(block)
+        });
+        let original = load(origin)?;
+        let exec = load(close)?;
         let reference = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|e| invalid(e.reason()))?.reference;
         if (reference.claim, reference.close) != (claim, close) {
             return Err(invalid("Court payment Original or EXEC differs from the selected subject"));
         }
         let (row, limits) = state.retained_gc2_court_v3(self.palw_network_domain_v2(), claim, &original, &exec)?.ok_or_else(missing)?;
         let mut audit = selected::History::single_claim(self, &state, claim)?;
-        audit.claim(&state, row, limits, reference, &original, point.daa_score)?;
+        audit.claim(&state, row, limits, reference, &original, point.daa_score, released.as_ref())?;
         finish(audit, &state, header.palw_state_root, point.daa_score)
     }
 
@@ -257,7 +278,7 @@ impl VirtualStateProcessor {
                         selected_history = Some(selected::History::new(self, state)?);
                     }
                     let history = selected_history.as_mut().ok_or_else(|| invalid("Court restore lost its selected cursor"))?;
-                    history.claim(state, selected, limits, reference, &original, tip.daa_score)?;
+                    history.claim(state, selected, limits, reference, &original, tip.daa_score, None)?;
                 }
                 if cycle.is_some() {
                     // No opening is a legitimate pending approval/supply state.
@@ -294,6 +315,21 @@ mod tests {
             data: 1, reexecution: 1, filing: 1, adjudication: 1, inclusion: 1,
             daa_per_service_unit: 1, replay_units_per_daa: 1, network_stock_bytes: 1 << 30,
             evidence_bytes: 1024, source_body_bytes: 4096, max_position_tiles: 10,
+        }
+    }
+
+    #[test]
+    fn archived_payment_sources_resume_only_after_release_and_preserve_shared_exec() {
+        // An Original may have been collected while another Claim still
+        // pins its EXEC. Prefer that exact EXEC even with a usable archive.
+        let reopen = |released, value| payment_body(Ok(None), released, || value);
+        assert_eq!(reopen(false, Ok(41)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(reopen(true, Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(reopen(true, Ok(41)).unwrap(), 41);
+        assert_eq!(payment_body(Ok(Some(42)), true, || panic!("shared EXEC remains live")).unwrap(), 42);
+        for kind in [io::ErrorKind::InvalidData, io::ErrorKind::WouldBlock, io::ErrorKind::OutOfMemory] {
+            let result = payment_body::<u64>(Err(kind.into()), true, || panic!("native read failure"));
+            assert_eq!(result.unwrap_err().kind(), kind);
         }
     }
 

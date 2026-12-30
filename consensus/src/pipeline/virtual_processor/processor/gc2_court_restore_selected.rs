@@ -246,6 +246,7 @@ impl<'a> History<'a> {
         reference: Moe2AwardReference,
         original: &Block,
         through: u64,
+        released: Option<&kaspa_consensus_core::palw_gc2::court_v3::ReleasedPaymentMaterial<'_>>,
     ) -> io::Result<()> {
         let from = row.original.daa;
         let origin = self.position(row.original, from, through)?;
@@ -306,7 +307,11 @@ impl<'a> History<'a> {
             }
             charges = charges.checked_add(count).ok_or_else(|| invalid("Court payment count overflow"))?;
             if fee.response {
-                account.check_retained_reply_v3(state, row.claim, at, &body)?;
+                match released {
+                    Some(cut) if self.subject == Some(row.claim) => cut.check_reply_v3(&account, at, &body)?,
+                    Some(_) => return Err(invalid("archive lookup is restricted to one selected payment history")),
+                    None => account.check_retained_reply_v3(state, row.claim, at, &body)?,
+                }
                 replies += 1;
             } else {
                 if material.is_none() {
