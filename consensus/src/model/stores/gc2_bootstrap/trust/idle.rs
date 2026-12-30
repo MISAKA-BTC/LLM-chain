@@ -198,24 +198,50 @@ impl Guard {
     // interval. This is only called after the factory proved the old owner.
     pub(super) fn prepare_stopped_reader(&self) {
         self.observe_stopped_custody();
-        let has_original_or_intent = || -> io::Result<bool> {
+        // Do not mutate the directory while enumerating the original
+        // inventory. Only queue local intent identifiers, never file bytes.
+        let mut interrupted_faults = Vec::new();
+        let mut unfinished = false;
+        let mut has_original_or_intent = || -> io::Result<bool> {
             self.check_directory()?;
             let mut found = false;
+            let mut lost = false;
             for entry in fs::read_dir(&self.evidence)? {
                 let name = entry?.file_name();
                 if name != super::companion::OWNER && name != "stopped-v1" {
-                    if let Some(label) = name.to_str()
-                        && self.conflict_without_intent(label)?
-                    {
-                        return Ok(false);
-                    }
                     found = true;
+                    let Some(label) = name.to_str() else { continue };
+                    lost |= self.conflict_without_intent(label)?;
+                    if self.corrected.is_none()
+                        && let Some(id) =
+                            label.strip_prefix(super::persistence::INTENT).and_then(|s| s.strip_prefix(super::persistence::FAULT))
+                        && let Ok(block) = id.parse::<Hash64>()
+                        && block != Hash64::default()
+                        && block.to_string() == id
+                    {
+                        if interrupted_faults.try_reserve(1).is_ok() {
+                            interrupted_faults.push(block);
+                        } else {
+                            unfinished = true;
+                        }
+                    }
                 }
             }
-            Ok(found)
+            Ok(found && !lost)
         };
-        if !has_original_or_intent().unwrap_or(false) {
+        let inventory = has_original_or_intent();
+        if !matches!(inventory, Ok(true)) {
             self.custody_loss.store(true, Ordering::Release);
+        }
+        if inventory.is_ok() {
+            // Do not skip other complete incidents after a short write.
+            for block in interrupted_faults {
+                unfinished |= self.finish_retained_fault(block).is_err();
+            }
+        }
+        if unfinished {
+            // Only the subsequent native read can supply missing bytes.
+            self.reviewing(super::review::Progress::IncompleteOriginal);
         }
         // The factory can still own the management lock. Do not wait for
         // old signers or rename a live marker here. Only save an additional

@@ -1,9 +1,7 @@
 //! Local protection only. A selected Court receipt already exists in the
 //! native ledger. Neither a retained copy nor its absence can set or clear
 //! the consensus fault on another selection.
-#[cfg(test)]
-use super::super::Hash64;
-use super::super::{Inventory, ManifestV1, Ordering, review::Progress};
+use super::super::{Hash64, Inventory, ManifestV1, Ordering, Read, review::Progress};
 use super::{File, Guard, compare, invalid, io, mounted, regular};
 use kaspa_consensus_core::palw_state_v2::Gc2FaultReceipt;
 
@@ -28,6 +26,32 @@ pub(in super::super) fn check_fault(pin: ManifestV1, name: &str, bytes: &[u8]) -
 }
 
 impl Guard {
+    // A reorg may remove the selected receipt before a restart. Preserve
+    // the exact observation committed by the stopped issuer's local intent,
+    // even if the final link or cleanup did not finish. This does not
+    // establish a fault on the new branch or supply a clearance.
+    pub(in super::super) fn finish_retained_fault(&self, block: Hash64) -> io::Result<()> {
+        if !self.custody_stopped() || self.corrected.is_some() || self.published.load(Ordering::Acquire) {
+            return Err(invalid("retained fault save requires the stopped predecessor before publication"));
+        }
+        self.check_stopped_owner()?;
+        let name = format!("{FAULT}{block}");
+        let (path, pending) = self.incident_path(&name)?;
+        if !pending || !regular(&path)? {
+            return Err(super::unavailable("retained Court fault needs its original intent and complete receipt"));
+        }
+        let source = File::open(&path)?;
+        mounted::same(&source, &path)?;
+        let mut bytes = Vec::new();
+        (&source).take(4097).read_to_end(&mut bytes)?;
+        check_fault(self.manifest, &name, &bytes)?;
+        mounted::same(&source, &path)?;
+        // resume_incident locks and compares the existing intent and
+        // rechecks the complete file. Never append to a partial receipt.
+        self.resume_incident(&name, &source, &[&bytes])?;
+        self.check_stopped_owner()
+    }
+
     // Recheck the physical publication after the factory revalidated
     // the DB owner. An old read cannot complete a different intent or
     // convert a changed selected cut into an additional custody loss.
@@ -210,4 +234,67 @@ fn stopped_reopen_reacquires_only_the_selected_fault_matching_the_original_inten
         reopened.published.store(true, Ordering::Release);
         assert!(reopened.reacquire_selected_fault(receipt, || panic!()).is_err());
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn stopped_reader_finishes_only_complete_retained_faults_after_the_selected_branch_changes() {
+    use super::super::{fs, tests::local};
+    use super::Pending;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let active = dir.path().canonicalize().unwrap();
+    let old = local(&active);
+    let pin = old.manifest;
+    old.seal(true).unwrap();
+    old.publish_companion().unwrap();
+    old.mark_stopped().unwrap();
+    let stage = |number| {
+        let receipt = fault_fixture(pin, number);
+        let bytes = borsh::to_vec(&(pin, receipt)).unwrap();
+        let name = format!("{FAULT}{}", receipt.accepting_block());
+        let row = Pending::new(&active, &name, &[&bytes]).unwrap();
+        drop(row.begin(&old, false).unwrap());
+        fs::write(&row.data, &bytes).unwrap();
+        (row, bytes)
+    };
+    let (complete, original) = stage(91);
+    let held = File::open(&complete.data).unwrap();
+    let (linked, full) = stage(92);
+    fs::hard_link(&linked.data, &linked.original).unwrap();
+    let linked_file = File::open(&linked.original).unwrap();
+    let (short, partial) = stage(93);
+    fs::write(&short.data, &partial[..17]).unwrap();
+    let (changed, changed_bytes) = stage(94);
+    fs::write(&changed.intent, [3u8; 32]).unwrap();
+    let (missing, without_intent) = stage(95);
+    fs::remove_file(&missing.intent).unwrap();
+    drop(old);
+
+    // There is no selected receipt callback here. Neither a new view
+    // nor a separate cause can replace incomplete evidence.
+    let reader = local(&active);
+    reader.held.store(true, Ordering::Release);
+    let review = reader.incident_inventory(Inventory::Review).unwrap();
+    reader.prepare_stopped_reader();
+    assert!(complete.intent.exists() && complete.data.exists() && !complete.original.exists());
+    assert!(linked.intent.exists() && linked.data.exists() && linked.original.exists());
+    drop(review);
+    reader.prepare_stopped_reader();
+    for (row, file, expected) in [(&complete, held, original), (&linked, linked_file, full)] {
+        mounted::same(&file, &row.original).unwrap();
+        assert_eq!(fs::read(&row.original).unwrap(), expected);
+        assert!(!row.intent.exists() && !row.data.exists());
+    }
+    assert_eq!(fs::read(&short.intent).unwrap(), short.digest);
+    assert_eq!(fs::read(&short.data).unwrap(), &partial[..17]);
+    assert_eq!(fs::read(&changed.intent).unwrap(), [3u8; 32]);
+    assert_eq!(fs::read(&changed.data).unwrap(), changed_bytes);
+    assert_eq!(fs::read(&missing.data).unwrap(), without_intent);
+    assert!(!missing.intent.exists());
+    assert!(!short.original.exists() && !changed.original.exists() && !missing.original.exists());
+    assert!(reader.is_held() && reader.permit().is_err());
+    reader.published.store(true, Ordering::Release);
+    fs::write(&short.data, &partial).unwrap();
+    assert!(reader.finish_retained_fault(Hash64::from_u64_word(93)).is_err());
+    assert!(short.intent.exists() && short.data.exists() && !short.original.exists());
 }
