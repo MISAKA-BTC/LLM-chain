@@ -99,10 +99,20 @@ fn history_family_capacity_preserves_both_alias_checks_and_the_actual_inputs() {
                 for inputs in 1..=4 {
                     let usage = ml.times(checks + u64::from(inputs)).unwrap();
                     let tx = carrier(payload.clone(), inputs);
+                    let mut draft = tx.clone();
+                    for input in &mut draft.inputs {
+                        input.signature_script.clear();
+                    }
+                    let mut plan = Block::default();
+                    let mut archive = Block::default();
+                    assert_eq!(plan.reserve_family_plan(true, roles, None, Some(&draft.inputs)).is_ok(), usage.fits(TX_MAX));
+                    assert_eq!(archive.reserve_archive_draft(&draft, None).is_ok(), usage.fits(TX_MAX));
                     let mut block = Block::default();
                     assert_eq!(native_static(&tx).ok(), usage.fits(TX_MAX).then_some(usage));
                     assert_eq!(block.reserve_native(&tx).is_ok(), usage.fits(TX_MAX));
                     assert_eq!(block.used(), if usage.fits(TX_MAX) { usage } else { Default::default() });
+                    assert_eq!(plan.used(), block.used());
+                    assert_eq!(archive.used(), block.used());
                 }
             }
         }
@@ -169,6 +179,18 @@ fn family_plan_preserves_payer_shape_and_rejects_missing_or_conflicting_inputs()
             assert_eq!(plan.used(), expected.unwrap_or_default());
         }
     }
+    // All three malformed Prefix proposals would fit by count alone.
+    let draft = carrier(raw(TFO2, &family(3, 1, true, false)), 1);
+    let decode = |n| borsh::from_slice::<prefix::PalwPrefixDependencyEnvelopeV1>(&fpr(draft.payload.clone(), n, false)[4..]).unwrap();
+    let mut duplicate = decode(2);
+    duplicate.exports[1].intent.ordinal = 0;
+    let mut reversed = decode(2);
+    reversed.exports.reverse();
+    for bad in [decode(0), duplicate, reversed] {
+        assert!(plan.reserve_family_plan(false, 1, Some(&bad), Some(&draft.inputs)).is_err());
+        assert!(plan.reserve_archive_draft(&draft, Some(&bad)).is_err());
+    }
+    assert_eq!(plan.used(), Scheme::MlDsa87.cost().times(18).unwrap());
     let inner = raw(TFO2, &family(3, 1, true, false));
     let other = borsh::from_slice::<prefix::PalwPrefixDependencyEnvelopeV1>(&fpr(inner.clone(), 1, false)[4..]).unwrap();
     let draft = carrier(fpr(inner, 0, true), 1);

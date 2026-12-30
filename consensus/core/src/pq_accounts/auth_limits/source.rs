@@ -621,7 +621,8 @@ mod tests {
     fn legacy_checks_keep_the_original_gas_domain_until_activation_and_refuse_unbounded_coexistence() {
         let genesis = Hash64::from_u64_word(123);
         for (falcon, len) in [(false, KEY_PAIR_BYTES + 4627), (false, KEY_PAIR_BYTES + 4627 + 29792), (true, 897 + 666)] {
-            for gas in [F003_VERIFY_GAS - 1, F003_VERIFY_GAS, 8 * F003_VERIFY_GAS, 9 * F003_VERIFY_GAS] {
+            for gas in [F003_VERIFY_GAS - 1, F003_VERIFY_GAS, 8 * F003_VERIFY_GAS, 9 * F003_VERIFY_GAS,
+                crate::evm::MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK] {
                 let raw = envelope(falcon, gas, len);
                 let (static_cost, _) = evm_static(&raw).unwrap();
                 assert_eq!(evm_static_at(&raw, genesis, u64::MAX).unwrap(), (static_cost, gas));

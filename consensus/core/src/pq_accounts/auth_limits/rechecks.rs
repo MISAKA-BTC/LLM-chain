@@ -242,16 +242,42 @@ pub(crate) struct Operation {
 }
 
 pub(crate) fn operation() -> Operation {
+    operation_from(Usage::default())
+}
+
+fn operation_from(subtotal: Usage) -> Operation {
     let outer = FOLD.with(|state| {
         let mut slot = state.borrow_mut();
         let Some(active) = slot.as_mut() else { return false };
         if active.operation.is_some() {
             return false;
         }
-        active.operation = Some(Usage::default());
+        active.operation = Some(subtotal);
         true
     });
     Operation { outer, local: std::marker::PhantomData }
+}
+
+/// A retained SCHEDULE round can have interleaved enrollment copies.
+/// Keep only this round's operation subtotal during one checkpoint scan.
+/// The enclosing block already paid for each preceding copy. A nested
+/// scan remains part of the caller's operation, including its own inputs.
+#[derive(Default)]
+pub(crate) struct ScheduleEnrollment(Usage);
+
+impl ScheduleEnrollment {
+    pub(crate) fn read<T>(&mut self, read: impl FnOnce() -> T) -> io::Result<T> {
+        let guard = operation_from(self.0);
+        if !guard.outer {
+            return Ok(read());
+        }
+        let result = read();
+        if !in_operation() {
+            return Err(invalid());
+        }
+        self.0 = ReadMark::current().ok_or_else(invalid)?.0;
+        Ok(result)
+    }
 }
 
 impl Drop for Operation {
@@ -544,6 +570,32 @@ mod tests {
             });
             assert_eq!(result.is_ok(), subtotal == 2);
             assert_eq!(pass.used(), if subtotal == 2 { second.used() } else { prefix.used() });
+        }
+    }
+
+    #[test]
+    fn interleaved_schedule_enrollments_resume_only_their_own_paid_subtotal() {
+        let cost = Scheme::MlDsa87.cost();
+        for _ in 0..2 {
+            let mut block = Block::default();
+            let mut a = ScheduleEnrollment::default();
+            let mut b = ScheduleEnrollment::default();
+            with_selected_fold(Some(&mut block), || {
+                for _ in 0..3 {
+                    a.read(|| signatures(6)).unwrap().unwrap();
+                    b.read(|| signatures(6)).unwrap().unwrap();
+                }
+            }).unwrap();
+            assert_eq!(block.used(), cost.times(36).unwrap());
+            assert!(with_selected_fold(Some(&mut block), || {
+                let _ = a.read(|| signatures(2));
+            }).is_err());
+            assert_eq!(block.used(), cost.times(36).unwrap());
+            assert!(with_source_preparation(Some(&mut block), || {
+                signatures(17).unwrap();
+                let _ = ScheduleEnrollment::default().read(|| signatures(2));
+            }).is_err());
+            assert_eq!(block.used(), cost.times(36).unwrap());
         }
     }
 

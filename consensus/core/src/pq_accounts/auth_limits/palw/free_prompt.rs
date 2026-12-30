@@ -47,7 +47,12 @@ fn detached_prefix(prefix: &Prefix) -> io::Result<(usize, bool)> {
     let consumed = prefix.consumed.is_some();
     let n = prefix_checks(prefix.exports.len(), consumed)?;
     seats(n)?;
-    if prefix.exports.iter().any(|row| row.signature.len() != super::SIG)
+    // The inner original may still change before signing. The carrier
+    // cannot encode an empty FPR2 or reorder/duplicate export ordinals
+    // (PalwPrefixDependencyEnvelopeV1::check_v1). None means no wrapper.
+    if (!consumed && prefix.exports.is_empty())
+        || prefix.exports.windows(2).any(|rows| rows[0].intent.ordinal >= rows[1].intent.ordinal)
+        || prefix.exports.iter().any(|row| row.signature.len() != super::SIG)
         || prefix.consumed.as_ref().is_some_and(|row| row.signature.len() != super::SIG)
     {
         return Err(invalid());
