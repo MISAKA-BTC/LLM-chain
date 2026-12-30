@@ -17,7 +17,7 @@ use misaka_palw_positive_contract::{
     rows::NativeRowValue,
 };
 
-fn lines(
+pub(super) fn lines(
     view: &PalwStateCarriageVerifiedV1,
     a: &PositiveAssignmentRowsV2,
     f: &AssignmentProverFundingRow,

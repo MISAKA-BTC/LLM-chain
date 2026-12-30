@@ -1,10 +1,12 @@
 //! Observe a personal J account, including after its role is retired.
 //! The selected ledger records charges. Neither a missing coin nor a
 //! changed cursor is a receipt for a particular worker or service.
+mod full;
 mod partial;
 use super::*;
 use crate::positive_source::assignment::{AssignmentRefundCoin, committed_assignment_clock, compare};
 use borsh::BorshDeserialize;
+pub use full::AssignmentJoinFull;
 use kaspa_consensus_core::{
     palw_positive_assignment_funds_v2::retained_join_owner_at_use_v2, palw_positive_rows_v2::assignment::PositiveAssignmentRowsV2,
 };
@@ -27,9 +29,9 @@ pub struct AssignmentJoinObservation {
     pub ordered_carrier_index: Option<u32>,
     pub initial: u64,
     pub service_paid: u64,
-    /// Literal payments on the still-live cursor. Full has an independent
-    /// payment record and must not be reported as an empty partial list.
+    /// Literal nonterminal payments, including those preceding Full.
     pub partial_payments: Option<Vec<AssignmentSettlementRow>>,
+    pub full: Option<AssignmentJoinFull>,
     pub earned_due: u64,
     pub liability_floor: u64,
     pub remaining: u64,
@@ -147,8 +149,8 @@ fn account(
 
 /// Re-read by original op13 transaction ID on each tip or import. The
 /// caller also holds its session across the carriage and this observation.
-/// On live accounts check the literal partial service outputs. This is
-/// not a replay of script eligibility, Full payment lines or entitlement.
+/// Check literal partial and terminal payments. This does not replay
+/// entitlement, metadata performance, or ordinary sponsor eligibility.
 pub async fn observed_assignment_join(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
@@ -188,8 +190,8 @@ pub async fn observed_assignment_join(
     if creation.accepted_daa > view.parent_daa {
         return Err(missing());
     }
-    let partial_payments = if f.current_outpoint.is_some() {
-        Some(Box::pin(partial::check(client, params, publication, view, &a, &f, admission)).await?)
+    let (partial_payments, full) = if f.current_outpoint.is_some() {
+        (Some(Box::pin(partial::check(client, params, publication, view, &a, &f, admission)).await?), None)
     } else {
         let event = f.last_settlement.ok_or_else(missing)?;
         // Full has a separate terminal slot, no partial frame. Its
@@ -197,12 +199,9 @@ pub async fn observed_assignment_join(
         if event.digest.0 != creation.carrier_transaction.0 || remaining != 0 {
             return Err(missing());
         }
-        Box::pin(reopen(client, params, publication, creation, |tx| {
-            kaspa_consensus_core::palw_positive_relay_signature_v2::assignment_full_request_v2(tx) == Some(f.assignment)
-        }))
-        .await
-        .map_err(|_| missing())?;
-        None
+        let (prior, paid) =
+            Box::pin(full::check(client, params, publication, view, &a, &f, admission, event)).await.map_err(|_| missing())?;
+        (Some(prior), Some(paid))
     };
     let current = if let Some(point) = f.current_outpoint {
         let point = native_assignment_outpoint_v2(point);
@@ -225,6 +224,7 @@ pub async fn observed_assignment_join(
         initial: f.initial_locked,
         service_paid: f.fee.paid,
         partial_payments,
+        full,
         earned_due: f.earned_service_due,
         liability_floor: f.liability_floor,
         remaining,

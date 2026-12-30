@@ -609,11 +609,12 @@ mod tests {
 
 mod relay;
 pub use relay::{
-    AssignmentJoinObservation, AssignmentRefundDraft, AssignmentRefundFees, AssignmentRefundReceipt, AssignmentRefundSpend,
-    AssignmentRegistrationPlan, CasePaymentFees, CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration, CaseRelayWindow,
-    FUNDING_RELAY_REGISTER_CONTEXT_V2, SavedAssignmentRegistration, check_selected_case_payment, check_selected_scoped_case_payment,
-    check_selected_scoped_case_payment_with_fee, check_selected_scoped_case_payment_with_fees, observed_assignment_join,
-    plan_assignment_refund, plan_assignment_registration, resume_assignment_refund, selected_assignment_refund_receipt,
+    AssignmentJoinFull, AssignmentJoinObservation, AssignmentRefundDraft, AssignmentRefundFees, AssignmentRefundReceipt,
+    AssignmentRefundSpend, AssignmentRegistrationPlan, CasePaymentFees, CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration,
+    CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2, SavedAssignmentRegistration, check_selected_case_payment,
+    check_selected_scoped_case_payment, check_selected_scoped_case_payment_with_fee, check_selected_scoped_case_payment_with_fees,
+    observed_assignment_join, plan_assignment_refund, plan_assignment_registration, resume_assignment_refund,
+    selected_assignment_refund_receipt,
 };
 
 #[cfg(test)]

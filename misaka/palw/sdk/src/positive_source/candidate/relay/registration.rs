@@ -326,7 +326,7 @@ fn checkpoint_missing() -> io::Error {
 
 // Header H commits the state of its selected parent. Do not silently
 // replace an unavailable historical checkpoint with the latest state.
-async fn checkpoint(
+pub(super) async fn checkpoint(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
     block: Hash64,

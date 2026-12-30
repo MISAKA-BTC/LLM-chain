@@ -1,0 +1,278 @@
+//! Probe a selected terminal J debit. Never derive a payment or an
+//! entitlement from a disappeared coin, a nominal quote, or a later tip.
+mod lines;
+use super::*;
+use kaspa_consensus_core::{
+    palw_positive_assignment_funds_v2::assignment_tx_precedes_v2,
+    palw_positive_relay_signature_v2::{assignment_full_request_v2, assignment_relay_payload_v2},
+    palw_state_v2::check_bound_join_relay_v2,
+};
+
+pub struct AssignmentJoinFull {
+    pub debit: TransactionOutpoint,
+    pub at: AcceptedOrigin,
+    pub ordered_carrier_index: Option<u32>,
+    pub worker: Hash64,
+    pub admission: AcceptedMaterial,
+    pub services: Vec<(AcceptedMaterial, u64)>,
+    pub fee_refund: u64,
+    pub capital_refund: u64,
+    pub surplus_refund: u64,
+    pub returned: u64,
+    pub external_fee: u64,
+    /// Only available if the selected C projection exposed the original
+    /// Open and its accepted op8 could also be retrieved.
+    pub original_refund_before_daa: Option<u64>,
+}
+
+fn funding(view: &PalwStateCarriageVerifiedV1, f: &AssignmentProverFundingRow) -> io::Result<Box<AssignmentProverFundingRow>> {
+    let key = NativeRowKey::AssignmentProverFunding { assignment: f.assignment, prover: f.consent.prover };
+    let rows = PositiveRowsV2::new(&view.state);
+    let Some(NativeRowBody::AssignmentProverFunding(row)) = rows.read(key).map_err(|_| missing())?.map(|r| r.body) else {
+        return Err(missing());
+    };
+    row.validate_shape().map_err(|_| missing())?;
+    Ok(Box::new(row))
+}
+
+// op227 can expose Open while a Case has an unpaid first delivery. An
+// unused assignment or an empty queue gives no deadline evidence. Do
+// not substitute a current policy, custody duration or reserve horizon.
+async fn deadline(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    publication: &PositionPublication,
+    view: &PalwStateCarriageVerifiedV1,
+    a: &PositiveAssignmentRowsV2,
+) -> io::Result<Option<u64>> {
+    use crate::positive_source::{NextQuery, selected_next_source_payment, selected_relay_inputs};
+    let Some(used) = a.use_row.as_ref() else { return Ok(None) };
+    let query = NextQuery { selected_parent: publication.selected_block(), result: Hash64::from_bytes(used.result.0.0) };
+    let Ok(next) = Box::pin(selected_next_source_payment(client, params.genesis.hash, query)).await else { return Ok(None) };
+    let Ok(Some(report)) = next.status else { return Ok(None) };
+    let selected = report.status.as_ref().map_err(|_| missing())?;
+    if Some(selected.generation) != publication.virtual_generation()
+        || Some(selected.import_epoch) != publication.import_epoch()
+        || selected.case.as_bytes() != used.case.0.0
+        || selected.assignment.as_bytes() != a.assignment.id().0.0
+    {
+        return Err(missing());
+    }
+    let Ok(input) = Box::pin(selected_relay_inputs(client, &report, None)).await else { return Ok(None) };
+    if input.assignment != a.assignment || input.case.result != used.result || input.case.case != used.case {
+        return Err(missing());
+    }
+    let rows = PositiveRowsV2::new(&view.state);
+    let key = NativeRowKey::AssignmentJournalFrame { assignment: a.assignment.id(), ordinal: 0 };
+    let Some(NativeRowBody::AssignmentJournalFrame(frame)) = rows.read(key).map_err(|_| missing())?.map(|r| r.body) else {
+        return Err(missing());
+    };
+    let record = AssignmentJournalRecordViewV2::decode(&input.open_raw, input.open_raw.len() as u64).map_err(|_| missing())?;
+    let (open, _) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(&a.assignment, &frame, &record).map_err(|_| missing())?;
+    let end = open.relay_open().ok_or_else(missing)?.refund_before_daa();
+    let body = open.open.native_body();
+    Box::pin(reopen(client, params, publication, a.assignment.origin, |tx| tx.payload.strip_prefix(&[1, 0, 176]) == Some(body)))
+        .await?;
+    Ok(Some(end))
+}
+
+fn payments(
+    tx: &Transaction,
+    entries: &[UtxoEntry],
+    owner: Hash64,
+    worker: Hash64,
+    services: &[(AcceptedMaterial, u64)],
+    returned: u64,
+) -> io::Result<u64> {
+    let total = entries.iter().try_fold(0u64, |sum, entry| sum.checked_add(entry.amount)).ok_or_else(missing)?;
+    if total > MAX_SOMPI || tx.inputs.len() != entries.len() || services.len() > 2 {
+        return Err(missing());
+    }
+    let locked = entries.first().ok_or_else(missing)?.amount;
+    let mut left = locked;
+    for (i, (_, n)) in services.iter().enumerate() {
+        if !output_matches(tx, point(tx, i as u32), worker, *n) {
+            return Err(missing());
+        }
+        left = left.checked_sub(*n).ok_or_else(missing)?;
+    }
+    let mut first_change = services.len();
+    if left != returned {
+        return Err(missing());
+    }
+    if returned != 0 {
+        if !output_matches(tx, point(tx, first_change as u32), owner, returned) {
+            return Err(missing());
+        }
+        first_change += 1;
+    }
+    tx.outputs[first_change..]
+        .iter()
+        .try_fold(total - locked, |fee, o| fee.checked_sub(o.value).filter(|_| o.value > 0))
+        .ok_or_else(missing)
+}
+
+pub(super) async fn check(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    publication: &PositionPublication,
+    latest: &PalwStateCarriageVerifiedV1,
+    a: &PositiveAssignmentRowsV2,
+    f: &AssignmentProverFundingRow,
+    admission: AcceptedMaterial,
+    event: AcceptedMaterial,
+) -> io::Result<(Vec<AssignmentSettlementRow>, AssignmentJoinFull)> {
+    let at = event.origin;
+    let accepting = Hash64::from_bytes(at.accepting_block.0);
+    let end = Box::pin(deadline(client, params, publication, latest, a)).await?;
+    let (before, header) = Box::pin(registration::checkpoint(client, params, accepting)).await?;
+    if at.accepted_daa != header.daa_score
+        || at.accepted_blue_score != header.blue_score
+        || at.accepted_daa < a.assignment.source_consent.budget.retention_until
+        || end.is_some_and(|e| at.accepted_daa >= e)
+    {
+        return Err(missing());
+    }
+    let old = funding(&before, f)?;
+    let established = Box::new(journal(&before, f.assignment)?);
+    if established.assignment != a.assignment || established.use_row != a.use_row || established.journal != a.journal {
+        return Err(missing());
+    }
+    let prior = Box::pin(partial::check(client, params, publication, &before, &established, &old, admission)).await?;
+    // Do not let a prior payment disappear or change in the selected
+    // projection after Full. The original carriers were opened above.
+    if partial::lines(latest, a, f, admission)? != prior {
+        return Err(missing());
+    }
+    let lines = lines::collect(&before, latest, &established, &old, f, admission, &prior, event)?;
+    let returned = lines.refunds.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(missing)?;
+    let funding_point = old.current_outpoint.ok_or_else(missing)?;
+    let debit = native_assignment_outpoint_v2(funding_point);
+    let created = old.last_settlement.map_or(old.funding_origin, |m| m.origin);
+    let owner = kaspa_hashes::blake2b_512_address_payload(&old.payer_key);
+    let worker = kaspa_hashes::blake2b_512_address_payload(&a.assignment.worker_key);
+    let locked = old.remaining().map_err(|_| missing())?;
+    let rows = PositiveRowsV2::new(&before.state);
+    let read = |key| rows.read(key).ok().flatten().map(|r| r.body);
+    let purpose = RelayFundingPurposeV2::ProverJoin;
+    let Some(NativeRowBody::FundingRelayAuthorization(auth)) =
+        read(NativeRowKey::FundingRelayAuthorization { funding: funding_point, purpose })
+    else {
+        return Err(missing());
+    };
+    let Some(NativeRowBody::FundingRelayCustody(c)) = read(NativeRowKey::FundingRelayCustody { funding: funding_point, purpose })
+    else {
+        return Err(missing());
+    };
+    selected_pair(params, &auth, &c, &old.payer_key, before.parent_daa)?;
+    check_bound_join_relay_v2(&a.assignment, &old, &auth, &c, end).map_err(|_| missing())?;
+    if auth.terms.expected_amount != locked
+        || auth.terms.funding_outpoint != funding_point
+        || c.binding.is_none_or(|b| b.origin != created)
+        || !assignment_tx_precedes_v2(created, at)
+        || c.covered_until_daa(&auth).checked_sub(auth.policy.rollback_margin_daa).is_none_or(|e| at.accepted_daa >= e)
+    {
+        return Err(missing());
+    }
+    Box::pin(reopen(client, params, publication, auth.origin, |tx| {
+        funding_relay_carrier_matches_v2(&c.registration_body(&auth), &tx.payload)
+    }))
+    .await?;
+    let template = signature_template(&auth.terms, &old.payer_key)?;
+    let (pin, slot) = position(publication, at)?;
+    let scope = Some(InputScope::HistoricalCase((assignment_relay_payload_v2(f.assignment).len() - 3) as u64));
+    let (_, ordered_carrier_index, external_fee) =
+        Box::pin(accepted_with_scope(client, params, pin, &slot, scope, |source, tx, entries| {
+            let first = entries.first().ok_or_else(missing)?;
+            if source.as_bytes() != at.carrier_block.0
+                || assignment_full_request_v2(tx) != Some(f.assignment)
+                || tx.inputs.first().is_none_or(|i| i.previous_outpoint != debit)
+                || first.amount != locked
+                || first.is_coinbase
+                || first.block_daa_score != created.accepted_daa
+                || p2pkh_mldsa87_payload(&first.script_public_key) != Some(owner)
+                || entries.iter().any(|e| e.block_daa_score > at.accepted_daa || e.amount == 0)
+                || tx.inputs[0].signature_script != template.unlock_script(&c.relay_signature).map_err(|_| missing())?
+            {
+                return Err(missing());
+            }
+            template.verify_spend_signature(tx, first, &c.relay_signature).map_err(|_| missing())?;
+            payments(tx, &entries, owner, worker, &lines.services, returned)
+        }))
+        .await?;
+    drop(before);
+    if latest.parent == accepting {
+        if latest.parent_daa != at.accepted_daa {
+            return Err(missing());
+        }
+    } else {
+        let after = Box::pin(registration::after_settlement(client, params, accepting, at.accepted_daa)).await?;
+        if funding(&after, f)?.as_ref() != f {
+            return Err(missing());
+        }
+        lines.confirm(&after, funding_point, at.accepted_daa)?;
+    }
+    let [fee_refund, capital_refund, surplus_refund] = lines.refunds;
+    Ok((
+        prior,
+        AssignmentJoinFull {
+            debit,
+            at,
+            ordered_carrier_index,
+            worker,
+            admission,
+            services: lines.services,
+            fee_refund,
+            capital_refund,
+            surplus_refund,
+            returned,
+            external_fee,
+            original_refund_before_daa: end,
+        },
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn join_full_checks_literal_service_order_combined_refund_and_sponsor_change() {
+    let owner = Hash64::from_u64_word(1);
+    let worker = Hash64::from_u64_word(2);
+    let spk = |p: Hash64| p2pkh_mldsa87_spk(&p.as_bytes());
+    let source = |id| AcceptedMaterial {
+        origin: AcceptedOrigin {
+            carrier_block: NativeHash64([3; 64]),
+            accepting_block: NativeHash64([4; 64]),
+            carrier_transaction: NativeHash64([id; 64]),
+            accepted_tx_ordinal: 1,
+            event_ordinal: 0,
+            accepted_daa: 5,
+            accepted_blue_score: 4,
+        },
+        digest: Digest([id; 64]),
+    };
+    let tx = Transaction::new(
+        TX_VERSION,
+        vec![
+            TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(6), 0), vec![], 0, 1),
+            TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(7), 0), vec![], 0, 1),
+        ],
+        vec![
+            TransactionOutput::new(7, spk(worker)),
+            TransactionOutput::new(3, spk(worker)),
+            TransactionOutput::new(90, spk(owner)),
+            TransactionOutput::new(4, spk(owner)),
+        ],
+        0,
+        SUBNETWORK_ID_PALW_LIFECYCLE,
+        0,
+        assignment_relay_payload_v2(AssignmentId(Digest([8; 64]))).to_vec(),
+    );
+    let lines = [(source(10), 7), (source(11), 3)];
+    let mut entries = [UtxoEntry::new(100, spk(owner), 5, false), UtxoEntry::new(5, spk(owner), 5, false)];
+    assert_eq!(payments(&tx, &entries, owner, worker, &lines, 90).unwrap(), 1);
+    assert!(payments(&tx, &entries, worker, worker, &lines, 90).is_err());
+    assert!(payments(&tx, &entries, owner, worker, &[lines[1], lines[0]], 90).is_err());
+    assert!(payments(&tx, &entries, owner, worker, &lines, 94).is_err());
+    entries[1].amount = 3;
+    assert!(payments(&tx, &entries, owner, worker, &lines, 90).is_err());
+}

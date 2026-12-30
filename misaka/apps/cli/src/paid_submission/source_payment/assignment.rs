@@ -193,6 +193,33 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                 });
                 let point =
                     |p: kaspa_consensus_core::tx::TransactionOutpoint| json!({"transaction":p.transaction_id, "index":p.index});
+                let full = account.full.as_ref().map(|payment| {
+                    let services = payment
+                        .services
+                        .iter()
+                        .map(|(receipt, n)| {
+                            json!({
+                                "kind":if *receipt==payment.admission {"admission"} else {"retention"},
+                                "receipt":Hash64::from_bytes(receipt.digest.0),
+                                "transaction":Hash64::from_bytes(receipt.origin.carrier_transaction.0),
+                                "recipient":payment.worker, "amountSompi":n.to_string()
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    json!({
+                        "transaction":Hash64::from_bytes(payment.at.carrier_transaction.0),
+                        "acceptingBlock":Hash64::from_bytes(payment.at.accepting_block.0),
+                        "carrierBlock":Hash64::from_bytes(payment.at.carrier_block.0),
+                        "acceptedDaa":payment.at.accepted_daa.to_string(),"orderedCarrierIndex":payment.ordered_carrier_index,
+                        "debit":point(payment.debit),"serviceOutputs":services,"externalFeeSompi":payment.external_fee.to_string(),
+                        "refund":{"recipient":account.owner,"totalSompi":payment.returned.to_string(),
+                            "feeSompi":payment.fee_refund.to_string(),"capitalSompi":payment.capital_refund.to_string(),
+                            "surplusSompi":payment.surplus_refund.to_string()},
+                        "originalRefundBeforeDaa":payment.original_refund_before_daa.map(|n|n.to_string()),
+                        "originalRefundBoundChecked":payment.original_refund_before_daa.is_some(),
+                        "relaySignatureChecked":true,"eligibilityReplayed":false,"metadataPerformanceReplayed":false
+                    })
+                });
                 json!({
                     "kind":"selectedAssignmentJoin", "readOnly":true, "account":"J", "assignment":args.assignment, "joinTransaction":join, "status":"observed",
                     "network":params.net.to_string(), "genesis":params.genesis.hash,
@@ -210,7 +237,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                     "sompi":{"initial":account.initial.to_string(), "remaining":account.remaining.to_string(),
                         "servicePaidOnLedger":account.service_paid.to_string(), "earnedServiceDue":account.earned_due.to_string(),
                         "liabilityFloor":account.liability_floor.to_string()},
-                    "liveUtxoChecked":checked, "liveUtxo":live, "partialServiceOutputs":partials, "fullPaymentLinesVerified":false,
+                    "liveUtxoChecked":checked, "liveUtxo":live, "partialServiceOutputs":partials, "fullPaymentLinesVerified":full.is_some(),"full":full,
                     "signingAuthorized":false, "spendingAuthorized":false, "submissionAuthorized":false, "fullSettlementAuthorized":false
                 })
             }

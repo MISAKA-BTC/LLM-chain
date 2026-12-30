@@ -3,7 +3,8 @@
 mod execution;
 mod poster;
 pub use poster::{
-    AssignmentJoinObservation, AssignmentRefundDraft, AssignmentRefundFees, observed_assignment_join, plan_assignment_refund,
+    AssignmentJoinFull, AssignmentJoinObservation, AssignmentRefundDraft, AssignmentRefundFees, observed_assignment_join,
+    plan_assignment_refund,
 };
 mod registration;
 pub use execution::{
