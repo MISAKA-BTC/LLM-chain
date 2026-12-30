@@ -373,7 +373,7 @@ impl Factory {
     // The native replay runs without a management lock. The only mutation
     // allowed here is the checked trust head of this exact reopened owner.
     pub(super) fn finish_recovery_handoff(
-        &self, key: u64, db: &DB, consensus: &Consensus, generation: &Generation,
+        &self, key: u64, db: &DB, consensus: &Consensus, generation: &Generation, progress: &mut Recorder<'_>,
     ) -> ConsensusCreationResult<()> {
         let params = &self.config.params;
         if trust::candidate(params).map_err(hold)?.is_none() { return Ok(()); }
@@ -411,14 +411,29 @@ impl Factory {
         if changed {
             return Err(hold("recovery committed, reopen the corrected issuer with the same operator pins"));
         }
-        // The second cold open must still match after native history replay.
-        let store = self.management_store.read();
-        let _generation = store.generation_guard();
-        let mut observed = store.writer_metadata().map_err(hold)?;
-        require_writer_image(&observed, &before).map_err(hold)?;
-        bind_checked(db, token).map_err(hold)?;
-        trust::stage(params, &mut observed.props, true, |_, _| Err(invalid("cannot advance a recovered origin"))).map_err(hold)?;
-        checked.publish().map_err(hold)
+        // Never repeat adoption or take a new selected cut after a wait.
+        // A held reader may only reopen for inspection. Its original clock
+        // cannot authorize a retry through the active writer path.
+        self.publish_verified_writer(db, &before, progress, |props| {
+            trust::stage(params, props, true, |_, _| Err(invalid("cannot advance a recovered origin")))?;
+            checked.publish()
+        }).map_err(hold)
+    }
+
+    // Both import and cold reopen must re-read the exact durable image on
+    // each attempt. Drop both locks before the recorder waits for resources.
+    fn publish_verified_writer(
+        &self, db: &DB, expected: &MultiConsensusMetadata, progress: &mut Recorder<'_>,
+        mut finish: impl FnMut(&mut HashMap<Vec<u8>, Vec<u8>>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        progress.retry(|_| {
+            let store = self.management_store.read();
+            let _generation = store.generation_guard();
+            let mut observed = store.writer_metadata().map_err(availability::completed)?;
+            require_writer_image(&observed, expected)?;
+            bind_checked(db, &observed.props[VERIFIED])?;
+            finish(&mut observed.props)
+        })
     }
 
     pub(super) fn recovery_import(&self, progress: &mut Recorder<'_>) -> ConsensusCreationResult<Option<Import>> {
@@ -965,12 +980,7 @@ impl Import {
         }
         // Both an ambiguous management write and a failed retirement may
         // leave the new DB selected. Neither can expose its signing lease.
-        progress.retry(|_| {
-            let store = factory.management_store.read();
-            let _generation = store.generation_guard();
-            let observed = store.writer_metadata().map_err(availability::completed)?;
-            require_writer_image(&observed, &retired)?;
-            bind_checked(db, &observed.props[VERIFIED])?;
+        factory.publish_verified_writer(db, &retired, progress, |_| {
             self.generation.check_destination(&factory.db_root_dir)?;
             freshness::ready(&factory.config.params, true)?;
             checked.publish()
@@ -1058,6 +1068,52 @@ mod tests {
         assert!(!dir.exists());
         retire_copy(root, &active, &prior, &meta).unwrap();
         assert!(root.join("replacement/CURRENT").exists());
+    }
+
+    #[test]
+    fn cold_publication_after_resource_refusal_rebinds_the_same_db_and_durable_originals() {
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let factory = super::super::g14_orphan_dir_tests::cleanup_factory(temp.path());
+        let open = |name: &str| {
+            kaspa_database::prelude::ConnBuilder::default().with_files_limit(16).with_db_path(temp.path().join(name)).build().unwrap()
+        };
+        let db = open("active");
+        let expected = {
+            let mut store = factory.management_store.write();
+            let ConsensusEntryType::New(active) = store.active_consensus_entry().unwrap() else { panic!() };
+            let token = bind_checked(&db, &mark(active.key, &"ab".repeat(32))).unwrap();
+            store.save_new_active_consensus(active).unwrap();
+            let mut meta = store.writer_metadata().unwrap();
+            meta.props.insert(VERIFIED.to_vec(), token);
+            meta.props.insert(b"original".to_vec(), vec![1]);
+            store.recovery_batch(&meta, None).unwrap();
+            meta
+        };
+        // An unconfigured test recorder returns each refusal directly,
+        // so we can change the durable image between attempts without sleep.
+        let mut progress = Recorder::start(&factory.db_root_dir, &factory.config.params);
+        let refusal = factory.publish_verified_writer(&db, &expected, &mut progress, |props| {
+            assert!(factory.management_store.try_write().is_none());
+            assert_eq!(props.get(b"original".as_slice()), Some(&vec![1]));
+            Err(Wait::Memory.error("selected row"))
+        });
+        assert_eq!(Wait::classify(&refusal.unwrap_err()), Some(Wait::Memory));
+        assert!(factory.management_store.try_write().is_some());
+        drop(db);
+        let reopened = open("active");
+        let mut read = false;
+        factory.publish_verified_writer(&reopened, &expected, &mut progress, |_| {
+            read = true;
+            Ok(())
+        }).unwrap();
+        assert!(read);
+        let rejected = |_: &mut HashMap<Vec<u8>, Vec<u8>>| -> io::Result<()> { panic!("different owner reached publication") };
+        assert!(factory.publish_verified_writer(&open("other"), &expected, &mut progress, rejected).is_err());
+        let mut changed = expected.clone();
+        changed.props.insert(b"original".to_vec(), vec![2]);
+        factory.management_store.write().recovery_batch(&changed, None).unwrap();
+        let error = factory.publish_verified_writer(&reopened, &expected, &mut progress, rejected).unwrap_err();
+        assert_eq!(Wait::classify(&error), None);
     }
 
     #[test]
