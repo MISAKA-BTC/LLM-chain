@@ -169,6 +169,24 @@ pub(in crate::palw_state_v2) fn check_court_debit(
     accounting::check_disbursement(state, id, r.awarded, r.finder_output, None)
 }
 
+// GC2CRT03 never submits a height-only supplier default to settle_supplier.
+// Neither a refutation of the Miner or Panel nor model retirement debits
+// this CommonService lot. The native release closes the full hold once.
+// Keep this projection local to the selected V3 contract.
+pub(super) fn supplier_lot(c: Contract, held: bool) -> Lot {
+    Lot {
+        funding: c.bond,
+        owner: c.operator,
+        index: c.index,
+        model: c.model,
+        purpose: Purpose::CommonService,
+        remaining: if held { c.cap } else { 0 },
+        liability_until: None,
+        held,
+        sequence: u64::from(!held),
+    }
+}
+
 /// Resolve the original *response* liability independently of the current
 /// input owner.  A released lot cannot establish a new hold.
 pub(in crate::palw_state_v2) fn supplier_origin(
@@ -180,17 +198,26 @@ pub(in crate::palw_state_v2) fn supplier_origin(
 ) -> io::Result<(Hash64, bool)> {
     let c: Contract = route.aux_row(TABLE, &row(SUPPLIER, claim.as_byte_slice())).ok_or_else(invalid)?;
     let lot: Lot = route.aux_row(TABLE, &lot_key(c.bond, c.index)).ok_or_else(invalid)?;
+    let source: Source = route.aux_row(TABLE, &source_key(c.bond)).ok_or_else(invalid)?;
+    let balance = route.aux.get(&(TABLE, balance_key(c.bond))).map(|raw| borsh::from_slice::<u64>(raw)).transpose()?.unwrap_or(0);
     let pointer = route
         .aux
         .get(&(TABLE, Duty::Qf1Supplier.key(claim, c.bond)))
         .map(|raw| borsh::from_slice::<(PalwBondKeyV2, u64)>(raw))
         .transpose()?;
+    // The bond can also carry other QF1 roles and unrelated reservations.
+    // Compare face values, never reprice the duty at today's collateral.
     if (c.block, c.deadline, c.bond, c.index, c.cap) != (block, deadline, terms.bond, terms.lot, terms.principal)
-        || (lot.funding, lot.index, lot.model, lot.owner) != (c.bond, c.index, c.model, c.operator)
-        || lot.purpose != Purpose::CommonService
-        || lot.remaining > c.cap
-        || !lot.held && lot.remaining != 0
+        || c.cap == 0
+        || c.actor != c.operator
+        || c.index == 0
+        || c.index > source.sequence
+        || (source.funding, source.owner) != (c.bond, c.operator)
+        || source.reserved < balance
+        || balance < lot.remaining
+        || lot != supplier_lot(c, lot.held)
         || pointer != lot.held.then_some((c.bond, c.index))
+        || route.duty_lot_owners.get(&(c.bond, c.index)).copied() != lot.held.then_some((Duty::Qf1Supplier.tag(), claim))
     {
         return Err(invalid());
     }
@@ -314,34 +341,52 @@ mod supplier_tests {
             deadline: 100,
         };
         let terms = SupplierTerms { bond, lot: 1, principal: 50, maximum_total_fee: 11, max_until_exclusive: 100 };
-        let mut lot = Lot {
-            funding: bond,
-            owner: c.operator,
-            index: c.index,
-            model: c.model,
-            purpose: Purpose::CommonService,
-            remaining: c.cap,
-            liability_until: None,
-            held: true,
-            sequence: 0,
-        };
+        let mut lot = supplier_lot(c, true);
+        let source = Source { funding: bond, owner: c.operator, reserved: 90, sequence: 3 };
+        let source_row = (TABLE, source_key(bond));
+        let counter = (TABLE, balance_key(bond));
+        route.aux.insert(source_row.clone(), borsh::to_vec(&source).unwrap());
+        route.aux.insert(counter.clone(), borsh::to_vec(&70u64).unwrap());
         let pointer = (TABLE, Duty::Qf1Supplier.key(claim, bond));
         let principal = (TABLE, lot_key(bond, c.index));
         route.aux.insert((TABLE, row(SUPPLIER, claim.as_byte_slice())), borsh::to_vec(&c).unwrap());
         route.aux.insert(principal.clone(), borsh::to_vec(&lot).unwrap());
         assert!(supplier_origin(&route, claim, c.block, 100, terms).is_err());
-        route.aux.insert(pointer.clone(), borsh::to_vec(&(bond, c.index)).unwrap());
+        let bytes = borsh::to_vec(&(bond, c.index)).unwrap();
+        route.update_bmr1_indexes(&pointer, Some(&bytes)).unwrap();
+        route.aux.insert(pointer.clone(), bytes);
         let id = offence_id(claim, SUPPLIER, c);
         assert_eq!(supplier_origin(&route, claim, c.block, 100, terms).unwrap(), (id, true));
         assert!(supplier_origin(&route, claim, c.block, 99, terms).is_err());
         assert!(supplier_origin(&route, claim, c.block, 100, SupplierTerms { principal: 51, ..terms }).is_err());
+        for altered in [
+            Lot { remaining: 49, ..lot },
+            Lot { remaining: 0, sequence: 1, ..lot },
+            Lot { sequence: 1, ..lot },
+            Lot { liability_until: Some(100), ..lot },
+        ] {
+            route.aux.insert(principal.clone(), borsh::to_vec(&altered).unwrap());
+            assert!(supplier_origin(&route, claim, c.block, 100, terms).is_err());
+        }
+        route.aux.insert(principal.clone(), borsh::to_vec(&lot).unwrap());
+        for balance in [49u64, 91] {
+            route.aux.insert(counter.clone(), borsh::to_vec(&balance).unwrap());
+            assert!(supplier_origin(&route, claim, c.block, 100, terms).is_err());
+        }
+        route.aux.insert(counter, borsh::to_vec(&20u64).unwrap());
+        route.aux.insert(source_row, borsh::to_vec(&Source { reserved: 40, ..source }).unwrap());
         lot.remaining = 0;
         lot.held = false;
         lot.sequence += 1;
         route.aux.insert(principal.clone(), borsh::to_vec(&lot).unwrap());
         assert!(supplier_origin(&route, claim, c.block, 100, terms).is_err());
+        route.update_bmr1_indexes(&pointer, None).unwrap();
         route.aux.remove(&pointer);
         assert_eq!(supplier_origin(&route, claim, c.block, 100, terms).unwrap(), (id, false));
+        for sequence in [0, 2] {
+            route.aux.insert(principal.clone(), borsh::to_vec(&Lot { sequence, ..lot }).unwrap());
+            assert!(supplier_origin(&route, claim, c.block, 100, terms).is_err());
+        }
         lot.purpose = Purpose::GateC;
         route.aux.insert(principal, borsh::to_vec(&lot).unwrap());
         assert!(supplier_origin(&route, claim, c.block, 100, terms).is_err());
