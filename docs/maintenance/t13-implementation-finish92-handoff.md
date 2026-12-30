@@ -3165,3 +3165,19 @@ f0bf9f75afからRust 25ファイル +973/−209、回帰5件追加。DB・署名
 0d7f8888bcからRust 22ファイル +904/−61、回帰7件追加。新規台帳・wire・署名形式・DB変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・最終再提示・Full通常受付が残る。RFC-0010 §11.1の未割当番号・domainは作らず、旧r1の原本から拡張権限を生成しない。R06系5件は保存下限前の実支出、単一Claim照会、全期間の提供者別履行・失権・全額精算。R05・R17は実原本、審査済み読取器・再計算器、独立配布と承認、原因別解除を残す。①は型検査・ビルド・回帰実行・[46行とTB1追加6群](t13-recovery-closure-drill.md#funds258)、R19独立監査・R63資源実測・R66性能を別判定。
 
 構文検査はLLMarket Rust 1102、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio 867deaeは変更なし。差分検査、LLMarket 348a9547dc・Studio 44faee8への仮マージで競合なし。既存のAGENTS.md変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予約額不足でプレビューのみ。公開操作、実資金操作、配備、pushなし。
+
+<a id="handoff259"></a>
+## 第259回　EVMを利用しない市場と支払履歴の照合
+
+M01〜M04・S12・C03・R27は静的確認済み。moe3_order.rs の accepted_for_market が先頭入力をML-DSA-87で認証。position_fill.rs は新契約の登録済み報酬先へ直接付与。EVM口座・Gas・ブリッジ・市場用のFalcon登録・中間Transferを利用者に求めない。本人入力、通常の手数料・nonce、旧契約は維持。①は `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`native_last_round_partial_fifo_restart_and_boundary_reorg`、`tx06_native_two_market_suffix_reverts_prices_allowance_nonce_and_payout` と[同一会期の一巡](t13-recovery-closure-drill.md#funds259)を確認。未実証。
+
+EVM非搭載時の有償PQ起動は未達。daemon.rs は非搭載時にEVM発効予定を拒否し、paid_native_pq.rs は有償構成に所有者占有照会用の同予定を要求。consensus/mod.rs も非搭載での有償Falcon・native PQ登録を拒否する。既存所有者の不在を推定しない。①は `native_only_build_requires_an_unscheduled_evm_lane_in_resolved_parameters`、`paid_pq_trials_require_the_original_occupancy_and_recovery_floors_before_pinning` とD07を維持。
+
+- 7becef8183。A・Jの支払を受付と保管に分ける条件を、選択行と原本の検査で共用。既存の順逆の履歴走査に、支払済みの役務だけの一時索引を追加し、メモリと作業量を予約。旧r1の追加受付記録は任意。支払済み保管料の原本欠落、重複、額・提供者・受理位置の相違は拒否。①は `retained_paid_writer_data_follows_open_and_the_retired_join_in_either_direction`、`retained_paid_storage_requires_one_exact_earlier_writer_payload_before_publication` を確認。
+- 6dac54b330。C口でop12前後の選択状態、役務の受領票、一回消費行と実支出、保管留保、後継原資をSDKで再照合。非GC2の受理順は自ノード観測に依存し、保管原本がなければ再取得まで保留。①は `posting_requires_the_same_first_response_and_accepted_carriers`、`posted_debit_requires_the_service_marker_for_the_spent_coin`、`one_source_debit_preserves_service_reserve_and_prior_payments` を確認。
+- ec0069c945。単一Claimから実支出に一致する別Claimの生成履歴を照合。別Claimの費用は足さない。①は `single_claim_reverse_walk_binds_external_reference_change_to_its_selected_creation`、`single_claim_joins_only_spent_change_and_rejects_conflicting_external_receipts`、`supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_reorg` を確認。
+- d199e0d892。停止原因の保存再試行前に読取中の承認原本・配布・所有者・停止印の変更を検出。①は `cold_review_retries_on_changed_originals_before_the_full_inventory_is_available`、`original_review_requires_every_retained_cause_and_both_operator_pins_and_never_releases` を確認。
+
+84690ffc12以降、Rust 22ファイル +1,052/−97、回帰8件追加。DB・wire・署名形式は維持。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付、R06系5件は履歴下限前の実支出・未消費の別Claim由来の釣銭と全期間の履行・失権・全額精算、R05系2件は実原本、独立配布・承認、審査済み読取器・再計算器と原因別解除を残す。型検査・ビルド・試験・R19独立監査・R63資源実測・R66性能は①の担当。
+
+構文検査はLLMarket Rust 1105、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio 867deaeは変更なし。差分検査合格。LLMarket 348a9547dc、Studio 44faee8への仮マージで競合なし。既存のAGENTS.md変更を保全。 [合成入力8件](t13-recovery-closure-api.md)は予算予約額未満でプレビューのみ。公開操作、実資金操作、配備、pushなし。
