@@ -3,8 +3,10 @@
 use super::*;
 use crate::{
     palw_positive_court_v2::coordinator::assignment_body::{PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2},
+    palw_positive_source_geometry_v2::StoredUnitV2,
     palw_positive_source_read_v2::{SourceScopeKindV2, SourceScopeV2},
     palw_positive_source_v2::history::{request_body_data, response_body_data},
+    palw_prompt_ids_v1::PalwPromptIdsFormV1,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
 };
@@ -23,12 +25,17 @@ impl PositiveSourcePaymentV2 {
     /// original role signature must still be authenticated by the caller
     /// and native replay respectively. No authority follows from parsing.
     pub fn source_duty_for_unit_v2(case: Hash64, tx: &Transaction, unit: u64, catalog_units: u64) -> Option<Hash64> {
-        Self::source_scope_for_unit_v2(case, tx, unit, catalog_units).map(|(id, _)| id)
+        Self::source_scope_for_unit_v2(case, tx, unit, catalog_units).map(|(request, _)| Hash64::from_bytes(request.id().0.0))
     }
 
     /// As above, retaining the original kind and source independently of
     /// the request range and any requester. The response must cite this ID.
-    pub fn source_scope_for_unit_v2(case: Hash64, tx: &Transaction, unit: u64, catalog_units: u64) -> Option<(Hash64, SourceScopeV2)> {
+    pub fn source_scope_for_unit_v2(
+        case: Hash64,
+        tx: &Transaction,
+        unit: u64,
+        catalog_units: u64,
+    ) -> Option<(SourceRequest, SourceScopeV2)> {
         use misaka_palw_positive_contract::messages::SourceKind;
         let request = request_body_data(literal_source_body(tx)?).ok()?;
         request.validate(catalog_units).ok()?;
@@ -39,7 +46,32 @@ impl PositiveSourcePaymentV2 {
             SourceKind::ArtifactInventory => SourceScopeKindV2::ArtifactInventory,
             SourceKind::Input => SourceScopeKindV2::Input,
         };
-        Some((Hash64::from_bytes(request.id().0.0), SourceScopeV2 { kind, source: Hash64::from_bytes(request.source.0) }))
+        Some((request, SourceScopeV2 { kind, source: Hash64::from_bytes(request.source.0) }))
+    }
+
+    /// Cross-check the actual member of an accepted range independently of
+    /// the payment DTO. This checks the opening against the literal duty.
+    /// The native reader still binds the Job, class, prefill and inventory.
+    pub fn source_delivery_matches_unit_v2(
+        request: &SourceRequest,
+        response: &Transaction,
+        unit: u64,
+        catalog_units: u64,
+        opening_bytes: u64,
+        network: PalwPromptIdsFormV1,
+    ) -> bool {
+        use crate::palw_positive_court_v2::coordinator::native_body::MAX_OPAQUE_BYTES_V2;
+        let Some(body) = literal_source_body(response) else { return false };
+        let Ok((id, raw)) = response_body_data(request.case, body) else { return false };
+        if id != request.id()
+            || raw.len() as u64 != opening_bytes
+            || opening_bytes > MAX_OPAQUE_BYTES_V2
+            || request.validate(catalog_units).is_err()
+            || !(request.first..request.end).contains(&unit)
+        {
+            return false;
+        }
+        authentic_opening(request, unit, catalog_units, network, raw)
     }
 
     pub fn source_response_duty_v2(case: Hash64, tx: &Transaction) -> Option<Hash64> {
@@ -91,6 +123,40 @@ impl PositiveSourcePaymentV2 {
     }
 }
 
+fn authentic_opening(request: &SourceRequest, unit: u64, catalog: u64, network: PalwPromptIdsFormV1, raw: &[u8]) -> bool {
+    use crate::{
+        palw_artifact::verify_artifact_opening_v1,
+        palw_prompt_ids_v1::{prompt_ids_tile_count_v1, prompt_token_ids_match_v1, verify_prompt_ids_opening_v1},
+    };
+    use misaka_palw_positive_contract::messages::SourceKind;
+    let root = Hash64::from_bytes(request.source.0);
+    let valid_count = |n| request.end <= n && n <= catalog;
+    // Held classes use tiles even on a flat network. Only the authenticated
+    // root of the original op3 can match. A flat list covers just unit zero.
+    if let Ok((index, data)) = StoredUnitV2::decode_opening(PalwPromptIdsFormV1::MerkleV1, 0, request, raw)
+        && index == unit
+    {
+        match data {
+            StoredUnitV2::Artifact(a) => return valid_count(u64::from(a.leaf_count)) && verify_artifact_opening_v1(&a, root).is_ok(),
+            StoredUnitV2::Input(t) => {
+                if prompt_ids_tile_count_v1(u64::from(t.prompt_token_count)).is_some_and(valid_count)
+                    && verify_prompt_ids_opening_v1(&root, t.prompt_token_count, &t).is_ok()
+                {
+                    return true;
+                }
+            }
+            StoredUnitV2::FlatInput(_) => return false,
+        }
+    }
+    if request.kind != SourceKind::Input || network != PalwPromptIdsFormV1::Flat || unit != 0 || request.end != 1 {
+        return false;
+    }
+    let Ok((0, StoredUnitV2::FlatInput(ids))) = StoredUnitV2::decode_opening(network, (raw.len() / 4) as u32, request, raw) else {
+        return false;
+    };
+    prompt_token_ids_match_v1(network, &ids, &root)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,15 +198,56 @@ mod tests {
         assert_eq!(read(&first, 6), None);
         assert_eq!(read(&first, 1), None);
         let scope = |req| PositiveSourcePaymentV2::source_scope_for_unit_v2(h(2), &duty(req), 2, 8).unwrap();
-        let (other_id, same) = scope(SourceRequest { first: 1, ..original });
-        assert_ne!(other_id, id);
-        assert_eq!(scope(original), (id, same));
+        let (other, same) = scope(SourceRequest { first: 1, ..original });
+        assert_ne!(other.id(), original.id());
+        assert_eq!(scope(original), (original, same));
         assert_eq!(same, SourceScopeV2 { kind: SourceScopeKindV2::Input, source: h(4) });
         assert_ne!(scope(SourceRequest { kind: SourceKind::ArtifactInventory, ..original }).1, same);
         assert_ne!(scope(SourceRequest { source: Digest(h(10).as_bytes()), ..original }).1, same);
         assert_eq!(read(&response, 2), None);
         assert_eq!(PositiveSourcePaymentV2::source_response_duty_v2(h(3), &response), None);
         assert_eq!(PositiveSourcePaymentV2::source_duty_for_unit_v2(h(2), &first, 2, 5), None);
+    }
+
+    #[test]
+    fn case_delivery_reopens_the_same_inventory_leaf_and_preserves_flat_unit_zero() {
+        use crate::{
+            palw_artifact::{PalwArtifactOperandV1, artifact_leaf_v1, artifact_root_v1, open_artifact_leaf_v1},
+            palw_prompt_ids_v1::{
+                PalwPromptIdsFormV1::{Flat, MerkleV1},
+                prompt_token_ids_commitment_v1,
+            },
+        };
+        use misaka_palw_positive_contract::messages::SourceKind;
+        let leaves = [0, 2].map(|offset| PalwArtifactOperandV1 {
+            tensor_name: "weights".into(),
+            layer: None,
+            row_start: offset,
+            bytes: vec![1, 2],
+        });
+        let root = artifact_root_v1(&leaves.iter().map(artifact_leaf_v1).collect::<Vec<_>>()).unwrap();
+        let request = SourceRequest {
+            version: 2,
+            revision: 1,
+            case: CaseId(Digest([3; 64])),
+            contract: Digest([4; 64]),
+            kind: SourceKind::ArtifactInventory,
+            source: Digest(root.as_bytes()),
+            first: 0,
+            end: 2,
+        };
+        let raw = borsh::to_vec(&open_artifact_leaf_v1(&leaves, 1).unwrap()).unwrap();
+        assert!(authentic_opening(&request, 1, 3, MerkleV1, &raw));
+        assert!(!authentic_opening(&request, 0, 3, MerkleV1, &raw));
+        assert!(!authentic_opening(&request, 1, 1, MerkleV1, &raw));
+        let ids = vec![1u32, 3, 7];
+        let commitment = prompt_token_ids_commitment_v1(Flat, &ids).unwrap();
+        let input = SourceRequest { kind: SourceKind::Input, source: Digest(commitment.as_bytes()), end: 1, ..request };
+        let list = borsh::to_vec(&ids).unwrap();
+        assert!(authentic_opening(&input, 0, 3, Flat, &list));
+        assert!(!authentic_opening(&input, 1, 3, Flat, &list));
+        assert!(!authentic_opening(&input, 0, 3, MerkleV1, &list));
+        assert!(!authentic_opening(&input, 0, 3, Flat, &list[1..]));
     }
 
     #[test]

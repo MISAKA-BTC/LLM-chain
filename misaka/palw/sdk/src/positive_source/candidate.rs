@@ -217,13 +217,6 @@ struct Delivery {
     payload: Vec<u8>,
 }
 
-fn match_duty(case: Hash64, response: &Transaction, original: Hash64) -> io::Result<()> {
-    if PositiveSourcePaymentV2::source_response_duty_v2(case, response) != Some(original) {
-        return Err(held());
-    }
-    Ok(())
-}
-
 fn receipts(charge: Charge) -> io::Result<(Receipt, Receipt)> {
     match charge {
         Charge::Unpaid { duty, response } | Charge::Paid { duty, response, .. } => Ok((duty, response)),
@@ -247,7 +240,16 @@ async fn selected_delivery(client: &(impl RpcApi + ?Sized), params: &Params, rep
     .await?;
     let position = Position::source(r)?;
     let (carrier, ordered_carrier_index, payload) = accepted_carrier(client, params, report, s, &position, |carrier, tx| {
-        match_duty(s.case, tx, original)?;
+        if !PositiveSourcePaymentV2::source_delivery_matches_unit_v2(
+            &original,
+            tx,
+            report.query.unit,
+            b.catalog.units,
+            b.unit_opening_bytes,
+            params.palw_prompt_ids_form_v1(),
+        ) {
+            return Err(held());
+        }
         PositiveSourcePaymentV2::source_payment_payload_v2(
             s.assignment,
             s.case,
@@ -359,13 +361,18 @@ mod tests {
             messages::{SourceKind, SourceRequest},
         };
         let h = Hash64::from_u64_word;
+        use kaspa_consensus_core::palw_prompt_ids_v1::{
+            PALW_PROMPT_IDS_TILE_LEN as TILE, PalwPromptIdsFormV1, prompt_ids_opening_v1, prompt_token_ids_root_v1,
+        };
+        let ids: Vec<_> = (0..4 * TILE).collect();
+        let root = prompt_token_ids_root_v1(&ids).unwrap();
         let case = CaseId(Digest(h(1).as_bytes()));
         let request = SourceRequest {
             version: 2,
             revision: 1,
             case,
             contract: Digest(h(2).as_bytes()),
-            source: Digest(h(3).as_bytes()),
+            source: Digest(root.as_bytes()),
             kind: SourceKind::Input,
             first: 1,
             end: 4,
@@ -384,21 +391,32 @@ mod tests {
             });
             PositiveSourcePaymentV2::source_scope_for_unit_v2(h(1), &duty, 2, 8).unwrap()
         };
-        let response = tx(PositiveNativeOperationV2::SourceResponse { case, request: request.id(), response: vec![1; 12] });
+        let opening = |n| borsh::to_vec(&prompt_ids_opening_v1(&ids, n * TILE).unwrap()).unwrap();
+        let raw = opening(2);
+        let len = raw.len() as u64;
+        let response = |response| tx(PositiveNativeOperationV2::SourceResponse { case, request: request.id(), response });
+        let valid = |duty, bytes| {
+            PositiveSourcePaymentV2::source_delivery_matches_unit_v2(&duty, &response(bytes), 2, 8, len, PalwPromptIdsFormV1::MerkleV1)
+        };
         let (original, scope) = read(request);
         assert_eq!(scope.kind, SourceScopeKindV2::Input);
-        assert_eq!(scope.source, h(3));
-        match_duty(h(1), &response, original).unwrap();
+        assert_eq!(scope.source, root);
+        assert!(valid(original, raw.clone()));
+        assert_eq!(opening(1).len(), raw.len());
+        assert!(!valid(original, opening(1)));
+        let mut changed = raw.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        assert!(!valid(original, changed));
         let (overlap, same) = read(SourceRequest { first: 2, ..request });
         assert_eq!(scope, same);
-        assert!(match_duty(h(1), &response, overlap).is_err());
+        assert!(!valid(overlap, raw.clone()));
         let (other, inventory) = read(SourceRequest { kind: SourceKind::ArtifactInventory, ..request });
         assert_eq!(inventory.kind, SourceScopeKindV2::ArtifactInventory);
         assert_ne!(scope, inventory);
-        assert!(match_duty(h(1), &response, other).is_err());
+        assert!(!valid(other, raw.clone()));
         let (different, other_source) = read(SourceRequest { source: Digest(h(5).as_bytes()), ..request });
         assert_ne!(scope, other_source);
-        assert!(match_duty(h(1), &response, different).is_err());
+        assert!(!valid(different, raw));
     }
 
     #[test]
