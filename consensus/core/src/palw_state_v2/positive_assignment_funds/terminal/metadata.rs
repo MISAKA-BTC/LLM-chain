@@ -216,13 +216,9 @@ impl Originals<'_> {
                     if position != ordinal {
                         return None;
                     }
-                    match service.purpose {
-                        0 => receipt::admission(&frame, &receipt, entry, service)?,
-                        1 => {
-                            receipt::retention(&frame, &receipt, entry, service)?;
-                            selected.check(entry, Some((frame.payload, ordinal)))?;
-                        }
-                        _ => return None,
+                    receipt::check(&frame, &receipt, entry, service, window)?;
+                    if service.purpose == 1 {
+                        selected.check(entry, Some((frame.payload, ordinal)))?;
                     }
                 }
                 _ => {}

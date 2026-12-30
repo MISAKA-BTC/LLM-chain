@@ -26,71 +26,94 @@ fn selected(
     Some((boundary, receipt))
 }
 
-pub(super) fn admission(
-    frame: &AssignmentJournalFrameRow,
-    receipt: &AssignmentMetadataReceiptV2,
-    entry: &Original<'_>,
-    unit: &Unit,
-) -> Option<()> {
-    let measured = &entry.measured;
-    let recorded = entry.admission_receipt?;
-    let admission = measured.admission.origin;
-    let at = recorded.accepted.origin;
-    // Only a separately indexed event of the actual registration can
-    // describe that registration. Do not accept another transaction's
-    // reference or issue another entitlement from this receipt.
-    (receipt.purpose == AssignmentMetadataPurposeV2::Admission
-        && receipt.assignment == frame.header.assignment
-        && receipt.provider == measured.provider
-        && receipt.schedule == measured.signed_tariff
-        && receipt.bytes == measured.bytes
-        && receipt.work == recorded.work
-        && receipt.fee == unit.amount
-        && unit.purpose == 0
-        && unit.account == measured.original
-        && unit.party == receipt.provider
-        && unit.recipient == measured.recipient
-        && unit.proof == measured.admission
-        && unit.position == measured.admitted_position
-        && recorded.position > unit.position
-        && recorded.position == frame.header.ordinal
-        && recorded.accepted == frame.payload
-        && at.event_ordinal > admission.event_ordinal
-        && AcceptedOrigin { event_ordinal: admission.event_ordinal, ..at } == admission)
-        .then_some(())
+impl Metadata<'_> {
+    // Derive just the writer's fixed-width DATA. No frame digest, claimed
+    // amount or final outcome enters the calculation. The native owner must
+    // separately authenticate the admission or all final presentation parts.
+    fn receipt_data(
+        &self,
+        assignment: AssignmentId,
+        window: Window,
+        purpose: AssignmentMetadataPurposeV2,
+        work: u64,
+    ) -> Option<AssignmentMetadataReceiptV2> {
+        let (admission, retention) = self.priced(window)?;
+        let (bytes, fee) = match purpose {
+            AssignmentMetadataPurposeV2::Admission => (self.bytes, admission.amount),
+            AssignmentMetadataPurposeV2::FixedMetadataRetention => (self.retained_bytes, retention),
+        };
+        let receipt = AssignmentMetadataReceiptV2 {
+            version: misaka_palw_positive_contract::CONTRACT_VERSION,
+            revision: misaka_palw_positive_contract::CONTRACT_REVISION,
+            assignment,
+            purpose,
+            provider: self.provider,
+            bytes,
+            work,
+            fee,
+            schedule: self.signed_tariff,
+        };
+        receipt.check_shape(assignment).ok()?;
+        Some(receipt)
+    }
 }
 
-pub(super) fn retention(
+// Compare the entire writer image and the service it describes. An
+// admission receipt is a second event of the original carrier, not
+// a second payment right. Only retention uses the receipt as its proof.
+pub(super) fn check(
     frame: &AssignmentJournalFrameRow,
     receipt: &AssignmentMetadataReceiptV2,
     entry: &Original<'_>,
     unit: &Unit,
+    window: Window,
 ) -> Option<()> {
-    let measured = &entry.measured;
-    let confirmation = entry.confirmation.as_ref()?;
-    let last = confirmation.parts.last()?;
-    // The check position is an Assignment ordinal, independent of how
-    // many old controls, partial spends or other joins precede it.
-    (receipt.purpose == AssignmentMetadataPurposeV2::FixedMetadataRetention
-        && receipt.assignment == frame.header.assignment
-        && receipt.provider == measured.provider
-        && receipt.schedule == measured.signed_tariff
-        && receipt.bytes == measured.retained_bytes
-        && receipt.work == confirmation.work
-        && receipt.fee == unit.amount
-        && unit.purpose == 1
-        && unit.account == measured.original
-        && unit.party == receipt.provider
-        && unit.recipient == measured.recipient
-        && unit.id == measured.admission.digest
-        && unit.position == measured.check_position
-        && unit.position == frame.header.ordinal
-        && unit.proof == frame.payload
-        && measured.final_check == ServiceEnd::Supplied(unit.proof)
-        && last.accepted == unit.proof
-        && last.source == unit.account
-        && last.manifest == entry.manifest)
-        .then_some(())
+    let m = &entry.measured;
+    if frame.header.kind != AssignmentJournalEventKindV2::MetadataReceipt
+        || frame.header.origin != frame.payload.origin
+        || unit.account != m.original
+        || unit.party != m.provider
+        || unit.recipient != m.recipient
+        || unit.id != m.admission.digest
+        || unit.amount != receipt.fee
+    {
+        return None;
+    }
+    let (purpose, work) = match unit.purpose {
+        0 => {
+            let recorded = entry.admission_receipt?;
+            let at = recorded.accepted.origin;
+            let admission = m.admission.origin;
+            if unit.proof != m.admission
+                || unit.position != m.admitted_position
+                || recorded.position <= unit.position
+                || recorded.position != frame.header.ordinal
+                || recorded.accepted != frame.payload
+                || at.event_ordinal <= admission.event_ordinal
+                || (AcceptedOrigin { event_ordinal: admission.event_ordinal, ..at }) != admission
+            {
+                return None;
+            }
+            (AssignmentMetadataPurposeV2::Admission, recorded.work)
+        }
+        1 => {
+            let confirmation = entry.confirmation.as_ref()?;
+            let last = confirmation.parts.last()?;
+            if unit.position != m.check_position
+                || unit.position != frame.header.ordinal
+                || unit.proof != frame.payload
+                || m.final_check != ServiceEnd::Supplied(unit.proof)
+                || last.accepted != unit.proof
+                || last.source != unit.account
+                || last.manifest != entry.manifest
+            {
+                return None;
+            }
+            (AssignmentMetadataPurposeV2::FixedMetadataRetention, confirmation.work)
+        }
+        _ => return None,
+    };
+    (m.receipt_data(frame.header.assignment, window, purpose, work)? == *receipt).then_some(())
 }
 
 // The selected row binds the envelope and the real pre-event head,
@@ -128,6 +151,62 @@ mod tests {
         identity::PUBKEY_BYTES,
         rows::NativeHash64,
     };
+
+    #[test]
+    fn admission_is_priced_before_any_confirmation_and_cannot_spend_the_retention_budget() {
+        use AssignmentMetadataPurposeV2::{Admission, FixedMetadataRetention};
+        let (f, ..) = fixture(&[17; PUBKEY_BYTES]);
+        let w = Window::new(30, 40, 10, 5, 40, 30, 29).unwrap();
+        let fees = AssignmentFeeScheduleV2 {
+            version: 2,
+            revision: 1,
+            admission: 1,
+            per_signature: 2,
+            per_admission_byte: 3,
+            per_retained_byte_daa: 4,
+            per_replay_byte: 5,
+            per_utxo_write: 6,
+            capital_per_retained_byte: 7,
+        };
+        let mut m = Metadata {
+            original: f.original_outpoint,
+            provider: f.authorization.payer,
+            recipient: f.authorization.refund_payload,
+            tariff: &fees,
+            signed_tariff: fees.id(),
+            admission: f.reservation,
+            admitted_position: 0,
+            signatures: 1,
+            bytes: 2,
+            retained_bytes: 1,
+            replay: 3,
+            writes: 4,
+            fee_limit: 108,
+            final_check: ServiceEnd::Pending,
+            check_position: 0,
+        };
+        let data = |m: &Metadata<'_>, work| m.receipt_data(f.assignment, w, Admission, work);
+        let admission = data(&m, 11).unwrap();
+        assert_eq!((admission.bytes, admission.fee, admission.work), (2, 48, 11));
+        assert_eq!(data(&m, 12), Some(AssignmentMetadataReceiptV2 { work: 12, ..admission }));
+        let retained = m.receipt_data(f.assignment, w, FixedMetadataRetention, 7).unwrap();
+        assert_eq!((retained.bytes, retained.fee), (1, 60));
+        // A priced payload alone cannot satisfy the presentation.
+        assert!(m.earned(w).is_none());
+        m.final_check = ServiceEnd::Unavailable;
+        assert_eq!(data(&m, 11), Some(admission));
+        assert!(m.earned(w).is_none());
+        for bad in [0, u64::MAX] {
+            assert!(data(&m, bad).is_none());
+            assert!(data(&Metadata { replay: bad, ..m }, 11).is_none());
+            assert!(data(&Metadata { writes: bad, ..m }, 11).is_none());
+            assert!(data(&Metadata { signatures: bad, ..m }, 11).is_none());
+        }
+        assert!(data(&Metadata { fee_limit: 107, ..m }, 11).is_none());
+        assert!(data(&Metadata { signed_tariff: Digest([3; 64]), ..m }, 11).is_none());
+        m.original.transaction.0[0] ^= 1;
+        assert!(data(&m, 11).is_none());
+    }
 
     #[test]
     fn retention_reopens_exact_typed_receipt_and_pays_only_unsettled_units() {
@@ -245,27 +324,40 @@ mod tests {
             ..receipt
         };
         let registered = AcceptedOrigin { event_ordinal: 1, ..f.funding_origin };
+        let boundary = AssignmentControlBoundaryV2 { origin: registered, ..boundary };
+        let generated = entry.measured.receipt_data(f.assignment, w, AssignmentMetadataPurposeV2::Admission, 1).unwrap();
+        let envelope =
+            encode_assignment_control_v2(&boundary.canonical_bytes().unwrap(), &borsh::to_vec(&generated).unwrap(), 4096).unwrap();
         let event = assignment_frame_v2(
             f.assignment,
             1,
             Digest([4; 64]),
             AssignmentJournalEventKindV2::MetadataReceipt,
             registered,
-            &borsh::to_vec(&registration).unwrap(),
+            &envelope,
             4096,
         )
         .unwrap();
-        assert!(super::admission(&event, &registration, &entry, &admission).is_none());
+        let raw = encode_assignment_journal_record_v2(event.header, &envelope, 4096).unwrap();
+        assert_eq!(selected(&event, &raw, envelope.len() as u64), Some((boundary, registration)));
+        assert!(check(&event, &registration, &entry, &admission, w).is_none());
         let paid_once = AdmissionReceipt { position: 1, accepted: event.payload, work: 1 };
         entry.admission_receipt = Some(paid_once);
-        super::admission(&event, &registration, &entry, &admission).unwrap();
+        check(&event, &registration, &entry, &admission, w).unwrap();
+        // Substituting both the invoice and the payment by the same amount
+        // cannot override a single measured byte of the accepted contract.
+        let altered = AssignmentMetadataReceiptV2 { fee: registration.fee + 1, ..registration };
+        let forged = Unit { amount: altered.fee, ..admission };
+        assert!(check(&event, &altered, &entry, &forged, w).is_none());
+        let other_id = Unit { id: Digest([1; 64]), ..admission };
+        assert!(check(&event, &registration, &entry, &other_id, w).is_none());
         let mut other = event;
         other.payload.origin.carrier_transaction.0[0] ^= 1;
         other.header.origin = other.payload.origin;
         entry.admission_receipt = Some(AdmissionReceipt { accepted: other.payload, ..paid_once });
-        assert!(super::admission(&other, &registration, &entry, &admission).is_none());
+        assert!(check(&other, &registration, &entry, &admission, w).is_none());
         entry.admission_receipt = Some(paid_once);
-        retention(&frame, &receipt, &entry, &checked).unwrap();
+        check(&frame, &receipt, &entry, &checked, w).unwrap();
         for wrong in [
             AssignmentMetadataReceiptV2 { bytes: 2, ..receipt },
             AssignmentMetadataReceiptV2 { work: 5, ..receipt },
@@ -273,16 +365,16 @@ mod tests {
             AssignmentMetadataReceiptV2 { purpose: AssignmentMetadataPurposeV2::Admission, ..receipt },
             AssignmentMetadataReceiptV2 { schedule: Digest([7; 64]), ..receipt },
         ] {
-            assert!(retention(&frame, &wrong, &entry, &checked).is_none());
+            assert!(check(&frame, &wrong, &entry, &checked, w).is_none());
         }
         let mut shifted = checked;
         shifted.position += 1;
-        assert!(retention(&frame, &receipt, &entry, &shifted).is_none());
+        assert!(check(&frame, &receipt, &entry, &shifted, w).is_none());
         shifted = checked;
         shifted.account.index += 1;
-        assert!(retention(&frame, &receipt, &entry, &shifted).is_none());
+        assert!(check(&frame, &receipt, &entry, &shifted, w).is_none());
         entry.measured.final_check = ServiceEnd::NotProvided(frame.payload);
-        assert!(retention(&frame, &receipt, &entry, &checked).is_none());
+        assert!(check(&frame, &receipt, &entry, &checked, w).is_none());
 
         let mut close = frame.payload;
         close.origin.accepting_block.0[0] ^= 2;

@@ -42,6 +42,24 @@ pub struct AssignmentMetadataReceiptV2 {
     pub fee: u64,
     pub schedule: Digest,
 }
+impl AssignmentMetadataReceiptV2 {
+    /// Shared typed DATA bounds. This cannot authenticate work or grant payment.
+    pub fn check_shape(&self, assignment: AssignmentId) -> Result<(), ContractError> {
+        if self.version != CONTRACT_VERSION
+            || self.revision != CONTRACT_REVISION
+            || self.assignment != assignment
+            || self.bytes == 0
+            || self.bytes == u64::MAX
+            || self.work == 0
+            || self.work == u64::MAX
+            || self.fee == u64::MAX
+            || self.schedule == Digest([0; 64])
+        {
+            return Err(ContractError::Range);
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct AssignmentJournalHeaderV2 {
     pub version: u16,
@@ -98,18 +116,7 @@ impl AssignmentJournalHeaderV2 {
             )?;
         } else if self.kind == AssignmentJournalEventKindV2::MetadataReceipt {
             let receipt = borsh::from_slice::<AssignmentMetadataReceiptV2>(payload).map_err(|_| ContractError::NonCanonical)?;
-            if receipt.version != CONTRACT_VERSION
-                || receipt.revision != CONTRACT_REVISION
-                || receipt.assignment != self.assignment
-                || receipt.bytes == 0
-                || receipt.bytes == u64::MAX
-                || receipt.work == 0
-                || receipt.work == u64::MAX
-                || receipt.fee == u64::MAX
-                || receipt.schedule == Digest([0; 64])
-            {
-                return Err(ContractError::Range);
-            }
+            receipt.check_shape(self.assignment)?;
         } else {
             let op = match self.kind {
                 AssignmentJournalEventKindV2::Open => 8,

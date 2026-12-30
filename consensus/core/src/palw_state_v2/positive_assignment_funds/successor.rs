@@ -6,7 +6,6 @@
 
 mod catalogue;
 use super::super::positive_assignment::CheckedInitialFundingRelayV2;
-use super::terminal::FixedTariff;
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
     AssignmentFeeScheduleV2, assignment_tx_precedes_v2, check_join_owner_v2, qualify_assignment_prover_funding_output_v2,
@@ -282,20 +281,11 @@ pub(super) struct Measured {
 }
 impl Measured {
     fn charge(self, prices: AssignmentFeeScheduleV2, accepted: u64, check_at: u64) -> Option<(Addition, u64)> {
-        prices.validate().ok()?;
-        if self.bytes == 0
-            || self.retained_bytes == 0
-            || self.reserved < self.retained_bytes
-            || self.signatures == 0
-            || self.replay == 0
-            || self.writes == 0
-            || accepted >= check_at
-        {
+        if self.reserved < self.retained_bytes {
             return None;
         }
-        let tariff = FixedTariff::from(&prices);
         let (admission, retention) =
-            tariff.fees(self.signatures, self.bytes, self.retained_bytes, self.replay, self.writes, accepted, check_at)?;
+            prices.measured_fees(self.signatures, self.bytes, self.retained_bytes, self.replay, self.writes, accepted, check_at)?;
         let fee = admission.checked_add(retention)?;
         let capital = self.reserved.checked_mul(prices.capital_per_retained_byte)?.checked_add(self.liability)?;
         fee.checked_add(capital)?;

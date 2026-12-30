@@ -17,32 +17,11 @@ use crate::palw_native_settlement_v1::conditional;
 use crate::palw_positive_assignment_funds_v2::{AssignmentFeeScheduleV2, relay_origin_precedes_v2 as precedes};
 use misaka_palw_positive_contract::rows::BalanceLeg;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct FixedTariff {
-    pub base: u64,
-    pub per_signature: u64,
-    pub per_byte: u64,
-    pub per_replay_byte: u64,
-    pub per_utxo: u64,
-    pub per_retained_byte_daa: u64,
-}
-
-impl From<&AssignmentFeeScheduleV2> for FixedTariff {
-    fn from(s: &AssignmentFeeScheduleV2) -> Self {
-        Self {
-            base: s.admission,
-            per_signature: s.per_signature,
-            per_byte: s.per_admission_byte,
-            per_replay_byte: s.per_replay_byte,
-            per_utxo: s.per_utxo_write,
-            per_retained_byte_daa: s.per_retained_byte_daa,
-        }
-    }
-}
-
-impl FixedTariff {
+impl AssignmentFeeScheduleV2 {
+    // Shared by admission, successor funding and the selected close.
+    // Only measured work may enter the two service units.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn fees(
+    pub(super) fn measured_fees(
         &self,
         signatures: u64,
         bytes: u64,
@@ -52,13 +31,8 @@ impl FixedTariff {
         accepted: u64,
         check_at: u64,
     ) -> Option<(u64, u64)> {
-        if accepted >= check_at
-            || bytes == 0
-            || retained == 0
-            || [self.base, self.per_signature, self.per_byte, self.per_replay_byte, self.per_utxo, self.per_retained_byte_daa]
-                .iter()
-                .any(|n| *n == 0 || *n == u64::MAX)
-        {
+        self.validate().ok()?;
+        if accepted >= check_at || [signatures, bytes, retained, replay, writes].contains(&0) {
             return None;
         }
         self.price(signatures, bytes, replay, writes, retained, check_at.checked_sub(accepted)?)
@@ -68,11 +42,11 @@ impl FixedTariff {
     // duration. Keep those inputs separate even when using the same arithmetic.
     fn price(&self, signatures: u64, admission: u64, replay: u64, writes: u64, retained: u64, duration: u64) -> Option<(u64, u64)> {
         let fee = self
-            .base
+            .admission
             .checked_add(signatures.checked_mul(self.per_signature)?)?
-            .checked_add(admission.checked_mul(self.per_byte)?)?
+            .checked_add(admission.checked_mul(self.per_admission_byte)?)?
             .checked_add(replay.checked_mul(self.per_replay_byte)?)?
-            .checked_add(writes.checked_mul(self.per_utxo)?)?;
+            .checked_add(writes.checked_mul(self.per_utxo_write)?)?;
         let retention = retained.checked_mul(duration)?.checked_mul(self.per_retained_byte_daa)?;
         fee.checked_add(retention)?;
         Some((fee, retention))
@@ -84,7 +58,7 @@ pub(crate) fn fixed_fees(
     usage: &crate::palw_positive_assignment_funds_v2::AssignmentPhysicalUsageV2,
     duration: u64,
 ) -> Option<u64> {
-    let (a, b) = FixedTariff::from(schedule).price(
+    let (a, b) = schedule.price(
         usage.signatures,
         usage.admission_bytes,
         usage.replay_bytes,
@@ -224,11 +198,9 @@ pub(super) struct Metadata<'a> {
 }
 
 impl Metadata<'_> {
-    // Called only for original A and the *incremental* manifest of each J.
-    // The owner of the original manifest supplies the authenticated originals,
-    // including a complete-history nonperformance finding where applicable.
-    pub(super) fn earned(&self, w: Window) -> Option<(Unit, Option<Unit>)> {
-        self.tariff.validate().ok()?;
+    // Registration funds both units. Compute the actual tariff before the
+    // presentation exists. Only the first unit has been earned at this point.
+    fn priced(&self, w: Window) -> Option<(Unit, u64)> {
         if self.signed_tariff != self.tariff.id()
             || self.admission.origin.carrier_transaction != self.original.transaction
             || self.admission.digest.0 == [0; 64]
@@ -236,7 +208,7 @@ impl Metadata<'_> {
         {
             return None;
         }
-        let (fee, retention) = FixedTariff::from(self.tariff).fees(
+        let (fee, retention) = self.tariff.measured_fees(
             self.signatures,
             self.bytes,
             self.retained_bytes,
@@ -258,6 +230,13 @@ impl Metadata<'_> {
             proof: self.admission,
             position: self.admitted_position,
         };
+        Some((charge, retention))
+    }
+
+    // Only a complete selected presentation or authenticated negative
+    // finding may turn the funded quote into the terminal set of units.
+    pub(super) fn earned(&self, w: Window) -> Option<(Unit, Option<Unit>)> {
+        let (charge, retention) = self.priced(w)?;
         let proof = match self.final_check {
             ServiceEnd::Pending | ServiceEnd::Unavailable => return None,
             ServiceEnd::NotProvided(origin)
