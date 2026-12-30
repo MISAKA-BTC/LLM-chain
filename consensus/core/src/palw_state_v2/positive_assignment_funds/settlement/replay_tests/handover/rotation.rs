@@ -181,6 +181,74 @@ fn bind_result_only_shares_the_exact_case_registration_within_one_action() {
 }
 
 #[test]
+fn full_poster_preflight_requires_a_rotation_after_open_covering_the_original_reserve() {
+    use crate::palw_positive_assignment_funds_v2::{
+        SelectedFundingV2, native_assignment_outpoint_v2, tentative_tests::journal_fixture_for,
+    };
+    use crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2;
+    let PersonalRelay { auth, next, r2, spend, .. } = personal_relay_prefix();
+    let (a, mut f, ..) = journal_fixture_for(auth.payer_key);
+    let original = f.original_outpoint;
+    f.fee.paid += 5;
+    f.fee.remaining -= 5;
+    f.earned_service_due = 0;
+    f.last_settlement = Some(AcceptedMaterial { origin: spend, digest: Digest([55; 64]) });
+    f.current_outpoint = Some(next.funding_outpoint);
+    let amount = f.remaining().unwrap();
+    let source = native_assignment_outpoint_v2(next.funding_outpoint);
+    let spk = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&a.bundle.terms.refund_payload.0);
+    let coin = UtxoEntry::new(amount, spk.clone(), spend.accepted_daa, false);
+    let inspect = |registration, custody_until_daa| {
+        let terms = FundingRelayTermsV2 {
+            assignment: a.id(),
+            payer_bond: a.bundle.terms.poster,
+            funding_purpose: RelayFundingPurposeV2::PosterA,
+            target: RelayTargetV2::Continuation {
+                original_funding: original,
+                predecessor: original,
+                parent_spend: spend.carrier_transaction,
+                original_contract: a.bundle.id(),
+            },
+            expected_amount: amount,
+            custody_until_daa,
+            ..next
+        };
+        let (r, mut hold) = signed_personal_registration(terms, registration);
+        hold.binding = Some(FundingRelayBindingV2 {
+            origin: spend,
+            predecessor: Some(original),
+            original_funding: original,
+            original_contract: a.bundle.id(),
+            reservation: assignment_relay_rotation_reservation_v2(spend, f.reservation, hold.reservation),
+        });
+        hold.check_pair(&r).unwrap();
+        let template = FundingRelaySignatureTemplateV2::new(a.id(), source, amount, r.payer_key).unwrap();
+        let script = template.unlock_script(&hold.relay_signature).unwrap();
+        let tx = Transaction::new(
+            0,
+            vec![TransactionInput::new(source, script, 0, 1)],
+            vec![TransactionOutput::new(amount, spk.clone())],
+            0,
+            crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            0,
+            assignment_relay_payload_v2(a.id()).to_vec(),
+        );
+        let mut state = parent(PositiveAuxRowsV2::new());
+        let rows = &mut state.kernel_route.as_mut().unwrap().aux;
+        insert(rows, Body::Assignment(a.clone()));
+        insert(rows, Body::AssignmentFunding(f.clone()));
+        insert(rows, Body::FundingRelayAuthorization(r));
+        insert(rows, Body::FundingRelayCustody(hold));
+        SelectedFundingV2::read(&state).unwrap().full_relay_source_v2(&state, &tx, &coin)
+    };
+    let end = a.bundle.terms.reserve_until_daa + auth.policy.rollback_margin_daa;
+    assert_eq!(inspect(r2, end), Ok(Some(a.id())));
+    assert!(inspect(r2, end - 1).is_err());
+    let early = AcceptedOrigin { carrier_transaction: r2.carrier_transaction, accepted_tx_ordinal: 0, ..a.origin };
+    assert!(inspect(early, end).is_err());
+}
+
+#[test]
 fn full_join_preflight_reopens_the_personal_reservation_after_a_partial_spend() {
     use crate::palw_positive_assignment_funds_v2::{SelectedFundingV2, native_assignment_outpoint_v2};
     use crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2;

@@ -1,6 +1,7 @@
 //! RFC-0010 §11. Deterministic monetary checks on the writer's selected
 //! originals. This module has no decoder, activation switch or signing API.
 //! The legacy Op12 verifier must never infer closure from an empty receipt list.
+use super::super::positive_assignment_case::source::payments::cursor::full_package as full_case_package;
 use super::*;
 mod accounts;
 mod initial;
@@ -448,21 +449,9 @@ impl Account<'_> {
                     return None;
                 };
                 f.validate_shape().ok()?;
-                if self.current == self.original {
-                    crate::palw_positive_assignment_funds_v2::check_initial_assignment_relay_target_v2(
-                        &r.terms,
-                        &a.bundle,
-                        f.original_outpoint,
-                        f.initial_locked,
-                        f.funding_origin.accepted_daa,
-                    )
-                    .ok()?;
-                }
-                if f.assignment != id
-                    || f.funding_origin != a.origin
+                if !super::super::positive_assignment::matches_poster_open_v2(&a, &f)
                     || f.authorization.refund_payload != self.refund
-                    || f.reservation != a.reservation
-                    || !super::settlement::retained_reservation(a.reservation, f.last_settlement, custody)
+                    || !super::settlement::poster_package(&a, &f, None, r, custody).ok()?
                 {
                     return None;
                 }
@@ -480,12 +469,9 @@ impl Account<'_> {
             Purpose::CaseC => {
                 let u = used?;
                 let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
-                if self.current == self.original {
-                    crate::palw_positive_assignment_funds_v2::check_bound_initial_case_relay_v2(r, &a, u.result, &f).ok()?;
-                }
                 let NativeRowBody::Case(case) = rows.read(NativeRowKey::Case(u.case)).ok()??.body else { return None };
                 if case.result != u.result
-                    || !super::settlement::retained_reservation(case.reservation, f.last_settlement, custody)
+                    || !full_case_package(&a, &case, &f, Some(refund_before), r, custody).ok()?
                     || f.consent.case != u.case
                     || f.funding_origin != u.origin
                     || f.consent.refund_payload != self.refund
@@ -572,7 +558,10 @@ impl Account<'_> {
         else {
             return None;
         };
-        c.check_pair(&r).ok()?;
+        // A and C check the full pair against their selected account below.
+        if purpose == Purpose::ProverJoin {
+            c.check_pair(&r).ok()?;
+        }
         if !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
             c.retention_until_daa,
             r.policy.rollback_margin_daa,
@@ -1335,23 +1324,16 @@ impl crate::palw_positive_assignment_funds_v2::SelectedFundingV2 {
         {
             return Err("selected Full registration differs from Open or coin");
         }
-        let (original, last, key, reservation, contract) = match purpose {
+        let (original, key, contract) = match purpose {
             Purpose::PosterA => {
                 let row = &self.assignment[&point].0;
-                if !super::super::positive_assignment::matches_poster_open_v2(&a, row) {
-                    return Err("selected Full poster differs from Open");
+                if !super::super::positive_assignment::matches_poster_open_v2(&a, row)
+                    || !super::settlement::poster_package(&a, row, None, &r, &c)
+                        .map_err(|_| "invalid selected Full poster registration")?
+                {
+                    return Err("selected Full poster differs from Open or binding");
                 }
-                if funding == row.original_outpoint {
-                    crate::palw_positive_assignment_funds_v2::check_initial_assignment_relay_target_v2(
-                        &r.terms,
-                        &a.bundle,
-                        funding,
-                        row.initial_locked,
-                        a.origin.accepted_daa,
-                    )
-                    .map_err(|_| "selected Full poster differs from initial R")?;
-                }
-                (row.original_outpoint, row.last_settlement, &row.payer_key, row.reservation, a.bundle.id())
+                (row.original_outpoint, &row.payer_key, a.bundle.id())
             }
             Purpose::CaseC => {
                 use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2;
@@ -1366,36 +1348,24 @@ impl crate::palw_positive_assignment_funds_v2::SelectedFundingV2 {
                     || used.case != row.consent.case
                     || used.origin != row.funding_origin
                     || case.result != used.result
-                    || case.liability != row.liability
                     || a.status != (AssignmentStatusV2::Consumed { case: used.case, result: used.result })
-                    || terms.payer != row.consent.payer
-                    || terms.refund_payload != row.consent.refund_payload
+                    || !full_case_package(&a, &case, row, None, &r, &c).map_err(|_| "invalid selected Full Case registration")?
                 {
                     return Err("selected Full Case differs from Use or poster");
                 }
-                if funding == row.original_outpoint {
-                    crate::palw_positive_assignment_funds_v2::check_bound_initial_case_relay_v2(&r, &a, used.result, row)
-                        .map_err(|_| "selected Full Case differs from initial R")?;
-                }
-                (row.original_outpoint, row.last_settlement, &row.payer_key, case.reservation, row.consent.id().0)
+                (row.original_outpoint, &row.payer_key, row.consent.id().0)
             }
             Purpose::ProverJoin => {
                 let row = &self.assignment_prover[&point];
                 super::successor::check_bound_join_relay_v2(&a, row, &r, &c, None)
                     .map_err(|_| "selected Full Join differs from personal registration")?;
-                (row.original_outpoint, row.last_settlement, &row.payer_key, row.reservation, row.consent.id())
+                if !super::settlement::retained_reservation(row.reservation, row.last_settlement, &c) {
+                    return Err("selected Full Join differs from personal reservation");
+                }
+                (row.original_outpoint, &row.payer_key, row.consent.id())
             }
         };
-        if purpose != Purpose::ProverJoin {
-            c.check_pair(&r).map_err(|_| "mismatched selected relay pair")?;
-            if r.terms.payer_bond != terms.poster || r.terms.payer != terms.payer || r.terms.refund_payload != terms.refund_payload {
-                return Err("selected Full payer differs from poster");
-            }
-        }
-        if &r.payer_key != key
-            || !super::settlement::retained_reservation(reservation, last, &c)
-            || c.binding.is_none_or(|b| !relay_cursor(&r, b, original, funding, contract))
-        {
+        if &r.payer_key != key || c.binding.is_none_or(|b| !relay_cursor(&r, b, original, funding, contract)) {
             return Err("selected Full relay differs from its source or reservation");
         }
         if !matches_relay_unlock_v2(&first.signature_script, &c.relay_signature, key) {

@@ -35,12 +35,15 @@ pub(in crate::palw_state_v2::positive_assignment_case::source) fn bound(
     case_package(a, case, funds, before, refund_before, &auth, &c)
 }
 
+fn original_reservation(a: &AssignmentRow, case: &CaseRow, funds: &FundingRow) -> bool {
+    funds.liability == case.liability
+        && case.reservation
+            == crate::palw_positive_assignment_material_v2::assigned_case_reservation_v2(a, funds.funding_origin, case, funds)
+}
+
 impl crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2 {
     fn matches_case_reservation(self, a: &AssignmentRow, case: &CaseRow, funds: &FundingRow) -> bool {
-        self.material == a.admission_material
-            && funds.liability == case.liability
-            && case.reservation
-                == crate::palw_positive_assignment_material_v2::assigned_case_reservation_v2(a, funds.funding_origin, case, funds)
+        self.material == a.admission_material && original_reservation(a, case, funds)
     }
 
     /// R2 has no authority to shorten C's original refund window. Reopen
@@ -60,6 +63,19 @@ impl crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2 {
         }
         Ok(())
     }
+}
+
+// Full has the selected pair already. Recompute the original reservation
+// before trusting the rotation derived from it, even if both rows agree.
+pub(in crate::palw_state_v2) fn full_package(
+    a: &AssignmentRow,
+    case: &CaseRow,
+    funds: &FundingRow,
+    refund_before: Option<u64>,
+    auth: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+    custody: &FundingRelayCustodyRowV2,
+) -> Result<bool, PalwStateV2Error> {
+    Ok(original_reservation(a, case, funds) && case_package(a, case, funds, None, refund_before, auth, custody)?)
 }
 
 fn case_package(
@@ -236,6 +252,7 @@ mod tests {
         let mut other = case;
         other.reservation.digest.0[0] ^= 1;
         assert!(!open.matches_case_reservation(&a, &other, &f));
+        assert!(!original_reservation(&a, &other, &f));
         other = case;
         other.maturity_daa ^= 1;
         assert!(!open.matches_case_reservation(&a, &other, &f));
