@@ -45,7 +45,7 @@ pub(crate) fn metadata(
 pub(crate) fn retained_control(
     view: &AssignmentJournalRecordViewV2<'_>,
     payments: &mut Payments<'_>,
-    read: impl FnOnce(NativeRowKey) -> Option<NativeRowBody>,
+    read: impl FnMut(NativeRowKey) -> Option<NativeRowBody>,
 ) -> StoreResult<Option<u64>> {
     let h = view.header();
     if matches!(h.kind, AssignmentJournalEventKindV2::Open | AssignmentJournalEventKindV2::MetadataReceipt) {
