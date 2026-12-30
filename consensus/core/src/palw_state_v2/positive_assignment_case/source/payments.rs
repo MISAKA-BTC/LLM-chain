@@ -538,7 +538,8 @@ mod tests {
         entries[6] = change(NativeRowBody::JournalHead(before), NativeRowBody::JournalHead(head));
         let evidence = AssignmentUtxoDebitV2 {
             parent: boundary.selected_parent,
-            position: Some((boundary.origin.carrier_block, boundary.origin.accepted_tx_ordinal)),
+            carrier_block: Some(boundary.origin.carrier_block),
+            ordinal: boundary.origin.accepted_tx_ordinal,
             count: 1,
             fee: 2,
             carrier_hash: crate::hashing::tx::hash(&tx),
@@ -584,13 +585,13 @@ mod tests {
 
         let check = |spend: QualifiedCaseSourceSpendV2| spend.check_material_v2(view, &boundary, &entries);
         check(qualified).unwrap();
-        let (block, ordinal) = evidence.position.unwrap();
-        let mut other = block;
+        let ordinal = evidence.ordinal;
+        let mut other = evidence.carrier_block.unwrap();
         other.0[0] ^= 1;
         for altered in [
-            AssignmentUtxoDebitV2 { position: None, ..evidence },
-            AssignmentUtxoDebitV2 { position: Some((block, ordinal ^ 1)), ..evidence },
-            AssignmentUtxoDebitV2 { position: Some((other, ordinal)), ..evidence },
+            AssignmentUtxoDebitV2 { carrier_block: None, ..evidence },
+            AssignmentUtxoDebitV2 { ordinal: ordinal ^ 1, ..evidence },
+            AssignmentUtxoDebitV2 { carrier_block: Some(other), ..evidence },
             AssignmentUtxoDebitV2 { fee: 3, ..evidence },
             AssignmentUtxoDebitV2 { count: 2, ..evidence },
             AssignmentUtxoDebitV2 { inputs: Digest([24; 64]), ..evidence },
@@ -617,7 +618,7 @@ mod tests {
         let block = crate::BlockHash::from_u64_word(6);
         let evidence = AssignmentUtxoDebitV2::populated(parent, &tx, &entries).unwrap();
         assert_eq!(evidence.fee, 10);
-        assert_eq!(evidence.position, None);
+        assert_eq!(evidence.carrier_block, None);
         // Exercise the independent populated carrier comparison only.
         // No test projection grants a Case or a service entitlement.
         let preview = QualifiedCaseSourceSpendV2 {
@@ -635,7 +636,7 @@ mod tests {
             s.with_accepted_utxo_v2(parent, block, n, &tx, entries, fee)
         };
         let actual = at(preview, parent, block, 8, &entries, 10).unwrap();
-        assert_eq!(actual.evidence.position, Some((NativeHash64(block.as_bytes()), 8)));
+        assert_eq!((actual.evidence.carrier_block, actual.evidence.ordinal), (Some(NativeHash64(block.as_bytes())), 8));
         assert!(at(actual, parent, block, 8, &entries, 10).is_err());
         assert!(at(preview, block, block, 8, &entries, 10).is_err());
         assert!(at(preview, parent, block, 8, &entries, 11).is_err());

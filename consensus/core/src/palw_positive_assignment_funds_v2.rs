@@ -1725,7 +1725,9 @@ pub struct AssignmentFundingProjectionV2 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AssignmentUtxoDebitV2 {
     pub(crate) parent: NativeHash64,
-    pub(crate) position: Option<(NativeHash64, u32)>,
+    // Only Full acceptance supplies the carrier. Ordinal zero is a valid first spend.
+    pub(crate) carrier_block: Option<NativeHash64>,
+    pub(crate) ordinal: u32,
     pub(crate) carrier_hash: crate::TransactionHash,
     pub(crate) inputs: Digest,
     pub(crate) count: u32,
@@ -1748,7 +1750,8 @@ impl AssignmentUtxoDebitV2 {
         let output = add(transaction.outputs.iter().map(|o| o.value))?;
         Ok(Self {
             parent: NativeHash64(parent.as_bytes()),
-            position: None,
+            carrier_block: None,
+            ordinal: 0,
             carrier_hash: crate::hashing::tx::hash(transaction),
             inputs: assigned_case_inputs_id_v2(transaction.id(), entries)?,
             count: u32::try_from(entries.len()).map_err(|_| AssignmentFundsErrorV2::Input)?,
@@ -1763,14 +1766,14 @@ impl AssignmentUtxoDebitV2 {
         ordinal: usize,
         fee: u64,
     ) -> Result<Self, AssignmentFundsErrorV2> {
-        if self.position.is_some() || self.parent.0 != parent.as_bytes() {
+        if self.carrier_block.is_some() || self.parent.0 != parent.as_bytes() {
             return Err(AssignmentFundsErrorV2::Input);
         }
         if self.fee != fee {
             return Err(AssignmentFundsErrorV2::Conservation);
         }
-        self.position =
-            Some((NativeHash64(carrier_block.as_bytes()), u32::try_from(ordinal).map_err(|_| AssignmentFundsErrorV2::Input)?));
+        self.ordinal = u32::try_from(ordinal).map_err(|_| AssignmentFundsErrorV2::Input)?;
+        self.carrier_block = Some(NativeHash64(carrier_block.as_bytes()));
         Ok(self)
     }
 
@@ -1783,7 +1786,8 @@ impl AssignmentUtxoDebitV2 {
         count: u32,
         fee: u64,
     ) -> bool {
-        self.position == Some((at.carrier_block, at.accepted_tx_ordinal))
+        self.carrier_block == Some(at.carrier_block)
+            && self.ordinal == at.accepted_tx_ordinal
             && at.event_ordinal == 0
             && self.parent == parent
             && self.inputs == inputs
