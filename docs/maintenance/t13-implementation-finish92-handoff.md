@@ -2723,3 +2723,17 @@ kaspadは既定でevmを含み標準DevnetはDAA 0発効。非搭載版の `nati
 - R05・17、94a6860ee3。再編後も停止中の旧発行者は元の保存意図と完全一致する原本の保存だけを完了。`stopped_reader_finishes_only_complete_retained_faults_after_the_selected_branch_changes`。欠落時は再取得。署名と支払停止は維持。
 
 未完は役務交代のA・J署名目録、終了枠・再提示とFullの通常受付、保管者別の全期間履行・失権・精算・返金、独立承認と既払原本・原因別解除。R19・63・66は実証担当。eead9e828dからRust 21ファイル +1228/−149、proto 1ファイル +6。新規回帰7件。Studio 867deaeは変更なし。Rust構文はLLMarket 1041、復旧枝26、Studio 30。Python 116、TOML 7、lock 1、JSON 3、TS/TSX 30とprotoの構文確認。[合成API](t13-recovery-closure-api.md)は予算不足のため8件のプレビューのみ。型検査・ビルド・回帰実行と実動判定は①。公開操作なし。
+
+<a id="handoff230"></a>
+## 第230回　C口の原本と復帰条件
+
+通常売買は `moe3_order.rs` の `authenticated_first_payer_key` で認可し、新契約の採掘POSITIONは `moe3_award/position_fill.rs` で登録済み受取先の `wallet_position` に直接加算する。EVM接続・Gas・ブリッジ・Falcon登録・中間Transferは市場の前提にしない。M01〜04・S12・C03・R27は静的確認。kaspadは既定でevmを搭載。非搭載構成はEVM発効未予定を要求する一方、隔離有償のpaid_falcon.rsとparams/pq_fence/native.rsは発効下限にEVM発効点を含める。未予定値では有限の発効点を設定できない。既存EVM・アドレス占有・独立承認を維持。EVM非搭載の有償全工程は未実証。T13新規Genesisの公開は未承認。
+
+### ①の対象回帰と判定
+
+- R01系9行、91d88bd670。再起動と選択履歴の復元、Prunedの原本送受信で、既存のA口のBindResultとC口の初回拘束を同じ受理位置で照合。受領書・一回消費行と保存した取引の入力、固定提供者への各出力、本人宛の継続額と現outpointを突合する。元の料金表で初回応答の既払・未払を検算し再送を加算しない。台帳・DB・署名形式は変更なし。署名や原入力の完全再実行を代替せず、支払権を作らない。`retained_result_recomputes_the_original_control_digest_from_case_bytes`、`retained_case_follows_each_literal_output_and_paid_input_on_a_daa_plateau`、`retained_case_rejects_repeated_receipts_reordered_amounts_and_diverted_change`、`retained_case_prices_first_responses_once_including_unpaid_units`。
+- bf1110a829・aa828b33ce。旧peerの確認で必要な登録費・Assignment・Case原本が手元にもない場合は別peerを選ぶ。ローカルの破損、異なる内容、容量不足を区別。Openと履歴の往復、worker、受領書索引、残余作業枠の境界を照合。`pruning_missing_legacy_originals_are_distinct_from_capacity_and_invalid_records`、`only_missing_palw_originals_request_another_snapshot_donor`、`legacy_snapshot_reacquires_only_missing_originals_and_preserves_local_failures`、`snapshot_case_distinguishes_an_incomplete_prefix_from_a_truncated_local_file`、`pruning_replay_charges_open_both_passes_and_one_worker_before_case_bytes`。
+- R06系5行、167340bde8。固定下限の先頭がPublishだけなら元時計と全申立原資、後続の署名、料金とcoinbaseを照合。初回が下限より古い場合、下限にFirst等がある場合はこの復元を適用しない。`publication_only_payment_boundary_preserves_every_later_first_and_never_skips_a_deposit`、`retained_filing_fees_cannot_be_reported_as_a_complete_ordinary_total`。
+- R05・17、55eeb71374。中断・再開と復帰後の起動で保存時点の発行・保護時刻と当時の承認期限を照合。既払を再確認した起点と復帰先の発行者が同じなら時刻も一致させる。`recovered_head_must_have_been_fresh_at_its_saved_observation`、`payment_replay_requires_the_current_recovered_header_time_without_reusing_a_retired_clock`、既存の `committed_handoff_can_resume_on_either_side_of_archival_without_replacing_a_new_owner` を確認。
+
+99行は実装確認80、要修正16、検証のみ1、外部入力待ち2。交代時のA・J署名目録、終了枠・再提示とFullの通常受付、保管者別の全期間履行・失権・精算・返金、独立承認・既払原本と原因別の解除が未完。R19・63・66は実証担当。d357b77620以降Rust 26ファイル +1157/−143、新規回帰13件。Studio 867deaeは変更なし。構文はRust 1046・旧復旧枝26・Studio 30、Python 116、TOML 7、lock 1、JSON 3、TS/TSX 30とprotoを確認。[合成API](t13-recovery-closure-api.md)は予算不足で9件のプレビューのみ。型検査・ビルド・回帰実行・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds230)の実証は①。公開操作なし。
