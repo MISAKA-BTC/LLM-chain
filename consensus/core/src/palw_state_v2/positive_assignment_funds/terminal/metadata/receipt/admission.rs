@@ -81,6 +81,33 @@ fn check_charge(
 
 // Recorded service work and the cost of reading its archive are
 // independent. All actual A and J receipts consume one original ceiling.
+// A raw retention record lacks the original catalogue. It cannot
+// authorize payment, but even a legacy charge must buy a whole number
+// of byte-DAA units under the frozen tariff. Do not backdate a new
+// confirmation window into an older Open or infer a service date.
+fn possible_retention_charge(
+    receipt: &AssignmentMetadataReceiptV2,
+    prices: &AssignmentFeeScheduleV2,
+    schedule: &AssignmentWorkScheduleV2,
+    duration_limit: u64,
+) -> Option<()> {
+    prices.validate().ok()?;
+    let unit = prices.retention_price(receipt.bytes, 1)?;
+    let duration = receipt.fee.checked_div(unit)?;
+    if receipt.purpose != AssignmentMetadataPurposeV2::FixedMetadataRetention
+        || receipt.schedule != prices.id()
+        || duration == 0
+        || duration > duration_limit
+        || prices.retention_price(receipt.bytes, duration)? != receipt.fee
+        // The native writer requires the entire canonical content,
+        // at least one control and one signer even for a single part.
+        || receipt.work < schedule.charge(checks(receipt.bytes)).ok()?
+    {
+        return None;
+    }
+    Some(())
+}
+
 fn receipt_work_left(receipt: &AssignmentMetadataReceiptV2, schedule: Digest, cap: u64, remaining: u64) -> Option<u64> {
     if receipt.schedule != schedule || receipt.bytes > cap || receipt.fee == 0 {
         return None;
@@ -97,6 +124,12 @@ impl AssignmentAdmissionMaterialV2 {
         let cap = match receipt.purpose {
             AssignmentMetadataPurposeV2::Admission => profile.max_admission_bytes.min(self.assignment_policy.max_frame_bytes),
             AssignmentMetadataPurposeV2::FixedMetadataRetention => {
+                possible_retention_charge(
+                    receipt,
+                    &self.native_preimages.assignment_fees,
+                    &self.native_preimages.source_policy.work,
+                    profile.max_retention_daa,
+                )?;
                 profile.max_retained_bytes.min(self.assignment_policy.max_retained_bytes)
             }
         };
@@ -200,6 +233,47 @@ mod tests {
             AssignmentMetadataReceiptV2 { bytes: 11, ..poster },
         ] {
             assert!(receipt_work_left(&changed, schedule, 10, 12).is_none());
+        }
+    }
+
+    #[test]
+    fn retained_storage_needs_integral_byte_daa_and_bounded_original_work() {
+        let (f, ..) = fixture(&[17; PUBKEY_BYTES]);
+        let prices = AssignmentFeeScheduleV2 {
+            version: 2,
+            revision: 1,
+            admission: 1,
+            per_signature: 2,
+            per_admission_byte: 3,
+            per_replay_byte: 5,
+            per_utxo_write: 6,
+            per_retained_byte_daa: 4,
+            capital_per_retained_byte: 7,
+        };
+        let receipt = AssignmentMetadataReceiptV2 {
+            version: 2,
+            revision: 1,
+            assignment: f.assignment,
+            provider: f.authorization.payer,
+            purpose: AssignmentMetadataPurposeV2::FixedMetadataRetention,
+            bytes: 3,
+            work: 8,
+            fee: 60,
+            schedule: prices.id(),
+        };
+        let possible = |r, limit| possible_retention_charge(&r, &prices, &super::super::tests::RATES, limit).is_some();
+        assert!(possible(receipt, 5));
+        assert!(possible(AssignmentMetadataReceiptV2 { fee: 12, ..receipt }, 5));
+        assert!(!possible(receipt, 4));
+        for changed in [
+            AssignmentMetadataReceiptV2 { fee: 0, ..receipt },
+            AssignmentMetadataReceiptV2 { fee: 56, ..receipt },
+            AssignmentMetadataReceiptV2 { work: 7, ..receipt },
+            AssignmentMetadataReceiptV2 { purpose: AssignmentMetadataPurposeV2::Admission, ..receipt },
+            AssignmentMetadataReceiptV2 { bytes: u64::MAX / 4 + 1, ..receipt },
+            AssignmentMetadataReceiptV2 { schedule: Digest([99; 64]), ..receipt },
+        ] {
+            assert!(!possible(changed, 5));
         }
     }
 

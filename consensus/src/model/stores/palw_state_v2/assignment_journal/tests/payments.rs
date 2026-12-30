@@ -619,6 +619,44 @@ fn live_and_cold_payment_walks_bind_retired_invoices_before_an_unused_return() {
 }
 
 #[test]
+fn historical_services_share_only_the_original_sources_fee_across_distinct_writer_positions() {
+    use AssignmentMetadataPurposeV2::FixedMetadataRetention as Storage;
+    let a = assignment();
+    let (base, _) = selected_provers(&a);
+    let (one, _) = invoice(&a, origin(5), Storage, 3);
+    let (other, _) = invoice(&a, origin(6), Storage, 2);
+    let retired = AssignmentSettlementFundingV2::Prover(bond(80));
+    let admission = AssignmentSettlementRow {
+        funding: retired,
+        receipt: AcceptedMaterial { origin: origin(2), digest: d(80) },
+        amount: 2,
+        ..service(&a, 7, 0, 61)
+    };
+    let poster = AssignmentSettlementRow { receipt: a.admission_material, debit: bond(42), ..service(&a, 8, 1, 62) };
+    let storage =
+        AssignmentSettlementRow { funding: retired, receipt: one.payload, debit: bond(43), amount: 3, ..service(&a, 9, 2, 63) };
+    for order in [PaymentOrder::Export, PaymentOrder::Reopen] {
+        let read = |first, last| -> StoreResult<()> {
+            let mut aux = base.clone();
+            for row in [last, first, poster] {
+                add_row(&mut aux, NativeRowBody::AssignmentSettlement(row));
+            }
+            // This is the pre-callback check. No missing or changed
+            // invoice can cause a false positive in the negative cases.
+            Payments::for_history(&aux, &a, 65536, 1 << 22, order, 9, None)?;
+            Ok(())
+        };
+        // J uses its entire fee of five. A retains three, which cannot
+        // cover a sixth unit from J. A has its own ceiling of twenty.
+        read(admission, storage).unwrap();
+        assert!(read(AssignmentSettlementRow { amount: 3, ..admission }, storage).is_err());
+        assert!(read(AssignmentSettlementRow { receipt: other.payload, ..admission }, storage).is_err());
+        let over = AssignmentSettlementRow { funding: AssignmentSettlementFundingV2::Poster, amount: 4, ..storage };
+        assert!(read(admission, over).is_err());
+    }
+}
+
+#[test]
 fn service_ordinals_follow_debits_across_sources_including_a_two_receipt_spend() {
     let a = assignment();
     let (base, _) = selected_provers(&a);
@@ -632,7 +670,7 @@ fn service_ordinals_follow_debits_across_sources_including_a_two_receipt_spend()
         ..service(&a, 6, 0, 61)
     };
     let (frame, data) = invoice(&a, origin(5), AssignmentMetadataPurposeV2::FixedMetadataRetention, 17);
-    let first = AssignmentSettlementRow { debit: bond(42), receipt: a.admission_material, ..service(&a, 7, 1, 62) };
+    let first = AssignmentSettlementRow { debit: bond(42), amount: 3, receipt: a.admission_material, ..service(&a, 7, 1, 62) };
     let second = AssignmentSettlementRow { debit: bond(42), receipt: frame.payload, ..service(&a, 7, 2, 63) };
     for order in [PaymentOrder::Export, PaymentOrder::Reopen] {
         let walk = |lines: [AssignmentSettlementRow; 3]| -> StoreResult<()> {

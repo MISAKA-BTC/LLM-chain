@@ -1,7 +1,9 @@
 //! Reconcile actual service debits with typed writer receipts during the
 //! existing journal walk. No receipt, even if present, authorizes a debit.
 use super::*;
-use kaspa_consensus_core::palw_positive_assignment_funds_v2::{assignment_payment_follows_v2, fixed_service_purpose_v2};
+use kaspa_consensus_core::palw_positive_assignment_funds_v2::{
+    assignment_payment_follows_v2, fixed_service_purpose_v2, record_fixed_service_purpose_v2,
+};
 use misaka_palw_positive_contract::assignment::{AssignmentRoleV2, rows::AssignmentSettlementFundingV2 as Source};
 
 // One operation per transaction. Admission DATA is a second event of
@@ -28,6 +30,7 @@ impl Payments<'_> {
         heap: u64,
         work: u64,
         frames: u64,
+        poster: u64,
     ) -> StoreResult<()> {
         self.work = bound(add(self.work, self.links.len() as u64)?, work)?;
         let n = self.links.iter().filter(|l| l.service).count();
@@ -41,9 +44,11 @@ impl Payments<'_> {
         let bytes = mul(count, size_of::<Proof>() as u64)?;
         self.heap = bound(add(self.heap, bytes)?, heap)?;
         let bits = u64::from(u64::BITS - count.leading_zeros());
-        let sort = mul(mul(2, count)?, bits)?;
+        // Reuse one index, first by original admission and then by
+        // writer carrier. Reserve both sorts and the extra grouping pass.
+        let sort = mul(mul(4, count)?, bits)?;
         let search = mul(frames, add(bits, 1)?)?;
-        let scans = add(self.links.len() as u64, mul(2, count)?)?;
+        let scans = add(self.links.len() as u64, mul(4, count)?)?;
         let index_work = add(add(sort, search)?, scans)?;
         self.work = bound(add(self.work, index_work)?, work)?;
         let lease = self._lease.as_mut().ok_or_else(|| capacity("missing service index reservation"))?;
@@ -56,8 +61,9 @@ impl Payments<'_> {
         let terms = &a.bundle.terms;
         let mut previous = None;
         for (i, link) in self.links.iter().enumerate().filter(|(_, l)| l.service) {
-            // Reopen once for classification and at most once on a match.
-            self.work = bound(add(self.work, mul(2, link.raw.len() as u64)?)?, work)?;
+            // Classification, original-source reconciliation, then
+            // at most one match with the retained writer record.
+            self.work = bound(add(self.work, mul(3, link.raw.len() as u64)?)?, work)?;
             let s = payment(link.key, link.raw)?;
             // A and every J pay the same fixed worker. A change of
             // funding source cannot restart its ServiceFee sequence.
@@ -86,12 +92,50 @@ impl Payments<'_> {
             // Revision one could pay for the original signed admission
             // without recording a separate writer event. Reconcile it if present.
             self.services.push(Proof {
-                at: carrier(s.receipt.origin),
+                at: carrier(admitted.origin),
                 link: i,
                 purpose,
                 required: purpose != AssignmentMetadataPurposeV2::Admission || (terms.version, terms.revision) != (2, 1),
                 seen: false,
             });
+        }
+        // A later writer transaction can change the receipt digest
+        // without creating a second retention unit. Tie every payment
+        // back to its original Open/Join, including retired providers.
+        // One admission per native transaction, irrespective of event.
+        self.services.sort_unstable_by_key(|p| p.at);
+        for group in self.services.chunk_by_mut(|a, b| a.at == b.at) {
+            let mut units = [false; 2];
+            let original = group[0].at;
+            let mut source = None;
+            let mut left = poster;
+            for proof in group {
+                if !record_fixed_service_purpose_v2(&mut units, proof.purpose) {
+                    return Err(corrupt("repeated service purpose for the same original funding"));
+                }
+                let link = &self.links[proof.link];
+                let s = payment(link.key, link.raw)?;
+                match source.replace(s.funding) {
+                    None => {
+                        if let Source::Prover(prover) = s.funding {
+                            let key = NativeRowKey::AssignmentProverFunding { assignment: s.assignment, prover }.encode();
+                            let raw = aux.get(&(KERNEL_AUX_TABLE, key.clone())).ok_or_else(|| corrupt("missing paid Join funding"))?;
+                            self.work = bound(add(self.work, raw.len() as u64)?, work)?;
+                            let NativeRowBody::AssignmentProverFunding(f) = decode(&key, raw)? else {
+                                return Err(corrupt("paid Join funding kind"));
+                            };
+                            if carrier(f.funding_origin) != original {
+                                return Err(corrupt("paid Join funding differs from its original role"));
+                            }
+                            left = f.fee.initial.min(f.consent.max_fee);
+                        }
+                    }
+                    Some(owner) if owner != s.funding => return Err(corrupt("two sources claim the same admission")),
+                    Some(_) => {}
+                }
+                left = left.checked_sub(s.amount).ok_or_else(|| corrupt("fixed services exceed original fee leg"))?;
+                proof.at = carrier(s.receipt.origin);
+            }
         }
         self.services.sort_unstable_by_key(|p| p.at);
         if self.services.windows(2).any(|w| w[0].at == w[1].at) {

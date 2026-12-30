@@ -953,13 +953,16 @@ impl VirtualStateProcessor {
                 .map_err(|_| E::Unavailable("original Result payout prefix"))?;
             let (_, invoice) = retained_event(&record, &mut payments, aux).map_err(selected_fault)?;
             let accepted = if let Some((boundary, receipt)) = invoice {
-                if receipt.purpose != AssignmentMetadataPurposeV2::Admission {
-                    return Err(E::Unavailable("signed fixed catalogue and final presentation required"));
-                }
+                // Apply the same necessary tariff and work checks as
+                // cold restore before requesting missing presentation
+                // evidence. A plausible invoice alone grants no credit.
                 receipt_work = open
                     .material
                     .remaining_metadata_work_v2(&receipt, receipt_work)
-                    .ok_or(E::Invalid("admission differs from original tariff or shared work limits"))?;
+                    .ok_or(E::Invalid("metadata differs from original tariff or shared work limits"))?;
+                if receipt.purpose != AssignmentMetadataPurposeV2::Admission {
+                    return Err(E::Unavailable("signed fixed catalogue and final presentation required"));
+                }
                 let (bytes, original) = controls.last().map_or((open.raw.as_slice(), &open.carriage), |r| (r.raw(), r.carriage()));
                 let work = (bytes.len() as u64).checked_mul(2).ok_or(E::Invalid("admission input work overflow"))?;
                 charge_archive_work_v2(remaining_work, work)?;

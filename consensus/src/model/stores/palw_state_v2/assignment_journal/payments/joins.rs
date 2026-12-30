@@ -111,7 +111,10 @@ impl<'a> Payments<'a> {
         let mut payments = Self::open(aux, a, heap, work - charged, order)?;
         payments.work = add(payments.work, charged)?;
         payments.joins = Some(Walk { original: a, order, previous: None, remaining: joins });
-        payments.index_services(aux, a, heap, work, frames)?;
+        // A diagnostic walk may not have the accepted quote. Its signed
+        // ceiling is still binding, never evidence of a funded amount.
+        let poster = material.map_or(a.bundle.funding.max_fee, |m| m.money.fee.min(a.bundle.funding.max_fee));
+        payments.index_services(aux, a, heap, work, frames, poster)?;
         Ok(payments)
     }
 }

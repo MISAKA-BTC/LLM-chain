@@ -48,9 +48,13 @@ impl AssignmentFeeScheduleV2 {
             .checked_add(admission.checked_mul(self.per_admission_byte)?)?
             .checked_add(replay.checked_mul(self.per_replay_byte)?)?
             .checked_add(writes.checked_mul(self.per_utxo_write)?)?;
-        let retention = retained.checked_mul(duration)?.checked_mul(self.per_retained_byte_daa)?;
+        let retention = self.retention_price(retained, duration)?;
         fee.checked_add(retention)?;
         Some((fee, retention))
+    }
+
+    fn retention_price(&self, bytes: u64, duration: u64) -> Option<u64> {
+        bytes.checked_mul(duration)?.checked_mul(self.per_retained_byte_daa)
     }
 }
 

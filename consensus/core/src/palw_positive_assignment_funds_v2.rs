@@ -613,7 +613,22 @@ pub(crate) fn matches_poster_open_v2(
 // Validated receipts use the original carrier for admission and a
 // distinct carrier for retention. A new outpoint or ordinal is not a unit.
 pub(crate) fn record_fixed_service_v2(seen: &mut [bool; 2], original: NativeOutpoint, receipt: NativeHash64) -> bool {
-    !std::mem::replace(&mut seen[usize::from(receipt != original.transaction)], true)
+    let purpose = if receipt == original.transaction {
+        AssignmentMetadataPurposeV2::Admission
+    } else {
+        AssignmentMetadataPurposeV2::FixedMetadataRetention
+    };
+    record_fixed_service_purpose_v2(seen, purpose)
+}
+
+/// The journal has already classified the literal admission or later
+/// presentation. Use the same two slots as the native debit and undo.
+pub fn record_fixed_service_purpose_v2(seen: &mut [bool; 2], purpose: AssignmentMetadataPurposeV2) -> bool {
+    let slot = match purpose {
+        AssignmentMetadataPurposeV2::Admission => 0,
+        AssignmentMetadataPurposeV2::FixedMetadataRetention => 1,
+    };
+    !std::mem::replace(&mut seen[slot], true)
 }
 
 // A and every J pay the initial source worker for fixed material.
