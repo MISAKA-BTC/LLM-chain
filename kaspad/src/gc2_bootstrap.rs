@@ -85,7 +85,7 @@ impl Output{
     fn emit(&mut self,event:&InventoryEvent)->io::Result<()>{
         let dest:&mut dyn Write=match self{Self::File(f)=>f,Self::Stderr(s)=>s};
         serde_json::to_writer(&mut *dest,event)?;dest.write_all(b"\n")?;
-        if event.class=="inventoryComplete"{dest.flush()?;if let Self::File(f)=self{f.sync_all()?;}}
+        if matches!(event.class,"inventoryComplete"|"recoveryExport"){dest.flush()?;if let Self::File(f)=self{f.sync_all()?;}}
         Ok(())
     }
 }
@@ -173,7 +173,9 @@ pub fn audit_with_installed_profile(
         Ok(prior)
     })();
     let chain=kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(legacy.net.to_string().as_bytes(),Some(legacy.genesis.hash));
-    let reports = gc2_bootstrap::audit_with_installed_profile(configured,installed,profile,&input.sources,activate,input.adoption.as_ref(),
+    let pinned_export = input.export.as_ref().filter(|export| export.pinned_origin());
+    let reports = gc2_bootstrap::audit_with_pinned_export(configured,installed,profile,&input.sources,activate,input.adoption.as_ref(),
+        pinned_export,
         |index,dir,checkpoint|{
             let prior=prior.as_ref().map_err(bad)?;
             let entries=prior.journals.get(&(index+1).to_string()).ok_or_else(||bad("original journal inventory missing"))?;
@@ -208,7 +210,7 @@ pub fn audit_with_installed_profile(
         protected.extend(input.inventory_report);
         AUDIT_PATHS.set(protected).map_err(|_| "GC2 bootstrap paths already installed")?;
     }
-    if configured.isolated_gc2_profile().is_some() {
+    if pinned_export.is_none() && configured.isolated_gc2_profile().is_some() {
         export_candidate(configured,input.export)?;
     }
     Ok(reports)

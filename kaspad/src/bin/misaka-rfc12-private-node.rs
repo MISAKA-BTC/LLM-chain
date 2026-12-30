@@ -340,7 +340,12 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         // An initial P2 proposal is inspected against the four original
         // owners before any profile installation. A node or a later
         // policy instead needs the final settings for the recovery pin.
-        let inspect_initial = mode == "--print-paid-devnet-genesis" && minimal_input.is_none()
+        // A release-pinned export must check the final configuration
+        // against the same predecessor before creating any output.
+        let pinned_network = audit_sources.is_some()
+            && kaspa_consensus_core::pq_accounts::trust_anchor::checked_release(params.net, params.genesis.hash)
+                .map_err(|e| e.to_string())?.is_some();
+        let inspect_initial = !pinned_network && mode == "--print-paid-devnet-genesis" && minimal_input.is_none()
             && capacity_input.is_none() && generation_input.is_none() && role_release_input.is_none()
             && isolated.is_some_and(|m| m.exec_annex.is_some());
         let bootstrap_predecessor = audit_sources.as_ref().filter(|_| !inspect_initial).map(|_| params.clone());
@@ -436,7 +441,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             "privateIntegrationConfig": cfg!(feature = "private-integration-config"),
             "privateIntegrationClock": cfg!(feature = "private-integration-clock"),
         });
-        if mode != "--paid-devnet-node" && let Some((path,pin))=audit_sources.as_ref() {
+        if !pinned_network && mode != "--paid-devnet-node" && let Some((path,pin))=audit_sources.as_ref() {
             kaspad_lib::gc2_bootstrap::export_after_audit(&params,path,pin)?;
         }
         if mode == "--paid-devnet-node" {

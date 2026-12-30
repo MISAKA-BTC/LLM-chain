@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) mod export;
 mod idle;
 pub use idle::{Observation, Watch, watch};
 

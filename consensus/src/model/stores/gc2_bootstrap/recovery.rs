@@ -349,6 +349,24 @@ pub(super) fn check_review_candidate(
     let raw = kaspa_consensus_core::config::gc2_input::read_pinned_bytes_io(path, sha256, pages::MANIFEST_MAX)?;
     let candidate: Manifest = serde_json::from_slice(&raw).map_err(invalid)?;
     candidate.inventory(u64::MAX)?;
+    validate_candidate_roots(&candidate, target, paid_reference)?;
+    let roots = &candidate.roots;
+    Ok(ReviewTip {
+        block: roots.block, timestamp: roots.timestamp_ms, daa: roots.daa, blue: roots.blue,
+        utxo: roots.utxo, evm: roots.evm, inner: roots.inner, palw: roots.palw,
+        liabilities: roots.pending_liabilities,
+        materials: kaspa_consensus_core::api::Gc2ReviewedMaterialsV3 {
+            root: roots.retained_material, source_references: roots.source_references, required_source_pairs: roots.required_source_pairs,
+        },
+        predecessor: candidate.predecessor, schedule: candidate.schedule,
+        certified_index: roots.certified_index, effective_order: roots.effective_order,
+        secure_head: roots.secure_head, confirmed_head: roots.confirmed_head,
+    })
+}
+
+fn validate_candidate_roots(
+    candidate: &Manifest, target: &kaspa_consensus_core::pq_accounts::trust_anchor::ManifestV1, paid_reference: Hash64,
+) -> io::Result<()> {
     let roots = &candidate.roots;
     if roots.daa < target.daa || roots.blue < target.position || paid_reference == Hash64::default()
         || candidate.network != target.network.to_string() || candidate.genesis != target.genesis
@@ -361,17 +379,7 @@ pub(super) fn check_review_candidate(
     {
         return Err(invalid("reviewed generation differs from the protected recovery reference"));
     }
-    Ok(ReviewTip {
-        block: roots.block, timestamp: roots.timestamp_ms, daa: roots.daa, blue: roots.blue,
-        utxo: roots.utxo, evm: roots.evm, inner: roots.inner, palw: roots.palw,
-        liabilities: roots.pending_liabilities,
-        materials: kaspa_consensus_core::api::Gc2ReviewedMaterialsV3 {
-            root: roots.retained_material, source_references: roots.source_references, required_source_pairs: roots.required_source_pairs,
-        },
-        predecessor: candidate.predecessor, schedule: candidate.schedule,
-        certified_index: roots.certified_index, effective_order: roots.effective_order,
-        secure_head: roots.secure_head, confirmed_head: roots.confirmed_head,
-    })
+    Ok(())
 }
 
 fn installed_settings(params: &Params, expected: &str, schedule: &str) -> bool {
@@ -451,7 +459,7 @@ impl Generation {
         pages::verify_from(db, &self.manifest.pages, self.io_rate, links, replay, bodies, prefix, check)
     }
     pub(crate) fn verify(&self, db: &Arc<DB>, params: &Params, profile: Gc2Profile) -> io::Result<()> {
-        if roots(db, params, profile)? != self.manifest.roots {
+        if roots(db, params, profile, None)? != self.manifest.roots {
             return Err(invalid("GC2 recovered execution, index, liability or material roots disagree"));
         }
         Ok(())
@@ -506,7 +514,9 @@ pub(crate) fn materials(db: &Arc<DB>, state: &PalwChainStateV2, params: &Params)
     Ok((Hash64::from_bytes(hash.finalize().into()), references, required))
 }
 
-fn roots(db: &Arc<DB>, params: &Params, profile: Gc2Profile) -> io::Result<Roots> {
+fn roots(
+    db: &Arc<DB>, params: &Params, profile: Gc2Profile, export: Option<&mut super::trust::export::Original>,
+) -> io::Result<Roots> {
     use kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2;
     crate::consensus::storage::check_palw_layout_before_open(db).map_err(availability::completed)?;
     crate::model::stores::qf1_legacy::audit(db)?;
@@ -570,10 +580,14 @@ fn roots(db: &Arc<DB>, params: &Params, profile: Gc2Profile) -> io::Result<Roots
     if pruning_utxo != pp.utxo_commitment {
         return Err(invalid("served pruning UTXO root differs"));
     }
+    let anchor = match export.as_ref() {
+        Some(original) => Some(original.anchor),
+        None => super::trust::candidate(params)?,
+    };
     let pruning_inner = match store.load_pruning_snapshot_retained_v1(&bundle.state).map_err(availability::completed)? {
         Some((at, state)) if at == pruning_point && state.last_point().is_some_and(|p| p.block == at) => {
             let retained = materials(db, &state, params)?.0;
-            if let Some(anchor) = super::trust::candidate(params)? {
+            if let Some(anchor) = anchor {
                 // The separately served snapshot has its own protected
                 // position. Never substitute the newer live tip for it.
                 let roots = kaspa_consensus_core::pq_accounts::trust_anchor::Roots {
@@ -596,11 +610,14 @@ fn roots(db: &Arc<DB>, params: &Params, profile: Gc2Profile) -> io::Result<Roots
                 {
                     return Err(invalid("protected bootstrap position, clocks or roots differ"));
                 }
-                super::trust::checked_time(params, pp.timestamp)?;
+                match export {
+                    Some(original) => original.authenticate(pp.timestamp)?,
+                    None => super::trust::checked_time(params, pp.timestamp)?,
+                }
             }
             Some(state.state_root())
         }
-        None if pruning_point == params.genesis.hash && super::trust::candidate(params)?.is_none() => None,
+        None if pruning_point == params.genesis.hash && anchor.is_none() => None,
         _ => return Err(invalid("PALW pruning snapshot unavailable at declared point")),
     };
     let (at, state) =
@@ -711,6 +728,8 @@ pub(crate) fn verify_utxos(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Export {
+    #[serde(default)]
+    trust: Option<super::trust::export::Pin>,
     consensus_db: PathBuf,
     destination: PathBuf,
     #[serde(default)]
@@ -728,6 +747,36 @@ impl Export {
     /// Read only an operator-selected, stopped consensus generation. This
     /// output is a candidate for independent adoption, never an installed pin.
     pub fn candidate(&self, params: &Params, profile: Gc2Profile) -> io::Result<String> {
+        if self.trust.is_some() {
+            return Err(invalid("pinned export requires its four-source audit"));
+        }
+        self.write_candidate(params, profile, None)
+    }
+
+    pub fn pinned_origin(&self) -> bool { self.trust.is_some() }
+
+    fn separate_destination(&self, protected: &[PathBuf]) -> io::Result<()> {
+        let output = resolve(&self.destination, None)?;
+        separate(&output, protected)?;
+        for path in protected {
+            if output.starts_with(resolve(path, None)?) {
+                return Err(invalid("candidate export cannot write into an audited source"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn original(
+        &self, params: &Params, profile: Gc2Profile, sources: &[Source; 4],
+    ) -> io::Result<super::trust::export::Original> {
+        self.separate_destination(&audit_paths(sources))?;
+        self.trust.as_ref().ok_or_else(|| invalid("missing pinned export origin"))?.open(params, profile)
+    }
+
+    pub(super) fn write_candidate(
+        &self, params: &Params, profile: Gc2Profile, mut original: Option<super::trust::export::Original>,
+    ) -> io::Result<String> {
+        if original.is_some() != self.trust.is_some() { return Err(invalid("mismatched export audit")); }
         let path = self.consensus_db.canonicalize()?;
         if path != self.consensus_db
             || !self.destination.is_absolute()
@@ -745,7 +794,7 @@ impl Export {
         let inner =
             rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, &path, false).map_err(unavailable)?;
         let db = Arc::new(DB::new(inner, guard));
-        let roots = roots(&db, params, profile)?;
+        let roots = roots(&db, params, profile, original.as_mut())?;
         let exporter = Exporter::current()?;
         if self.max_bytes == 0 {
             return Err(invalid("empty GC2 export budget"));
@@ -770,16 +819,25 @@ impl Export {
             roots,
             pages,
         };
+        if let Some(source) = &original {
+            manifest.inventory(self.max_bytes)?;
+            // Check that this candidate could be reviewed. Only the later
+            // independent review supplies an approved paid reference.
+            let inner = manifest.roots.pruning_inner.ok_or_else(|| invalid("missing protected paid root"))?;
+            validate_candidate_roots(&manifest, &source.anchor, inner)?;
+        }
         let raw = serde_json::to_vec(&manifest).map_err(invalid)?;
         if raw.len() > pages::MANIFEST_MAX {
             return Err(unavailable("GC2 inventory exceeds local limit"));
         }
         space.ensure(raw.len() as u64).map_err(unavailable)?;
+        if let Some(source) = &original { source.confirm()?; }
         let mut file = fs::File::create_new(self.destination.join("manifest.json"))?;
         file.write_all(&raw)?;
         file.sync_all()?;
         fs::File::open(&self.destination)?.sync_all()?;
         fs::File::open(self.destination.parent().ok_or_else(|| invalid("missing GC2 export parent"))?)?.sync_all()?;
+        if let Some(source) = &original { source.confirm()?; }
         Ok(faster_hex::hex_string(&Sha256::digest(&raw)))
     }
 }
@@ -894,6 +952,41 @@ mod tests {
         tx::{TransactionOutpoint, UtxoEntry},
     };
     use kaspa_muhash::{MuHash, MuHashScheme};
+    #[test]
+    fn candidate_output_must_be_outside_the_audited_journals_and_databases() {
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let root = temp.path().canonicalize().unwrap();
+        let journal = root.join("journal");
+        fs::create_dir(&journal).unwrap();
+        let mut request: Export = serde_json::from_value(serde_json::json!({
+            "consensusDb": root.join("db"), "destination": root.join("out"), "maxBytes": 4096
+        })).unwrap();
+        let sources = [journal.clone(), root.join("db")];
+        request.separate_destination(&sources).unwrap();
+        request.destination = journal.join("candidate");
+        assert!(request.separate_destination(&sources).is_err());
+        request.destination = root;
+        assert!(request.separate_destination(&sources).is_err());
+    }
+
+    #[test]
+    fn pinned_candidate_inventory_needs_both_inputs_and_cannot_imply_adoption() {
+        let mut request = serde_json::json!({
+            "consensusDb": "/db", "destination": "/candidate", "maxBytes": 4096,
+            "trust": { "manifest": "/origin", "operatorDigest": Hash64::from_u64_word(1) }
+        });
+        assert!(serde_json::from_value::<Export>(request.clone()).unwrap().pinned_origin());
+        for key in ["manifest", "operatorDigest"] {
+            let mut incomplete = request.clone();
+            incomplete["trust"].as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<Export>(incomplete).is_err());
+        }
+        request["trust"]["adopt"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<Export>(request.clone()).is_err());
+        request.as_object_mut().unwrap().remove("trust");
+        assert!(!serde_json::from_value::<Export>(request).unwrap().pinned_origin());
+    }
+
     #[test]
     fn installed_inventory_rejects_predecessor_params_and_mixed_schedules() {
         let old = DEVNET_PARAMS;
