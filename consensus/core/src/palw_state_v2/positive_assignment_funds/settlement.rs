@@ -646,14 +646,14 @@ fn marker_owner(
 
 #[cfg(test)]
 pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
-    visit_payments(delta, |_, _| Ok(()))
+    visit_financial_controls(delta, |_, _| Ok(()))
 }
 
-/// Visit the complete original debit intervals on native execution,
+/// Visit the complete close and debit intervals on native execution,
 /// persistence, attach and detach. The two indices are the start of the
-/// first once marker and the exclusive end after the new journal head.
+/// Assignment close or first once marker and the exclusive end after the new journal head.
 /// Scratch space is independent of the number of dues.
-pub(in crate::palw_state_v2) fn visit_payments(
+pub(in crate::palw_state_v2) fn visit_financial_controls(
     delta: &PalwStateDeltaV2,
     visit: impl FnMut(usize, usize) -> Result<(), PalwStateV2Error>,
 ) -> Result<(), PalwStateV2Error> {
@@ -1033,10 +1033,11 @@ fn visit_entries(
                     return Err(mismatch());
                 }
                 let prior = check_frame_head(&frame, entries.get(i + 1).ok_or_else(mismatch)?)?;
-                let (previous, payment) = match frame.header.kind {
+                let (previous, interval) = match frame.header.kind {
                     AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire => {
                         observe(frame.header.origin)?;
-                        (group.close(&frame)?, None)
+                        let from = i.checked_sub(1).ok_or_else(mismatch)?;
+                        (group.close(&frame, &entries[from])?, Some(from))
                     }
                     AssignmentJournalEventKindV2::JoinProver => {
                         observe(frame.header.origin)?;
@@ -1054,7 +1055,7 @@ fn visit_entries(
                 if prior != Some(previous) {
                     return Err(mismatch());
                 }
-                if let Some(from) = payment {
+                if let Some(from) = interval {
                     visit(from, i.checked_add(2).ok_or_else(mismatch)?)?;
                 }
             }

@@ -55,7 +55,15 @@ impl<'a> Handover<'a> {
         self.assignment.is_some() || self.pending()
     }
 
-    pub(super) fn close(self, frame: &AssignmentJournalFrameRow) -> Result<AcceptedOrigin, PalwStateV2Error> {
+    pub(super) fn close(
+        self,
+        frame: &AssignmentJournalFrameRow,
+        adjacent: &PalwDeltaEntryV2,
+    ) -> Result<AcceptedOrigin, PalwStateV2Error> {
+        // The close writer emits exactly Assignment, frame, head.
+        if !self.assignment.is_some_and(|entry| std::ptr::eq(entry, adjacent)) {
+            return Err(mismatch());
+        }
         let (old, new) = change(self.assignment)?;
         let NativeRowBody::Assignment(mut a) = old else { return Err(mismatch()) };
         let previous = a.last_event;

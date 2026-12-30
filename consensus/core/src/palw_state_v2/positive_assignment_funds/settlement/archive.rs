@@ -1,4 +1,4 @@
-//! Cross-check retained op12 and op13 events against their native coins in
+//! Cross-check retained op10–13 controls against their actual writes in
 //! the original accepting delta. The archive loader has already checked
 //! membership, the selected parent, Full, populated entries and prefix root.
 //! No payment is authorized by this comparison.
@@ -365,23 +365,15 @@ impl AssignmentControlBoundaryV2 {
         self.check_archived_assignment_debit_v2(states, delta, (frame, None), tx, populated, result_prefix)
     }
 
-    /// Reopen the actual locked input and outputs of one A or J event.
-    /// J has only service payments and one mandatory continuation. Neither
-    /// the retained delta nor its R2 authorizes a new carrier.
-    pub fn check_archived_assignment_debit_v2(
+    // Reopen exactly one writer interval. A close creates the evidence for
+    // a later return but cannot stand in for that return or spend a coin.
+    fn financial_interval<'a>(
         &self,
         (prefix, selected): (&PalwChainStateV2, &PalwChainStateV2),
-        delta: &PalwStateDeltaV2,
-        (frame, open): (AssignmentJournalFrameRow, Option<AssignmentRelayOpenV2>),
-        tx: &Transaction,
-        populated: &[crate::tx::UtxoEntry],
-        result_prefix: Option<&PalwChainStateV2>,
-    ) -> Result<(), PalwStateV2Error> {
-        self.check_populated_data(tx, populated, self.fee).map_err(|_| mismatch())?;
-        if frame.header.kind != AssignmentJournalEventKindV2::Settlement
-            || self.origin != frame.header.origin
-            || self.assignment != frame.header.assignment
-        {
+        delta: &'a PalwStateDeltaV2,
+        frame: AssignmentJournalFrameRow,
+    ) -> Result<&'a [PalwDeltaEntryV2], PalwStateV2Error> {
+        if self.origin != frame.header.origin || self.assignment != frame.header.assignment {
             return Err(mismatch());
         }
         check_preceding_frame(&prefix.kernel_route_state_v1().ok_or_else(mismatch)?.aux, &frame)?;
@@ -400,7 +392,7 @@ impl AssignmentControlBoundaryV2 {
             seen = true;
             Ok(())
         })?;
-        let [.., funding, _, journal, _] = entries else { return Err(mismatch()) };
+        let [.., journal, _] = entries else { return Err(mismatch()) };
         let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(bytes), .. } = journal else { return Err(mismatch()) };
         if !seen
             || native(key, bytes)? != NativeRowBody::AssignmentJournalFrame(frame)
@@ -408,6 +400,71 @@ impl AssignmentControlBoundaryV2 {
         {
             return Err(mismatch());
         }
+        Ok(entries)
+    }
+
+    pub fn check_archived_assignment_close_v2(
+        &self,
+        (prefix, selected): (&PalwChainStateV2, &PalwChainStateV2),
+        delta: &PalwStateDeltaV2,
+        frame: AssignmentJournalFrameRow,
+    ) -> Result<(), PalwStateV2Error> {
+        use crate::palw_positive_assignment_funds_v2::{assignment_tx_precedes_v2, unused_return_complete_v2};
+        if !matches!(frame.header.kind, AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire) {
+            return Err(mismatch());
+        }
+        let entries = self.financial_interval((prefix, selected), delta, frame)?;
+        let [PalwDeltaEntryV2::KernelRouteRow { key, new: Some(raw), .. }, _, _] = entries else { return Err(mismatch()) };
+        let NativeRowBody::Assignment(mut expected) = native(key, raw)? else { return Err(mismatch()) };
+        let rows = PositiveRowsV2::new(selected);
+        let used = NativeRowKey::AssignmentUse(self.assignment);
+        if PositiveRowsV2::new(prefix).read(used).map_err(|_| mismatch())?.is_some()
+            || rows.read(used).map_err(|_| mismatch())?.is_some()
+        {
+            return Err(mismatch());
+        }
+        let Some(NativeRowBody::Assignment(now)) =
+            rows.read(NativeRowKey::Assignment(self.assignment)).map_err(|_| mismatch())?.map(|r| r.body)
+        else {
+            return Err(mismatch());
+        };
+        // The only subsequent r1 change is the unused poster refund. The
+        // outer history walk checks its real input, outputs and once rows.
+        if now.last_event != self.origin {
+            let Some(NativeRowBody::AssignmentFunding(f)) =
+                rows.read(NativeRowKey::AssignmentFunding(self.assignment)).map_err(|_| mismatch())?.map(|r| r.body)
+            else {
+                return Err(mismatch());
+            };
+            if !assignment_tx_precedes_v2(self.origin, now.last_event)
+                || f.last_settlement.map(|m| m.origin) != Some(now.last_event)
+                || !unused_return_complete_v2(&f)
+            {
+                return Err(mismatch());
+            }
+            expected.last_event = now.last_event;
+        }
+        (now == expected).then_some(()).ok_or_else(mismatch)
+    }
+
+    /// Reopen the actual locked input and outputs of one A or J event.
+    /// J has only service payments and one mandatory continuation. Neither
+    /// the retained delta nor its R2 authorizes a new carrier.
+    pub fn check_archived_assignment_debit_v2(
+        &self,
+        (prefix, selected): (&PalwChainStateV2, &PalwChainStateV2),
+        delta: &PalwStateDeltaV2,
+        (frame, open): (AssignmentJournalFrameRow, Option<AssignmentRelayOpenV2>),
+        tx: &Transaction,
+        populated: &[crate::tx::UtxoEntry],
+        result_prefix: Option<&PalwChainStateV2>,
+    ) -> Result<(), PalwStateV2Error> {
+        self.check_populated_data(tx, populated, self.fee).map_err(|_| mismatch())?;
+        if frame.header.kind != AssignmentJournalEventKindV2::Settlement {
+            return Err(mismatch());
+        }
+        let entries = self.financial_interval((prefix, selected), delta, frame)?;
+        let [.., funding, _, _, _] = entries else { return Err(mismatch()) };
         let PalwDeltaEntryV2::KernelRouteRow { key, old: Some(old), new: Some(new), .. } = funding else { return Err(mismatch()) };
         let (payer, current, created, amount, successor, remaining) = match (native(key, old)?, native(key, new)?) {
             (NativeRowBody::AssignmentFunding(before), NativeRowBody::AssignmentFunding(after)) => (

@@ -2000,6 +2000,13 @@ impl VirtualStateProcessor {
                 b.check_archived_open_v2((&prefix, current_state), &delta, *frame, tx, material, params.min_collateral_sompi())
                     .map_err(|e| debit_fault_v2(e, "retained Open differs from original nonce, roles or A funding"))?;
             }
+            NativeArchiveBoundaryV2::Assignment(b, frame, _, _, _)
+                if matches!(frame.header.kind, AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire) =>
+            {
+                charge_debit(4)?;
+                b.check_archived_assignment_close_v2((&prefix, current_state), &delta, *frame)
+                    .map_err(|e| debit_fault_v2(e, "retained close differs from original unused Assignment"))?;
+            }
             NativeArchiveBoundaryV2::Assignment(b, frame, _, _, relay_open)
                 if frame.header.kind == AssignmentJournalEventKindV2::JoinProver =>
             {

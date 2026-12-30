@@ -131,26 +131,50 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
             .unwrap();
     let first = assignment_frame_v2(a.id(), 0, Digest([0; 64]), AssignmentJournalEventKindV2::Open, a.origin, &raw, 1024).unwrap();
     let initial = first.append_to(None, a.bundle.terms.reserve_until_daa).unwrap();
-    let end = assignment_frame_v2(a.id(), 1, initial.last_frame, AssignmentJournalEventKindV2::Expire, close, &expire, 1024).unwrap();
-    let head = end.append_to(Some(&initial), initial.retention_until_daa).unwrap();
-    a.status = AssignmentStatusV2::ExpiredUnconsumed;
-    a.last_event = close;
     for row in [
         NativeRowBody::Assignment(a.clone()),
         NativeRowBody::AssignmentFunding(f.clone()),
         NativeRowBody::AssignmentJournalFrame(first),
         NativeRowBody::AssignmentJournalHead(initial),
-        NativeRowBody::AssignmentJournalFrame(end),
     ] {
         apply_delta_entry(&mut parent, &write(None, row), false).unwrap();
     }
-
-    apply_delta_entry(
-        &mut parent,
-        &write(Some(NativeRowBody::AssignmentJournalHead(initial)), NativeRowBody::AssignmentJournalHead(head)),
-        false,
+    let opened = parent.clone();
+    let closing = AssignmentControlBoundaryV2::from_actual_data_v2(
+        a.id(),
+        close,
+        Hash64::from_u64_word(16),
+        opened.state_root(),
+        0,
+        &[UtxoEntry::new(10, tx.outputs[1].script_public_key.clone(), 10, false)],
+        10,
     )
     .unwrap();
+    let literal = encode_assignment_control_v2(&closing.canonical_bytes().unwrap(), &expire, 1024).unwrap();
+    let end = assignment_frame_v2(a.id(), 1, initial.last_frame, AssignmentJournalEventKindV2::Expire, close, &literal, 1024).unwrap();
+    let head = end.append_to(Some(&initial), initial.retention_until_daa).unwrap();
+    let old = a.clone();
+    a.status = AssignmentStatusV2::ExpiredUnconsumed;
+    a.last_event = close;
+    let expiry = PalwStateDeltaV2 {
+        point: PalwBlockContextV2 { block, daa_score: now, blue_score: close.accepted_blue_score, subsidy: 0 },
+        entries: vec![
+            write(Some(NativeRowBody::Assignment(old)), NativeRowBody::Assignment(a.clone())),
+            write(None, NativeRowBody::AssignmentJournalFrame(end)),
+            write(Some(NativeRowBody::AssignmentJournalHead(initial)), NativeRowBody::AssignmentJournalHead(head)),
+        ],
+    };
+    for entry in &expiry.entries {
+        apply_delta_entry(&mut parent, entry, false).unwrap();
+    }
+    let check_close =
+        |tip: &PalwChainStateV2, d: &PalwStateDeltaV2| closing.check_archived_assignment_close_v2((&opened, tip), d, end);
+    check_close(&parent, &expiry).unwrap();
+    assert!(check_close(&opened, &expiry).is_err());
+    let mut displaced = expiry.clone();
+    displaced.entries.insert(1, PalwDeltaEntryV2::KernelRouteRow { table: 1, key: vec![1], old: None, new: Some(vec![2]) });
+    assert!(check_delta(&displaced).is_err());
+    assert!(check_close(&parent, &displaced).is_err());
 
     // The two eligible legs share one output. Fee and capital stay locked.
     tx.payload.truncate(3);
@@ -239,6 +263,11 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
         assert!(prefix(n).is_err(), "interior payment prefix {n}");
     }
     let confirmed = prefix(delta.entries.len()).unwrap();
+    check_close(&confirmed, &expiry).unwrap();
+    let rolled_back = crate::palw_state_v2::revert_delta_v2(&parent, &expiry, &params).unwrap();
+    assert_eq!(rolled_back.state_root(), opened.state_root());
+    let closed_again = crate::palw_state_v2::apply_delta_v2(&rolled_back, &expiry, &params).unwrap();
+    assert_eq!(closed_again.state_root(), parent.state_root());
     let replayed = crate::palw_state_v2::apply_delta_v2(&parent, &delta, &params).unwrap();
     assert_eq!(confirmed.state_root(), replayed.state_root());
     let reverted = crate::palw_state_v2::revert_delta_v2(&replayed, &delta, &params).unwrap();
@@ -319,6 +348,7 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     let mut torn = parent.clone();
     torn.kernel_route.as_mut().unwrap().aux.remove(&prior_key).unwrap();
     assert!(check(&torn, &delta, boundary).is_err());
+    assert!(check_close(&torn, &expiry).is_err());
     let mut torn = parent.clone();
     for entry in &delta.entries[..at] {
         apply_delta_entry(&mut torn, entry, false).unwrap();
