@@ -40,6 +40,7 @@ pub(crate) enum PaymentOrder {
 pub(crate) struct Payments<'a> {
     links: Vec<Link<'a>>,
     used: Option<AssignmentUseRow>,
+    close: Option<&'a AssignmentRow>,
     next: usize,
     pub(crate) work: u64,
     pub(crate) heap: u64,
@@ -47,7 +48,13 @@ pub(crate) struct Payments<'a> {
 }
 
 impl<'a> Payments<'a> {
-    pub(crate) fn open(aux: &'a PositiveAuxRowsV2, a: &AssignmentRow, heap: u64, work: u64, order: PaymentOrder) -> StoreResult<Self> {
+    pub(crate) fn open(
+        aux: &'a PositiveAuxRowsV2,
+        a: &'a AssignmentRow,
+        heap: u64,
+        work: u64,
+        order: PaymentOrder,
+    ) -> StoreResult<Self> {
         let assignment = a.id();
         let prefix = kaspa_consensus_core::palw_state_v2::assignment_settlement_prefix_v2(assignment);
         let prefix = prefix.as_slice();
@@ -56,7 +63,18 @@ impl<'a> Payments<'a> {
                 .take_while(move |((table, key), _)| *table == KERNEL_AUX_TABLE && key.starts_with(prefix))
         };
         let mut count = 0u64;
-        let mut charge = 0u64;
+        // One unconsumed close at most. Expiry hashes the terms once.
+        // Cancellation also checks the two bundle links, the signed ID
+        // and the original bundle, before either directional walk can finish.
+        use kaspa_consensus_core::palw_positive_court_v2::coordinator::assignment_body::{
+            ASSIGNMENT_BUNDLE_BYTES_V2, ASSIGNMENT_TERMS_BYTES_V2,
+        };
+        let (close, mut charge) = match a.status {
+            AssignmentStatusV2::Cancelled => (Some(a), 4 * ASSIGNMENT_TERMS_BYTES_V2 + ASSIGNMENT_BUNDLE_BYTES_V2),
+            AssignmentStatusV2::ExpiredUnconsumed => (Some(a), ASSIGNMENT_TERMS_BYTES_V2),
+            _ => (None, 0),
+        };
+        bound(charge, work)?;
         for (_, raw) in selected() {
             count = add(count, 1)?;
             // Decode once to index and once to compare. Never allocate by
@@ -64,7 +82,7 @@ impl<'a> Payments<'a> {
             charge = bound(add(charge, add(2, mul(2, raw.len() as u64)?)?)?, work)?;
         }
         if count == 0 {
-            return Ok(Self::default());
+            return Ok(Self { close, work: charge, ..Self::default() });
         }
         let index = bound(mul(count, size_of::<Link<'_>>() as u64)?, heap)?;
         let comparisons = mul(count, u64::from(u64::BITS - count.leading_zeros()))?;
@@ -99,7 +117,7 @@ impl<'a> Payments<'a> {
         } else {
             None
         };
-        Ok(Self { links, used, next: 0, work: charge, heap: index, _lease: Some(lease) })
+        Ok(Self { links, used, close, next: 0, work: charge, heap: index, _lease: Some(lease) })
     }
 
     // Cold reads walk backwards before exposing any forward callback.
@@ -123,7 +141,19 @@ impl<'a> Payments<'a> {
         Ok(())
     }
 
+    pub(crate) fn check_close(&mut self, h: &AssignmentJournalHeaderV2, body: &[u8]) -> StoreResult<()> {
+        let a = self.close.ok_or_else(|| corrupt("unexpected or duplicate close"))?;
+        if !kaspa_consensus_core::palw_positive_assignment_funds_v2::matches_retained_close_v2(h, a, body) {
+            return Err(corrupt("close differs from the original assignment, policy or deadline"));
+        }
+        self.close = None;
+        Ok(())
+    }
+
     pub(crate) fn finish(self) -> StoreResult<()> {
+        if self.close.is_some() {
+            return Err(corrupt("selected Assignment lacks its close"));
+        }
         if self.next == self.links.len() { Ok(()) } else { Err(corrupt("unreferenced selected Assignment payment")) }
     }
 }

@@ -1400,27 +1400,14 @@ impl TransitionBuilder<'_> {
         let origin = action.origin();
         self.assignment_origin_v2(origin, ctx)?;
         self.check_assignment_next_journal_extent_v2(&row, &head, policy, storage_limit, literal.len())?;
-        match operation {
-            O::CancelAssignment { cancellation, poster_signature, worker_signature } => {
-                let native = rules.native_preimages().ok_or_else(missing_assignment_history)?;
-                native.cancellation.validate().map_err(refusal)?;
-                if native.cancellation.id() != row.bundle.cancellation_policy {
-                    return Err(refusal("actual original cancellation policy differs"));
-                }
-                let poster =
-                    self.state.bond(&native_bond(row.bundle.terms.poster)).ok_or_else(|| refusal("missing registered poster"))?;
-                let worker =
-                    self.state.bond(&native_bond(row.bundle.terms.worker)).ok_or_else(|| refusal("missing registered worker"))?;
-                if poster.pubkey.as_slice() != rooted.funding.payer_key || worker.pubkey.as_slice() != row.worker_key {
-                    return Err(refusal("cancellation role keys differ from original acceptance"));
-                }
-                cancellation
-                    .authenticate_poster(&row.bundle, &rooted.funding.payer_key, poster_signature, ctx.daa_score)
-                    .map_err(refusal)?;
-                cancellation.authenticate_worker(&row.bundle, &row.worker_key, worker_signature, ctx.daa_score).map_err(refusal)?;
-            }
-            _ => {}
-        }
+        close::authenticate_close(
+            &self.state,
+            &row,
+            &rooted.funding,
+            rules.native_preimages().map(|p| &p.cancellation),
+            operation,
+            ctx.daa_score,
+        )?;
         self.assignment_role_accounts_v2(&row, policy.max_role_candidates, policy.max_prover_joins)?;
         // The enclosing raw checkpoint rolls back both rows and retained bytes.
         let payload = self.encode_assignment_control_payload_v2(id, literal, policy.max_frame_bytes)?;

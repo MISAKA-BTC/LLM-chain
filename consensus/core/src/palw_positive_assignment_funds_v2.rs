@@ -209,6 +209,32 @@ pub(crate) fn unused_close_status_v2(
     }
 }
 
+/// Cold availability check, not a spend capability. The immutable frame
+/// commits to the signatures. Execution and refund replay still authenticate
+/// both against the registered keys at the original accepted prefix.
+pub fn matches_retained_close_v2(
+    header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    body: &[u8],
+) -> bool {
+    use misaka_palw_positive_contract::{assignment::role_actions::AssignmentCancellationV2, identity::SIGNATURE_BYTES};
+    let now = header.origin.accepted_daa;
+    if header.assignment != row.id()
+        || unused_close_status_v2(header.kind, now, row.bundle.terms.result_before_daa) != Some(row.status)
+    {
+        return false;
+    }
+    match header.kind {
+        AssignmentJournalEventKindV2::Cancel => {
+            let Some(mut bytes) = body.strip_prefix(&[2, 0, 1, 0, 10]) else { return false };
+            let Ok(cancel) = AssignmentCancellationV2::deserialize_reader(&mut bytes) else { return false };
+            bytes.len() == 2 * SIGNATURE_BYTES && cancel.check(&row.bundle, now).is_ok()
+        }
+        AssignmentJournalEventKindV2::Expire => body.strip_prefix(&[2, 0, 1, 0, 11]) == Some(header.assignment.0.0.as_slice()),
+        _ => false,
+    }
+}
+
 /// The original pre-Case return spends against the Cancel/Expire payload.
 /// Settlement-once binds the source leg and amount cursor; it does not bind
 /// this payload. Recheck the independent selected journal in both directions.

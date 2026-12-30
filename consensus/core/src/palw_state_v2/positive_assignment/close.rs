@@ -92,6 +92,37 @@ pub(super) fn close_status(kind: AssignmentJournalEventKindV2, now: u64, before:
         .ok_or_else(|| refusal("not an accepted cancellation or timely expiry"))
 }
 
+// The state must be the prefix immediately before this close, including
+// on replay after a later bond rotation or retirement.
+pub(super) fn authenticate_close(
+    prefix: &PalwChainStateV2,
+    a: &AssignmentRow,
+    f: &AssignmentFundingRow,
+    policy: Option<&crate::palw_positive_assignment_resources_v2::AssignmentCancellationPolicyV2>,
+    operation: &O,
+    now: u64,
+) -> Result<(), PalwStateV2Error> {
+    match operation {
+        O::CancelAssignment { cancellation, poster_signature, worker_signature } => {
+            let policy = policy.ok_or_else(missing_assignment_history)?;
+            policy.validate().map_err(refusal)?;
+            if policy.id() != a.bundle.cancellation_policy {
+                return Err(refusal("original cancellation scope"));
+            }
+            let terms = &a.bundle.terms;
+            if prefix.bond(&native_bond(terms.poster)).is_none_or(|bond| bond.pubkey.as_slice() != f.payer_key)
+                || prefix.bond(&native_bond(terms.worker)).is_none_or(|bond| bond.pubkey.as_slice() != a.worker_key)
+            {
+                return Err(refusal("cancellation lacks its original registered roles"));
+            }
+            cancellation.authenticate_poster(&a.bundle, &f.payer_key, poster_signature, now).map_err(refusal)?;
+            cancellation.authenticate_worker(&a.bundle, &a.worker_key, worker_signature, now).map_err(refusal)
+        }
+        O::ExpireAssignment { assignment } if *assignment == a.id() => Ok(()),
+        _ => Err(refusal("terminal control does not close this Assignment")),
+    }
+}
+
 // The original unused-return path accepts no earlier spend and produces
 // at most one worker refund and one surplus refund. Read only one key
 // beyond that bound, including alternate parties, funding accounts and legs.
@@ -238,26 +269,7 @@ impl NativeAssignmentRulesV2 {
             if tip != Some(rooted.journal) || close_status(frame.header.kind, now, a.bundle.terms.result_before_daa)? != a.status {
                 return Err(refusal("close is not the accepted terminal Assignment control"));
             }
-            match op {
-                O::CancelAssignment { cancellation, poster_signature, worker_signature } => {
-                    let policy = &material.native_preimages.cancellation;
-                    policy.validate().map_err(refusal)?;
-                    if policy.id() != a.bundle.cancellation_policy {
-                        return Err(refusal("original cancellation scope"));
-                    }
-                    // Match the live close against the keys at the exact
-                    // accepted control, before a later rotation or retirement.
-                    if prefix.bond(&native_bond(terms.poster)).is_none_or(|bond| bond.pubkey.as_slice() != f.payer_key)
-                        || prefix.bond(&native_bond(terms.worker)).is_none_or(|bond| bond.pubkey.as_slice() != a.worker_key)
-                    {
-                        return Err(refusal("cancellation lacks its original registered roles"));
-                    }
-                    cancellation.authenticate_poster(&a.bundle, &f.payer_key, &poster_signature, now).map_err(refusal)?;
-                    cancellation.authenticate_worker(&a.bundle, &a.worker_key, &worker_signature, now).map_err(refusal)?;
-                }
-                O::ExpireAssignment { assignment } if assignment == id => {}
-                _ => return Err(refusal("terminal control does not close this Assignment")),
-            }
+            authenticate_close(prefix, a, f, Some(&material.native_preimages.cancellation), &op, now)?;
             self.unconsumed_close = Some(CheckedUnconsumedAssignmentCloseV2 {
                 assignment: id,
                 original: a.admission_material,

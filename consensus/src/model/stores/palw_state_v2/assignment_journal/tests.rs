@@ -248,9 +248,82 @@ fn retained_journal_matches_each_literal_control_to_its_original_subject_and_ope
         })
     };
     for (kind, op) in [(BindResult, 9), (Cancel, 10), (Expire, 11), (Settlement, 12), (JoinProver, 13)] {
-        assert_eq!(read(kind, op, a.id()).is_ok(), !matches!(kind, JoinProver | Settlement));
+        assert_eq!(read(kind, op, a.id()).is_ok(), matches!(kind, BindResult));
         assert!(read(kind, op, AssignmentId(d(91))).is_err());
         assert!(read(kind, if op == 9 { 10 } else { 9 }, a.id()).is_err());
+    }
+}
+
+#[test]
+fn selected_close_requires_the_complete_original_policy_and_only_one_timely_record() {
+    use AssignmentJournalEventKindV2::{Cancel, Expire};
+    use kaspa_consensus_core::palw_positive_rows_v2::restore::PositiveAuxRowsV2;
+    use misaka_palw_positive_contract::assignment::{
+        control_material::encode_assignment_control_v2, role_actions::AssignmentCancellationV2,
+    };
+    let aux = PositiveAuxRowsV2::new();
+    let mut a = assignment();
+    let id = a.id();
+    let before = a.bundle.terms.result_before_daa;
+    let read = |p: &mut Payments<'_>, kind, now, body: &[u8]| {
+        let b = AssignmentControlBoundaryV2 {
+            version: 2,
+            revision: 1,
+            assignment: id,
+            origin: AcceptedOrigin { accepted_daa: now, ..origin(2) },
+            selected_parent: NativeHash64([88; 64]),
+            pre_event_root: d(51),
+            before_delta_end: 3,
+            populated_inputs: d(52),
+            input_count: 1,
+            fee: 1,
+        };
+        let payload = encode_assignment_control_v2(&b.canonical_bytes().unwrap(), body, 65536).unwrap();
+        let close = assignment_frame_v2(id, 1, d(17), kind, b.origin, &payload, 65536).unwrap();
+        let raw = encode_assignment_journal_record_v2(close.header, &payload, 65536).unwrap();
+        retained_control(&AssignmentJournalRecordViewV2::decode(&raw, 65536).unwrap(), p, |_| panic!("not a Join"))
+    };
+    let cancel = AssignmentCancellationV2 {
+        assignment: id,
+        original_bundle: a.bundle.id(),
+        cancellation_policy: a.bundle.cancellation_policy,
+        cancel_before_daa: before - 10,
+    };
+    let encode = |declaration: AssignmentCancellationV2| {
+        let mut body = borsh::to_vec(&(2u16, 1u16, 10u8, declaration)).unwrap();
+        // The archive checks fixed-size fields. Only execution can verify
+        // their contents at the registered role prefix and authorize a refund.
+        body.resize(body.len() + 2 * SIGNATURE_BYTES, 1);
+        body
+    };
+    let literal = encode(cancel);
+    let expiry = borsh::to_vec(&(2u16, 1u16, 11u8, id)).unwrap();
+    for order in [PaymentOrder::Export, PaymentOrder::Reopen] {
+        a.status = AssignmentStatusV2::Cancelled;
+        let mut p = Payments::open(&aux, &a, 65536, 65536, order).unwrap();
+        assert!(Payments::open(&aux, &a, 65536, p.work - 1, order).is_err());
+        assert!(Payments::open(&aux, &a, 65536, p.work, order).unwrap().finish().is_err());
+        let now = cancel.cancel_before_daa - 1;
+        for wrong in [
+            AssignmentCancellationV2 { assignment: AssignmentId(d(94)), ..cancel },
+            AssignmentCancellationV2 { original_bundle: d(95), ..cancel },
+            AssignmentCancellationV2 { cancellation_policy: d(96), ..cancel },
+            AssignmentCancellationV2 { cancel_before_daa: before + 1, ..cancel },
+        ] {
+            assert!(read(&mut p, Cancel, now, &encode(wrong)).is_err());
+        }
+        assert!(read(&mut p, Cancel, now, &literal[..literal.len() - 1]).is_err());
+        assert!(read(&mut p, Cancel, now + 1, &literal).is_err());
+        assert!(read(&mut p, Expire, before, &expiry).is_err());
+        read(&mut p, Cancel, now, &literal).unwrap();
+        assert!(read(&mut p, Cancel, now, &literal).is_err());
+        p.finish().unwrap();
+        a.status = AssignmentStatusV2::ExpiredUnconsumed;
+        let mut p = Payments::open(&aux, &a, 65536, 65536, order).unwrap();
+        assert!(read(&mut p, Expire, before - 1, &expiry).is_err());
+        assert!(read(&mut p, Expire, before, &[expiry.as_slice(), &[0]].concat()).is_err());
+        read(&mut p, Expire, before, &expiry).unwrap();
+        p.finish().unwrap();
     }
 }
 

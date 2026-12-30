@@ -208,6 +208,18 @@ pub(in crate::pipeline::virtual_processor) enum NativeAssignmentArchiveErrorV2 {
     Resource(NativeCoverageV1),
 }
 
+// The authorization meter already owns the two fixed workspaces. Full
+// preflight is a separate call and also holds the live input set.
+fn full_input_workspace_v2(count: u64) -> Option<u64> {
+    use kaspa_consensus_core::palw_positive_funding_relay_v2::{
+        CaseRelayOpenReplayQuoteV2, pending_funding_relay_archive_workspace_v2,
+    };
+    count
+        .checked_mul(4 * (size_of::<TransactionOutpoint>() as u64 + 1))?
+        .checked_add(pending_funding_relay_archive_workspace_v2())?
+        .checked_add(CaseRelayOpenReplayQuoteV2::scratch_bytes())
+}
+
 fn check_full_custody_v2(retention: u64, window: u64, reserved: u64, cutoff: Option<u64>) -> Result<(), &'static str> {
     let before = kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_refund_before_v2(retention, window, reserved)
         .ok_or("inconsistent original Full refund window")?;
@@ -683,11 +695,15 @@ impl VirtualStateProcessor {
         if frame.header.kind != AssignmentJournalEventKindV2::Open || frame.header.origin != a.origin {
             return None;
         }
-        let payload = u64::from(frame.header.payload_bytes);
-        let limit = payload.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64)?;
+        use kaspa_consensus_core::palw_positive_funding_relay_v2::CaseRelayOpenReplayQuoteV2;
+        let limit = CaseRelayOpenReplayQuoteV2::for_payload(frame.header.payload_bytes).ok()?.record_bytes;
+        // Both callers own scratch. Hold the exact additional record pin
+        // through the callback. Failure is local unavailability in both.
+        let pin = reserve_native_pending_requests_v1(limit).ok()??;
         self.palw_state_v2_store
             .read()
             .with_positive_assignment_journal_record_v2(frame.header.id(), limit, |raw| {
+                pin.materialized_v1();
                 let r = AssignmentJournalRecordViewV2::decode(raw, limit).ok()?;
                 let (view, _) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(a, &frame, &r).ok()?;
                 Some(read(&view.material))
@@ -706,12 +722,8 @@ impl VirtualStateProcessor {
         first: &UtxoEntry,
     ) -> Result<(), NativeCoverageV1> {
         use kaspa_consensus_core::palw_native_resource_v1::reserve_native_requests_v1;
-        use kaspa_consensus_core::palw_positive_funding_relay_v2::pending_funding_relay_archive_workspace_v2;
         let unavailable = |why| NativeCoverageV1::unsupported::<Self>("terminal payment selected parent", why);
-        let inputs = (tx.inputs.len() as u64)
-            .checked_mul(4 * (size_of::<TransactionOutpoint>() as u64 + 1))
-            .and_then(|n| n.checked_add(pending_funding_relay_archive_workspace_v2()))
-            .ok_or_else(|| unavailable("Full input workspace overflow"))?;
+        let inputs = full_input_workspace_v2(tx.inputs.len() as u64).ok_or_else(|| unavailable("Full input workspace overflow"))?;
         let _owner = reserve_native_requests_v1(inputs)?.ok_or_else(|| unavailable("Full input owner is not armed"))?;
         // Ok only means that the ordinary lock refusal can stand. There
         // is no fallback to a receipt-based permission for any purpose.
@@ -3345,6 +3357,20 @@ mod archive_fault_tests {
         assert!(matches!(archive.original_parent_v3(), Err(NativeAssignmentArchiveErrorV2::Unavailable(_))));
         archive.original_parent = Some(NativeChainStateV1::try_from_clone_v1(&later).unwrap());
         assert!(matches!(archive.original_parent_v3(), Err(NativeAssignmentArchiveErrorV2::Invalid(_))));
+    }
+
+    #[test]
+    fn full_preflight_accounts_for_both_readers_before_the_separate_open_pin() {
+        use kaspa_consensus_core::palw_positive_funding_relay_v2::{
+            CaseRelayOpenReplayQuoteV2, pending_funding_relay_archive_workspace_v2,
+        };
+        let fixed = pending_funding_relay_archive_workspace_v2() + CaseRelayOpenReplayQuoteV2::scratch_bytes();
+        let unit = 4 * (size_of::<TransactionOutpoint>() as u64 + 1);
+        assert_eq!(full_input_workspace_v2(3), Some(fixed + 3 * unit));
+        let last = (u64::MAX - fixed) / unit;
+        assert_eq!(full_input_workspace_v2(last), Some(fixed + last * unit));
+        assert_eq!(full_input_workspace_v2(last + 1), None);
+        assert_eq!(full_input_workspace_v2(u64::MAX), None);
     }
 
     #[test]
