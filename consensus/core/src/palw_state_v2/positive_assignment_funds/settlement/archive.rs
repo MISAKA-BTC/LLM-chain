@@ -37,6 +37,24 @@ pub(in crate::palw_state_v2::positive_assignment_funds) fn retained_relay(
     }
 }
 
+// A later spend must see both exact rows installed at the preceding
+// debit. If the original images are unavailable, retain the obligation.
+pub(in crate::palw_state_v2) fn retained_pair(
+    origin: &Aux,
+    later: &Aux,
+    funding: NativeOutpoint,
+    purpose: RelayFundingPurposeV2,
+    live: bool,
+) -> Result<(), PalwStateV2Error> {
+    let key = NativeRowKey::FundingRelayCustody { funding, purpose };
+    let bound = origin.get(&(KERNEL_AUX_TABLE, key.encode())).ok_or_else(|| {
+        PalwStateV2Error::NativeContextUnavailable(
+            crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+        )
+    })?;
+    retained_relay(origin, later, funding, purpose, bound, live)
+}
+
 // Only mutable balances may differ. A later debit must in turn appear
 // in Assignment control history or Case source replay and close the same
 // cursor chain. At the last debit the selected row must match byte for byte.

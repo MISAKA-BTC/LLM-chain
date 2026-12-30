@@ -74,8 +74,7 @@ impl<'a> Spends<'a> {
 // A bound registration is immutable until spent. A different reservation
 // or binding can share the same material id, so compare both native rows.
 pub(super) fn retained_pair(origin: &Aux, later: &Aux, funding: NativeOutpoint, purpose: Purpose, live: bool) -> Option<()> {
-    let bound = origin.get(&(KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode()))?;
-    settlement::archive::retained_relay(origin, later, funding, purpose, bound, live).ok()
+    settlement::archive::retained_pair(origin, later, funding, purpose, live).ok()
 }
 
 // Compare the prior continuation with the next spend's actual prefix,

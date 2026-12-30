@@ -472,7 +472,7 @@ impl NativeAssignmentRulesV2 {
                         return Err(refusal("personal payment skips the selected predecessor"));
                     }
                     *remaining = super::super::positive_assignment_case::check_recovered_join_rotation_v2(
-                        (before, post),
+                        (before, immediate, post),
                         a,
                         &account,
                         predecessor,

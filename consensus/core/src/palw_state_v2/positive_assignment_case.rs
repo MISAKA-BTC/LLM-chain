@@ -1531,11 +1531,11 @@ fn check_recovered_relay_v2(
     Ok(remaining_work)
 }
 
-/// A paid J may have rotated again. Reopen each R2 at its own creator
-/// and at its next spend (or at the selected tip for the last payment).
-/// The latter still has the bound pair even if an old R2 was later collected.
+/// A paid J may have rotated again. Reopen the pending package at the
+/// debit, its actual binding before the next Assignment control, and the
+/// same pair at its next spend (or the selected tip for the last payment).
 pub(super) fn check_recovered_join_rotation_v2(
-    (prefix, post): (&PalwChainStateV2, &PalwChainStateV2),
+    (prefix, installed, post): (&PalwChainStateV2, &PalwChainStateV2, &PalwChainStateV2),
     assignment: &AssignmentRow,
     current: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
     predecessor: misaka_palw_positive_contract::rows::NativeOutpoint,
@@ -1545,7 +1545,16 @@ pub(super) fn check_recovered_join_rotation_v2(
 ) -> Result<u64, PalwStateV2Error> {
     let next = current.current_outpoint.ok_or_else(missing)?;
     let last = current.last_settlement.ok_or_else(missing)?;
-    check_recovered_relay_v2(post, RelayOrigin::JoinRotation(prefix), next, limits, schedule, |auth, custody| {
+    if !std::ptr::eq(installed, post) {
+        super::positive_assignment_funds::settlement::archive::retained_pair(
+            &installed.kernel_route_state_v1().ok_or_else(missing)?.aux,
+            &post.kernel_route_state_v1().ok_or_else(missing)?.aux,
+            next,
+            misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin,
+            true,
+        )?;
+    }
+    check_recovered_relay_v2(installed, RelayOrigin::JoinRotation(prefix), next, limits, schedule, |auth, custody| {
         super::positive_assignment_funds::successor::check_bound_join_relay_v2(
             assignment,
             current,

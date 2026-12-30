@@ -1396,7 +1396,7 @@ fn personal_case_replay_reopens_both_signed_images_at_the_original_rotation_budg
         (prefix, post)
     };
     let check = |pre: &PalwChainStateV2, post: &PalwChainStateV2, prior, work| {
-        check_recovered_join_rotation_v2((pre, post), &a, &current, prior, 500, (16 << 20, work), &schedule)
+        check_recovered_join_rotation_v2((pre, post, post), &a, &current, prior, 500, (16 << 20, work), &schedule)
     };
     let (prefix, post) = images(signed_personal_body(next));
     let old = f.original_outpoint;
@@ -1451,8 +1451,21 @@ fn personal_case_replay_reopens_both_signed_images_at_the_original_rotation_budg
     for key in [NativeRowKey::FundingRelayAuthorization { funding, purpose }, NativeRowKey::FundingRelayCustody { funding, purpose }] {
         rows.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
     }
-    let rest = check_recovered_join_rotation_v2((&second, &tip), &a, &last, funding, 500, (16 << 20, used * 2), &schedule).unwrap();
+    let rest =
+        check_recovered_join_rotation_v2((&second, &tip, &tip), &a, &last, funding, 500, (16 << 20, used * 2), &schedule).unwrap();
     assert_eq!(rest, used);
+    let chain = |installed, later| {
+        check_recovered_join_rotation_v2((&prefix, installed, later), &a, &current, old, 500, (16 << 20, rest), &schedule)
+    };
+    assert_eq!(chain(&post, &second).unwrap(), 0);
+    assert!(chain(&prefix, &second).is_err());
+    assert!(chain(&post, &tip).is_err());
+    for key in [NativeRowKey::FundingRelayAuthorization { funding, purpose }, NativeRowKey::FundingRelayCustody { funding, purpose }] {
+        let mut missing = post.clone();
+        missing.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
+        assert!(matches!(chain(&missing, &second), Err(PalwStateV2Error::NativeContextUnavailable(_))));
+        assert!(matches!(chain(&post, &missing), Err(PalwStateV2Error::NativeContextUnavailable(_))));
+    }
     assert_eq!(check(&prefix, &second, old, rest).unwrap(), 0);
     assert!(check(&prefix, &tip, old, rest).is_err());
     for purpose in [true, false] {
