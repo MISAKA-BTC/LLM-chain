@@ -6,7 +6,10 @@ use crate::positive_source::selected_fee_coin;
 use kaspa_consensus_core::{
     constants::MAX_SOMPI,
     dns_finality::coinbase_spend_settled,
-    mass::{MassCalculator, UtxoCell, calc_storage_mass, transaction_output_estimated_serialized_size},
+    mass::{
+        MLDSA87_P2PKH_UNLOCK_BYTES as UNLOCK, MassCalculator, PQ_PRODUCTION_MINIMUM_RELAY_TRANSACTION_FEE as RATE, UtxoCell,
+        below_native_dust_threshold, calc_storage_mass, minimum_relay_fee_for_mass,
+    },
     palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS,
 };
 use kaspa_hashes::blake2b_512_address_payload;
@@ -59,8 +62,6 @@ impl Coin {
 fn same_coin(expected: &UtxoEntry, selected: Option<UtxoEntry>) -> io::Result<()> {
     (selected.as_ref() == Some(expected)).then_some(()).ok_or_else(unavailable)
 }
-
-const UNLOCK: usize = 3 + SIGNATURE_BYTES + 1 + 3 + PUBKEY_BYTES;
 
 struct Policy<'a> {
     params: &'a Params,
@@ -121,18 +122,10 @@ impl Policy<'_> {
     }
 }
 
-// Mirror MiningManager's PQ_PRODUCTION_MINIMUM_RELAY_TRANSACTION_FEE
-// and check_transaction_standard for the two P2PKH inputs. This is a
-// wallet preflight. It neither adds a fee margin nor spends dust as fee.
+// Use the same economic test as the production relay for ordinary
+// P2PKH outputs. No margin and no conversion of dust change into fees.
 fn relayable(compute: u64, fee: u64, outputs: &[TransactionOutput]) -> bool {
-    const RATE: u128 = 10_000;
-    const INPUT_BYTES: u64 = 64 + 4 + 8 + UNLOCK as u64 + 8;
-    let minimum = u128::from(compute) * RATE / 1000;
-    u128::from(fee) >= (if minimum == 0 { RATE } else { minimum })
-        && outputs.iter().all(|o| {
-            let bytes = INPUT_BYTES + transaction_output_estimated_serialized_size(o);
-            u128::from(o.value) * 1000 >= 3 * u128::from(bytes) * RATE
-        })
+    fee >= minimum_relay_fee_for_mass(compute, RATE) && outputs.iter().all(|o| !below_native_dust_threshold(o, RATE))
 }
 
 impl FeeSource<'_> {

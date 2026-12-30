@@ -3,7 +3,7 @@ use crate::mempool::{
     errors::{NonStandardError, NonStandardResult},
 };
 use kaspa_consensus_core::{
-    constants::{MAX_SCRIPT_PUBLIC_KEY_VERSION, MAX_SOMPI},
+    constants::MAX_SCRIPT_PUBLIC_KEY_VERSION,
     mass,
     tx::{MutableTransaction, PopulatedTransaction, TransactionOutput},
 };
@@ -13,17 +13,6 @@ use kaspa_txscript::{get_sig_op_count_upper_bound, is_unspendable, script_class:
 /// MAX_STANDARD_P2SH_SIG_OPS is the maximum number of signature operations
 /// that are considered standard in a pay-to-script-hash script.
 const MAX_STANDARD_P2SH_SIG_OPS: u8 = 15;
-
-/// kaspa-pq PQ-only: estimated serialized size (bytes) of the ML-DSA-87 P2PKH
-/// input that spends an output, used by the dust calculation — versus the legacy
-/// 148-byte p2pk input. Reflects the true cost to spend. Breakdown:
-///   outpoint (Hash64 txid 64 + index 4) ............ 68
-///   signature-script length field (u64) ............  8
-///   sig push: <sig 4627 + sighash 1> + PUSHDATA2 3 . 4631
-///   pubkey push: <pubkey 2592> + PUSHDATA2 3 ....... 2595
-///   sequence (u64) .................................  8
-///   total .......................................... 7310
-const MLDSA87_P2PKH_SPEND_INPUT_SIZE: u64 = 7310;
 
 /// MAXIMUM_STANDARD_SIGNATURE_SCRIPT_SIZE is the maximum size allowed for a
 /// transaction input signature script to be considered standard.
@@ -238,37 +227,7 @@ impl Mempool {
             return true;
         }
 
-        // The total serialized size consists of the output plus the input that
-        // would redeem it. In kaspa-pq the only spend class is ML-DSA-87 P2PKH, so
-        // the redeeming input is ~7.3 KB (a 68-byte Hash64 outpoint + a ~7226-byte
-        // `<sig 4628><pubkey 2592>` signature script + sequence) — not the legacy
-        // 148-byte p2pk input. Using the real ML-DSA spend size makes "dust" reflect
-        // the true cost to spend the output.
-        let total_serialized_size =
-            mass::transaction_output_estimated_serialized_size(transaction_output) + MLDSA87_P2PKH_SPEND_INPUT_SIZE;
-
-        // The output is considered dust if the cost to the network to spend the
-        // coins is more than 1/3 of the minimum free transaction relay fee.
-        // mp.config.MinimumRelayTransactionFee is in sompi/KB, so multiply
-        // by 1000 to convert to bytes.
-        //
-        // Using the typical values for a pay-to-pubkey transaction from
-        // the breakdown above and the default minimum free transaction relay
-        // fee of 1000, this equates to values less than 546 sompi being
-        // considered dust.
-        //
-        // The following is equivalent to (value/total_serialized_size) * (1/3) * 1000
-        // without needing to do floating point math.
-        //
-        // Since the multiplication may overflow a u64, 2 separate calculation paths
-        // are considered to avoid overflowing.
-        match transaction_output.value.checked_mul(1000) {
-            Some(value_1000) => value_1000 / (3 * total_serialized_size) < self.config.minimum_relay_transaction_fee,
-            None => {
-                (transaction_output.value as u128 * 1000 / (3 * total_serialized_size as u128))
-                    < self.config.minimum_relay_transaction_fee as u128
-            }
-        }
+        mass::below_native_dust_threshold(transaction_output, self.config.minimum_relay_transaction_fee)
     }
 
     /// check_transaction_standard_in_context performs a series of checks on a transaction's
@@ -346,21 +305,7 @@ impl Mempool {
     /// minimum_required_transaction_relay_fee returns the minimum transaction fee required
     /// for a transaction with the passed mass to be accepted into the mempool and relayed.
     fn minimum_required_transaction_relay_fee(&self, mass: u64) -> u64 {
-        // Calculate the minimum fee for a transaction to be allowed into the
-        // mempool and relayed by scaling the base fee. MinimumRelayTransactionFee is in
-        // sompi/kg so multiply by mass (which is in grams) and divide by 1000 to get
-        // minimum sompis.
-        let mut minimum_fee = (mass * self.config.minimum_relay_transaction_fee) / 1000;
-
-        if minimum_fee == 0 {
-            minimum_fee = self.config.minimum_relay_transaction_fee;
-        }
-
-        // Set the minimum fee to the maximum possible value if the calculated
-        // fee is not in the valid range for monetary amounts.
-        minimum_fee = minimum_fee.min(MAX_SOMPI);
-
-        minimum_fee
+        mass::minimum_relay_fee_for_mass(mass, self.config.minimum_relay_transaction_fee)
     }
 }
 
@@ -374,7 +319,7 @@ mod tests {
     use kaspa_addresses::{Address, Prefix, Version};
     use kaspa_consensus_core::{
         config::params::Params,
-        constants::{MAX_TX_IN_SEQUENCE_NUM, SOMPI_PER_KASPA, TX_VERSION},
+        constants::{MAX_SOMPI, MAX_TX_IN_SEQUENCE_NUM, SOMPI_PER_KASPA, TX_VERSION},
         mass::NonContextualMasses,
         network::NetworkType,
         subnets::SUBNETWORK_ID_NATIVE,
