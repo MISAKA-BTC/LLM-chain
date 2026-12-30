@@ -127,6 +127,7 @@ fn write_owner(
                         let personal =
                             retained_control(&view, &mut payments, |key| get(aux, key).ok()).map_err(reader_store_io_error)?;
                         if let Some((boundary, receipt)) = metadata(&view).map_err(reader_store_io_error)? {
+                            payments.check_metadata_payment(&f, &receipt).map_err(reader_store_io_error)?;
                             let worker =
                                 *provider.get_or_insert_with(|| misaka_palw_positive_contract::identity::principal(&a.worker_key));
                             if receipt.provider != worker

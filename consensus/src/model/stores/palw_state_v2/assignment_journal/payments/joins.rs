@@ -111,6 +111,7 @@ impl<'a> Payments<'a> {
         let mut payments = Self::open(aux, a, heap, work - charged, order)?;
         payments.work = add(payments.work, charged)?;
         payments.joins = Some(Walk { original: a, order, previous: None, remaining: joins });
+        payments.index_services(aux, a, heap, work, frames)?;
         Ok(payments)
     }
 }

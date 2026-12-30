@@ -15,6 +15,7 @@ use misaka_palw_positive_contract::{
 };
 
 mod joins;
+mod services;
 
 type Position = (u64, u32, u32);
 fn position(at: AcceptedOrigin) -> Position {
@@ -23,6 +24,7 @@ fn position(at: AcceptedOrigin) -> Position {
 
 struct Link<'a> {
     at: Position,
+    service: bool,
     ordinal: u64,
     key: &'a [u8],
     raw: &'a [u8],
@@ -44,6 +46,7 @@ pub(crate) enum PaymentOrder {
 #[derive(Default)]
 pub(crate) struct Payments<'a> {
     links: Vec<Link<'a>>,
+    services: Vec<services::Proof>,
     joins: Option<joins::Walk<'a>>,
     used: Option<AssignmentUseRow>,
     pending_bind: Option<&'a AssignmentRow>,
@@ -171,7 +174,7 @@ impl<'a> Payments<'a> {
                 }
                 unused_refund = Some(row);
             }
-            links.push(Link { at: position(row.origin), ordinal: row.ordinal, key, raw });
+            links.push(Link { at: position(row.origin), service: row.leg == Leg::ServiceFee, ordinal: row.ordinal, key, raw });
         }
         match order {
             PaymentOrder::Export => links.sort_unstable_by_key(|link| (link.at, link.ordinal)),
@@ -262,6 +265,7 @@ impl<'a> Payments<'a> {
         if self.joins.as_ref().is_some_and(|j| j.remaining != 0) {
             return Err(corrupt("selected prover has no retained Join"));
         }
+        self.finish_services()?;
         self.finish_debits()
     }
 

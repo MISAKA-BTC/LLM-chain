@@ -428,3 +428,124 @@ fn archived_joins_reopen_every_unpaid_role_and_lease_in_both_directions() {
         }
     }
 }
+
+fn invoice(
+    a: &AssignmentRow,
+    at: AcceptedOrigin,
+    purpose: AssignmentMetadataPurposeV2,
+    fee: u64,
+) -> (AssignmentJournalFrameRow, AssignmentMetadataReceiptV2) {
+    let r = AssignmentMetadataReceiptV2 {
+        version: 2,
+        revision: 1,
+        assignment: a.id(),
+        purpose,
+        provider: principal(&a.worker_key),
+        bytes: 5,
+        work: 10,
+        fee,
+        schedule: d(53),
+    };
+    let bytes = borsh::to_vec(&r).unwrap();
+    (assignment_frame_v2(a.id(), 3, d(17), AssignmentJournalEventKindV2::MetadataReceipt, at, &bytes, 4096).unwrap(), r)
+}
+
+#[test]
+fn retained_paid_writer_data_follows_open_and_the_retired_join_in_either_direction() {
+    use AssignmentMetadataPurposeV2::*;
+    let a = assignment();
+    let (mut aux, _) = selected_provers(&a);
+    let open = AssignmentSettlementRow { receipt: a.admission_material, ..service(&a, 7, 0, 51) };
+    let join = AssignmentSettlementRow {
+        receipt: AcceptedMaterial { origin: origin(2), digest: d(80) },
+        funding: AssignmentSettlementFundingV2::Prover(bond(80)),
+        amount: 2,
+        debit: bond(42),
+        ..service(&a, 8, 1, 52)
+    };
+    for s in [open, join] {
+        add_row(&mut aux, NativeRowBody::AssignmentSettlement(s));
+    }
+    let data = |at, fee| invoice(&a, AcceptedOrigin { event_ordinal: 2, ..origin(at) }, Admission, fee);
+    for order in [PaymentOrder::Export, PaymentOrder::Reopen] {
+        let read = |aux, heap, work| Payments::for_history(aux, &a, heap, work, order, 9, None);
+        let mut p = read(&aux, 65536, 1 << 22).unwrap();
+        let mut events = [data(1, 17), data(2, 2), data(4, 2)];
+        if matches!(order, PaymentOrder::Reopen) {
+            events.reverse();
+        }
+        for (f, r) in events {
+            p.check_metadata_payment(&f, &r).unwrap();
+        }
+        p.finish_services().unwrap();
+        let (heap, work) = (p.heap, p.work);
+        assert!(read(&aux, heap - 1, work).is_err());
+        assert!(read(&aux, heap, work - 1).is_err());
+        // A signed r1 admission does not require a second event.
+        read(&aux, heap, work).unwrap().finish_services().unwrap();
+        let (f, r) = data(2, 2);
+        assert!(p.check_metadata_payment(&f, &r).is_err());
+        for (f, r) in [
+            data(1, 2),
+            data(2, 17),
+            invoice(&a, AcceptedOrigin { event_ordinal: 2, carrier_block: NativeHash64([99; 64]), ..origin(2) }, Admission, 2),
+            invoice(&a, origin(2), FixedMetadataRetention, 2),
+        ] {
+            assert!(read(&aux, heap, work).unwrap().check_metadata_payment(&f, &r).is_err());
+        }
+        let mut wrong = aux.clone();
+        add_row(
+            &mut wrong,
+            NativeRowBody::AssignmentSettlement(AssignmentSettlementRow {
+                funding: AssignmentSettlementFundingV2::Prover(bond(30)),
+                ..join
+            }),
+        );
+        assert!(read(&wrong, 65536, 1 << 22).is_err());
+    }
+}
+
+#[test]
+fn retained_paid_storage_requires_one_exact_earlier_writer_payload_before_publication() {
+    use AssignmentMetadataPurposeV2::*;
+    let a = assignment();
+    let (f, r) = invoice(&a, origin(5), FixedMetadataRetention, 17);
+    let paid = AssignmentSettlementRow { receipt: f.payload, ..service(&a, 6, 0, 53) };
+    let mut aux = Aux::new();
+    add_row(&mut aux, NativeRowBody::AssignmentSettlement(paid));
+    for order in [PaymentOrder::Export, PaymentOrder::Reopen] {
+        let read = |aux| Payments::for_history(aux, &a, 65536, 65536, order, 3, None);
+        let mut p = read(&aux).unwrap();
+        let debit = |p: &mut Payments<'_>| check(p, paid.origin, a.id(), None, &[paid.receipt]);
+        if matches!(order, PaymentOrder::Reopen) {
+            debit(&mut p).unwrap();
+        }
+        p.check_metadata_payment(&f, &r).unwrap();
+        if matches!(order, PaymentOrder::Export) {
+            debit(&mut p).unwrap();
+        }
+        p.finish().unwrap();
+        let mut missing = read(&aux).unwrap();
+        debit(&mut missing).unwrap();
+        assert!(missing.finish().is_err());
+        let mut changed = aux.clone();
+        let outsider = AssignmentSettlementRow { party: principal(&[9; PUBKEY_BYTES]), ..paid };
+        let mut misdirected = Aux::new();
+        add_row(&mut misdirected, NativeRowBody::AssignmentSettlement(outsider));
+        assert!(read(&misdirected).unwrap().check_metadata_payment(&f, &r).is_err());
+        let other = AssignmentSettlementRow { amount: 16, ..paid };
+        add_row(&mut changed, NativeRowBody::AssignmentSettlement(other));
+        assert!(read(&changed).unwrap().check_metadata_payment(&f, &r).is_err());
+        let mut duplicate = aux.clone();
+        add_row(&mut duplicate, NativeRowBody::AssignmentSettlement(AssignmentSettlementRow { ordinal: 1, ..paid }));
+        assert!(read(&duplicate).is_err());
+        let early = AssignmentSettlementRow { origin: origin(5), ..paid };
+        let mut reversed = Aux::new();
+        add_row(&mut reversed, NativeRowBody::AssignmentSettlement(early));
+        assert!(read(&reversed).is_err());
+        let mut swapped = Aux::new();
+        let wrong = AssignmentSettlementRow { receipt: AcceptedMaterial { digest: d(60), ..f.payload }, ..paid };
+        add_row(&mut swapped, NativeRowBody::AssignmentSettlement(wrong));
+        assert!(read(&swapped).unwrap().check_metadata_payment(&f, &r).is_err());
+    }
+}

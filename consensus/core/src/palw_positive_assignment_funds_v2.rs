@@ -13,7 +13,7 @@ use misaka_palw_positive_contract::{
     assignment::{AssignmentAdmissionBundleV2, AssignmentTermsV2, policy::AssignmentPolicyV2},
     assignment::{
         control_material::{ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2, AssignmentControlViewV2},
-        journal::{AssignmentJournalEventKindV2, assignment_payload_digest_v2},
+        journal::{AssignmentJournalEventKindV2, AssignmentMetadataPurposeV2, assignment_payload_digest_v2},
         rows::{AssignmentFundingRow, AssignmentJournalFrameRow, AssignmentSettlementRow},
     },
     identity::{Digest, PUBKEY_BYTES, principal},
@@ -75,6 +75,20 @@ pub fn assignment_tx_precedes_v2(
     later: misaka_palw_positive_contract::rows::AcceptedOrigin,
 ) -> bool {
     earlier.carrier_transaction != later.carrier_transaction && earlier_tx_position(earlier, later)
+}
+
+/// The rooted reader and the raw journal reader must classify the same
+/// fixed service. Paying for admission names Open/Join material. Storage
+/// must name a distinct, later writer transaction before the debit.
+pub fn fixed_service_purpose_v2(admitted: AcceptedMaterial, row: &AssignmentSettlementRow) -> Option<AssignmentMetadataPurposeV2> {
+    if !assignment_tx_precedes_v2(row.receipt.origin, row.origin) {
+        return None;
+    }
+    if row.receipt == admitted {
+        return Some(AssignmentMetadataPurposeV2::Admission);
+    }
+    (row.receipt.digest != admitted.digest && assignment_tx_precedes_v2(admitted.origin, row.receipt.origin))
+        .then_some(AssignmentMetadataPurposeV2::FixedMetadataRetention)
 }
 
 /// One native operation per carrier. A writer receipt may be another

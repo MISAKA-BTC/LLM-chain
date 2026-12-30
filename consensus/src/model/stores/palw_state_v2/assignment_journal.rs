@@ -701,6 +701,7 @@ impl DbPalwStateV2Store {
                     }
                 }
                 if let Some((boundary, receipt)) = metadata(view)? {
+                    payments.check_metadata_payment(&view.frame(), &receipt)?;
                     if worker.is_none() {
                         hash_work = work(rows.assignment.worker_key.len())?;
                         bound(add(hash_work, receipt_work)?, limits.max_work)?;

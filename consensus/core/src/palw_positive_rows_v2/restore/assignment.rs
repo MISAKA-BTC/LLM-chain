@@ -120,16 +120,15 @@ impl Reader<'_> {
             return inconsistent();
         };
         if crate::palw_positive_assignment_funds_v2::fixed_service_provider_v2(a, &worker) != Some((row.party, row.recipient))
-            || !assignment_tx_precedes_v2(row.receipt.origin, row.origin)
             || row.once.digest.0
                 != PalwSettlementObligationV1::assignment_service_v2(row.assignment, row.receipt.digest, row.party).id_v1()
         {
             return inconsistent();
         }
-        if row.receipt.origin == admitted.origin {
-            if row.receipt != admitted {
-                return inconsistent();
-            }
+        let Some(purpose) = crate::palw_positive_assignment_funds_v2::fixed_service_purpose_v2(admitted, row) else {
+            return inconsistent();
+        };
+        if purpose == misaka_palw_positive_contract::assignment::journal::AssignmentMetadataPurposeV2::Admission {
             if row.funding == AssignmentSettlementFundingV2::Poster {
                 let first = self.assignment_frame(row.assignment, 0)?;
                 if admitted.origin != a.origin
@@ -142,9 +141,7 @@ impl Reader<'_> {
             }
             return self.control_frame(row.assignment, admitted.origin, AssignmentJournalEventKindV2::JoinProver);
         }
-        if !assignment_tx_precedes_v2(admitted.origin, row.receipt.origin)
-            || row.receipt.digest == admitted.digest
-            || self.control_payload(row.assignment, row.receipt.origin, AssignmentJournalEventKindV2::MetadataReceipt)? != row.receipt
+        if self.control_payload(row.assignment, row.receipt.origin, AssignmentJournalEventKindV2::MetadataReceipt)? != row.receipt
         {
             return inconsistent();
         }
