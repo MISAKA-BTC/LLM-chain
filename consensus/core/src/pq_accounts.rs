@@ -431,6 +431,20 @@ impl PalwKernelRouteStateV1 {
     /// A fresh network card cannot inherit enrollments or a T12 migration.
     /// Only the registered PQ namespaces belong to this first-launch contract.
     pub(crate) fn check_fresh_registry(&self, profile: &LaunchRules, daa: u64) -> Result<()> {
+        self.check_fresh_accounts(profile, daa)?;
+        self.check_first_falcon_registry(profile, daa)
+    }
+
+    #[cfg(any(test, feature = "private-integration-config"))]
+    pub(crate) fn check_fresh_native_registry(&self, profile: &LaunchRules, daa: u64) -> Result<()> {
+        if profile.falcon.is_some() || self.has_falcon_rows() {
+            return Err(invalid("unexpected Falcon authority in native PQ registry"));
+        }
+        self.check_fresh_accounts(profile, daa)?;
+        self.check_occupancy_and_freeze(profile, daa)
+    }
+
+    fn check_fresh_accounts(&self, profile: &LaunchRules, daa: u64) -> Result<()> {
         profile.validate_pins().map_err(invalid)?;
         let domain = Hash64::from_bytes(self.header.policy.network_domain);
         for ((table, k), raw) in self.aux.range((TABLE, b"PQ/".to_vec())..) {
@@ -438,7 +452,7 @@ impl PalwKernelRouteStateV1 {
                 break;
             }
             if daa < profile.activation_daa {
-                return Err(invalid("premature authority at fresh Falcon launch"));
+                return Err(invalid("premature authority at fresh PQ launch"));
             }
             if k.starts_with(PREFIX) {
                 let account = decode(domain, k, raw)?;
@@ -450,7 +464,7 @@ impl PalwKernelRouteStateV1 {
                 return Err(invalid("unexpected PQ receipt or row version at fresh launch"));
             }
         }
-        self.check_first_falcon_registry(profile, daa)
+        Ok(())
     }
 
     /// Additional profile checks for an authenticated first-launch Falcon
@@ -461,6 +475,10 @@ impl PalwKernelRouteStateV1 {
             return Err(invalid("invalid first Falcon schedule"));
         }
         self.check_falcon_rows(Some((daa, schedule)))?;
+        self.check_occupancy_and_freeze(profile, daa)
+    }
+
+    fn check_occupancy_and_freeze(&self, profile: &LaunchRules, daa: u64) -> Result<()> {
         if daa >= profile.activation_daa {
             self.check_t12_occupancy(profile.legacy_reserved, profile.contracts)?;
         }
@@ -480,7 +498,7 @@ impl PalwKernelRouteStateV1 {
                 || record.boundary <= profile.activation_daa
                 // A freeze no later than the first permitted registration
                 // leaves no possible installation window, even for stale keys.
-                || (record.boundary <= schedule.register_from && self.has_falcon_rows())
+                || (profile.falcon.is_some_and(|s| record.boundary <= s.register_from) && self.has_falcon_rows())
                 || authority.message(record.boundary) != Some(record.decision)
             {
                 return Err(invalid("restored freeze differs from the recovery profile"));
@@ -692,6 +710,68 @@ mod tests {
         assert!(!route.pq_normal_active(42).unwrap());
         let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
         assert!(!restored.pq_normal_active(43).unwrap());
+    }
+
+    #[test]
+    fn native_restore_binds_retained_freeze_and_rejects_foreign_authority_rows() {
+        let h = Hash64::from_u64_word;
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, LedgerScalarsV1::default());
+        let profile = LaunchRules {
+            falcon: None,
+            activation_daa: 10,
+            slh_verify_gas: std::num::NonZeroU64::MAX,
+            contracts: &[],
+            legacy_reserved: &[],
+            recovery_generation: 5,
+            recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+        };
+        let authority = misaka_pq_auth::freeze::FreezeContext {
+            network: h(1),
+            parent: h(9),
+            generation: profile.recovery_generation,
+            recovery_keys: profile.recovery_roster,
+        };
+        let freeze = |boundary| FreezeRecord {
+            roster_generation: authority.generation,
+            signed_parent: authority.parent,
+            boundary,
+            decision: authority.message(boundary).unwrap(),
+        };
+        let store = |route: &mut PalwKernelRouteStateV1, record: FreezeRecord| {
+            route.aux.insert((TABLE, FREEZE.to_vec()), borsh::to_vec(&record).unwrap());
+        };
+        store(&mut route, freeze(20));
+        for daa in [10, 19, 20, 21] {
+            route.check_fresh_native_registry(&profile, daa).unwrap();
+        }
+        assert!(route.check_fresh_native_registry(&profile, 9).is_err());
+        assert!(route.check_first_falcon_registry(&profile, 21).is_err());
+        let owner = h(2);
+        let address = internal_address(h(1), owner);
+        let account = AccountPolicy { owner, generation: 0, key_commitment: h(3), require_both_for_spend: true };
+        route.aux.insert((TABLE, key(address)), encode(account).unwrap());
+        static RESERVED: std::sync::OnceLock<[[u8; 20]; 1]> = std::sync::OnceLock::new();
+        let reserved = LaunchRules { legacy_reserved: RESERVED.get_or_init(|| [address]), ..profile };
+        assert!(route.check_fresh_native_registry(&reserved, 21).is_err());
+        route.check_fresh_native_registry(&profile, 21).unwrap();
+        let foreign = LaunchRules { recovery_roster: &[[1; 64], [2; 64], [3; 64], [5; 64]], ..profile };
+        assert!(route.check_fresh_native_registry(&foreign, 21).is_err());
+        for invalid in [
+            freeze(10),
+            FreezeRecord { roster_generation: 6, ..freeze(20) },
+            FreezeRecord { signed_parent: h(10), ..freeze(20) },
+            FreezeRecord { decision: h(11), ..freeze(20) },
+        ] {
+            store(&mut route, invalid);
+            assert!(route.check_fresh_native_registry(&profile, 21).is_err());
+        }
+        store(&mut route, freeze(20));
+        for k in [T12_RECEIPT, falcon::PREFIX, b"PQ/unknown"] {
+            route.aux.insert((TABLE, k.to_vec()), vec![0]);
+            assert!(route.check_fresh_native_registry(&profile, 21).is_err());
+            route.aux.remove(&(TABLE, k.to_vec()));
+        }
+        route.check_fresh_native_registry(&profile, 21).unwrap();
     }
 
     #[test]

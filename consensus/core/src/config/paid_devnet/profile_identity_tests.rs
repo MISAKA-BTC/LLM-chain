@@ -155,6 +155,51 @@ fn paid_falcon_restore_requires_the_same_kernel_network_and_no_public_receipt() 
 }
 
 #[test]
+fn paid_native_restore_requires_its_own_network_and_activation_before_accepting_accounts() {
+    use crate::{
+        config::params::{ForkActivation, pq_fence::NativePqV1},
+        palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
+        palw_state_v2::{PalwBlockContextV2, PalwChainStateV2, PalwStateCarriageV2, PalwStateParamsV2, qf1_terminal_court::TABLE},
+        pq_accounts::{PREFIX, internal_address},
+    };
+
+    let h = Hash64::from_u64_word;
+    let (mut params, manifest) = params_and_manifest();
+    params.palw_current_protocol_v1 = Some(ForkActivation::new(9));
+    params.native_pq_v1 = Some(NativePqV1 {
+        activation_daa: 10,
+        recovery_generation: 1,
+        recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+    });
+    let rules = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+    let restore = |network: Option<Hash64>, daa: u64, account: bool| {
+        let mut stored = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
+        stored.last_point = Some(PalwBlockContextV2 { block: h(7), daa_score: daa, blue_score: 8, subsidy: 0 });
+        stored.kernel_route = network.map(|domain| {
+            let mut route = PalwKernelRouteStateV1::new(
+                palw_kernel_route_policy_v1(domain, h(42)), None,
+                misaka_palw_kernel::rows::LedgerScalarsV1 { daa, burned: 0 },
+            );
+            if account {
+                let owner = h(8);
+                let address = internal_address(domain, owner);
+                let key = (TABLE, [PREFIX, address.as_slice()].concat());
+                route.aux.insert(key, borsh::to_vec(&(owner, 0u64, h(5), true)).unwrap());
+            }
+            route
+        });
+        params.check_paid_falcon_restore(&stored.into_state(&rules, None).unwrap())
+    };
+    let network = Some(manifest.network);
+    assert!(restore(None, 9, false).is_ok());
+    assert!(restore(None, 10, false).is_err());
+    assert!(restore(network, 9, false).is_ok());
+    assert!(restore(network, 9, true).is_err());
+    assert!(restore(network, 10, true).is_ok());
+    assert!(restore(Some(h(45)), 11, true).is_err());
+}
+
+#[test]
 fn paid_calendar_keeps_legacy_allocation_and_arms_equal_weight_for_new_genesis() {
     for (magic, equal) in [(b"MSKPDV09", false), (b"MSKPDW09", true)] {
         // The fence setters require an assembled ConsensusV2 registry.
