@@ -7,7 +7,9 @@ mod protected;
 mod recompute;
 mod replay;
 use kaspa_consensus_core::palw_state_v2::{
-    PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwPayoutV2, external_lock::ReplayHolds, external_payout::ReplayTotals,
+    PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwPayoutV2,
+    external_lock::ReplayHolds,
+    external_payout::{ReplayTotals, ReviewedFunding},
 };
 pub(super) use live::Live;
 pub(super) use replay::Recomputed;
@@ -1053,6 +1055,9 @@ pub(super) struct Settlements<'a> {
     roots: BTreeMap<Hash64, Hash64>,
     receipts: BTreeMap<Hash64, (v2::Payment, u64)>,
     spent: recompute::Spent,
+    // Only the selected observations are combined, never competing
+    // reservations from two branches or the unselected export itself.
+    funding: BTreeMap<Hash64, ReviewedFunding>,
 }
 
 fn pin_root(roots: &mut BTreeMap<Hash64, Hash64>, prefix: v2::Prefix) -> io::Result<()> {
@@ -1066,7 +1071,7 @@ impl<'a> Settlements<'a> {
     // Collect every generation before inspecting the first receipt. This
     // keeps the check independent of which archive contained it first.
     pub(super) fn bind(&mut self, reviewed: ReviewedPoints<'a>, prior_root: Hash64) -> io::Result<()> {
-        if !self.receipts.is_empty() || !self.reaccepted.is_empty() || !self.reaccepted_v1.is_empty() {
+        if !self.funding.is_empty() || !self.receipts.is_empty() || !self.reaccepted.is_empty() || !self.reaccepted_v1.is_empty() {
             return Err(invalid("reviewed payment snapshots changed during settlement checks"));
         }
         let predecessor = reviewed.snapshots[0].block;
@@ -1116,6 +1121,14 @@ impl<'a> Settlements<'a> {
         Ok(())
     }
 
+    fn observe_funding(&mut self, id: Hash64, row: &v2::LockRow) -> io::Result<()> {
+        let funding = ReviewedFunding::from(row);
+        if *self.funding.entry(id).or_insert(funding) != funding {
+            return Err(invalid("different funding for a single selected payout request"));
+        }
+        Ok(())
+    }
+
     fn check_paid(&mut self, rows: &[v2::LockRow], mut read: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>) -> io::Result<()> {
         for row in rows {
             let Some(receipt) = row.paid else { continue };
@@ -1123,6 +1136,7 @@ impl<'a> Settlements<'a> {
             if read(id)?.as_ref() != Some(row) {
                 return Err(super::super::unavailable("selected history lost or replaced a previously approved payout"));
             }
+            self.observe_funding(id, row)?;
             self.observe(id, row, receipt)?;
         }
         Ok(())
@@ -1135,6 +1149,13 @@ impl<'a> Settlements<'a> {
         tip: Hash64,
         mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
     ) -> io::Result<BTreeMap<Hash64, Hash64>> {
+        // Individual primary reads do not check funding across requests.
+        // Include still-unpaid locks and reacceptances alongside receipts.
+        ReviewedFunding::check(self.funding.values()).map_err(|e| match e.kind() {
+            io::ErrorKind::InvalidData => invalid("selected recovery requests reuse funding or spend incompatible change"),
+            _ => e,
+        })?;
+        drop(self.funding);
         for (through, event) in self.later {
             if [through, event, tip].contains(&Hash64::default())
                 || through == tip
@@ -1364,6 +1385,7 @@ impl Settlements<'_> {
                 let row = current
                     .filter(|row| preserved(prior, row))
                     .ok_or_else(|| invalid("selected recovery prefix lost or changed a pending payout"))?;
+                self.observe_funding(id, &row)?;
                 if let Some(receipt) = row.paid {
                     self.record(through, id, prior, receipt)?;
                 }
@@ -1376,6 +1398,7 @@ impl Settlements<'_> {
             if row.request != prior.request || row.block == prior.block {
                 return Err(invalid("replacement payout still refers to a detached lock or another request"));
             }
+            self.observe_funding(id, &row)?;
             self.later.insert((through, row.block));
             let pending = v2::LockRow { paid: None, ..row };
             if let Some(point) = self.snapshots.get(&row.block) {

@@ -754,7 +754,7 @@ fn writer_refuses_a_reused_payment_transaction_or_fee_output_across_recovery_gen
         (v2::Payment { tx: receipt.tx, ..independent }, false),
         (v2::Payment { fee_index: receipt.fee_index, ..independent }, false),
         (v2::Payment { fee_tx: one.intent_tx, fee_index: 0, ..independent }, false),
-        (v2::Payment { fee_tx: one.intent_tx, fee_index: 1, ..independent }, true),
+        (v2::Payment { fee_tx: one.intent_tx, fee_index: 1, ..independent }, false),
         (v2::Payment { fee_tx: two.intent_tx, fee_index: 0, ..independent }, false),
         (v2::Payment { prefix: v2::Prefix { root: h(42), ..receipt.prefix }, ..independent }, false),
     ] {
@@ -762,7 +762,7 @@ fn writer_refuses_a_reused_payment_transaction_or_fee_output_across_recovery_gen
         for second in [two, other] {
             for reverse in [false, true] {
                 let mut ledger = Settlements::default();
-                let mut inspect = |prior| {
+                let inspect = |prior| {
                     let archive = Live {
                         reviewed: points_fixture(reviewed_fixture()),
                         rows: External { locks: &[], payouts: &[prior] },
@@ -779,8 +779,90 @@ fn writer_refuses_a_reused_payment_transaction_or_fee_output_across_recovery_gen
                     )
                 };
                 let cuts = if reverse { [second, paid] } else { [paid, second] };
-                assert_eq!(cuts.into_iter().try_for_each(&mut inspect).is_ok(), valid);
+                let result = cuts.into_iter().try_for_each(inspect).and_then(|_| ledger.confirm(h(90), |_, _| Ok(true)));
+                assert_eq!(result.is_ok(), valid);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn restored_and_live_writers_check_selected_reservation_inputs_and_change_across_archives() {
+    use kaspa_consensus_core::tx::TransactionOutpoint;
+    let h = Hash64::from_u64_word;
+    let (first, receipt) = payout_fixture();
+    let paid = v2::LockRow { paid: Some(receipt), ..first };
+    let replacement = v2::LockRow {
+        request: v2::Request {
+            source: v2::Request::source_id(&TransactionOutpoint::new(first.intent_tx, 1)),
+            nonce: 2,
+            ..first.request
+        },
+        block: h(49),
+        daa: receipt.daa + 1,
+        intent_tx: h(50),
+        source_tx: first.intent_tx,
+        source_index: 1,
+        fee_tx: h(51),
+        ..first
+    };
+    // The orphan and the selected receipt both spent the same fee input.
+    // Only the selected replacement may be counted on this publication.
+    let orphan = v2::LockRow { block: h(48), intent_tx: h(52), fee_tx: receipt.fee_tx, fee_index: receipt.fee_index, ..replacement };
+    let check = |current: Option<v2::LockRow>, live: bool| {
+        let mut ledger = Settlements::default();
+        let earlier = External { locks: &[], payouts: &[paid] };
+        let later = External { locks: &[], payouts: &[orphan] };
+        let selected = |id| if id == first.request.id().unwrap() { Ok(Some(paid)) } else { Ok(current) };
+        if live {
+            let edge = [Edge { parent: h(40), block: orphan.block, coinbase: h(55), drain: &[] }];
+            let archive = Live {
+                reviewed: points_fixture(reviewed_fixture()),
+                rows: later,
+                last_paid: None,
+                mandatory: h(40),
+                suffix: &edge,
+                index: BTreeMap::from([(orphan.block, 0)]),
+            };
+            archive.collect(|_| Ok(false), |_| panic!(), selected, &mut ledger)?;
+            let prior = Live { rows: earlier, suffix: &[], index: BTreeMap::new(), ..archive };
+            prior.collect(|_| panic!(), |_| panic!(), selected, &mut ledger)?;
+            ledger.confirm(h(56), |_, _| Ok(true)).map(drop)
+        } else {
+            Inherited::Selected(earlier, h(40)).inspect(|_| panic!(), selected, &mut ledger)?;
+            Inherited::Displaced { rows: later, through: h(40), selected: BTreeSet::new() }.inspect(
+                |_| panic!(),
+                selected,
+                &mut ledger,
+            )?;
+            ledger.reopened(h(56), BTreeMap::new(), |_, _| Ok(true)).map(drop)
+        }
+    };
+    for live in [true, false] {
+        check(None, live).unwrap();
+        check(Some(replacement), live).unwrap();
+        let paid_later = v2::Payment {
+            fee_tx: receipt.tx,
+            fee_index: 1,
+            tx: h(61),
+            daa: replacement.daa + 2,
+            block: h(62),
+            prefix: v2::Prefix { block: h(63), root: h(64) },
+            ..receipt
+        };
+        // Escrow change can pay a later payout fee, not a reservation fee.
+        check(Some(v2::LockRow { paid: Some(paid_later), ..replacement }), live).unwrap();
+        for changed in [
+            v2::LockRow { daa: first.daa, ..replacement },
+            v2::LockRow { fee_tx: receipt.tx, fee_index: 1, ..replacement },
+            v2::LockRow { fee_tx: receipt.fee_tx, fee_index: receipt.fee_index, ..replacement },
+            v2::LockRow { fee_tx: first.source_tx, fee_index: first.source_index, ..replacement },
+            v2::LockRow { fee_tx: first.fee_tx, fee_index: first.fee_index, ..replacement },
+            v2::LockRow { intent_tx: receipt.tx, ..replacement },
+            v2::LockRow { paid: Some(v2::Payment { fee_index: 0, ..paid_later }), ..replacement },
+        ] {
+            assert_eq!(check(Some(changed), live).unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
     }
 }

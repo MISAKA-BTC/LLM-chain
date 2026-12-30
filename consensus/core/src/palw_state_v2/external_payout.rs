@@ -363,7 +363,48 @@ enum Use {
     Spend { index: u32, escrow: bool },
 }
 
-struct PayoutUses(Scratch<(Hash64, Use, u64)>);
+type FundingUse = (Hash64, Use, u64);
+
+/// Inputs and carrier roles from one selected V2 row. A recovered writer
+/// can observe the same request in several approved archives. Keep only
+/// this projection until the union of selected requests has been checked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReviewedFunding {
+    reservation: [FundingUse; 3],
+    payment: Option<[FundingUse; 2]>,
+}
+
+impl From<&LockRow> for ReviewedFunding {
+    fn from(row: &LockRow) -> Self {
+        Self {
+            reservation: [
+                (row.intent_tx, Use::Carrier { escrow_change: false }, row.daa),
+                (row.source_tx, Use::Spend { index: row.source_index, escrow: false }, row.daa),
+                (row.fee_tx, Use::Spend { index: row.fee_index, escrow: false }, row.daa),
+            ],
+            payment: row.paid.map(|m| [
+                (m.tx, Use::Carrier { escrow_change: true }, m.daa),
+                (m.fee_tx, Use::Spend { index: m.fee_index, escrow: true }, m.daa),
+            ]),
+        }
+    }
+}
+
+impl ReviewedFunding {
+    /// Check a deduplicated subset from one publication. Missing unrelated
+    /// carriers have no inferred output roles. The caller still checks row
+    /// identity, signatures, the actual UTXOs and complete cold inventory.
+    pub fn check<'a>(rows: impl ExactSizeIterator<Item = &'a Self>) -> io::Result<()> {
+        if rows.len() == 0 { return Ok(()); }
+        let mut uses = PayoutUses::new(rows.len())?;
+        for row in rows {
+            uses.append(row)?;
+        }
+        uses.validate()
+    }
+}
+
+struct PayoutUses(Scratch<FundingUse>);
 
 impl PayoutUses {
     fn new(count: usize) -> io::Result<Self> {
@@ -371,12 +412,17 @@ impl PayoutUses {
     }
 
     fn record(&mut self, row: &LockRow) -> io::Result<()> {
-        self.0.push((row.intent_tx, Use::Carrier { escrow_change: false }, row.daa))?;
-        self.0.push((row.source_tx, Use::Spend { index: row.source_index, escrow: false }, row.daa))?;
-        self.0.push((row.fee_tx, Use::Spend { index: row.fee_index, escrow: false }, row.daa))?;
-        if let Some(m) = row.paid {
-            self.0.push((m.tx, Use::Carrier { escrow_change: true }, m.daa))?;
-            self.0.push((m.fee_tx, Use::Spend { index: m.fee_index, escrow: true }, m.daa))?;
+        self.append(&ReviewedFunding::from(row))
+    }
+
+    fn append(&mut self, row: &ReviewedFunding) -> io::Result<()> {
+        for entry in row.reservation {
+            self.0.push(entry)?;
+        }
+        if let Some(payment) = row.payment {
+            for entry in payment {
+                self.0.push(entry)?;
+            }
         }
         Ok(())
     }
@@ -751,6 +797,8 @@ mod tests {
             });
             let point = PalwBlockContextV2 { block: h(15), daa_score: 15, blue_score: 15, subsidy: 0 };
             let retained = [LockRow { paid: Some(first), ..one }, LockRow { paid: Some(payment), ..two }];
+            let funding = retained.each_ref().map(ReviewedFunding::from);
+            assert_eq!(ReviewedFunding::check(funding.iter().rev()).is_ok(), independent);
             assert_eq!(check_retained_rows(&p, &retained).is_ok(), independent);
             assert_eq!(check_snapshot(&route).is_ok(), independent);
             assert_eq!(check_delta(&PalwStateDeltaV2 { point, entries }, Some(p.network)).is_ok(), independent);
