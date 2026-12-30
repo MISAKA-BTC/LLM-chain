@@ -53,8 +53,12 @@ impl<'a> Settlements<'a> {
     // generation's intermediate point. Group across all archives before
     // reading the first point, and never include orphaned reservations.
     fn plan<'b>(&'b self, inherited: &'b [Inherited<'b>]) -> io::Result<BTreeMap<Hash64, Signed<'b>>> {
-        let mut wanted: BTreeSet<_> =
-            self.receipts.values().map(|receipt| receipt.prefix.block).filter(|block| !self.snapshots.contains_key(block)).collect();
+        let mut wanted: BTreeSet<_> = self
+            .receipts
+            .values()
+            .map(|(receipt, _)| receipt.prefix.block)
+            .filter(|block| !self.snapshots.contains_key(block))
+            .collect();
         let mut groups = BTreeMap::new();
         for path in &self.replayed {
             if wanted.is_empty() {
@@ -79,14 +83,18 @@ impl<'a> Settlements<'a> {
                     continue;
                 }
                 let id = row.request.id()?;
-                if let Some(receipt) = self.receipts.get(&id)
+                if let Some((receipt, _)) = self.receipts.get(&id)
                     && let Some(group) = groups.get_mut(&receipt.prefix.block)
                 {
                     group.insert(id, (row, receipt));
                 }
             }
         }
-        if self.receipts.iter().any(|(id, receipt)| groups.get(&receipt.prefix.block).is_some_and(|group| !group.contains_key(id))) {
+        if self
+            .receipts
+            .iter()
+            .any(|(id, (receipt, _))| groups.get(&receipt.prefix.block).is_some_and(|group| !group.contains_key(id)))
+        {
             return Err(invalid("missing original reservation for intermediate signed payment"));
         }
         Ok(groups)
@@ -100,35 +108,33 @@ impl<'a> Settlements<'a> {
         reader: Reader<'_>,
         cut: Publication,
         inherited: &'b [Inherited<'b>],
-    ) -> io::Result<()> {
+    ) -> io::Result<BTreeMap<Hash64, (Hash64, u64)>> {
+        let mut verified = BTreeMap::new();
         if self.receipts.is_empty() {
-            return Ok(());
+            return Ok(verified);
         }
         owner.reviewing(Progress::ProtectedPayments);
         for (block, requests) in self.plan(inherited)? {
-            reader.read_route(|native| {
+            let opened = reader.read_route(|native| {
                 let mut visited = false;
-                let mut complete = false;
+                let mut complete = None;
                 native.palw_tb1_read_schedule_state(cut.tip, block, &mut |state| {
-                    complete = false;
+                    complete = None;
                     if std::mem::replace(&mut visited, true) {
                         return Err(invalid("duplicate signed history point during recovery"));
                     }
                     let point = state.last_point().ok_or_else(|| invalid("missing signed payment position"))?;
-                    check_opening(block, &requests, point.block, state.state_root(), point.daa_score, |id| {
-                        state.external_payout_lock(id)
-                    })?;
-                    complete = true;
+                    let root = state.state_root();
+                    check_opening(block, &requests, point.block, root, point.daa_score, |id| state.external_payout_lock(id))?;
+                    complete = Some((root, point.daa_score));
                     Ok(())
                 })?;
-                if !complete {
-                    return Err(super::super::super::unavailable("signed payment history unavailable"));
-                }
-                Ok(())
+                complete.ok_or_else(|| super::super::super::unavailable("signed payment history unavailable"))
             })?;
+            verified.insert(block, opened);
         }
         owner.reviewing(Progress::Obligations);
-        Ok(())
+        Ok(verified)
     }
 }
 
@@ -223,5 +229,104 @@ mod tests {
         assert_eq!(*owner.review_progress.lock().unwrap(), Progress::ProtectedPayments);
         ledger.snapshots.insert(receipt.prefix.block, Snapshot { block: receipt.prefix.block, daa: receipt.daa, rows: &rows });
         assert!(ledger.plan(&origins).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_reopened_pending_payout_cannot_disappear_or_change_while_its_acceptance_remains_selected() {
+        use super::super::super::super::selection::Owner;
+        use std::sync::Arc;
+        let h = Hash64::from_u64_word;
+        let (lock, payment) = payout_fixture();
+        let pending = [lock];
+        let paid = [v2::LockRow { paid: Some(payment), ..lock }];
+        let origin = Inherited::Selected(External { locks: &[], payouts: &pending }, h(40));
+        let collect = |paid| {
+            let mut history = Settlements::default();
+            origin.inspect(|_| panic!(), |_| Ok(Some(v2::LockRow { paid, ..lock })), &mut history).unwrap();
+            history
+        };
+        let checked = |paid| collect(paid).reopened(h(42), BTreeMap::new(), |_, _| Ok(true)).unwrap();
+        let selected = Arc::new(checked(Some(payment)));
+        let active = Arc::new(17u64);
+        let binding = Owner::default();
+        binding.bind(&active, &selected).unwrap();
+        assert!(binding.bind(&active, &Arc::new(checked(None))).is_err());
+        let verified = binding.payments().unwrap();
+        verified.check(&collect(Some(payment)), h(43), |_, _| panic!("unchanged receipt")).unwrap();
+        for changed in
+            [None, Some(v2::Payment { fee: payment.fee + 1, ..payment }), Some(v2::Payment { block: h(45), tx: h(46), ..payment })]
+        {
+            let current = collect(changed);
+            assert!(verified.check(&current, payment.block, |_, _| panic!("acceptance is the tip")).is_err());
+            assert!(
+                verified
+                    .check(&current, h(43), |block, tip| {
+                        assert_eq!((block, tip), (payment.block, h(43)));
+                        Ok(true)
+                    })
+                    .is_err()
+            );
+            let held = verified.check(&current, h(43), |_, _| Err(io::ErrorKind::WouldBlock.into()));
+            assert_eq!(held.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            // A branch that displaced this acceptance still has to pass
+            // the ordinary lock, receipt and ancestry checks for its own tip.
+            verified.check(&current, h(44), |_, _| Ok(false)).unwrap();
+            assert!(verified.check(&current, h(43), |_, _| Ok(true)).is_err());
+        }
+        let mut existing = collect(Some(payment));
+        existing.snapshots.insert(h(41), Snapshot { block: h(41), daa: payment.daa, rows: &paid });
+        let retained = existing.reopened(h(42), BTreeMap::new(), |_, _| Ok(true)).unwrap();
+        assert!(retained.later.is_empty());
+        assert!(Settlements::default().check_paid(&paid, |_| Ok(Some(lock))).is_err());
+    }
+
+    #[test]
+    fn reopened_receipts_sharing_a_block_repeat_the_ancestry_read_only_on_a_new_cut() {
+        let h = Hash64::from_u64_word;
+        let (lock, receipt) = payout_fixture();
+        let second = v2::LockRow { request: v2::Request { nonce: 2, source: h(70), ..lock.request }, ..lock };
+        let other = v2::Payment { tx: h(71), fee_tx: h(72), ..receipt };
+        let mut cold = Settlements::default();
+        cold.record(h(32), lock.request.id().unwrap(), &lock, receipt).unwrap();
+        cold.record(h(32), second.request.id().unwrap(), &second, other).unwrap();
+        let verified = cold.reopened(h(35), BTreeMap::new(), |_, _| Ok(true)).unwrap();
+        let mut seen = vec![];
+        for tip in [h(36), h(37)] {
+            verified
+                .check(&Settlements::default(), tip, |block, current| {
+                    seen.push((block, current));
+                    Ok(false)
+                })
+                .unwrap();
+        }
+        assert_eq!(seen, [(receipt.block, h(36)), (receipt.block, h(37))]);
+    }
+
+    #[test]
+    fn a_different_payout_cannot_reinterpret_the_reopened_intermediate_root_or_clock() {
+        let h = Hash64::from_u64_word;
+        let (lock, receipt) = payout_fixture();
+        let id = lock.request.id().unwrap();
+        let mut cold = Settlements::default();
+        cold.record(h(32), id, &lock, receipt).unwrap();
+        let daa = lock.daa + 1;
+        let opened = BTreeMap::from([(receipt.prefix.block, (receipt.prefix.root, daa))]);
+        let verified = cold.reopened(h(35), opened, |_, _| Ok(true)).unwrap();
+        let later = v2::LockRow { request: v2::Request { nonce: 2, source: h(47), ..lock.request }, ..lock };
+        let payment = v2::Payment { tx: h(48), fee_tx: h(49), block: h(50), ..receipt };
+        for (locked, paid, root, valid) in [
+            (lock.daa, daa, receipt.prefix.root, true),
+            (lock.daa, receipt.daa, receipt.prefix.root, true),
+            (daa, receipt.daa, receipt.prefix.root, false),
+            (lock.daa - 1, daa - 1, receipt.prefix.root, false),
+            (lock.daa, receipt.daa, h(51), false),
+        ] {
+            let other = v2::Payment { daa: paid, prefix: v2::Prefix { root, ..payment.prefix }, ..payment };
+            let mut current = Settlements::default();
+            current.record(h(32), later.request.id().unwrap(), &v2::LockRow { daa: locked, ..later }, other).unwrap();
+            // The old accepting block is gone. Its authenticated signed
+            // point still names a unique state when another payment cites it.
+            assert_eq!(verified.check(&current, h(52), |_, _| Ok(false)).is_ok(), valid);
+        }
     }
 }

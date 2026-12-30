@@ -6,11 +6,7 @@ use super::*;
 use crate::model::stores::gc2_bootstrap::trust::CUSTODY;
 use crate::model::stores::gc2_bootstrap::trust::{self, Gc2Profile, HEAD, HEALTHY, Input, OBSERVED};
 use crate::model::stores::gc2_ledger::Gc2VirtualSidecarV2;
-use std::{
-    collections::{BTreeMap, HashMap},
-    io::Write,
-    sync::Arc,
-};
+use std::{collections::HashMap, io::Write, sync::Arc};
 
 mod history;
 mod interrupted;
@@ -360,7 +356,7 @@ pub(crate) struct CheckedCut<'a> {
     params: &'a Params,
     native: &'a crate::consensus::Consensus,
     selected: Option<WriterCut>,
-    prior_roots: BTreeMap<Hash64, Hash64>,
+    payments: Arc<VerifiedPayments>,
 }
 
 impl CheckedCut<'_> {
@@ -417,7 +413,7 @@ impl CheckedCut<'_> {
         trust::published(self.params, || {
             self.confirm_selection()?;
             if let Some(owner) = trust::guard(self.params)? {
-                owner.selection.bind(&self.native.virtual_processor, &self.prior_roots)?;
+                owner.selection.bind(&self.native.virtual_processor, &self.payments)?;
             }
             Ok(())
         })
@@ -429,7 +425,7 @@ pub(crate) fn check_recovered_cut<'a>(
     native: &'a crate::consensus::Consensus,
     progress: &mut crate::model::stores::gc2_bootstrap::recovery::progress::Recorder<'_>,
 ) -> io::Result<CheckedCut<'a>> {
-    let mut checked = CheckedCut { params, native, selected: None, prior_roots: BTreeMap::new() };
+    let mut checked = CheckedCut { params, native, selected: None, payments: Default::default() };
     let Some(old) = trust::guard(params)? else { return Ok(checked) };
     if old.is_held() {
         // Only the already stopped reader may open without a writer view.
@@ -445,14 +441,14 @@ pub(crate) fn check_recovered_cut<'a>(
     })?;
     checked.selected = Some(selection);
     let mut resumed = false;
-    checked.prior_roots = progress.retry(|_| {
+    checked.payments = Arc::new(progress.retry(|_| {
         review_attempt(
             old,
             std::mem::replace(&mut resumed, true),
             || checked.confirm_selection(),
             || inspect_selected_cut(old, params, native, selection),
         )
-    })?;
+    })?);
     Ok(checked)
 }
 
@@ -480,7 +476,7 @@ fn inspect_selected_cut(
     params: &Params,
     native: &crate::consensus::Consensus,
     selection: WriterCut,
-) -> io::Result<BTreeMap<Hash64, Hash64>> {
+) -> io::Result<VerifiedPayments> {
     let WriterCut { publication: cut, installed, recovered } = selection;
     if recovered {
         // The archived export can legitimately be detached. Recheck the
@@ -517,8 +513,8 @@ fn inspect_selected_cut(
         return Err(invalid("missing selected writer history"));
     }
     let reader = Reader::Opening(native);
-    later.open_signed_points(old, reader, cut, &inherited)?;
-    later.confirm(cut.tip, |a, b| reader.ancestor(a, b))
+    let opened = later.open_signed_points(old, reader, cut, &inherited)?;
+    later.reopened(cut.tip, opened, |a, b| reader.ancestor(a, b))
 }
 
 /// Only the factory invokes this after the native cold-open checks and
@@ -722,6 +718,7 @@ mod tests {
 
     #[test]
     fn prior_payment_roots_are_returned_only_after_the_final_publication_check() {
+        use std::collections::BTreeMap;
         let dir = kaspa_database::utils::get_kaspa_tempdir();
         let guard = local(dir.path());
         guard.seal(true).unwrap();

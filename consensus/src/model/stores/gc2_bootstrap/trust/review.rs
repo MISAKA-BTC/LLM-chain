@@ -14,6 +14,7 @@ mod handoff;
 pub(super) use handoff::{Archive, archived, load_history};
 pub(crate) use handoff::{adopt, check_recovered_cut, permit_successor, record_successor, recovering};
 mod payments;
+pub(super) use payments::VerifiedPayments;
 mod progress;
 mod record;
 mod remediation;
@@ -572,6 +573,9 @@ pub(super) fn check_selected_writer(
     for archive in archives {
         archive.live_payments()?.check(state, tip, &accepted, &mut settlements)?;
     }
+    if owner.archived.is_some() || !owner.history.is_empty() {
+        owner.selection.payments()?.check(&settlements, tip, &accepted)?;
+    }
     settlements.confirm(tip, accepted).map(drop)
 }
 
@@ -870,7 +874,9 @@ impl Guard {
         if !visited {
             return Err(super::unavailable("review changed across selected replay"));
         }
-        later.open_signed_points(self, reader, cut, &inherited)?;
+        // This stopped reader must not publish observations as writer
+        // authority. The cold factory will reopen them on its own cut.
+        drop(later.open_signed_points(self, reader, cut, &inherited)?);
         drop(inherited);
         later.confirm(cut.tip, |a, b| reader.ancestor(a, b))?;
         self.reviewing(Progress::Distribution);

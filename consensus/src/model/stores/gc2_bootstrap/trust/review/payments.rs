@@ -737,7 +737,7 @@ pub(super) struct Settlements<'a> {
     later: BTreeSet<(Hash64, Hash64)>,
     signed: BTreeSet<(Hash64, Hash64)>,
     roots: BTreeMap<Hash64, Hash64>,
-    receipts: BTreeMap<Hash64, v2::Payment>,
+    receipts: BTreeMap<Hash64, (v2::Payment, u64)>,
     transactions: BTreeSet<Hash64>,
     fees: BTreeSet<(Hash64, u32)>,
 }
@@ -791,7 +791,11 @@ impl<'a> Settlements<'a> {
             point.check(request, locked, receipt)?;
         }
         if let Some(original) = self.receipts.get(&request) {
-            return if *original == receipt { Ok(()) } else { Err(invalid("recovery request has two payment receipts")) };
+            return if *original == (receipt, locked.daa) {
+                Ok(())
+            } else {
+                Err(invalid("recovery request has two payment receipts"))
+            };
         }
         if [receipt.tx, receipt.fee_tx].contains(&Hash64::default())
             || !self.transactions.insert(receipt.tx)
@@ -800,7 +804,7 @@ impl<'a> Settlements<'a> {
             return Err(invalid("recovery payments share a transaction or fee input"));
         }
         self.pin(receipt.prefix)?;
-        self.receipts.insert(request, receipt);
+        self.receipts.insert(request, (receipt, locked.daa));
         Ok(())
     }
 
@@ -839,6 +843,79 @@ impl<'a> Settlements<'a> {
             }
         }
         Ok(self.prior_roots)
+    }
+}
+
+// Only validated cold-open observations can be passed to a writer.
+// These are additional checks on the same selected history, not a new
+// approval or a reason to require a detached acceptance block.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(in crate::model::stores::gc2_bootstrap::trust) struct VerifiedPayments {
+    prior_roots: BTreeMap<Hash64, Hash64>,
+    intermediate: BTreeMap<Hash64, (Hash64, u64)>,
+    later: BTreeMap<Hash64, (v2::Payment, u64)>,
+}
+
+impl Settlements<'_> {
+    pub(super) fn reopened(
+        mut self,
+        tip: Hash64,
+        intermediate: BTreeMap<Hash64, (Hash64, u64)>,
+        accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+    ) -> io::Result<VerifiedPayments> {
+        // Every independently approved receipt remains mandatory, even
+        // across a reorg, and is already covered by check_paid().
+        // Carry only later settlements of previously pending requests.
+        let mut later = std::mem::take(&mut self.receipts);
+        for snapshot in self.snapshots.values() {
+            if later.is_empty() {
+                break;
+            }
+            for row in snapshot.rows.iter().filter(|row| row.paid.is_some()) {
+                later.remove(&row.request.id()?);
+            }
+        }
+        let prior_roots = self.confirm(tip, accepted)?;
+        Ok(VerifiedPayments { prior_roots, intermediate, later })
+    }
+}
+
+impl VerifiedPayments {
+    #[cfg(test)]
+    pub(in crate::model::stores::gc2_bootstrap::trust) fn fixture(roots: BTreeMap<Hash64, Hash64>) -> Self {
+        Self { prior_roots: roots, ..Self::default() }
+    }
+
+    pub(in crate::model::stores::gc2_bootstrap::trust) fn prior_root(&self, block: Hash64) -> io::Result<Hash64> {
+        self.prior_roots.get(&block).copied().ok_or_else(|| super::super::unavailable("missing selected predecessor payout root"))
+    }
+
+    pub(super) fn check(
+        &self,
+        current: &Settlements<'_>,
+        tip: Hash64,
+        mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+    ) -> io::Result<()> {
+        // One accepting block may include many of these requests. Only
+        // query changed records and visit a detached block once per cut.
+        let mut detached = BTreeSet::new();
+        for (id, original) in &self.later {
+            let (receipt, _) = original;
+            if current.receipts.get(id) != Some(original)
+                && detached.insert(receipt.block)
+                && (receipt.block == tip || accepted(receipt.block, tip)?)
+            {
+                return Err(super::super::unavailable("selected writer lost or changed a payout verified at restart"));
+            }
+        }
+        for (receipt, locked) in current.receipts.values() {
+            if let Some(&(root, daa)) = self.intermediate.get(&receipt.prefix.block)
+                && (receipt.prefix.root != root || *locked >= daa || daa > receipt.daa)
+            {
+                return Err(invalid("selected payout conflicts with the reopened intermediate history"));
+            }
+        }
+        Ok(())
     }
 }
 
