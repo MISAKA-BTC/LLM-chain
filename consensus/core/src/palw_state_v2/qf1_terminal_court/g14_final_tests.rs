@@ -19,7 +19,7 @@ fn at(daa: u64) -> PalwBlockContextV2 {
 
 const FIRST_REWARD: u64 = 444_562_014_000;
 
-fn first_slot(
+pub(super) fn first_slot(
     model: Hash64,
     miner: PalwBondKeyV2,
     policy: &PalwBondBudgetPolicyV1,
@@ -55,7 +55,7 @@ fn first_slot(
     }
 }
 
-fn fixture(model_epoch: u64) -> (PalwStateParamsV2, PalwTransitionExtrasV1, PalwChainStateV2, Fow1CertificationSubjectV1) {
+pub(super) fn fixture(model_epoch: u64) -> (PalwStateParamsV2, PalwTransitionExtrasV1, PalwChainStateV2, Fow1CertificationSubjectV1) {
     let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0)
         .unwrap()
         .with_rfc0018_v1(Some(PalwRfc0018MirrorV1 { gate_c_from_daa: Some(1), ..Default::default() }));

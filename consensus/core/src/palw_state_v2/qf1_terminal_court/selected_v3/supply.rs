@@ -196,7 +196,7 @@ pub(super) fn observe(
     now: Observed,
     limits: court::Limits,
     spent: &mut Spent,
-) -> Result<(), Error> {
+) -> Result<Option<court::FailureRecord>, Error> {
     let bad = || mismatch(invalid());
     let route = builder.state.kernel_route.as_ref().ok_or_else(bad)?;
     let list = actors(route, row.claim).collect::<io::Result<Vec<_>>>().map_err(mismatch)?;
@@ -222,7 +222,7 @@ pub(super) fn observe(
     // Missing local working space to re-open a journal is retryable.
     liability::current(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, limits, Some(now), &mut account.receipts)
         .map_err(origin::failure)?;
-    Ok(())
+    Ok(account.receipts.failure)
 }
 
 pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limits, spent: &mut Spent) -> io::Result<(usize, bool)> {
@@ -263,7 +263,9 @@ pub(super) fn replay(state: &State, delta: &PalwStateDeltaV2, now: Observed) -> 
         let Some(claim) = read::<Hash64>(route, ISSUED, reservation)? else { continue };
         let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
         let mut account = Account::default();
-        let mut limits = None;
+        let (_, contract, slot) = registration_slot(route, reservation)?;
+        let bounds = contract.limits;
+        drop(contract);
         for actor in actors(route, claim) {
             let actor = actor?;
             let k = index(claim, actor);
@@ -280,21 +282,17 @@ pub(super) fn replay(state: &State, delta: &PalwStateDeltaV2, now: Observed) -> 
                 Some(duty)
             };
             account.record(actor, duty)?;
-            if limits.is_none() {
-                limits = Some(registration(route, reservation)?.1.limits);
-            }
-            if derive(route, &row, actor, prior, now, limits.ok_or_else(invalid)?)? != duty {
+            if derive(route, &row, actor, prior, now, bounds)? != duty {
                 return Err(invalid());
             }
         }
         account.finish(route, &row, Some(now))?;
         retained::check_turns(state, claim, now, &account.receipts, &delta.entries)?;
         spent.edge(&account.receipts, now, row.original)?;
-        let bounds = match limits {
-            Some(l) => l,
-            None => registration(route, reservation)?.1.limits,
-        };
         liability::current(route, &row, bounds, Some(now), &mut account.receipts)?;
+        if account.receipts.failure.is_some() {
+            allowance::check(state, claim, reservation, slot, now.daa)?;
+        }
     }
     if !writes.is_empty() {
         return Err(invalid());
@@ -347,7 +345,9 @@ impl State {
     pub fn gc2_court_material_account_v3(&self, claim: Hash64) -> io::Result<Option<court::MaterialAccount>> {
         let Some(row) = self.gc2_selected_court_v3(claim)? else { return Ok(None) };
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        let limits = registration(route, row.reservation)?.1.limits;
+        let (_, contract, slot) = registration_slot(route, row.reservation)?;
+        let limits = contract.limits;
+        drop(contract);
         let now = Observed::new(self.last_point().ok_or_else(invalid)?, self)?;
         let mut account = Account::default();
         for actor in actors(route, claim) {
@@ -360,6 +360,9 @@ impl State {
         }
         account.finish(route, &row, Some(now))?;
         liability::current(route, &row, limits, Some(now), &mut account.receipts)?;
+        if account.receipts.failure.is_some() {
+            allowance::check(self, claim, row.reservation, slot, now.daa)?;
+        }
         if row.locked.is_some() {
             // Preserve the independent retained signature and grant check
             // before exposing a locked account outside the native fold.

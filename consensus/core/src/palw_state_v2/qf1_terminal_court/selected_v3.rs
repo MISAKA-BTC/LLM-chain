@@ -9,6 +9,7 @@ use crate::{
         registration::{Contract, Registered},
     },
     palw_kernel_route_v1::PalwKernelRouteStateV1 as Route,
+    palw_model_market_v1::moe2::settlement::Moe2ExecSlot,
     palw_state_v2::{
         Moe2ExecCloseV1, PalwBlockContextV2 as Point, PalwChainStateV2 as State, PalwDeltaEntryV2 as Entry, PalwStateDeltaV2,
         PalwStateV2Error as Error, TransitionBuilder, gc2_certification as credit, gc2_original_receipt as originals,
@@ -22,6 +23,7 @@ use std::{
     io,
 };
 
+mod allowance;
 mod capacity;
 mod clocks;
 mod docket;
@@ -182,6 +184,10 @@ struct CheckedSelection<'a> {
 }
 
 fn registration(route: &Route, id: Hash64) -> io::Result<(Registered, Contract)> {
+    registration_slot(route, id).map(|(reg, contract, _)| (reg, contract))
+}
+
+fn registration_slot(route: &Route, id: Hash64) -> io::Result<(Registered, Contract, Moe2ExecSlot)> {
     let raw = route.aux.get(&(TABLE, key(REGISTER, id))).ok_or_else(invalid)?;
     let (registered, slot, contract, preparation) = Registered::reopen_stored(raw)?;
     let profile = gc2_protocol_profile::read(route)?.ok_or_else(invalid)?;
@@ -228,7 +234,7 @@ fn registration(route: &Route, id: Hash64) -> io::Result<(Registered, Contract)>
     {
         return Err(invalid());
     }
-    Ok((registered, contract))
+    Ok((registered, contract, slot))
 }
 
 // The split limit mirror remains part of the signed Original. It is
@@ -241,10 +247,10 @@ fn check_split_projection(route: &Route, claim: Hash64, limits: court::Limits) -
 }
 
 fn original(route: &Route, claim: Hash64) -> io::Result<Option<(originals::OriginalSource, Contract)>> {
-    Ok(original_registration(route, claim)?.map(|(source, _, contract)| (source, contract)))
+    Ok(original_registration(route, claim)?.map(|(source, _, contract, _)| (source, contract)))
 }
 
-fn original_registration(route: &Route, claim: Hash64) -> io::Result<Option<(originals::OriginalSource, Registered, Contract)>> {
+fn original_registration(route: &Route, claim: Hash64) -> io::Result<Option<(originals::OriginalSource, Registered, Contract, Moe2ExecSlot)>> {
     let source = originals::read_source(route, claim)?.ok_or_else(invalid)?;
     if !route.aux.contains_key(&(TABLE, key(REGISTER, source.reservation))) {
         let scope = panel::scope(source.work.protocol_profile, source.work.registration_id, source.work.exec_slot)?;
@@ -255,7 +261,7 @@ fn original_registration(route: &Route, claim: Hash64) -> io::Result<Option<(ori
         }
         return Ok(None);
     }
-    let (reg, contract) = registration(route, source.reservation)?;
+    let (reg, contract, slot) = registration_slot(route, source.reservation)?;
     check_split_projection(route, claim, contract.limits)?;
     let work = &source.work;
     let registration = crate::palw_tb1::exec_registration::registration_key(&reg.context);
@@ -270,7 +276,7 @@ fn original_registration(route: &Route, claim: Hash64) -> io::Result<Option<(ori
     {
         return Err(invalid());
     }
-    Ok(Some((source, reg, contract)))
+    Ok(Some((source, reg, contract, slot)))
 }
 
 fn facts(
@@ -291,7 +297,7 @@ fn check_selected(route: &Route, claim: Hash64, row: &Selected) -> io::Result<Ha
 }
 
 fn checked_registration(route: &Route, claim: Hash64, row: &Selected) -> io::Result<(Hash64, Registered, Contract)> {
-    let (source, registered, contract) = original_registration(route, claim)?.ok_or_else(invalid)?;
+    let (source, registered, contract, _) = original_registration(route, claim)?.ok_or_else(invalid)?;
     liability::fixed(row, &contract.failure, &contract.sources)?;
     let (g, c, a) = facts(route, claim, row.work)?;
     let published = docket::published(route, claim)?;
@@ -409,7 +415,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
     let mut spent = supply::Spent::default();
     for claim in claims {
         let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?;
-        let (source, contract) = original(route, claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
+        let (source, _, contract, slot) = original_registration(route, claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
         let before = read::<Selected>(route, CLAIM, claim).map_err(mismatch)?;
         let mut row = if let Some(old) = before {
             old.checked_publication(previous, contract.limits, docket::published(route, claim).map_err(origin::failure)?)
@@ -453,7 +459,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
             builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&frozen))?;
         }
         docket::update(builder, &row, previous, now, source.subject.roots[3], &mut paid)?;
-        supply::observe(builder, &row, now, contract.limits, &mut spent)?;
+        let failure = supply::observe(builder, &row, now, contract.limits, &mut spent)?;
         if before.is_none() {
             builder.write_kernel_row_encoded_v1(TABLE, &key(ISSUED, row.reservation), Some(&claim))?;
         }
@@ -463,6 +469,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
             if origin::changed(before, &row) {
                 origin::reopen(&builder.state, &row).map_err(origin::failure)?;
             }
+            allowance::release(builder, claim, row.reservation, slot, failure, now)?;
             if row.locked == Some(now) && before.is_none_or(|prior| prior.locked.is_none()) {
                 crate::palw_state_v2::bmr1::qf1::revisit_supplier_at_lock(builder, claim, now.daa)?;
             }

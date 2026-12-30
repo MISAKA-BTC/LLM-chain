@@ -3500,6 +3500,21 @@ impl PalwBondBudgetStateV1 {
     pub(crate) fn expire_unawarded_exec_reward(
         &mut self, key: &Hash64, j: &mut Vec<PalwBudgetWriteV1>,
     ) -> Result<u64, PalwBudgetRefusalV1> {
+        self.release_unawarded_exec_reward(key, true, j)
+    }
+
+    /// A failed Court can preclude the reward before the original DAA
+    /// expiry. Return only its unused issuance room. The live reservation,
+    /// liability, non-reward dimensions and both release clocks stay put.
+    pub(crate) fn return_unissued_exec_reward(
+        &mut self, key: &Hash64, j: &mut Vec<PalwBudgetWriteV1>,
+    ) -> Result<u64, PalwBudgetRefusalV1> {
+        self.release_unawarded_exec_reward(key, false, j)
+    }
+
+    fn release_unawarded_exec_reward(
+        &mut self, key: &Hash64, expire: bool, j: &mut Vec<PalwBudgetWriteV1>,
+    ) -> Result<u64, PalwBudgetRefusalV1> {
         let Some(mut claim) = self.claims.get(key).copied() else { return Ok(0) };
         if !matches!(claim.origin, PalwBudgetOriginV1::Moe2ExecBound { .. } | PalwBudgetOriginV1::FastJobOffer { .. } | PalwBudgetOriginV1::FastExecBound { .. })
             || claim.consumed != PalwBudgetVectorV1::ZERO {
@@ -3525,7 +3540,9 @@ impl PalwBondBudgetStateV1 {
         claim.reserved.reward_sompi = 0;
         self.put_claim(key, Some(claim), j);
         self.shrink_hold_shadows_v1(key, &freed, j);
-        self.forget(key, j);
+        if expire {
+            self.forget(key, j);
+        }
         Ok(released)
     }
 
