@@ -135,9 +135,9 @@ pub(super) fn retained_cursor(
 ) -> Option<()> {
     let auth = NativeRowKey::FundingRelayAuthorization { funding, purpose };
     let custody = NativeRowKey::FundingRelayCustody { funding, purpose };
-    for key in [auth.encode(), custody.encode()] {
-        retained(prefix, selected, (KERNEL_AUX_TABLE, key))?;
-    }
+    let bound = prefix.get(&(KERNEL_AUX_TABLE, custody.encode()))?;
+    // Frozen closure history also retains the pair after a Full payment.
+    super::super::settlement::archive::retained_relay(prefix, selected, funding, purpose, bound, true).ok()?;
     if settled {
         return Some(());
     }

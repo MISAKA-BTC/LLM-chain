@@ -73,18 +73,26 @@ pub(super) fn advances<const N: usize>(
     consumed
 }
 
-fn poster_progress(old: &AssignmentFundingRow, new: &AssignmentFundingRow) -> bool {
+/// Identify the control which created the selected A output. Validate
+/// the zero-balance case too, before omitting its successor lookup.
+pub(in crate::palw_state_v2) fn poster_relay_cursor(
+    a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    current: &AssignmentFundingRow,
+    creator: AcceptedOrigin,
+) -> Result<Option<NativeOutpoint>, PalwStateV2Error> {
+    current.validate_shape().map_err(|_| mismatch())?;
+    if !super::super::positive_assignment::matches_poster_open_v2(a, current)
+        || creator != current.last_settlement.map_or(a.origin, |s| s.origin)
+    {
+        return Err(mismatch());
+    }
+    Ok(current.current_outpoint)
+}
+
+pub(in crate::palw_state_v2) fn poster_progress(old: &AssignmentFundingRow, new: &AssignmentFundingRow) -> bool {
     let covered =
         |floor: u64, retained: u64, released: Option<u64>| released.is_some_and(|amount| retained >= floor.saturating_sub(amount));
-    old.assignment == new.assignment
-        && old.original_outpoint == new.original_outpoint
-        && old.initial_locked == new.initial_locked
-        && old.authorization == new.authorization
-        && old.funding_origin == new.funding_origin
-        && old.payer_key == new.payer_key
-        && old.payer_signature == new.payer_signature
-        && old.liability == new.liability
-        && old.reservation == new.reservation
+    crate::palw_state_v2::positive_assignment::inventory::same_poster_source_v2(old, new)
         && advances([old.worker, old.fee, old.capital, old.surplus], [new.worker, new.fee, new.capital, new.surplus])
         && covered(old.worker_reserve, new.worker_reserve, old.worker.remaining.checked_sub(new.worker.remaining))
         && covered(old.earned_service_due, new.earned_service_due, new.fee.paid.checked_sub(old.fee.paid))

@@ -4,7 +4,37 @@
 //! No payment is authorized by this comparison.
 use super::*;
 use crate::palw_native_settlement_v1::conditional;
-use misaka_palw_positive_contract::assignment::rows::AssignmentJournalFrameRow;
+use misaka_palw_positive_contract::assignment::{funding_relay::RelayFundingPurposeV2, rows::AssignmentJournalFrameRow};
+
+type Aux = BTreeMap<(u8, Vec<u8>), Vec<u8>>;
+
+// The payment changes only the custody binding, never the authorization.
+// The original transition and signatures are checked by the respective
+// payment owners. Compare the selected bytes even after unrelated events.
+// A spent, collected pair may disappear together, never in halves.
+pub(in crate::palw_state_v2::positive_assignment_funds) fn retained_relay(
+    prefix: &Aux,
+    selected: &Aux,
+    funding: NativeOutpoint,
+    purpose: RelayFundingPurposeV2,
+    bound: &[u8],
+    live: bool,
+) -> Result<(), PalwStateV2Error> {
+    let missing = || {
+        PalwStateV2Error::NativeContextUnavailable(
+            crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+        )
+    };
+    let auth = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayAuthorization { funding, purpose }.encode());
+    let custody = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode());
+    let original = prefix.get(&auth).ok_or_else(missing)?;
+    match (selected.get(&auth), selected.get(&custody)) {
+        (None, None) if !live => Ok(()),
+        (Some(a), Some(c)) if a == original && c.as_slice() == bound => Ok(()),
+        (Some(_), Some(_)) => Err(mismatch()),
+        _ => Err(missing()),
+    }
+}
 
 // Only mutable balances may differ. A later debit must in turn appear
 // in Assignment control history or Case source replay and close the same
@@ -61,6 +91,7 @@ pub(in crate::palw_state_v2) fn interval<'a>(
     let retained = &selected.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
     let start = usize::try_from(start).map_err(|_| mismatch())?;
     let tail = delta.entries.get(start..).ok_or_else(mismatch)?;
+    let mut rotation = None;
     for (i, entry) in tail.iter().enumerate() {
         let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new: Some(new) } = entry else { return Err(mismatch()) };
         // The r1 writer updates a given key at most once per payment.
@@ -79,11 +110,21 @@ pub(in crate::palw_state_v2) fn interval<'a>(
             PALW_SETTLEMENT_ONCE_TABLE_V1 => true,
             KERNEL_AUX_TABLE => match key_kind(key)? {
                 kind @ (NativeRowKey::AssignmentJournalHead(_) | NativeRowKey::JournalHead(_)) => {
-                    return (kind == head).then_some(&tail[..=i]).ok_or_else(mismatch);
+                    return (kind == head && rotation.is_none()).then_some(&tail[..=i]).ok_or_else(mismatch);
                 }
                 NativeRowKey::AssignmentSettlement { .. } | NativeRowKey::ServiceReceipt { .. } => true,
+                NativeRowKey::FundingRelayCustody { funding, purpose } => {
+                    if old.is_none() || rotation.replace((funding, purpose, new.as_slice())).is_some() {
+                        return Err(mismatch());
+                    }
+                    false
+                }
                 NativeRowKey::AssignmentFunding(_) | NativeRowKey::Funding(_) => {
-                    retained_funding(key, retained.get(&address).ok_or_else(mismatch)?, new, at)?;
+                    let current = retained.get(&address).ok_or_else(mismatch)?;
+                    retained_funding(key, current, new, at)?;
+                    if let Some((funding, purpose, bound)) = rotation.take() {
+                        retained_relay(aux, retained, funding, purpose, bound, current == new)?;
+                    }
                     false
                 }
                 _ => false,
@@ -202,5 +243,74 @@ impl AssignmentControlBoundaryV2 {
             return Err(mismatch());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
+    use crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
+
+    #[test]
+    fn poster_relay_follows_open_and_the_actual_debit_not_a_later_control_at_the_same_daa() {
+        use misaka_palw_positive_contract::rows::NativeHash64;
+        let (a, original, tx, _) = journal_fixture();
+        assert_eq!(poster_relay_cursor(&a, &original, a.origin).unwrap(), original.current_outpoint);
+        let paid = AcceptedOrigin {
+            accepting_block: NativeHash64([8; 64]),
+            carrier_transaction: NativeHash64(tx.id().as_bytes()),
+            accepted_daa: 20,
+            accepted_blue_score: 20,
+            ..a.origin
+        };
+        let mut next = original.clone();
+        next.last_settlement = Some(AcceptedMaterial { origin: paid, digest: Digest([4; 64]) });
+        next.current_outpoint = Some(NativeOutpoint { transaction: paid.carrier_transaction, index: 1 });
+        next.fee.remaining -= 5;
+        next.fee.paid += 5;
+        next.earned_service_due = 0;
+        let later = AcceptedOrigin { accepted_tx_ordinal: paid.accepted_tx_ordinal + 1, ..paid };
+        assert!(poster_progress(&original, &next));
+        assert_eq!(poster_relay_cursor(&a, &next, paid).unwrap(), next.current_outpoint);
+        for stale in [a.origin, later, AcceptedOrigin { accepting_block: NativeHash64([9; 64]), ..paid }] {
+            assert!(poster_relay_cursor(&a, &next, stale).is_err());
+        }
+        next.current_outpoint = None;
+        assert!(poster_relay_cursor(&a, &next, paid).is_err());
+        for leg in [&mut next.worker, &mut next.fee, &mut next.capital, &mut next.surplus] {
+            leg.refunded = leg.remaining;
+            leg.remaining = 0;
+        }
+        next.worker_reserve = 0;
+        next.liability_floor = 0;
+        assert_eq!(poster_relay_cursor(&a, &next, paid).unwrap(), None);
+        assert!(poster_relay_cursor(&a, &next, later).is_err());
+        next.reservation.digest.0[0] ^= 1;
+        assert!(poster_relay_cursor(&a, &next, paid).is_err());
+    }
+
+    #[test]
+    fn selected_rotation_requires_the_literal_authorization_and_bound_image_until_spent() {
+        let (_, f, _, _) = journal_fixture();
+        let funding = f.original_outpoint;
+        for purpose in [RelayFundingPurposeV2::PosterA, RelayFundingPurposeV2::CaseC] {
+            let auth = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayAuthorization { funding, purpose }.encode());
+            let custody = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode());
+            let prefix = Aux::from([(auth.clone(), vec![1]), (custody.clone(), vec![2])]);
+            let mut selected = prefix.clone();
+            let check = |tip: &Aux, live| retained_relay(&prefix, tip, funding, purpose, &[3], live);
+            assert!(check(&selected, true).is_err());
+            selected.insert(custody.clone(), vec![3]);
+            check(&selected, true).unwrap();
+            selected.insert(auth.clone(), vec![4]);
+            assert!(matches!(check(&selected, false), Err(PalwStateV2Error::DeltaMismatch(_))));
+            selected.remove(&auth);
+            assert!(matches!(check(&selected, false), Err(PalwStateV2Error::NativeContextUnavailable(HistoryUnavailable))));
+            selected.remove(&custody);
+            check(&selected, false).unwrap();
+            assert!(matches!(check(&selected, true), Err(PalwStateV2Error::NativeContextUnavailable(HistoryUnavailable))));
+            assert!(retained_relay(&selected, &selected, funding, purpose, &[3], false).is_err());
+        }
     }
 }

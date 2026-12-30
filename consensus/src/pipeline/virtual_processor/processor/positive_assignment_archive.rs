@@ -55,7 +55,7 @@ use misaka_palw_positive_contract::{
         funding_relay_rows::{FundingRelayAuthorizationRowV2, FundingRelayCustodyRowV2},
         journal::{ASSIGNMENT_JOURNAL_HEADER_BYTES_V2, AssignmentJournalEventKindV2, AssignmentJournalRecordViewV2},
         open_material::AssignmentOpenLimitsV2,
-        rows::{AssignmentJournalFrameRow, AssignmentNonceRow, AssignmentRow},
+        rows::{AssignmentFundingRow, AssignmentJournalFrameRow, AssignmentNonceRow, AssignmentRow},
     },
     identity::{CaseId, Digest, ResultId},
     journal::{CASE_JOURNAL_AUX_MATERIAL_BYTES, CaseJournalLimits, CaseJournalRecordView},
@@ -182,6 +182,16 @@ fn projection_fault_v2(error: NativeDecodeErrorV1<&'static str>) -> NativeAssign
     match error {
         NativeDecodeErrorV1::Resource(e) => NativeAssignmentArchiveErrorV2::Resource(e),
         NativeDecodeErrorV1::Decode(reason) => NativeAssignmentArchiveErrorV2::Unavailable(reason),
+    }
+}
+
+fn debit_fault_v2(error: kaspa_consensus_core::palw_state_v2::PalwStateV2Error, what: &'static str) -> NativeAssignmentArchiveErrorV2 {
+    use NativeAssignmentArchiveErrorV2 as E;
+    use kaspa_consensus_core::palw_state_v2::PalwStateV2Error as S;
+    match error {
+        S::NativeResource(why) => E::Resource(why),
+        S::NativeContextUnavailable(_) => E::Unavailable("retained funding relay or payment prefix"),
+        _ => E::Invalid(what),
     }
 }
 
@@ -413,17 +423,14 @@ fn read_previous_relay_v2(
 
 // Unlike the Assignment head, the A cursor advances only on a poster
 // debit. Case source payments use their own C ledger and cannot advance A.
-fn poster_payment_cursor_v2(
-    rows: &PositiveRowsV2<'_>,
-    id: AssignmentId,
-) -> Result<Option<AcceptedMaterial>, NativeAssignmentArchiveErrorV2> {
+fn poster_funding_v2(rows: &PositiveRowsV2<'_>, id: AssignmentId) -> Result<AssignmentFundingRow, NativeAssignmentArchiveErrorV2> {
     use NativeAssignmentArchiveErrorV2 as E;
     let Some(NativeRowBody::AssignmentFunding(funding)) =
         rows.read(NativeRowKey::AssignmentFunding(id)).map_err(|_| E::Invalid("Assignment payment cursor codec"))?.map(|row| row.body)
     else {
         return Err(E::Unavailable("Assignment payment cursor"));
     };
-    Ok(funding.last_settlement)
+    Ok(funding)
 }
 
 const ARCHIVE_WORK_PER_DELTA_BYTE_V2: u64 = 6;
@@ -641,7 +648,7 @@ impl VirtualStateProcessor {
         let count = usize::try_from(count).map_err(|_| E::Invalid("Assignment control index address space"))?;
         let mut controls = Vec::<NativeCommittedAssignmentRecordV2>::new();
         let mut result_at: Option<usize> = None;
-        let mut last_payment = None;
+        let mut last_payment: Option<(AcceptedMaterial, usize)> = None;
         controls.try_reserve_exact(count).map_err(|_| E::Unavailable("Assignment control index allocation"))?;
         if controls.capacity() > count {
             return Err(E::Unavailable("Assignment control index allocation exceeds quote"));
@@ -709,10 +716,10 @@ impl VirtualStateProcessor {
             };
             if frame.header.kind == AssignmentJournalEventKindV2::Settlement {
                 charge_archive_work_v2(remaining_work, open.material.native_preimages.source_policy.work.per_control)?;
-                if poster_payment_cursor_v2(&prefix_rows, id)? != last_payment {
+                if poster_funding_v2(&prefix_rows, id)?.last_settlement != last_payment.map(|(event, _)| event) {
                     return Err(E::Invalid("Assignment debit does not follow the previous retained payment"));
                 }
-                last_payment = Some(frame.payload);
+                last_payment = Some((frame.payload, controls.len()));
             }
             if actual_prior != prior {
                 return Err(E::Invalid("Assignment control pre-event history differs"));
@@ -722,9 +729,15 @@ impl VirtualStateProcessor {
             prior = next;
         }
         charge_archive_work_v2(remaining_work, open.material.native_preimages.source_policy.work.per_control)?;
-        if prior != head || poster_payment_cursor_v2(&rows, id)? != last_payment {
+        let poster = poster_funding_v2(&rows, id)?;
+        if prior != head || poster.last_settlement != last_payment.map(|(event, _)| event) {
             return Err(E::Invalid("Assignment control history differs from rooted head or payment cursor"));
         }
+        let creator = last_payment.map_or(&open.carriage, |(_, n)| controls[n].carriage());
+        *remaining_work = open
+            .material
+            .check_recovered_poster_relay_v2(state, &open.assignment, &poster, creator, (*remaining_heap, *remaining_work))
+            .map_err(|e| debit_fault_v2(e, "poster relay differs from the original or latest debit"))?;
         Ok(controls)
     }
 
@@ -1792,7 +1805,7 @@ impl VirtualStateProcessor {
             {
                 charge_debit(4)?;
                 b.check_archived_poster_debit_v2((&prefix, current_state), &delta, *frame, tx, &populated.entries, *result_prefix)
-                    .map_err(|_| E::Invalid("retained Assignment debit differs from original Full carrier"))?;
+                    .map_err(|e| debit_fault_v2(e, "retained Assignment debit differs from original Full carrier"))?;
             }
             NativeArchiveBoundaryV2::Case(b, record)
                 if record.header().kind == misaka_palw_positive_contract::journal::CaseJournalEventKind::NativeTransaction
@@ -1800,7 +1813,7 @@ impl VirtualStateProcessor {
             {
                 charge_debit(4)?;
                 b.check_archived_case_debit_v2((&prefix, current_state), &delta, *record, tx, &populated.entries)
-                    .map_err(|_| E::Invalid("retained Case debit differs from original Full carrier"))?;
+                    .map_err(|e| debit_fault_v2(e, "retained Case debit differs from original Full carrier"))?;
             }
             NativeArchiveBoundaryV2::Full(..) => charge_debit(3)?,
             _ => {}
@@ -2934,6 +2947,16 @@ mod archive_fault_tests {
         assert!(matches!(decode(raw(vec![wrong_case])), Err(E::Invalid("Case boundary scope/origin differs from literal record"))));
         let different_prefix = material(AssignmentCaseBoundaryV2 { before_delta_end: 3, ..boundary });
         assert!(matches!(decode(raw(vec![material(boundary), different_prefix])), Err(E::Invalid("duplicate actual Case boundary"))));
+    }
+
+    #[test]
+    fn missing_payment_history_is_recoverable_but_a_replaced_relay_is_invalid() {
+        use NativeAssignmentArchiveErrorV2 as E;
+        use kaspa_consensus_core::{
+            palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable, palw_state_v2::PalwStateV2Error as S,
+        };
+        assert!(matches!(debit_fault_v2(S::NativeContextUnavailable(HistoryUnavailable), "debit"), E::Unavailable(_)));
+        assert!(matches!(debit_fault_v2(S::DeltaMismatch("replaced relay"), "debit"), E::Invalid("debit")));
     }
 
     #[test]

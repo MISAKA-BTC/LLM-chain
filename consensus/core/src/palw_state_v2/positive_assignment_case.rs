@@ -1200,24 +1200,26 @@ impl CaseJournalSourceV2 for NativeAssignedArchiveV2<'_> {
     }
 }
 
-/// Rebind the original C relay against both its pending pre-op9 rows and
-/// the current account. The pending pair comes from the committed F prefix.
-fn check_recovered_case_relay_v2(
+// The selected binding may add exactly one field to the pair from the
+// funding transaction's executed prefix. Each account checks its own
+// purpose, reservation and horizon before sharing signature verification.
+#[inline(never)]
+fn check_recovered_relay_v2(
     state: &PalwChainStateV2,
     bind_prefix: &PalwChainStateV2,
-    assignment: &AssignmentRow,
-    bundle: &PositiveRowBundleV2,
-    minimum_service_cutoff: u64,
+    funding: misaka_palw_positive_contract::rows::NativeOutpoint,
+    purpose: misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2,
     (maximum_heap, maximum_work): (u64, u64),
     schedule: &crate::palw_positive_assignment_resources_v2::AssignmentWorkScheduleV2,
+    check: impl FnOnce(
+        &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+        &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,
+    ) -> Result<(), PalwStateV2Error>,
 ) -> Result<u64, PalwStateV2Error> {
     use crate::palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2};
     use misaka_palw_positive_contract::{
         CONTRACT_REVISION, CONTRACT_VERSION,
-        assignment::{
-            funding_relay::{FUNDING_RELAY_OPERATION_V2, FundingRelayRegistrationBodyV2, RelayFundingPurposeV2},
-            funding_relay_rows::FundingRelayBindingV2,
-        },
+        assignment::funding_relay::{FUNDING_RELAY_OPERATION_V2, FundingRelayRegistrationBodyV2},
         rows::{MAX_NATIVE_KEY_BYTES, NativeRowValue},
     };
     let unavailable = || {
@@ -1231,10 +1233,7 @@ fn check_recovered_case_relay_v2(
     quote.exact_v1::<u8>((2 * MAX_NATIVE_KEY_BYTES) as u64).map_err(PalwStateV2Error::NativeResource)?;
     let scratch = quote.bytes_v1();
     let signature_heap = maximum_heap.checked_sub(scratch).ok_or_else(unavailable)?;
-    let _lease = reserve_native_pending_requests_v1(scratch).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(unavailable)?;
-    let account = &bundle.funding;
-    let funding = account.original_outpoint;
-    let purpose = RelayFundingPurposeV2::CaseC;
+    let lease = reserve_native_pending_requests_v1(scratch).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(unavailable)?;
     let authorization = NativeRowKey::FundingRelayAuthorization { funding, purpose };
     let custody = NativeRowKey::FundingRelayCustody { funding, purpose };
     let NativeRowBody::FundingRelayAuthorization(auth) = required(bind_prefix, authorization)? else {
@@ -1249,30 +1248,11 @@ fn check_recovered_case_relay_v2(
     let NativeRowBody::FundingRelayCustody(mut current) = required(state, custody)? else {
         return Err(missing());
     };
-    let origin = account.funding_origin;
-    current.check_pair(&current_auth).map_err(refuse)?;
-    if current.binding.take()
-        != Some(FundingRelayBindingV2 {
-            origin,
-            original_funding: funding,
-            predecessor: None,
-            original_contract: account.consent.id().0,
-            reservation: bundle.case.reservation,
-        })
-        || current != pending
-        || current_auth != auth
-        || auth.payer_key != account.payer_key
-        || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
-            pending.retention_until_daa,
-            auth.policy.rollback_margin_daa,
-            assignment.source_consent.budget.retention_until,
-            Some(minimum_service_cutoff),
-        )
-    {
-        return Err(refuse("recovered Case relay differs from the original binding or service horizon"));
+
+    check(&current_auth, &current)?;
+    if current.binding.take().is_none() || current != pending || current_auth != auth {
+        return Err(refuse("recovered funding relay differs from the literal pending pair"));
     }
-    crate::palw_positive_assignment_funds_v2::check_bound_initial_case_relay_v2(&auth, assignment, bundle.result.result.id(), account)
-        .map_err(refuse)?;
     let body = FundingRelayRegistrationBodyV2 {
         version: CONTRACT_VERSION,
         revision: CONTRACT_REVISION,
@@ -1281,6 +1261,7 @@ fn check_recovered_case_relay_v2(
         purpose_signature: auth.purpose_signature,
         relay_signature: pending.relay_signature,
     };
+    lease.materialized_v1();
     let work = schedule
         .court_body_work(scratch)
         .and_then(|decode| {
@@ -1289,7 +1270,10 @@ fn check_recovered_case_relay_v2(
             })
         })
         .map_err(refuse)?;
-    let remaining_work = maximum_work.checked_sub(work).ok_or_else(|| refuse("Case relay replay work cap"))?;
+    let remaining_work = maximum_work.checked_sub(work).ok_or_else(|| match purpose {
+        misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA => unavailable(),
+        _ => refuse("Case relay replay work cap"),
+    })?;
     verify_funding_relay_package_signatures_v2(&body, &auth.payer_key, signature_heap.min(auth.quote.usage.heap_bytes)).map_err(
         |why| match why {
             FundingRelayBodyErrorV2::Native(why) => PalwStateV2Error::NativeResource(why),
@@ -1297,6 +1281,97 @@ fn check_recovered_case_relay_v2(
         },
     )?;
     Ok(remaining_work)
+}
+
+/// Rebind the original C relay against both its pending pre-op9 rows and
+/// the current account. The pending pair comes from the committed F prefix.
+fn check_recovered_case_relay_v2(
+    state: &PalwChainStateV2,
+    bind_prefix: &PalwChainStateV2,
+    assignment: &AssignmentRow,
+    bundle: &PositiveRowBundleV2,
+    minimum_service_cutoff: u64,
+    (maximum_heap, maximum_work): (u64, u64),
+    schedule: &crate::palw_positive_assignment_resources_v2::AssignmentWorkScheduleV2,
+) -> Result<u64, PalwStateV2Error> {
+    use misaka_palw_positive_contract::assignment::{
+        funding_relay::RelayFundingPurposeV2::CaseC, funding_relay_rows::FundingRelayBindingV2,
+    };
+    let account = &bundle.funding;
+    let funding = account.original_outpoint;
+    check_recovered_relay_v2(state, bind_prefix, funding, CaseC, (maximum_heap, maximum_work), schedule, |auth, current| {
+        current.check_pair(auth).map_err(refuse)?;
+        if current.binding
+            != Some(FundingRelayBindingV2 {
+                origin: account.funding_origin,
+                original_funding: funding,
+                predecessor: None,
+                original_contract: account.consent.id().0,
+                reservation: bundle.case.reservation,
+            })
+            || auth.payer_key != account.payer_key
+            || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
+                current.retention_until_daa,
+                auth.policy.rollback_margin_daa,
+                assignment.source_consent.budget.retention_until,
+                Some(minimum_service_cutoff),
+            )
+        {
+            return Err(refuse("recovered Case relay differs from the original binding or service horizon"));
+        }
+        crate::palw_positive_assignment_funds_v2::check_bound_initial_case_relay_v2(
+            auth,
+            assignment,
+            bundle.result.result.id(),
+            account,
+        )
+        .map_err(refuse)
+    })
+}
+
+impl AssignmentAdmissionMaterialV2 {
+    /// The archive reader selects Open or the last actual A payment, never
+    /// the last control (which can be a Join). Closed accounts need no R2.
+    pub fn check_recovered_poster_relay_v2(
+        &self,
+        state: &PalwChainStateV2,
+        assignment: &AssignmentRow,
+        current: &misaka_palw_positive_contract::assignment::rows::AssignmentFundingRow,
+        creator: &NativeAcceptedCaseCarriageV2,
+        (heap, work): (u64, u64),
+    ) -> Result<u64, PalwStateV2Error> {
+        use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA;
+        if !self.funding_relay.requires_relay() {
+            return Ok(work);
+        }
+        use super::positive_assignment_funds::settlement::{poster_package, poster_progress, poster_relay_cursor};
+        if self.assignment != assignment.id() || assignment.origin != self.origin {
+            return Err(refuse("poster differs from the selected Open"));
+        }
+        let Some(funding) = poster_relay_cursor(assignment, current, creator.origin()).map_err(refuse)? else {
+            return Ok(work);
+        };
+        let prefix = creator.prefix_state().map_err(|_| missing())?;
+        let schedule = &self.native_preimages.source_policy.work;
+        let (before, work) = if current.last_settlement.is_some() {
+            let work = work.checked_sub(schedule.per_control).ok_or_else(source::capacity)?;
+            let NativeRowBody::AssignmentFunding(prior) = required(prefix, NativeRowKey::AssignmentFunding(self.assignment))? else {
+                return Err(refuse("poster predecessor is not an Assignment account"));
+            };
+            if !poster_progress(&prior, current) {
+                return Err(refuse("poster rotation changed the original funding source"));
+            }
+            (Some(prior), work)
+        } else {
+            (None, work)
+        };
+        check_recovered_relay_v2(state, prefix, funding, PosterA, (heap, work), schedule, |auth, custody| {
+            if !poster_package(assignment, current, before.as_ref(), auth, custody).map_err(refuse)? {
+                return Err(refuse("poster cursor has only pending custody"));
+            }
+            Ok(())
+        })
+    }
 }
 
 /// Authenticate the same initial checker that a cold Case replay will use.

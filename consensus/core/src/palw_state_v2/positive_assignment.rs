@@ -83,6 +83,14 @@ fn open_role_signature_bytes_v2<'a>(
     Ok(fixed)
 }
 
+pub(super) fn matches_poster_open_v2(a: &AssignmentRow, f: &AssignmentFundingRow) -> bool {
+    f.assignment == a.id()
+        && f.funding_origin == a.origin
+        && f.reservation == a.reservation
+        && f.liability == a.liability
+        && f.authorization == a.bundle.funding
+}
+
 /// A later Open may advance the same poster's cursor. Require the exact
 /// nonce at the historical prefix and monotonic consumption at the tip.
 pub(super) fn check_poster_open_v2(
@@ -103,11 +111,7 @@ pub(super) fn check_poster_open_v2(
     let accepted = nonce(prefix)?.after_accepting(terms.poster_nonce).map_err(refusal)?;
     let current = nonce(state)?;
     if open.origin() != a.origin
-        || f.assignment != a.id()
-        || f.funding_origin != a.origin
-        || f.reservation != a.reservation
-        || f.liability != a.liability
-        || f.authorization != a.bundle.funding
+        || !matches_poster_open_v2(a, f)
         || current.next < accepted.next
         || (current.exhausted && current.next != u64::MAX)
         || (accepted.exhausted && !current.exhausted)
