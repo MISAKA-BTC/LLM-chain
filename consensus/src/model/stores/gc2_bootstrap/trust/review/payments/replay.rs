@@ -201,7 +201,7 @@ pub(in super::super) struct Replay<'a> {
 pub(in super::super) struct Recomputed<'a> {
     key: Binding<'a>,
     cut: Publication,
-    export: Hash64,
+    roots: ReviewedRoots,
     prior_root: Hash64,
     authenticated: u64,
 }
@@ -209,7 +209,10 @@ pub(in super::super) struct Recomputed<'a> {
 impl Recomputed<'_> {
     pub(in super::super) fn consume(self, approved: &Approved<'_>, export: Hash64, current: Publication) -> io::Result<(Hash64, u64)> {
         confirm_publication(self.cut, current)?;
-        if self.key != Binding::of(approved) || self.export != export {
+        if self.key != Binding::of(approved)
+            || self.roots.export.block != export
+            || self.roots.anchor != (v2::Prefix { block: approved.anchor, root: approved.paid_reference })
+        {
             return Err(invalid("payment replay belongs to another independent approval or export"));
         }
         Ok((self.prior_root, self.authenticated))
@@ -244,7 +247,7 @@ impl<'a> Replay<'a> {
         Ok(Recomputed {
             key: self.opening.key,
             cut: current,
-            export: self.export.block,
+            roots: self.export.roots(),
             prior_root: self.prior_root,
             authenticated: self.authenticated,
         })
@@ -442,7 +445,7 @@ impl<'a> Opening<'a> {
             opening: self,
             old: guard.manifest,
             corrected: target,
-            export: export.into(),
+            export: PaymentCut::from_approved(approved, export),
             edges,
             prior,
             prior_root,
@@ -477,10 +480,10 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
         },
         verifier: Some(|old, corrected, export, rows, _, _, suffix| {
             assert_eq!(rows.len(), 2);
-            assert_eq!((rows[0].parent, rows[0].block, rows[1].block), (old.block, corrected.block, export));
+            assert_eq!((rows[0].parent, rows[0].block, rows[1].block), (old.block, corrected.block, export.block));
             assert!(rows[0].drain.is_empty());
             assert_eq!(rows[1].drain[0].1.amount, 9);
-            assert_eq!(suffix.unwrap().0, export);
+            assert_eq!(suffix.unwrap().0, export.block);
             Ok(Hash64::from_u64_word(12))
         }),
         payments: &edges,
@@ -494,7 +497,7 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
         opening,
         old,
         corrected,
-        export: PaymentCut::at(cut.tip),
+        export: PaymentCut::at(corrected.block, cut.tip),
         edges: edges
             .iter()
             .map(|edge| Gc2ReviewedPaymentEdgeV3 {
@@ -578,7 +581,7 @@ fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_r
                 corrected_external: empty,
                 exported_external: None,
             },
-            export: PaymentCut::at(corrected.block),
+            export: PaymentCut::at(corrected.block, corrected.block),
             edges: vec![],
             prior: empty.exact(&native).unwrap(),
             prior_root: native.state_root(),
@@ -599,6 +602,7 @@ fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_r
         Approved { record: Original { sha256: "other", ..approved.record }, ..approved },
         Approved { generation_sha256: "other", ..approved },
         Approved { paid: h(19), ..approved },
+        Approved { paid_reference: h(21), ..approved },
     ] {
         assert!(finish(&other, cut, cut).is_err());
     }
@@ -786,7 +790,7 @@ fn displaced_recomputation_reopens_paid_and_pending_rows_at_the_join_and_retains
     let (lock, receipt) = payout_fixture();
     let legacy = legacy_fixture(lock);
     let join = h(30);
-    let export = PaymentCut::at(h(31));
+    let export = PaymentCut::at(target.block, h(31));
     let edges = [
         Edge { parent: old.block, block: lock.block, coinbase: h(40), drain: &[] },
         Edge { parent: lock.block, block: receipt.prefix.block, coinbase: h(41), drain: &[] },
@@ -822,10 +826,10 @@ fn displaced_recomputation_reopens_paid_and_pending_rows_at_the_join_and_retains
         },
         verifier: Some(|_, _, at, _, _, _, rows| {
             let (block, rows) = rows.unwrap();
-            assert_eq!(block, at);
+            assert_eq!(block, at.block);
             assert_eq!((rows.locks.len(), rows.payouts.len()), (3, 4));
             assert!(rows.payouts[0].paid.is_some());
-            assert_eq!(rows.payouts[1].block, at);
+            assert_eq!(rows.payouts[1].block, at.block);
             Ok(Hash64::from_u64_word(75))
         }),
         payments: &edges,
@@ -952,7 +956,7 @@ fn detached_export_replays_shared_native_drains_and_empty_edges_without_external
         let prefix = opening.read_displaced_prefix(
             old,
             target,
-            PaymentCut::at(h(7)),
+            PaymentCut::at(target.block, h(7)),
             |edge| {
                 read_edge(cut, edge, |tip, block| {
                     assert_ne!(block, h(6));
@@ -983,9 +987,9 @@ fn detached_export_replays_shared_native_drains_and_empty_edges_without_external
         let parent = next_drain(drain.iter().copied())?;
         let actual = displaced_edges(cut, cut, old.block, through, &edges, &native, &parent)?;
         let observed = Opening { payments: &actual, ..opening };
-        observed.recompute(old, target, PaymentCut::at(h(7)))?;
+        observed.recompute(old, target, PaymentCut::at(target.block, h(7)))?;
         let wrong = Opening { key: Binding { commitment: h(30), ..opening.key }, ..observed };
-        assert!(wrong.recompute(old, target, PaymentCut::at(h(7))).is_err());
+        assert!(wrong.recompute(old, target, PaymentCut::at(target.block, h(7))).is_err());
         Ok::<_, io::Error>(visited)
     };
     assert_eq!(replay(h(99)).unwrap(), [target.block, h(4), h(5)]);

@@ -223,8 +223,7 @@ impl Archive {
             return Err(invalid("archive no longer describes a resolved distribution conflict"));
         }
         remediation::retained(old, approved)?;
-        let roots = payments::ReviewedRoots::from_approved(approved, &export);
-        let checked = opening.check_archive(old.manifest, target, roots, export.daa, (&export).into())?;
+        let checked = opening.check_archive(old.manifest, target, payments::PaymentCut::from_approved(approved, &export))?;
         old.with_drained_writers(|| originals.confirm(old, input, approved))?;
         if let Err(later) = self.payments.set(checked)
             && self.payments.get() != Some(&later)
@@ -329,7 +328,7 @@ impl Guard {
             // A displaced export must pass the same installation checks
             // before any of its archived suffix can enter recomputation.
             settings.check(old.manifest, target, approved, &export).inspect_err(|_| self.reviewing(Progress::CorrectedProfile))?;
-            let roots = payments::ReviewedRoots::from_approved(approved, &export);
+            let original = payments::PaymentCut::from_approved(approved, &export);
             continuity([old.manifest.block, target.block, cut.tip], |a, b| reader.ancestor(a, b))?;
             rows.extend([Selected(opening.prior_external, old.manifest.block), Selected(opening.corrected_external, target.block)]);
             // Keep the archived approval across reorgs, but never present
@@ -343,8 +342,7 @@ impl Guard {
                 }
                 (root, clock)
             } else {
-                let (prefix, root, clock) =
-                    opening.replay_protected_prefix(old, target, approved, (&export).into(), cut, params, reader)?;
+                let (prefix, root, clock) = opening.replay_protected_prefix(old, target, approved, original, cut, params, reader)?;
                 rows.push(prefix);
                 confirm_publication(cut, publication(reader)?)?;
                 (root, clock)
@@ -352,7 +350,11 @@ impl Guard {
             if self.archived.is_some() {
                 self.confirm_recovered_time(target, authenticated)?;
             }
-            settlements.bind_replay(opening.points(old.manifest, target, roots, export.daa)?, prior_root, opening.payments)?;
+            settlements.bind_replay(
+                opening.points(old.manifest, target, original.roots(), export.daa)?,
+                prior_root,
+                opening.payments,
+            )?;
             archive.confirm()?;
         }
         Ok(rows)

@@ -506,7 +506,7 @@ impl Guard {
         self.reviewing(Progress::Originals);
         let (target, export) = approved.check(self, input)?;
         self.reviewing(Progress::PaymentBinding);
-        paid.preflight(self, target, (&export).into())?;
+        paid.preflight(self, target, payments::PaymentCut::from_approved(approved, &export))?;
         Ok(ReviewInputs { approved, originals, target, export, paid })
     }
 
@@ -1089,7 +1089,7 @@ impl Guard {
         // consensus fault. This verifier has no activated recovery exception.
         self.reviewing(Progress::PriorPayments);
         let mut later = payments::Settlements::default();
-        let roots = payments::ReviewedRoots::from_approved(approved, &export);
+        let roots = payments::PaymentCut::from_approved(approved, &export).roots();
         later.bind_replay(paid.points(self.manifest, target, roots, export.daa)?, replay.prior_root, paid.payments)?;
         let mut inherited: Vec<payments::Inherited<'_>> = self.inherited_external(&settings, reader, cut, &mut later)?;
         inherited.push(replay.installed_rows());
@@ -1916,7 +1916,7 @@ mod tests {
         }
     }
 
-    fn approval_fixture(old: Release) -> Approved<'static> {
+    pub(super) fn approval_fixture(old: Release) -> Approved<'static> {
         let h = Hash64::from_u64_word;
         let corrected = Release { digest: h(110), ..old };
         Approved {
