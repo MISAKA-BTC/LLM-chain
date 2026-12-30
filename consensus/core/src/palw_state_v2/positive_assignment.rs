@@ -512,6 +512,12 @@ impl TransitionBuilder<'_> {
             assignment: frame.header.assignment,
             ordinal: frame.header.ordinal,
         })?;
+        if previous
+            .as_ref()
+            .is_some_and(|head| !crate::palw_positive_assignment_funds_v2::assignment_control_follows_v2(head.origin, &frame))
+        {
+            return Err(refusal("Assignment control does not follow its selected carrier"));
+        }
         let head = frame.append_to(previous.as_ref(), retention).map_err(refusal)?;
         self.write_assignment_aux_v2(NativeRowBody::AssignmentJournalFrame(frame))?;
         self.write_assignment_aux_v2(NativeRowBody::AssignmentJournalHead(head))
@@ -1254,7 +1260,7 @@ impl TransitionBuilder<'_> {
     ) -> Result<(Option<CheckedInitialFundingRelayV2>, super::positive_assignment_funds::successor::SelectedWork), PalwStateV2Error>
     {
         use super::positive_assignment_funds::successor::{prior_relay_covers, selected_work, target};
-        use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2;
+        use crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2;
 
         let id = consent.assignment;
         let selected = PositiveRowsV2::new(&self.state).assignment(id).map_err(refusal)?;
@@ -1262,10 +1268,10 @@ impl TransitionBuilder<'_> {
         let rules = action.rules();
         if rules.original_material() != Some(row.admission_material)
             || action.origin().accepted_daa != ctx.daa_score
-            || !relay_origin_precedes_v2(selected.journal.origin, action.origin())
+            || !assignment_tx_precedes_v2(selected.journal.origin, action.origin())
             || selected.journal.origin != row.last_event
             || selected.use_row.is_some_and(|used| {
-                used.assignment != id || used.binding.origin != used.origin || !relay_origin_precedes_v2(used.origin, action.origin())
+                used.assignment != id || used.binding.origin != used.origin || !assignment_tx_precedes_v2(used.origin, action.origin())
             })
         {
             return Err(missing_assignment_history());

@@ -2,7 +2,7 @@
 use super::*;
 mod payments;
 pub(crate) mod source;
-use crate::palw_positive_assignment_funds_v2::{assignment_tx_precedes_v2, relay_origin_precedes_v2};
+use crate::palw_positive_assignment_funds_v2::{assignment_control_follows_v2, assignment_tx_precedes_v2, relay_origin_precedes_v2};
 use crate::palw_settlement_once_v1::PalwSettlementObligationV1;
 // Settlement keys are grouped by leg and party, not by acceptance time.
 // One carrier can close several legs. Never infer the final cursor from
@@ -759,7 +759,7 @@ impl Reader<'_> {
             }
         } else {
             let prev = self.assignment_frame(a.id(), row.header.ordinal - 1)?;
-            if prev.header.id() != row.header.previous || !relay_origin_precedes_v2(prev.header.origin, row.header.origin) {
+            if prev.header.id() != row.header.previous || !assignment_control_follows_v2(prev.header.origin, row) {
                 return inconsistent();
             }
         }

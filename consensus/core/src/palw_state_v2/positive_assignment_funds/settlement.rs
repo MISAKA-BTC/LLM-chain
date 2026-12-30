@@ -809,7 +809,9 @@ pub(in crate::palw_state_v2) fn check_frame_head(
     };
     let prior = old.as_deref().map(head).transpose()?;
     let next = head(raw)?;
-    if frame.append_to(prior.as_ref(), next.retention_until_daa).map_err(|_| mismatch())? != next {
+    if prior.as_ref().is_some_and(|head| !crate::palw_positive_assignment_funds_v2::assignment_control_follows_v2(head.origin, frame))
+        || frame.append_to(prior.as_ref(), next.retention_until_daa).map_err(|_| mismatch())? != next
+    {
         return Err(mismatch());
     }
     Ok(prior.map(|h| h.origin))

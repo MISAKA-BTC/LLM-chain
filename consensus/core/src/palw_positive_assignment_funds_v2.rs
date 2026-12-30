@@ -77,6 +77,24 @@ pub fn assignment_tx_precedes_v2(
     earlier.carrier_transaction != later.carrier_transaction && earlier_tx_position(earlier, later)
 }
 
+/// One native operation per carrier. A writer receipt may be another
+/// event of the same operation, but a larger event number cannot change
+/// the transaction, its selected position, source block or either clock.
+pub(crate) fn assignment_control_follows_v2(
+    earlier: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    next: &AssignmentJournalFrameRow,
+) -> bool {
+    let at = next.header.origin;
+    if next.header.kind == AssignmentJournalEventKindV2::MetadataReceipt
+        && at.accepting_block == earlier.accepting_block
+        && at.accepted_tx_ordinal == earlier.accepted_tx_ordinal
+    {
+        return at.event_ordinal > earlier.event_ordinal
+            && (misaka_palw_positive_contract::rows::AcceptedOrigin { event_ordinal: earlier.event_ordinal, ..at }) == earlier;
+    }
+    assignment_tx_precedes_v2(earlier, at)
+}
+
 fn earlier_tx_position(
     earlier: misaka_palw_positive_contract::rows::AcceptedOrigin,
     later: misaka_palw_positive_contract::rows::AcceptedOrigin,

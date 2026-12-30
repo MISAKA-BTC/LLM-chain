@@ -25,12 +25,15 @@ fn measure_assignment_journal_v2(
         return Err(ContractError::Budget.into());
     }
     let mut extent = AssignmentJournalExtentV2::default();
-    let mut prior = None;
+    let mut prior: Option<AssignmentJournalHeadRow> = None;
     for ordinal in 0..head.next_ordinal {
         let frame = read(ordinal)?;
         if frame.header.assignment != head.assignment
             || frame.header.ordinal != ordinal
             || (ordinal == 0 && frame.header.origin != open_origin)
+            || prior
+                .as_ref()
+                .is_some_and(|head| !crate::palw_positive_assignment_funds_v2::assignment_control_follows_v2(head.origin, &frame))
         {
             return Err(PositiveRowErrorV2::InconsistentLinks);
         }
@@ -66,14 +69,9 @@ fn ordered_history(
     use misaka_palw_positive_contract::assignment::journal::AssignmentJournalEventKindV2 as Kind;
     let wrong = PositiveRowErrorV2::InconsistentLinks;
     let mut step = AssignmentStatusV2::Open;
-    let mut previous = None;
     measure_assignment_journal_v2(head, origin, max_frames, max_record, total_bytes, |i| {
         let frame = read(i)?;
         let event = frame.header.origin;
-        if previous.is_some_and(|prev| !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(prev, event)) {
-            return Err(wrong);
-        }
-        previous = Some(event);
         match frame.header.kind {
             Kind::Open if i == 0 => {}
             Kind::JoinProver if matches!(step, AssignmentStatusV2::Open | AssignmentStatusV2::Consumed { .. }) => {
@@ -259,7 +257,7 @@ mod assignment_journal_extent_tests {
         let origin = AcceptedOrigin {
             accepting_block: NativeHash64([1; 64]),
             carrier_block: NativeHash64([2; 64]),
-            carrier_transaction: NativeHash64([3; 64]),
+            carrier_transaction: NativeHash64([(ordinal + 3) as u8; 64]),
             accepted_tx_ordinal: ordinal as u32,
             event_ordinal: 0,
             accepted_daa: 10,
@@ -365,6 +363,38 @@ mod assignment_journal_extent_tests {
         assert!(check(None).is_err());
         u.binding.digest = join.header.id();
         assert!(check(Some(u)).is_err());
+    }
+
+    #[test]
+    fn assignment_history_only_shares_an_acceptance_slot_with_a_writer_receipt_of_the_same_transaction() {
+        use AssignmentJournalEventKindV2 as E;
+        let open = frame(0, Digest([0; 64]), E::Open, 10);
+        let prior = open.append_to(None, 100).unwrap();
+        let first = open.header.origin;
+        let nested = AcceptedOrigin { event_ordinal: 1, ..first };
+        let check = |kind, origin| {
+            let mut second = frame(1, open.header.id(), kind, 10);
+            second.header.origin = origin;
+            second.payload.origin = origin;
+            // Recompute the head too. A valid hash chain alone is insufficient.
+            let head = second.append_to(Some(&prior), 100).unwrap();
+            measure_assignment_journal_v2(&head, first, 2, 1024, 2048, |n| Ok([open, second][n as usize]))
+        };
+        check(E::MetadataReceipt, nested).unwrap();
+        for kind in [E::JoinProver, E::Cancel, E::Expire, E::Settlement, E::BindResult] {
+            assert!(check(kind, nested).is_err());
+        }
+        for bad in [
+            AcceptedOrigin { carrier_transaction: NativeHash64([99; 64]), ..nested },
+            AcceptedOrigin { carrier_block: NativeHash64([98; 64]), ..nested },
+            AcceptedOrigin { accepted_daa: first.accepted_daa + 1, ..nested },
+            AcceptedOrigin { accepted_tx_ordinal: first.accepted_tx_ordinal + 1, ..first },
+        ] {
+            assert!(check(E::MetadataReceipt, bad).is_err());
+        }
+        let later = AcceptedOrigin { accepted_tx_ordinal: 1, carrier_transaction: NativeHash64([77; 64]), ..first };
+        check(E::Settlement, later).unwrap();
+        check(E::MetadataReceipt, later).unwrap();
     }
 
     #[test]
