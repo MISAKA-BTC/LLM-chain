@@ -2191,3 +2191,35 @@ S12・M01〜04・C03・R27は実装確認を維持。MOE3の accepted_for_market
 ### 静的確認
 
 Rust 26ファイル +1,143/−422。UTXO種別、署名、DB、wire、残高台帳に追加なし。累積構文確認はLLMarket Rust 912、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30とTS/TSX 30。統合先 `b4ab840652` とStudio `44faee8` への仮マージは競合なし。復旧 `84193b6da2` と仕様 `6261f0c428` は統合先に含まれる。既存AGENTS.mdの編集を保全。[合成API](t13-recovery-closure-api.md)は予約予算不足で8件ともプレビューのみ。型検査・ビルド・回帰実行・実動とR19独立監査、R63資源実測、R66性能検証は①。T12移行、公開操作、実資金操作、配備、pushなし。
+
+<a id="handoff205"></a>
+## 第205回　未消費返金とA・C後継登録、無配当の裁定と担保回収、選択履歴の一時保留
+
+LLMarket `80361e10c9` から `473462b55a` まで、Studio `0a3d95b` は変更なし。新規回帰8件、改名・拡張1件、既存の関連回帰も更新。①は[該当試験と期待値](t13-recovery-closure-drill.md#funds205)を同一会期で確認する。99行の判定は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。設計・静的確認から実動の合格を推定しない。
+
+### R01系9件、R03・R04
+
+`40c0617319`。未消費A口は実入力で開いたOpen・加入履歴・取消または失効の確認結果を、その候補のPaymentArchivesでFull受付まで保持する。A・Cの後継R2は payment_relay_archive_v2 で旧outpoint、後継位置、金額、署名原本、原期限を照合する。受付時に親・状態根・DAA・全署名込み取引・Assignment・Case・用途を比較し、候補の撤回で破棄する。履歴読取は各2回から1回。仮適用と本適用で当時の役務、保管義務、入力、継続出力、支払先、残額、一回消費と署名を再確認。現在のUTXO照合は matches_funding_continuation_v2 を共用する。未取得は保留し、実出力欠落で継続を認めない。
+
+未消費失効の最小例は現在2入力の通常検査とFullで4、旧役務3・Open 1・Expire 1・旧R署名2で7、後継Fullと署名で3、仮・本の署名で4、計18（129,942バイト）。旧見積24はFullと後継結合を一部数えず、原本再読を含む実検査の上界は28だった。追加署名2のCancelや加入時は上限超過が残る。手数料や署名要件、上限は変更なし。J口の通常支出、全額精算、追加票や複数Frameでの成立は未完。
+
+- `unused_expiry_reserves_one_archive_both_current_inputs_and_both_successor_bindings` に旧フィルタを改名。 `continuation_reads_one_registration_but_never_shares_live_prefix_signatures`、`only_locked_remainders_require_a_registration_after_the_worker_or_all_receipts`。
+- `qualified_successor_requires_the_exact_live_continuation_after_all_payees`、`unused_refund_binds_the_live_service_lock_before_external_change`、`payment_history_requires_the_same_selected_parent_root_and_full_signature_script`。
+- `unconsumed_assignment_refund_preserves_service_and_liability_on_the_continuation`、`expired_poster_refund_replays_both_legs_and_the_same_selected_cursor`、`case_source_rotation_uses_the_output_after_all_receipts_and_an_unspent_lock`。
+
+### R06系5件
+
+`473462b55a`。GC2の履歴読取で配当債務の有無と担保回収の検査範囲を分離。支払履歴を最初の裁定まで戻し、当時のClaim、選択位置、裁定原本が揃うまで完了させない。undoとredoのcheck_childでは、既存のBond、原資、lot、予約減少と違反消費に加え、その直後の未配当の回収記録を照合。元の申立、証拠、回収上限、元本減、初回burn、配当留保を比較し、回収0でも違反の消費履歴を必要とする。外部Sourceとlotの認証済み対応、外部既払の通常呼出、保管者別の全期間履行と失権は未完。
+
+- `a_ruling_without_reporter_debt_still_requires_its_first_selected_edge`、`a_later_award_or_burn_cannot_replace_the_original_lot_receipt`。
+- `mixed_bond_uses_the_debit_cut_on_detach_and_reapply_even_if_later_released`、`exhausted_lot_consumes_one_offence_without_reusing_another_roles_debit`、`expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase`。
+
+### R05・R17
+
+`d097d6ac8d`。選択履歴の一時保留では両writerの権限を同じプロセスで復帰させず、監視時に保管喪失を誤記録しない。実際の喪失・競合・合意障害は引き続き停止。再起動後の正規審査には独立承認と既払原本が必要。未採択の解除条件は追加していない。
+
+- `a_selection_hold_survives_idle_without_inventing_a_custody_loss_or_reissuing_the_lease`、`a_withdrawn_writer_still_retains_real_conflicts_and_detects_replaced_originals`、`a_committed_selection_veto_releases_the_recovered_companion_lease_and_never_reuses_it`。
+
+### 確認範囲
+
+Rust 20ファイル +629/−246。新しい資産台帳、UTXO種別、署名形式、DB、wireなし。市場は第204回のnative通常経路とD07の認可を維持。累積構文確認はLLMarket Rust 912、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先 `b4ab840652`、Studio `44faee8` への仮マージは競合なし。復旧 `84193b6da2`、仕様 `6261f0c428` は統合先に含まれる。既存のAGENTS.md編集を保全。[合成API](t13-recovery-closure-api.md)は予約予算不足で送信・採用なし。型検査、ビルド、試験実行、実動、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開操作、資金操作、配備、pushなし。
