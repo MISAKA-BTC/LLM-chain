@@ -88,6 +88,11 @@ impl NativeAssignedCourtV2 {
         assignment: &AssignmentRow,
         material: &AssignmentAdmissionMaterialV2,
     ) -> Result<((u64, u64, u64), CaseServiceCostsV2), PalwStateV2Error> {
+        self.services.check_submissions(
+            self.prover_usage,
+            self.court.charged_wire_bytes(),
+            assignment.prover_consent.max_submitted_bytes,
+        )?;
         let (max_record_bytes, retained_bytes) = crate::palw_positive_assignment_horizon_v2::case_record_and_retention_v2(
             &assignment.source_consent,
             &material.positive_policy,
@@ -108,6 +113,26 @@ impl NativeAssignedCourtV2 {
 }
 
 impl ServiceReplayV2 {
+    // The personal cursor restarts at a new admission. The op8 envelope
+    // covers every record and signed frame, including a retired prover's
+    // late rejection. ContractCourt already includes the packet signature.
+    fn check_submissions(&self, current: Option<ProverUsage>, signed_frames: u64, limit: u64) -> Result<(), PalwStateV2Error> {
+        let total = add(self.record_bytes, signed_frames)?;
+        let consistent = match current {
+            None => self.attempts == 0 && total == 0,
+            Some(p) => {
+                p.attempts > 0
+                    && p.attempts <= self.attempts
+                    && p.submitted > 0
+                    && if p.attempts == self.attempts { p.submitted == total } else { p.submitted < total }
+            }
+        };
+        if !consistent || total > limit {
+            return Err(refuse("assigned submissions differ from the personal cursor or exceed the original cap"));
+        }
+        Ok(())
+    }
+
     // The r1 record codec fixes the exact size of each admitted attempt.
     // Failed attempts retain their record, but a rejected frame never
     // counts as a completed relation. Unused attempts have no actual cost.
@@ -899,6 +924,39 @@ mod tests {
         ] {
             assert!(check_due_case_origin(expected, (parent, root, &other)).is_err());
         }
+    }
+
+    #[test]
+    fn late_retired_frames_stay_in_the_original_submission_limit_after_handover() {
+        let mut replay = ServiceReplayV2::default();
+        replay.check_submissions(None, 0, 30_000).unwrap();
+        let mut first = checked_attempt().1.panel.unwrap();
+        first.admission = material(1);
+        first.origin = material(2).origin;
+        let opened = first.opening(None, 6_000).unwrap();
+        let mut next = checked_attempt().1.panel.unwrap();
+        next.admission = material(3);
+        next.origin = material(5).origin;
+        first.origin = material(4).origin;
+        let late = first.frame(opened, first.admission, opened.opened, 9_000).unwrap();
+        replay.attempts = 1;
+        replay.record_bytes = 6_000;
+        replay.check_submissions(Some(late), 9_000, 30_000).unwrap();
+        assert!(replay.check_submissions(Some(opened), 9_000, 30_000).is_err());
+        let replacement = next.opening(Some(late), 6_000).unwrap();
+        next.origin = material(6).origin;
+        let last = next.frame(replacement, next.admission, replacement.opened, 9_000).unwrap();
+        replay.attempts = 2;
+        replay.record_bytes = 12_000;
+        assert_eq!((last.attempts, last.submitted), (1, 15_000));
+        replay.check_submissions(Some(last), 18_000, 30_000).unwrap();
+        assert!(replay.check_submissions(Some(last), 18_000, 29_999).is_err());
+        assert!(replay.check_submissions(None, 18_000, 30_000).is_err());
+        assert!(replay.check_submissions(Some(last), u64::MAX, u64::MAX).is_err());
+        // A different selected prefix contains only the original opening.
+        replay.attempts = 1;
+        replay.record_bytes = 6_000;
+        replay.check_submissions(Some(opened), 0, 6_000).unwrap();
     }
 
     #[test]
