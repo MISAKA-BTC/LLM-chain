@@ -1,7 +1,9 @@
 //! Local protection only. A selected Court receipt already exists in the
 //! native ledger. Neither a retained copy nor its absence can set or clear
 //! the consensus fault on another selection.
-use super::super::{Hash64, Inventory, ManifestV1};
+#[cfg(test)]
+use super::super::Hash64;
+use super::super::{Inventory, ManifestV1};
 use super::{File, Guard, compare, invalid, io, mounted, regular};
 use kaspa_consensus_core::palw_state_v2::Gc2FaultReceipt;
 
@@ -14,10 +16,9 @@ pub(in super::super) fn check_fault(pin: ManifestV1, name: &str, bytes: &[u8]) -
         return Err(invalid("oversized retained Court fault"));
     }
     let (manifest, receipt): (ManifestV1, Gc2FaultReceipt) = borsh::from_slice(bytes)?;
+    receipt.check_retained_shape()?;
     if manifest != pin
         || receipt.profile() != pin.roots.policy
-        || receipt.accepting_block() == Hash64::default()
-        || receipt.accepting_block() != receipt.refutation().decision
         || name != format!("{FAULT}{}", receipt.accepting_block())
         || borsh::to_vec(&(manifest, receipt))? != bytes
     {
@@ -88,6 +89,19 @@ fn selected_fault_retains_each_original_through_a_conflict_and_a_later_fault_fre
     let first = fault_fixture(old, 71);
     let second = fault_fixture(old, 72);
     let evidence = |receipt: Gc2FaultReceipt| active.join(format!("{FAULT}{}", receipt.accepting_block()));
+    let name = format!("{FAULT}{}", first.accepting_block());
+    let retained = borsh::to_vec(&(old, first)).unwrap();
+    check_fault(old, &name, &retained).unwrap();
+    // Keep the filename, accepting block, pin and canonical encoding
+    // identical. A different receipt revision or missing work is not valid.
+    let offset = borsh::object_length(&old).unwrap();
+    let mut wrong_version = retained.clone();
+    wrong_version[offset..offset + 2].copy_from_slice(&2u16.to_le_bytes());
+    assert!(check_fault(old, &name, &wrong_version).is_err());
+    let mut no_work = retained;
+    let work = offset + borsh::object_length(&(1u16, first.profile())).unwrap();
+    no_work[work..work + first.work().as_byte_slice().len()].fill(0);
+    assert!(check_fault(old, &name, &no_work).is_err());
     g.seal(true).unwrap();
     g.publish_companion().unwrap();
     drop(g.veto(Some(first), || panic!()));

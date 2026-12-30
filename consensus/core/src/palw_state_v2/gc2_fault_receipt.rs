@@ -53,6 +53,16 @@ pub struct Gc2FaultReceipt {
     refutation: Qf1RefutationReceipt,
 }
 impl Gc2FaultReceipt {
+    /// Structural validation for a retained local stop cause. Only read()
+    /// below checks its certificate and refutation on a selected history.
+    pub fn check_retained_shape(&self) -> io::Result<()> {
+        if self.version != 1 || self.accepting_block != self.refutation.decision
+            || [self.profile, self.work, self.subject, self.accepting_parent, self.accepting_block,
+                self.refutation.case, self.refutation.filing.transaction].contains(&Hash64::default())
+        { return Err(invalid()); }
+        Ok(())
+    }
+
     pub fn profile(&self) -> Hash64 { self.profile }
     pub fn work(&self) -> Hash64 { self.work }
     pub fn subject(&self) -> Hash64 { self.subject }
@@ -75,10 +85,7 @@ fn bad() -> PalwStateV2Error { PalwStateV2Error::DeltaMismatch("GC2 Court fault 
 fn decode(raw: &[u8]) -> io::Result<Gc2FaultReceipt> {
     if raw.len() > MAX_BYTES { return Err(invalid()); }
     let row: Gc2FaultReceipt = borsh::from_slice(raw)?;
-    if row.version != 1 || row.accepting_block != row.refutation.decision
-        || [row.profile, row.work, row.subject, row.accepting_parent, row.accepting_block,
-            row.refutation.case, row.refutation.filing.transaction].contains(&Hash64::default())
-    { return Err(invalid()); }
+    row.check_retained_shape()?;
     Ok(row)
 }
 
