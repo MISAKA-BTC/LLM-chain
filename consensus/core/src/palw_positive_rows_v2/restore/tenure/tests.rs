@@ -18,6 +18,7 @@ struct History {
     first: WitnessRow,
     prior: Option<CoverageRow>,
     second: WitnessRow,
+    completed: CoverageRow,
 }
 
 fn move_opening(row: &mut WitnessRow, at: AcceptedOrigin) {
@@ -27,11 +28,22 @@ fn move_opening(row: &mut WitnessRow, at: AcceptedOrigin) {
 }
 
 fn history(service_before_daa: u64) -> History {
-    let (_, mut result, mut case, _, mut first, mut prior) = crate::palw_positive_rows_v2::tests::signed_bundle();
+    history_with_retry(service_before_daa, false)
+}
+
+fn history_with_retry(service_before_daa: u64, same_prover: bool) -> History {
+    let (_, mut result, mut case, _, mut first, mut prior) = crate::palw_positive_rows_v2::tests::signed_bundle_for_relations(1);
+    let signed = prior.frame_bytes + SIGNATURE_BYTES as u64;
+    let submitted = signed + wire_size(result.result.decode).unwrap();
     let (mut a, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
+    // Bind the actual record and packet allowances into both signatures.
+    a.prover_consent.max_submitted_bytes = if same_prover { submitted * 2 } else { submitted };
+    a.bundle.prover_consent = a.prover_consent.id();
+    a.source_consent.budget.transmitted_bytes = case.service.budget.transmitted_bytes;
+    a.bundle.source_consent = a.source_consent.id();
     let id = a.id();
     let binding = position(a.origin, 2);
-    let join = position(a.origin, 4);
+    let join = position(a.origin, if same_prover { 7 } else { 4 });
     a.status = AssignmentStatusV2::Consumed { case: case.case, result: case.result };
     a.last_event = join;
     result.role_assignment = AcceptedMaterial { origin: a.origin, digest: id.0 };
@@ -76,7 +88,7 @@ fn history(service_before_daa: u64) -> History {
         max_locked: 20,
         max_attempts: 1,
         max_build_work: 10,
-        max_submitted_bytes: 10,
+        max_submitted_bytes: submitted,
         max_retained_bytes: 10,
         admission_before_daa: 20,
         service_before_daa,
@@ -100,16 +112,22 @@ fn history(service_before_daa: u64) -> History {
     first.role_assignment = initial.admission;
     move_opening(&mut first, position(a.origin, 3));
     let mut second = first.clone();
+    let mut completed = prior;
+    // One charged rejection, no checked packet. The former prover may
+    // submit it after the next admission, before a fresh attempt begins.
     prior.state = CoverageState::EndedUnverified;
+    prior.next_relation = 0;
     prior.last_event = position(a.origin, 5);
     move_opening(&mut second, position(a.origin, 6));
     second.witness.attempt = 1;
-    second.role_assignment = admission;
+    second.role_assignment = if same_prover { initial.admission } else { admission };
     second.panel_signature = *ml::sign(&keys.signing_key, &second.witness.id().0.0, WITNESS_SIGN_CONTEXT, [3; 32]).unwrap().as_ref();
     case.positive_witness = Some(second.witness.id());
-    case.usage.witness_attempts = 2;
-    case.last_event = second.origin;
-    History { assignment: a, used, case, result, initial, replacement, first, prior: Some(prior), second }
+    case.usage = AggregateUsage { witness_attempts: 2, transmitted_bytes: 2 * signed, ..Default::default() };
+    case.last_event = position(a.origin, 9);
+    completed.witness = second.witness.id();
+    completed.last_event = case.last_event;
+    History { assignment: a, used, case, result, initial, replacement, first, prior: Some(prior), second, completed }
 }
 
 impl History {
@@ -122,6 +140,7 @@ impl History {
         put(NativeRowBody::Assignment(self.assignment.clone()));
         put(NativeRowBody::AssignmentUse(self.used));
         put(NativeRowBody::Case(self.case));
+        put(NativeRowBody::Coverage(self.completed));
         if let Some(prior) = self.prior {
             put(NativeRowBody::Coverage(prior));
         }
@@ -135,7 +154,8 @@ impl History {
         let mut index = Tenures::default();
         index.role(&self.replacement)?;
         for &row in starts.iter().rev() {
-            index.witness(&mut reader, &self.result, row)?;
+            let coverage = reader.coverage(row.witness.id())?;
+            index.witness(&mut reader, &self.result, row, &coverage)?;
         }
         index.binding(&self.used)?;
         index.role(&self.initial)?;
@@ -206,11 +226,11 @@ fn assigned_retries_require_a_failed_attempt_between_distinct_start_carriers() {
     let end = h.prior.take().unwrap();
     assert!(h.check(&[&h.first, &h.second]).is_err());
     for state in [CoverageState::Checking, CoverageState::Matched] {
-        h.prior = Some(CoverageRow { state, ..end });
+        h.prior = Some(CoverageRow { state, next_relation: end.mandatory_relations, ..end });
         assert!(h.check(&[&h.first, &h.second]).is_err());
     }
     for state in [CoverageState::Mismatched, CoverageState::EndedUnverified] {
-        h.prior = Some(CoverageRow { state, ..end });
+        h.prior = Some(CoverageRow { state, next_relation: end.mandatory_relations, ..end });
         h.check(&[&h.first, &h.second]).unwrap();
     }
     for last_event in [
@@ -227,6 +247,34 @@ fn assigned_retries_require_a_failed_attempt_between_distinct_start_carriers() {
 }
 
 #[test]
+fn assigned_submission_bytes_stay_with_the_opening_even_after_retirement() {
+    let mut h = history(45);
+    h.check(&[&h.first, &h.second]).unwrap();
+    // Same public key, unchanged total. Neither allowance can cover
+    // even one byte of the other admission's signed packet.
+    h.prior.as_mut().unwrap().frame_bytes += 1;
+    h.completed.frame_bytes -= 1;
+    assert!(h.check(&[&h.first, &h.second]).is_err());
+    h.prior.as_mut().unwrap().frame_bytes -= 2;
+    h.completed.frame_bytes += 2;
+    assert!(h.check(&[&h.first, &h.second]).is_err());
+}
+
+#[test]
+fn assigned_retry_consumes_remaining_record_and_signed_packet_allowance() {
+    let mut h = history_with_retry(45, true);
+    h.check(&[&h.first, &h.second]).unwrap();
+    h.completed.frame_bytes += 1;
+    assert!(h.check(&[&h.first, &h.second]).is_err());
+    h.completed.frame_bytes -= 1;
+    h.completed.signatures = u64::MAX;
+    assert!(h.check(&[&h.first, &h.second]).is_err());
+    h.completed.signatures = 1;
+    h.completed.frame_bytes = u64::MAX - SIGNATURE_BYTES as u64;
+    assert!(h.check(&[&h.first, &h.second]).is_err());
+}
+
+#[test]
 fn replay_uses_the_witness_predecessor_on_both_sides_of_a_role_change() {
     use misaka_palw_positive_contract::messages::WitnessStatus;
     let h = history(45);
@@ -239,7 +287,7 @@ fn replay_uses_the_witness_predecessor_on_both_sides_of_a_role_change() {
     let mut case = h.case;
     case.status = ClaimStatus::ResultCommitted;
     case.witness_status = WitnessStatus::Building;
-    case.usage.witness_attempts = 0;
+    case.usage = AggregateUsage::default();
     case.positive_witness = None;
     case.last_event = h.used.origin;
     let mut a = h.assignment.clone();
@@ -265,7 +313,8 @@ fn replay_uses_the_witness_predecessor_on_both_sides_of_a_role_change() {
     case.status = ClaimStatus::Pending;
     case.witness_status = WitnessStatus::Rejected;
     case.usage.witness_attempts = 1;
-    case.last_event = h.first.origin;
+    case.usage.transmitted_bytes = h.prior.unwrap().frame_bytes + SIGNATURE_BYTES as u64;
+    case.last_event = h.prior.unwrap().last_event;
     head.origin = h.replacement.origin;
     head.next_ordinal += 1;
     head.last_frame = h.replacement.admission.digest;
@@ -275,6 +324,19 @@ fn replay_uses_the_witness_predecessor_on_both_sides_of_a_role_change() {
     put(&mut aux, NativeRowBody::AssignmentRole(h.initial.clone()));
     put(&mut aux, NativeRowBody::AssignmentRole(h.replacement.clone()));
     check_replayed_witness_v2(&aux, &h.second).unwrap();
+    // The Witness delta precedes Coverage. Even the record alone must
+    // fit under the actual admission's signed limit at this point.
+    let mut narrow = h.replacement.clone();
+    let AssignmentRoleAuthorizationV2::Joined(mut consent) = narrow.authorization else { unreachable!() };
+    consent.max_submitted_bytes = wire_size(h.result.result.decode).unwrap() - 1;
+    narrow.authorization = AssignmentRoleAuthorizationV2::Joined(consent);
+    narrow.funding.as_mut().unwrap().digest = consent.id();
+    let keys = ml::generate_key_pair([3; 32]);
+    narrow.signature = *ml::sign(&keys.signing_key, &consent.id().0, ASSIGNMENT_PROVER_JOIN_CONTEXT_V2, [3; 32]).unwrap().as_ref();
+    narrow.authenticate(&h.assignment).unwrap();
+    put(&mut aux, NativeRowBody::AssignmentRole(narrow));
+    assert!(check_replayed_witness_v2(&aux, &h.second).is_err());
+    put(&mut aux, NativeRowBody::AssignmentRole(h.replacement.clone()));
     let active = CaseRow { witness_status: WitnessStatus::Checking, ..case };
     put(&mut aux, NativeRowBody::Case(active));
     assert!(check_replayed_witness_v2(&aux, &h.second).is_err());

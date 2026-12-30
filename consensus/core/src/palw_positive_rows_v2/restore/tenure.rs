@@ -2,12 +2,13 @@
 //! acceptance belongs to the same attempt, even after that prover retires.
 use super::*;
 use crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2 as precedes;
+use misaka_palw_positive_contract::record::wire_size;
 
 #[derive(Clone, Copy)]
 enum Event {
     Prover(NativeOutpoint),
     Bind,
-    Start(WitnessId),
+    Start(WitnessId, u64),
 }
 
 // Key order is by bond or witness hash. Merge the three disjoint row sets
@@ -34,7 +35,13 @@ impl Tenures {
         self.push(used.assignment, used.origin, Event::Bind)
     }
 
-    pub(super) fn witness(&mut self, reader: &mut Reader<'_>, result: &ResultRow, row: &WitnessRow) -> Result<(), PositiveRowErrorV2> {
+    pub(super) fn witness(
+        &mut self,
+        reader: &mut Reader<'_>,
+        result: &ResultRow,
+        row: &WitnessRow,
+        coverage: &CoverageRow,
+    ) -> Result<(), PositiveRowErrorV2> {
         // Same discriminator as assigned_case_anchor_v2. A stand-alone
         // Result need not have any Assignment or op13 roster.
         let id = AssignmentId(result.role_assignment.digest);
@@ -42,7 +49,11 @@ impl Tenures {
         if !reader.aux.contains_key(&(KERNEL_AUX_TABLE, NativeRowKey::Assignment(id).encode())) {
             return Ok(());
         }
-        self.push(id, row.origin, Event::Start(row.witness.id()))
+        // validate_witness_bundle already linked this Coverage and Result.
+        // Use the opening as the accounting position even when the last
+        // packet was charged after another prover took over.
+        let submitted = submitted_bytes(result.result.decode, coverage)?;
+        self.push(id, row.origin, Event::Start(row.witness.id(), submitted))
     }
 
     pub(super) fn check(&mut self, reader: &mut Reader<'_>) -> Result<(), PositiveRowErrorV2> {
@@ -56,14 +67,29 @@ impl Tenures {
     }
 }
 
-fn limits(a: &AssignmentRow, role: &AssignmentRoleRow, case: &CaseRow) -> (u64, u32) {
-    let (end, cap) = match &role.authorization {
-        AssignmentRoleAuthorizationV2::Initial => (a.prover_consent.build_before_daa, a.prover_consent.max_attempts),
-        AssignmentRoleAuthorizationV2::Joined(join) => (join.service_before_daa, join.max_attempts),
+// The record codec fixes the length from the signed Result. Coverage
+// includes every charged frame, including a rejected final submission
+// without a PacketReceipt. The retained journal checks the literal bytes.
+fn submitted_bytes(decode: u32, coverage: &CoverageRow) -> Result<u64, ContractError> {
+    let record = wire_size(decode)?;
+    coverage
+        .signatures
+        .checked_mul(SIGNATURE_BYTES as u64)
+        .and_then(|n| n.checked_add(coverage.frame_bytes))
+        .and_then(|n| n.checked_add(record))
+        .ok_or(ContractError::Budget)
+}
+
+fn limits(a: &AssignmentRow, role: &AssignmentRoleRow, case: &CaseRow) -> (u64, u32, u64) {
+    let (end, cap, bytes) = match &role.authorization {
+        AssignmentRoleAuthorizationV2::Initial => {
+            (a.prover_consent.build_before_daa, a.prover_consent.max_attempts, a.prover_consent.max_submitted_bytes)
+        }
+        AssignmentRoleAuthorizationV2::Joined(join) => (join.service_before_daa, join.max_attempts, join.max_submitted_bytes),
     };
     // The actual Court may close even earlier. The accepted service
     // contract is an upper bound available in both recovery views.
-    (end.min(case.service.deadline), cap)
+    (end.min(case.service.deadline), cap, bytes)
 }
 
 fn opening(
@@ -137,7 +163,13 @@ pub(crate) fn check_replayed_witness_v2(aux: &PositiveAuxRowsV2, row: &WitnessRo
         let NativeRowBody::AssignmentRole(role) = reader.decode(key, value)? else { return inconsistent() };
         roster.observe(&role, a.origin)?;
         if !role.retired {
-            opening(row, &used, &role, case.usage.witness_attempts, limits(&a, &role, &case).0)?;
+            let (deadline, _, bytes) = limits(&a, &role, &case);
+            opening(row, &used, &role, case.usage.witness_attempts, deadline)?;
+            // The delta precedes Coverage. Check the opening charge here;
+            // the ordered row pass accounts for retries and signed frames.
+            if wire_size(result.result.decode)? > bytes {
+                return inconsistent();
+            }
         }
     }
     roster.finish()?;
@@ -163,9 +195,9 @@ impl Reader<'_> {
                 Event::Prover(bond) => {
                     let key = NativeRowKey::AssignmentRole { assignment: id, role: AssignmentRoleV2::Prover, bond };
                     let NativeRowBody::AssignmentRole(role) = self.required(key)? else { return inconsistent() };
-                    let (deadline, remaining) = limits(&a, &role, &case);
+                    let (deadline, remaining, bytes) = limits(&a, &role, &case);
                     let origin = role.origin;
-                    active = Some((role, deadline, remaining));
+                    active = Some((role, deadline, remaining, bytes));
                     origin
                 }
                 Event::Bind => {
@@ -175,9 +207,9 @@ impl Reader<'_> {
                     bound = true;
                     used.origin
                 }
-                Event::Start(witness) => {
+                Event::Start(witness, submitted) => {
                     let row = self.witness(witness)?;
-                    let Some((role, deadline, remaining)) = &mut active else { return inconsistent() };
+                    let Some((role, deadline, remaining, bytes)) = &mut active else { return inconsistent() };
                     if !bound || (row.origin != case.last_event && !precedes(row.origin, case.last_event)) {
                         return inconsistent();
                     }
@@ -198,8 +230,8 @@ impl Reader<'_> {
                     }
                     latest = Some((witness, row.origin));
                     // The global ordinal continues across handovers. Only the
-                    // new prover's personal limit starts afresh. Record bytes
-                    // and signed packet costs still require the native journal.
+                    // new admission resets both personal limits.
+                    *bytes = bytes.checked_sub(submitted).ok_or(PositiveRowErrorV2::InconsistentLinks)?;
                     *remaining = remaining.checked_sub(1).ok_or(PositiveRowErrorV2::InconsistentLinks)?;
                     attempts = attempts.checked_add(1).ok_or(ContractError::Budget)?;
                     row.origin

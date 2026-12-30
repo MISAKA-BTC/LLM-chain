@@ -379,7 +379,7 @@ impl Reader<'_> {
             return inconsistent();
         }
 
-        tenures.witness(self, &result, row)
+        tenures.witness(self, &result, row, &coverage)
     }
     #[inline(never)]
     fn validate_coverage_row(&mut self, row: &CoverageRow) -> Result<(), PositiveRowErrorV2> {
