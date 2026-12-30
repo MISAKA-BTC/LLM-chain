@@ -3048,3 +3048,32 @@ EVM非搭載の有償一巡は未達。kaspad/src/daemon.rsは非搭載時に発
 b27014aef0以降Rust 20ファイル +1203/−129。構文確認はLLMarket Rust 1097、Python 116、TOML 8、lock 1、JSON 3、messages.proto、旧復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30。APIは予約額不足で合成入力8件を未送信、採用なし。型検査・ビルド・回帰実行・実機判定は①。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。R01系9件は交代署名目録・再提示・閉鎖・Full通常受付、R06系5件は下限前の実入金・既払額と提供者別の全期間履行・失権・全額精算、R05系2件は実配布・審査済み読取器と再計算器・独立承認・原因別解除を残す。R19・R63・R66は①が独立監査・資源・性能を別判定する。
+
+<a id="handoff252"></a>
+## 第252回　後継登録料、初回返金の選択確認と復旧
+
+- R01系　5640b60fc7・52fcf7bae4。既存C口のop14総額・署名検査、op12両入力のALL照合、nativeの登録枠走査と支払履歴検査をA口にも使用。CLIで第三入力を指定したときだけ登録総額・釣銭と返金取引を合わせた手数料を追加表示。SDKは保存済み登録と選択された実取引から再開し、初回返金後の実取引、継続拘束、各返金脚、消費印を再照合。A・Cともに見積時のstorage massを別に保持。古い一回消費IDの呼出し2箇所を現行のdue.obligationに同期。
+- R01系　c8983e1d6a。J口の交代で元の物理上限と単価から構成できない請求総額を拒否する。実作業量の原本は引き続き必要。
+- R06系　c52b11a28b。First・同一受理内の原資作成・資料費・coinbaseの欠落本文を同一IDの保持原本から再取得。破損・別キー欠落・資源不足の扱いと受理順・署名・実支出検査を維持。
+- R05・R17　d3112c4683。停止解除時と再編時の再計算に先立ち、直前の独立復旧原本が長い場合も共通履歴の次の支払列を照合する。
+
+[①の対象手順と全46行](t13-recovery-closure-drill.md#funds252)。新規回帰は次の5件。
+
+- `assignment_registration_quote_requires_the_refund_and_a_bounded_third_input`
+- `poster_registration_prices_three_distinct_coins_and_resumes_only_the_literal_paid_carrier`
+- `join_admission_respects_both_physical_caps_without_iterating_them`
+- `missing_first_body_reopens_only_its_exact_retained_source_and_preserves_retry`
+- `shorter_recovery_replays_the_predecessor_drain_after_the_exact_shared_prefix`
+
+変更対象の既存回帰も併用する。
+
+- `expired_poster_refund_replays_both_legs_and_the_same_selected_cursor`
+- `fee_suffix_and_successor_cannot_reuse_either_end_of_a_rotated_cursor`
+- `personal_rotation_limits_count_pending_by_prover_and_keep_expired_continuations_charged`
+- `partial_case_debit_and_ordinary_fee_both_require_all_for_the_exact_two_entries`
+- `admission_invoice_is_bounded_by_the_original_tariff_body_and_individual_fee_leg`
+- `assignment_utxo_debit_requires_matching_rooted_settlement`
+
+e9b9506c7b以降Rust 21ファイル +1011/−126。構文確認はLLMarket Rust 1098・Python 116・TOML 8・lock 1・JSON 3、messages.proto、旧復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30。合成APIは共通予約額不足で8件未送信、採用なし。型検査・ビルド・実動・R19独立監査・R63資源・R66性能は①。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。CLIは見積のみ。消費済み登録入力の生成DAAとcoinbase属性は保全原本に依存。SDKの照合結果は当該選択枝の初回部分返金に限り、最終確定、全額精算や自動再送の権限を与えない。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付、R06系5件は保存下限前の実入金と既払額・提供者別の全期間履行・失権・全額精算、R05系2件は独立配布・承認・審査済み読取器と再計算器・原因別解除を残す。EVM非搭載の有償起動は[第249回](#handoff249)の制約を維持。
