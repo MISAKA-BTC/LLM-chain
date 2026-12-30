@@ -122,6 +122,7 @@ fn paid_falcon_restore_requires_the_same_kernel_network_and_no_public_receipt() 
     };
     let h = Hash64::from_u64_word;
     let (mut params, manifest) = params_and_manifest();
+    params.palw_current_protocol_v1 = Some(crate::config::params::ForkActivation::new(9));
     let timing = FalconSchedule { genesis: params.genesis.hash, generation: 1, suite: 42, register_from: 12, spend_from: 15 };
     params.evm_pq_launch = Some(LaunchRules {
         falcon: Some(timing), activation_daa: 10, contracts: &[], legacy_reserved: &[],
@@ -150,8 +151,36 @@ fn paid_falcon_restore_requires_the_same_kernel_network_and_no_public_receipt() 
     let mut empty = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
     empty.last_point = Some(PalwBlockContextV2 { block: h(7), daa_score: 10, blue_score: 8, subsidy: 0 });
     assert!(params.check_paid_falcon_restore(&empty.into_state(&rules, None).unwrap()).is_err());
+    params.evm_activation_daa_score = 11;
+    assert!(params.check_paid_falcon_restore(&restore(manifest.network, false)).is_err());
+    assert!(crate::pq_accounts::fresh_falcon_profile(&params).is_none());
+    params.evm_activation_daa_score = 10;
+    assert!(params.check_paid_falcon_restore(&restore(manifest.network, false)).is_ok());
+    assert!(crate::pq_accounts::fresh_falcon_profile(&params).is_some());
     params.evm_pq_launch.as_mut().unwrap().falcon.as_mut().unwrap().genesis = h(45);
     assert!(params.check_paid_falcon_restore(&restore(manifest.network, false)).is_err());
+}
+
+#[test]
+fn paid_pq_trials_require_the_original_occupancy_and_recovery_floors_before_pinning() {
+    use crate::config::params::ForkActivation;
+    let (mut params, _) = params_and_manifest();
+    params.palw_current_protocol_v1 = Some(ForkActivation::new(8));
+    Arc::get_mut(params.paid_devnet.as_mut().unwrap()).unwrap().recovery_daa = 12;
+    for (evm, first) in [(0, 12), (11, 12), (12, 12), (13, 13)] {
+        params.evm_activation_daa_score = evm;
+        assert_eq!(params.paid_pq_first_daa(), Ok(first));
+        assert!(params.check_paid_native_daa(first - 1).is_err());
+        assert!(params.check_paid_native_daa(first).is_ok());
+        assert!(params.check_paid_native_daa(u64::MAX).is_err());
+    }
+    params.evm_activation_daa_score = u64::MAX;
+    assert!(params.paid_pq_first_daa().unwrap_err().contains("occupancy"));
+    assert!(params.check_paid_native_daa(13).is_err());
+    params.evm_activation_daa_score = 0;
+    params.palw_current_protocol_v1 = None;
+    assert!(params.paid_pq_first_daa().is_err());
+    assert!(params.native_pq_launch().is_none());
 }
 
 #[test]

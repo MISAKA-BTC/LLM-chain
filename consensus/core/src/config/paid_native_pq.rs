@@ -21,6 +21,27 @@ struct Trial {
 }
 
 impl Params {
+    /// Both private trials require the selected EVM address-occupancy
+    /// view. An unscheduled lane is not evidence that an owner is vacant.
+    pub(crate) fn paid_pq_first_daa(&self) -> Result<u64, &'static str> {
+        let manifest = self.paid_devnet_manifest().ok_or("missing paid genesis")?;
+        if self.evm_activation_daa_score == u64::MAX {
+            return Err("paid PQ enrollment requires a scheduled EVM address-occupancy view");
+        }
+        let protocol = self.palw_current_protocol_cut().ok_or("missing common protocol")?;
+        Ok(manifest.recovery_daa().max(self.evm_activation_daa_score).max(protocol))
+    }
+
+    pub(crate) fn check_paid_native_daa(&self, activation: u64) -> Result<(), &'static str> {
+        if matches!(activation, 0 | u64::MAX) {
+            return Err("native PQ v1 requires a finite activation after genesis");
+        }
+        if activation < self.paid_pq_first_daa()? {
+            return Err("native PQ v1 requires recovery, address occupancy and common protocol");
+        }
+        Ok(())
+    }
+
     pub fn install_paid_native_pq(&mut self, path: &Path, pin: &str) -> Result<serde_json::Value, String> {
         if !self.is_paid_devnet()
             || self.native_pq_launch().is_some()
@@ -40,6 +61,8 @@ impl Params {
         {
             return Err("native PQ trial does not match the paid genesis or base profile".into());
         }
+        // A rejected activation must not pin the wrong roster for a retry.
+        self.check_paid_native_daa(trial.activation_daa)?;
         let keys: Vec<_> = trial.recovery_roster.iter().map(|k| k.as_bytes()).collect();
         if !misaka_pq_auth::freeze::valid_roster(&keys) || keys.contains(&[0; 64]) {
             return Err("invalid native PQ trial recovery roster".into());

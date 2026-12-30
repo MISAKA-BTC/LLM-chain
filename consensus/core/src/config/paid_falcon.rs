@@ -61,9 +61,7 @@ impl Params {
         state: &crate::palw_state_v2::PalwChainStateV2,
     ) -> Result<(), &'static str> {
         let native = self.native_pq_v1.is_some();
-        if native {
-            self.check_native_pq_v1()?;
-        }
+        self.check_native_pq_v1()?;
         let Some(profile) = self.native_pq_launch().filter(|p| native || p.falcon.is_some()) else {
             if self.is_paid_devnet() && state.kernel_route_state_v1().is_some_and(|route| route.has_falcon_rows()) {
                 return Err("paid registry has Falcon bindings without their original contract");
@@ -100,7 +98,7 @@ impl Params {
     /// Called before the independently pinned GC2 and common-role layers.
     /// The private DB owner marker binds the resulting full params ID.
     pub fn install_paid_falcon(&mut self, path: &Path, pin: &str) -> Result<serde_json::Value, String> {
-        let manifest = self.paid_devnet_manifest().ok_or("Falcon trial requires paid devnet-1")?;
+        self.paid_devnet_manifest().ok_or("Falcon trial requires paid devnet-1")?;
         if self.native_pq_launch().is_some()
             || self.t12_pq_rules.is_some()
             || self.isolated_gc2_profile().is_some()
@@ -111,10 +109,7 @@ impl Params {
         }
         let raw = read_pinned_bytes(path, pin, 16_384)?;
         let trial: Trial = serde_json::from_slice(&raw).map_err(|e| format!("invalid Falcon trial: {e}"))?;
-        let first = manifest
-            .recovery_daa()
-            .max(self.evm_activation_daa_score)
-            .max(self.palw_current_protocol_cut().ok_or("missing common protocol")?);
+        let first = self.paid_pq_first_daa()?;
         let timing = trial.check(self.genesis.hash, self.consensus_params_id(), self.consensus_schedule_id(), first)?;
         let keys = trial.roster()?;
         // LaunchRules references process-lifetime pins. Bound storage to one

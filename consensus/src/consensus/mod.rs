@@ -689,6 +689,10 @@ impl Consensus {
         {
             return Err(invalid_pq("unapproved fresh Falcon profile"));
         }
+        let paid_falcon = params.is_paid_devnet() && params.evm_pq_launch.is_some_and(|p| p.falcon.is_some());
+        if paid_falcon && !cfg!(feature = "evm") {
+            return Err(invalid_pq("paid Falcon requires the selected EVM vacancy view and executor"));
+        }
         if mainnet_falcon && !cfg!(feature = "evm") {
             return Err(invalid_pq("Mainnet Falcon requires the EVM executor"));
         }
@@ -698,6 +702,7 @@ impl Consensus {
         if kaspa_consensus_core::config::params::pq_fence::checked_t12_fence(params).map_err(invalid_pq)?.is_some()
             || params.native_pq_v1.is_some()
             || mainnet_falcon
+            || paid_falcon
         {
             params.validate_palw_v2().map_err(|why| invalid_pq(&why.to_string()))?;
         }
