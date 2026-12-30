@@ -708,6 +708,142 @@ impl crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2 {
     }
 }
 
+impl PalwStateCarriageV2 {
+    /// Only for duplicate-payload GC on a verified pruning snapshot. The
+    /// caller also verifies the archived bytes, signatures, fee and clocks.
+    /// Never grants a debit, discharges liability or removes a rooted row.
+    pub fn drained_join_relay_v2(
+        &self,
+        auth: &FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
+    ) -> Option<(AcceptedOrigin, u64, u64)> {
+        let aux = &self.kernel_route.as_ref()?.aux;
+        let read = |key: NativeRowKey| {
+            let key = (KERNEL_AUX_TABLE, key.encode());
+            Some(NativeRowValue::decode(&key.1, aux.get(&key)?).ok()?.body)
+        };
+        let assignment = auth.terms.assignment;
+        let prover = auth.terms.payer_bond;
+        let purpose = RelayFundingPurposeV2::ProverJoin;
+        let NativeRowBody::AssignmentProverFunding(f) = read(NativeRowKey::AssignmentProverFunding { assignment, prover })? else {
+            return None;
+        };
+        let last = f.last_settlement?;
+        if f.current_outpoint.is_some()
+            || f.remaining().ok()? != 0
+            || f.capital.initial == 0
+            || f.capital.refunded != f.capital.initial
+            || f.surplus.refunded != f.surplus.initial
+            || f.fee.burned != 0
+            || last != super::super::positive_assignment_case::source::source_material(last.origin).ok()?
+        {
+            return None;
+        }
+        let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(assignment))? else { return None };
+        let NativeRowBody::AssignmentRole(role) =
+            read(NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Prover, bond: prover })?
+        else {
+            return None;
+        };
+        check_join_owner_v2(&a, &role, &f).ok()?;
+
+        // The full capital return names the last input. The other return
+        // legs use that same input. Keep ambiguous or split returns.
+        let mut input = None;
+        let mut returned = 0u64;
+        for (index, leg) in [(2, f.capital), (1, f.fee), (3, f.surplus)] {
+            let obligation =
+                PalwSettlementObligationV1::assignment_return_v2(assignment, f.original_outpoint, index, f.consent.payer, 0);
+            let id = obligation.id_v1();
+            let raw = aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, id.to_vec()));
+            if leg.refunded == 0 {
+                if raw.is_some() {
+                    return None;
+                }
+                continue;
+            }
+            let marker: PalwSettlementOnceRowV1 = borsh::from_slice(raw?).ok()?;
+            let PalwSettlementDebitV1::NativeUtxo { outpoint, .. } = marker.debit else { return None };
+            let point = NativeOutpoint {
+                transaction: misaka_palw_positive_contract::rows::NativeHash64(outpoint.transaction_id.as_bytes()),
+                index: outpoint.index,
+            };
+            if *input.get_or_insert(point) != point
+                || marker != assignment_marker(obligation, point, leg.refunded, last.origin.accepted_daa)
+            {
+                return None;
+            }
+            returned = returned.checked_add(leg.refunded)?;
+        }
+
+        // Admission is directly addressable from the original role.
+        // If another service also earned a payment we need its signed
+        // retention proof. Do not guess that subject or scan the ledger.
+        if last.origin.accepted_daa < a.source_consent.budget.retention_until || f.fee.paid == 0 {
+            return None;
+        }
+        let (provider, _) = fixed_provider(aux, assignment)?;
+        let service = PalwSettlementObligationV1::assignment_service_v2(assignment, role.admission.digest, provider);
+        let service_id = service.id_v1();
+        let receipt = aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, service_id.to_vec()))?;
+        let mut funding = input?;
+        let mut successor = last.origin;
+        let mut next: Option<(FundingRelayTermsV2, AcceptedOrigin)> = None;
+        let mut found = false;
+        let mut retention = 0u64;
+        let mut margin = 0u64;
+        // Full directly or one prior Admission followed by Full.
+        for _ in 0..=1 {
+            let NativeRowBody::FundingRelayAuthorization(r) = read(NativeRowKey::FundingRelayAuthorization { funding, purpose })?
+            else {
+                return None;
+            };
+            let NativeRowBody::FundingRelayCustody(c) = read(NativeRowKey::FundingRelayCustody { funding, purpose })? else {
+                return None;
+            };
+            check_bound_join_relay_v2(&a, &f, &r, &c, None).ok()?;
+            let binding = c.binding?;
+            if !assignment_tx_precedes_v2(binding.origin, successor) {
+                return None;
+            }
+            if !crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2(r.origin, binding.origin) {
+                return None;
+            }
+            if let Some((terms, at)) = next {
+                crate::palw_positive_assignment_funds_v2::check_rotation_registration(&terms, binding.origin, at).ok()?;
+                crate::palw_positive_assignment_funds_v2::check_predecessor_package_v2(
+                    &terms,
+                    &r,
+                    &c,
+                    &f.payer_key,
+                    binding.origin,
+                    r.terms.expected_amount,
+                )
+                .ok()?;
+            }
+            if binding.predecessor.is_some() && r.terms.expected_amount != returned {
+                return None;
+            }
+            retention = retention.max(c.retention_until_daa);
+            margin = margin.max(r.policy.rollback_margin_daa);
+            found |= &r == auth && &c == custody;
+            let Some(previous) = binding.predecessor else {
+                let paid = checked_assignment_marker(&service_id, receipt, funding, successor.accepted_daa)?;
+                return (found
+                    && funding == f.original_outpoint
+                    && paid.obligation == service
+                    && paid.amount == f.fee.paid
+                    && returned.checked_add(paid.amount)? == f.initial_locked)
+                    .then_some((last.origin, retention, margin));
+            };
+            next = Some((r.terms, r.origin));
+            funding = previous;
+            successor = binding.origin;
+        }
+        None
+    }
+}
+
 /// Resolve the original, immutable personal lock before allowing another
 /// admission or preparing a terminal distribution. The role is the one
 /// that accepted the work, including retired seats, never today's winner.

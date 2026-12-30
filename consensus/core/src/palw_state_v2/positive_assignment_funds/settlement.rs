@@ -448,7 +448,7 @@ fn marker_data(key: &[u8], bytes: &[u8], row: &AssignmentSettlementRow) -> Resul
 }
 
 #[derive(Default)]
-struct Paid {
+pub(super) struct Paid {
     paid: [u64; 4],
     refunds: [u64; 4],
     burned: u64,
@@ -461,7 +461,7 @@ fn plus(total: &mut u64, amount: u64) -> Result<(), PalwStateV2Error> {
 }
 
 impl Paid {
-    fn record(
+    pub(super) fn record(
         &mut self,
         old: &AssignmentFundingRow,
         row: AssignmentSettlementRow,
@@ -527,7 +527,7 @@ impl Paid {
         Ok(())
     }
 
-    fn reconcile(self, old: &AssignmentFundingRow, new: &AssignmentFundingRow) -> Result<(), PalwStateV2Error> {
+    pub(super) fn reconcile(self, old: &AssignmentFundingRow, new: &AssignmentFundingRow) -> Result<(), PalwStateV2Error> {
         let mut burned = 0;
         for (i, (before, after)) in [old.worker, old.fee, old.capital, old.surplus]
             .into_iter()

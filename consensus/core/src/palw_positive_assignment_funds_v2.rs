@@ -69,7 +69,7 @@ pub(crate) fn relay_origin_precedes_v2(
 
 /// Open, Join and a Case operation are separate native carriers. A
 /// larger event index cannot create a handover within the same spend.
-pub(crate) fn assignment_tx_precedes_v2(
+pub fn assignment_tx_precedes_v2(
     earlier: misaka_palw_positive_contract::rows::AcceptedOrigin,
     later: misaka_palw_positive_contract::rows::AcceptedOrigin,
 ) -> bool {

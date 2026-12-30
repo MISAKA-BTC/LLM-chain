@@ -880,6 +880,83 @@ fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
     assert!(check_bound_join_relay_v2(&a, &f, &auth2, &hold, Some(500)).is_err());
 }
 
+#[test]
+fn duplicate_join_payload_gc_reopens_the_terminal_refund_and_every_predecessor() {
+    let PersonalRelay { installed, a, role, mut f, auth, custody, next, r2, spend, .. } = personal_relay_prefix();
+    let mut snapshot = PalwStateCarriageV2::from_state(&installed);
+    assert!(snapshot.drained_join_relay_v2(&auth, &custody).is_none());
+    let final_at = AcceptedOrigin {
+        accepting_block: NativeHash64([13; 64]),
+        carrier_block: NativeHash64([13; 64]),
+        carrier_transaction: NativeHash64([78; 64]),
+        accepted_blue_score: 13,
+        accepted_daa: 490,
+        ..spend
+    };
+    f.current_outpoint = None;
+    f.last_settlement = Some(AcceptedMaterial { origin: final_at, digest: Digest(final_at.carrier_transaction.0) });
+    f.fee.paid = 2;
+    f.fee.remaining -= 2;
+    f.earned_service_due = 0;
+    f.liability_floor = 0;
+    for leg in [&mut f.fee, &mut f.capital, &mut f.surplus] {
+        leg.refunded = leg.remaining;
+        leg.remaining = 0;
+    }
+    let original = f.original_outpoint;
+    let service = PalwSettlementObligationV1::assignment_service_v2(a.id(), role.admission.digest, principal(&a.worker_key));
+    let refund = |index| PalwSettlementObligationV1::assignment_return_v2(a.id(), original, index, f.consent.payer, 0);
+    let mark = |snapshot: &mut PalwStateCarriageV2, obligation, input, amount, at: AcceptedOrigin| {
+        let row = assignment_marker(obligation, input, amount, at.accepted_daa);
+        snapshot
+            .kernel_route
+            .as_mut()
+            .unwrap()
+            .aux
+            .insert((PALW_SETTLEMENT_ONCE_TABLE_V1, row.obligation.id_v1().to_vec()), borsh::to_vec(&row).unwrap());
+    };
+    insert(&mut snapshot.kernel_route.as_mut().unwrap().aux, Body::AssignmentProverFunding(f.clone()));
+    assert!(snapshot.drained_join_relay_v2(&auth, &custody).is_none());
+    for (index, amount) in [(1, 3), (2, 10), (3, 5)] {
+        mark(&mut snapshot, refund(index), original, amount, final_at);
+    }
+    assert!(snapshot.drained_join_relay_v2(&auth, &custody).is_none());
+    mark(&mut snapshot, service, original, 2, final_at);
+    let clocks = (final_at, custody.retention_until_daa, auth.policy.rollback_margin_daa);
+    assert_eq!(snapshot.drained_join_relay_v2(&auth, &custody), Some(clocks));
+
+    // Same final balances, earlier service debit. Never collect one
+    // package based on the other's clock or on a pending successor.
+    let (r, mut c) = signed_personal_registration(FundingRelayTermsV2 { custody_until_daa: 520, ..next }, r2);
+    let input = next.funding_outpoint;
+    mark(&mut snapshot, service, original, 2, spend);
+    insert(&mut snapshot.kernel_route.as_mut().unwrap().aux, Body::FundingRelayAuthorization(r.clone()));
+    insert(&mut snapshot.kernel_route.as_mut().unwrap().aux, Body::FundingRelayCustody(c.clone()));
+    for (index, amount) in [(1, 3), (2, 10), (3, 5)] {
+        mark(&mut snapshot, refund(index), input, amount, final_at);
+    }
+    assert!(snapshot.drained_join_relay_v2(&auth, &custody).is_none());
+    c.binding = Some(FundingRelayBindingV2 {
+        origin: spend,
+        predecessor: Some(original),
+        reservation: assignment_relay_rotation_reservation_v2(spend, f.reservation, c.reservation),
+        ..custody.binding.unwrap()
+    });
+    insert(&mut snapshot.kernel_route.as_mut().unwrap().aux, Body::FundingRelayCustody(c.clone()));
+    let clocks = Some((final_at, c.retention_until_daa.max(custody.retention_until_daa), clocks.2));
+    assert_eq!(snapshot.drained_join_relay_v2(&auth, &custody), clocks);
+    assert_eq!(snapshot.drained_join_relay_v2(&r, &c), clocks);
+    mark(&mut snapshot, refund(1), original, 3, final_at);
+    assert!(snapshot.drained_join_relay_v2(&r, &c).is_none());
+    mark(&mut snapshot, refund(1), input, 3, final_at);
+    mark(&mut snapshot, service, original, 1, spend);
+    assert!(snapshot.drained_join_relay_v2(&auth, &custody).is_none());
+    mark(&mut snapshot, service, original, 2, spend);
+    let old = NativeRowKey::FundingRelayCustody { funding: original, purpose: next.funding_purpose };
+    snapshot.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, old.encode()));
+    assert!(snapshot.drained_join_relay_v2(&r, &c).is_none());
+}
+
 fn personal_registration_delta(terms: FundingRelayTermsV2, at: AcceptedOrigin) -> PalwStateDeltaV2 {
     let (auth, custody) = signed_personal_registration(terms, at);
     PalwStateDeltaV2 {

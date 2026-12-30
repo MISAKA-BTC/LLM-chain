@@ -4,6 +4,7 @@
 use super::*;
 use kaspa_consensus_core::{
     palw_native_resource_v1::NativeDemandLeaseV1,
+    palw_positive_assignment_funds_v2::assignment_tx_precedes_v2,
     palw_positive_funding_relay_v2::{
         FundingRelayBodyErrorV2, funding_relay_carrier_matches_v2, verify_funding_relay_package_signatures_v2,
     },
@@ -40,7 +41,7 @@ fn covered(checkpoint: u64, retention: u64, rollback: u64, drained: Option<u64>)
 }
 
 fn released(
-    aux: &PositiveAuxRowsV2,
+    state: &PalwStateCarriageV2,
     auth: &FundingRelayAuthorizationRowV2,
     custody: &FundingRelayCustodyRowV2,
     checkpoint: u64,
@@ -53,8 +54,12 @@ fn released(
     let Some(binding) = custody.binding else {
         return Ok(!custody.pending_slot_occupied(auth, checkpoint).map_err(|_| invalid("retired pending slot"))?);
     };
+    if !auth.origin.in_earlier_block_than(binding.origin) {
+        return Err(invalid("binding lacks prior accepted custody"));
+    }
     // A moved cursor is not drained. Keep every predecessor until the final
     // debit itself is beyond the retained rollback horizon.
+    let aux = &state.kernel_route.as_ref().ok_or_else(|| capacity("missing relay retirement snapshot"))?.aux;
     let id = auth.terms.assignment;
     let settlement = match custody.purpose {
         RelayFundingPurposeV2::PosterA => {
@@ -87,11 +92,14 @@ fn released(
             }
             row.last_settlement
         }
-        RelayFundingPurposeV2::ProverJoin => return Ok(false),
+        RelayFundingPurposeV2::ProverJoin => {
+            let Some((last, retention, margin)) = state.drained_join_relay_v2(auth, custody) else { return Ok(false) };
+            return Ok(covered(checkpoint, retention, margin, Some(last.accepted_daa)));
+        }
     };
     let last = settlement.ok_or_else(|| capacity("missing final settlement"))?;
-    if last.origin.accepted_daa < binding.origin.accepted_daa || last.origin.accepted_blue_score < binding.origin.accepted_blue_score {
-        return Err(invalid("final settlement predates the binding"));
+    if !assignment_tx_precedes_v2(binding.origin, last.origin) {
+        return Err(invalid("final settlement does not follow the binding"));
     }
     Ok(covered(checkpoint, custody.retention_until_daa, rollback, Some(last.origin.accepted_daa)))
 }
@@ -147,7 +155,7 @@ impl DbPalwStateV2Store {
             else {
                 return Err(invalid("wrong retirement custody kind"));
             };
-            if !released(aux, &auth, &custody, checkpoint)? {
+            if !released(state, &auth, &custody, checkpoint)? {
                 continue;
             }
             let Some(raw) = self.db.get_pinned(key(auth.material.digest))? else { continue };
@@ -223,6 +231,30 @@ impl DbPalwStateV2Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retirement_requires_a_distinct_later_debit_even_on_a_tied_daa() {
+        use misaka_palw_positive_contract::rows::AcceptedOrigin;
+        let binding = AcceptedOrigin {
+            accepting_block: NativeHash64([1; 64]),
+            carrier_block: NativeHash64([1; 64]),
+            carrier_transaction: NativeHash64([2; 64]),
+            accepted_blue_score: 9,
+            accepted_daa: 7,
+            accepted_tx_ordinal: 2,
+            event_ordinal: 0,
+        };
+        let payment = AcceptedOrigin { carrier_transaction: NativeHash64([3; 64]), accepted_tx_ordinal: 3, ..binding };
+        assert!(assignment_tx_precedes_v2(binding, payment));
+        for changed in [
+            AcceptedOrigin { accepted_tx_ordinal: 1, ..payment },
+            AcceptedOrigin { carrier_transaction: binding.carrier_transaction, ..payment },
+            AcceptedOrigin { accepting_block: NativeHash64([4; 64]), ..payment },
+            AcceptedOrigin { accepted_daa: 8, ..payment },
+        ] {
+            assert!(!assignment_tx_precedes_v2(binding, changed));
+        }
+    }
+
     #[test]
     fn unused_and_drained_relay_gc_waits_for_both_custody_and_the_final_debit_rollback() {
         assert!(!covered(101, 101, 5, None));
