@@ -117,3 +117,37 @@ fn personal_r2_raw_preview_and_fold_observe_the_same_charge_and_require_both_sig
         assert_eq!(rejected.state.state_root(), installed.state_root());
     }
 }
+
+#[test]
+fn poster_successor_binds_both_signatures_and_payer_to_one_payment_only() {
+    use crate::palw_positive_funding_relay_v2::PosterSuccessorSignaturesV2;
+    arm_native_logical_limits_v1(Some(NativeSnapshotResourceLimitsV1 { memory_bytes: 64 << 20, database_bytes: 1 << 20 }));
+    let PersonalRelay { mut next, auth, .. } = personal_relay_prefix();
+    next.funding_purpose = RelayFundingPurposeV2::PosterA;
+    let key = auth.payer_key;
+    let body = signed_personal_body(next);
+    let owner = PosterSuccessorSignaturesV2::default();
+    let budget = 32_000;
+    assert!(owner.verify(&body, &key, 1).is_err());
+    owner.verify(&body, &key, budget).unwrap();
+    assert!(owner.verify(&body, &key, 1).is_err());
+    let mut wrong_key = key;
+    wrong_key[0] ^= 1;
+    assert!(owner.verify(&body, &wrong_key, budget).is_err());
+    for purpose in [true, false] {
+        let mut changed = body.clone();
+        if purpose {
+            changed.purpose_signature[0] ^= 1;
+        } else {
+            changed.relay_signature[0] ^= 1;
+        }
+        assert!(owner.verify(&changed, &key, budget).is_err());
+        assert!(PosterSuccessorSignaturesV2::default().verify(&changed, &key, budget).is_err());
+    }
+    // Another correctly signed body is only valid for a fresh job.
+    next.expected_amount += 1;
+    let replacement = signed_personal_body(next);
+    assert!(owner.verify(&replacement, &key, budget).is_err());
+    PosterSuccessorSignaturesV2::default().verify(&replacement, &key, budget).unwrap();
+    owner.verify(&body, &key, budget).unwrap();
+}

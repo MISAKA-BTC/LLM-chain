@@ -1740,7 +1740,12 @@ impl TransitionBuilder<'_> {
         };
         lease.materialized_v1();
         let signature_workspace = auth.quote.usage.heap_bytes.checked_sub(workspace).ok_or_else(missing_assignment_history)?;
-        verify_funding_relay_package_signatures_v2(&body, payer_key, signature_workspace).map_err(|why| match why {
+        let verification = if purpose == RelayFundingPurposeV2::PosterA && action.transaction().payload.get(7) == Some(&12) {
+            action.poster_successor_signatures_v2().verify(&body, payer_key, signature_workspace)
+        } else {
+            verify_funding_relay_package_signatures_v2(&body, payer_key, signature_workspace)
+        };
+        verification.map_err(|why| match why {
             FundingRelayBodyErrorV2::Contract(_) => missing_assignment_history(),
             FundingRelayBodyErrorV2::Native(why) => PalwStateV2Error::NativeResource(why),
         })?;

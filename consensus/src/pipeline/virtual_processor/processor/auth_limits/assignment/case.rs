@@ -263,7 +263,7 @@ impl Quote<'_> {
                 };
                 let locked = locked.map_err(|_| unavailable())?;
                 if payment_needs_relay(locked, &tx.outputs, index).ok_or_else(|| self.refuse())? {
-                    self.relay(purpose, self.output(index)?, if worker { CASE_PASSES } else { PAYMENT_PASSES })?;
+                    self.relay(purpose, self.output(index)?, if worker { super::POSTER_PAYMENT_BINDINGS } else { PAYMENT_PASSES })?;
                 }
             }
             worker

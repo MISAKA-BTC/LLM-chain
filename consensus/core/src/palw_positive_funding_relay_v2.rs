@@ -151,6 +151,43 @@ pub fn verify_funding_relay_package_signatures_v2(
         .map_err(FundingRelayBodyErrorV2::Contract)
 }
 
+/// The two live A folds of a single op12 own one signature job. Never
+/// populated from replay data, shared across transactions or persisted.
+/// Neither the archived pair nor current custody checks are replaced.
+#[derive(Default)]
+pub(crate) struct PosterSuccessorSignaturesV2(
+    std::sync::OnceLock<Result<misaka_palw_positive_contract::identity::Digest, ContractError>>,
+);
+
+impl PosterSuccessorSignaturesV2 {
+    pub(crate) fn verify(
+        &self,
+        body: &FundingRelayRegistrationBodyV2,
+        payer_key: &[u8; PUBKEY_BYTES],
+        maximum_requests: u64,
+    ) -> Result<(), FundingRelayBodyErrorV2> {
+        use misaka_palw_positive_contract::{assignment::funding_relay::RelayFundingPurposeV2, identity::principal};
+
+        // Even a second fold must own the original workspace. Resource
+        // failures are retryable and never initialize the signature job.
+        let lease = funding_relay_signature_workspace_v2(maximum_requests)?;
+        if body.terms.funding_purpose != RelayFundingPurposeV2::PosterA || principal(payer_key) != body.terms.payer {
+            return Err(FundingRelayBodyErrorV2::Contract(ContractError::Identity));
+        }
+        // material_id covers both signatures and all terms, including the
+        // payer identity, predecessor, spending transaction and output.
+        let id = body.material_id();
+        let checked = self.0.get_or_init(|| {
+            verify_pair(&body.terms, payer_key, &body.purpose_signature, &body.relay_signature, || lease.materialized_v1())?;
+            Ok(id)
+        });
+        if (*checked).map_err(FundingRelayBodyErrorV2::Contract)? != id {
+            return Err(FundingRelayBodyErrorV2::Contract(ContractError::Identity));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn funding_relay_signature_workspace_v2(maximum_requests: u64) -> Result<NativeDemandLeaseV1, FundingRelayBodyErrorV2> {
     use crate::palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2;
     if maximum_requests == u64::MAX || SIGNATURE_WORKSPACE as u64 > maximum_requests {

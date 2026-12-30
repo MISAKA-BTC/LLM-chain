@@ -167,6 +167,10 @@ fn live_poster_relay(state: &PalwChainStateV2, a: &AssignmentRow, relay: bool) -
     Ok(f.current_outpoint.is_some())
 }
 
+// Both folds share the raw op12 owner. One pair for its live PosterA
+// successor in addition to the independently verified archived pair.
+const POSTER_PAYMENT_BINDINGS: u64 = 1;
+
 fn relay_checks(bindings: u64) -> Option<u64> {
     bindings.checked_add(1)?.checked_mul(2)
 }
@@ -340,7 +344,7 @@ impl Quote<'_> {
             // Only fees and capital survive a first unused return. If
             // both are drained, output 1 is change, never a relay probe.
             if f.fee.remaining != 0 || f.capital.remaining != 0 {
-                self.relay(Purpose::PosterA, self.output(1)?, 2)?;
+                self.relay(Purpose::PosterA, self.output(1)?, POSTER_PAYMENT_BINDINGS)?;
             }
         }
         Ok(())
@@ -537,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn unused_expiry_reserves_one_archive_both_current_inputs_and_both_successor_bindings() {
+    fn unused_cancel_fits_one_successor_pair_and_charges_both_current_input_checks() {
         let ml = Scheme::MlDsa87.cost();
         // One locked input, one fee input, three original roles, one
         // Full input in each of Open, Expire and the successor R2.
@@ -545,20 +549,21 @@ mod tests {
         let cooperative = add(direct, direct, ml, 3 + 1 + 1).unwrap();
         let old = poster_reads(direct, cooperative, true, 1).unwrap();
         assert_eq!(direct.add_checked(old).unwrap(), ml.times(11).unwrap());
-        let successor = add(direct, old, ml, relay_checks(2).unwrap()).unwrap();
+        let successor = add(direct, old, ml, relay_checks(POSTER_PAYMENT_BINDINGS).unwrap()).unwrap();
         let expiry = add(direct, successor, ml, 1).unwrap();
-        assert_eq!(direct.add_checked(expiry).unwrap(), ml.times(18).unwrap());
-        assert!(add(direct, successor, ml, 2).is_none()); // extra archived input
-        assert!(add(direct, expiry, ml, 2).is_none()); // signed Cancel
+        assert_eq!(direct.add_checked(expiry).unwrap(), ml.times(16).unwrap());
+        let cancel = add(direct, expiry, ml, 2).unwrap();
+        assert_eq!(direct.add_checked(cancel).unwrap(), ml.times(18).unwrap());
+        assert!(add(direct, cancel, ml, 1).is_none()); // extra archived input
         assert!(add(direct, cooperative, ml, 2).is_some());
         assert_eq!(poster_reads(direct, cooperative, false, 1), Some(cooperative));
         assert!(poster_reads(direct, cooperative, true, u64::MAX).is_none());
     }
 
     #[test]
-    fn continuation_reads_one_registration_but_never_shares_live_prefix_signatures() {
+    fn relay_meter_separates_payment_open_and_case_binding_counts() {
         assert_eq!(relay_checks(1), Some(4));
-        assert_eq!(relay_checks(2), Some(6)); // A, rehearsal and application
+        assert_eq!(relay_checks(2), Some(6)); // Open, rehearsal and application
         assert_eq!(relay_checks(3), Some(8)); // C, also checks the preview
         assert_eq!(relay_checks(u64::MAX / 2), None);
         assert_eq!(relay_checks(u64::MAX), None);
