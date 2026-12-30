@@ -340,7 +340,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
                 return Err(different());
             }
             if shape.kind == 1 {
-                let witness = self.openings.observe(
+                let (witness, key, admission) = self.openings.observe(
                     self.aux,
                     &self.result,
                     h.origin,
@@ -348,7 +348,13 @@ impl<'a> RetainedCaseFundingV2<'a> {
                     limits.max_opaque_bytes,
                     &mut self.work,
                 )?;
-                self.packets.open(self.aux, witness, h.origin, &mut self.work)?;
+                // The selected Witness signature was verified by the
+                // typed row pass. Recover its personal limit only once.
+                let (_, registered, original, end) = self.incumbent(h.origin, 0)?;
+                if registered != key || original != admission {
+                    return Err(different());
+                }
+                self.packets.open(self.aux, (witness, key, end), h.origin, &mut self.work)?;
             } else if shape.kind == 2 {
                 let schedule = &self.original.native_preimages.source_policy.work;
                 let signature = schedule.court_operation_work(1, 1, 0, 0).map_err(|_| unavailable())?;

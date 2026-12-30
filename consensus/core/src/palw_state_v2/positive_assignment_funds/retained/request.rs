@@ -42,12 +42,18 @@ fn replaces(at: AcceptedOrigin, prior: Option<AcceptedOrigin>, candidate: Accept
 }
 
 impl RetainedCaseFundingV2<'_> {
-    pub(super) fn request_key(&mut self, at: AcceptedOrigin, requester: PrincipalId) -> io::Result<[u8; PUBKEY_BYTES]> {
+    // Reuse the original roster walk for source requests and witness
+    // openings. A later Join cannot extend the prior packet deadline.
+    pub(super) fn incumbent(
+        &mut self,
+        at: AcceptedOrigin,
+        signatures: u64,
+    ) -> io::Result<(NativeOutpoint, [u8; PUBKEY_BYTES], AcceptedMaterial, u64)> {
         let auth = &self.authority;
         let assignment = self.binding.assignment;
         let max = self.original.assignment_policy.max_role_candidates;
         let schedule = &self.original.native_preimages.source_policy.work;
-        let cost = schedule.court_operation_work(1, u64::from(max), 0, 0).map_err(|_| unavailable())?;
+        let cost = schedule.court_operation_work(signatures, u64::from(max), 0, 0).map_err(|_| unavailable())?;
         self.work = self.work.checked_sub(cost).ok_or_else(unavailable)?;
         let mut prefix = NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Prover, bond: auth.initial }.encode();
         prefix.truncate(prefix.len() - 68);
@@ -72,10 +78,15 @@ impl RetainedCaseFundingV2<'_> {
                     AssignmentRoleAuthorizationV2::Joined(j) if role.bond == j.prover => j.service_before_daa,
                     _ => return Err(different()),
                 };
-                active = Some((role.bond, role.key, end));
+                active = Some((role.bond, role.key, role.admission, end));
             }
         }
-        let (bond, key, end) = active.ok_or_else(different)?;
+        active.ok_or_else(different)
+    }
+
+    pub(super) fn request_key(&mut self, at: AcceptedOrigin, requester: PrincipalId) -> io::Result<[u8; PUBKEY_BYTES]> {
+        let (bond, key, _, end) = self.incumbent(at, 1)?;
+        let auth = &self.authority;
         if at.accepted_daa < end && principal(&key) == requester {
             let registered = (auth.lookup)(&PalwBondKeyV2(native_assignment_outpoint_v2(bond))).ok_or_else(unavailable)?;
             if registered.pubkey.as_slice() != key.as_slice() {
@@ -93,6 +104,7 @@ impl RetainedCaseFundingV2<'_> {
         {
             return Err(different());
         }
+        let schedule = &self.original.native_preimages.source_policy.work;
         let work = (auth.seats.len() as u64).checked_mul(schedule.per_control).ok_or_else(unavailable)?;
         self.work = self.work.checked_sub(work).ok_or_else(unavailable)?;
         drawn_requester_v2(auth.seats.members(), requester).map_err(|_| different())

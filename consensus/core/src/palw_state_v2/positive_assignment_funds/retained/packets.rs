@@ -16,6 +16,7 @@ struct Attempt {
     coverage: CoverageRow,
     witness: PanelWitnessCommit,
     key: [u8; PUBKEY_BYTES],
+    submit_before: u64,
     next: u64,
     last: AcceptedOrigin,
     status: WitnessStatus,
@@ -45,12 +46,13 @@ impl Packets {
     pub(super) fn open(
         &mut self,
         aux: &PositiveAuxRowsV2,
-        (w, key): (PanelWitnessCommit, [u8; PUBKEY_BYTES]),
+        (w, key, personal): (PanelWitnessCommit, [u8; PUBKEY_BYTES], u64),
         at: AcceptedOrigin,
         work: &mut u64,
     ) -> io::Result<()> {
+        let submit_before = self.before.min(personal);
         if self.closed
-            || at.accepted_daa >= self.before
+            || at.accepted_daa >= submit_before
             || self.active.as_ref().is_some_and(|a| a.status != WitnessStatus::Rejected || !a.complete())
         {
             return Err(different());
@@ -66,7 +68,8 @@ impl Packets {
         if c.witness != id || (c.case, c.result, c.plan) != (w.case, w.result, w.plan) {
             return Err(different());
         }
-        self.active = Some(Attempt { coverage: c, witness: w, key, next: 0, last: at, status: WitnessStatus::Checking });
+        self.active =
+            Some(Attempt { coverage: c, witness: w, key, submit_before, next: 0, last: at, status: WitnessStatus::Checking });
         Ok(())
     }
 
@@ -79,7 +82,7 @@ impl Packets {
         work: &mut u64,
     ) -> io::Result<()> {
         let a = self.active.as_mut().ok_or_else(different)?;
-        if self.closed || a.status != WitnessStatus::Checking || at.accepted_daa >= self.before {
+        if self.closed || a.status != WitnessStatus::Checking || at.accepted_daa >= a.submit_before {
             return Err(different());
         }
         // The native body scanner has bounded the vector. Borrow exactly

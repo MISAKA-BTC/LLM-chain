@@ -7,7 +7,7 @@ fn insert(aux: &mut PositiveAuxRowsV2, body: NativeRowBody) {
     aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
 }
 
-type Opening = (PanelWitnessCommit, [u8; PUBKEY_BYTES]);
+type Opening = (PanelWitnessCommit, [u8; PUBKEY_BYTES], u64);
 
 fn fixture() -> (Opening, AssignmentUseRow, CoverageRow, PacketReceiptRow, Vec<u8>) {
     let (_, _, _, _, opening, mut coverage) = crate::palw_positive_rows_v2::tests::signed_bundle();
@@ -53,7 +53,31 @@ fn fixture() -> (Opening, AssignmentUseRow, CoverageRow, PacketReceiptRow, Vec<u
     let panel = portable::generate_key_pair([3; 32]);
     let signature = portable::sign(&panel.signing_key, &packet.frame.0.0, EVIDENCE_SIGN_CONTEXT, [4; 32]).unwrap();
     body.extend_from_slice(signature.as_ref());
-    ((w, opening.panel_key), binding, coverage, packet, body)
+    ((w, opening.panel_key, 70), binding, coverage, packet, body)
+}
+
+#[test]
+fn retained_attempt_keeps_the_personal_frame_cutoff_without_shortening_court_finish() {
+    let (mut opening, binding, mut coverage, packet, body) = fixture();
+    let mut aux = PositiveAuxRowsV2::new();
+    let mut work = u64::MAX;
+    coverage.last_event.accepted_daa = 61;
+    coverage.last_event.accepted_blue_score += 1;
+    coverage.last_event.accepting_block.0[0] ^= 1;
+    insert(&mut aux, NativeRowBody::Coverage(coverage));
+    let mut packets = Packets::new(62);
+    opening.2 = 60;
+    assert!(packets.open(&aux, opening.clone(), event(2).origin, &mut work).is_err());
+    opening.2 = 61;
+    packets.open(&aux, opening, event(2).origin, &mut work).unwrap();
+    let late =
+        AcceptedOrigin { accepted_tx_ordinal: 3, carrier_transaction: packet.origin.carrier_transaction, ..coverage.last_event };
+    insert(&mut aux, NativeRowBody::PacketReceipt(PacketReceiptRow { origin: late, ..packet }));
+    assert!(packets.frame(&aux, late, &body, 2048, &mut work).is_err());
+    insert(&mut aux, NativeRowBody::PacketReceipt(packet));
+    packets.frame(&aux, packet.origin, &body, 2048, &mut work).unwrap();
+    let finish = borsh::to_vec(&(2u16, 1u16, 5u8, binding.case, binding.result, coverage.witness)).unwrap();
+    packets.terminal(&binding, coverage.last_event, &finish).unwrap();
 }
 
 #[test]
