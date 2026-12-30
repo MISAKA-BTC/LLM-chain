@@ -1,7 +1,10 @@
 //! Verify retained Court admissions against the restored acceptance fold.
 //! Only the accepting block belongs to the selected path. A contributor
 //! can be a different block of the actual mergeset.
-use super::super::{palw_historical_state_v1::PalwHistoricalStateV1, round_restore};
+use super::super::{
+    palw_historical_state_v1::{PalwHistoricalStateV1, missing_history_v1},
+    round_restore,
+};
 use super::{VirtualStateProcessor, check_event, check_history_header_v1, invalid, reader_store_io_error};
 use crate::model::stores::headers::HeaderStoreReader;
 use kaspa_consensus_core::{
@@ -43,8 +46,8 @@ pub(super) struct History<'a> {
     fee_basis: Option<MaterialFees>,
     ordinary: Option<OrdinaryFees>,
     cash: CourtPaymentAuditV3,
-    // Only opened when a released Publish header has already been
-    // deleted. Share this detached owner across the whole restore.
+    // Only opened for a released Publish before the retained interval.
+    // Share this detached owner across the whole restore.
     publication_floor: Option<PalwHistoricalStateV1>,
 }
 
@@ -158,6 +161,52 @@ fn check_publication_generation(row: SelectedCourtV3, prior: SelectedCourtV3) ->
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PinnedBook {
+    Outside,
+    BeforeFirst { point: CourtPointV3, publications: usize, certified: bool },
+}
+
+// Only the signed advertisements may be in the older prefix. A preexisting
+// First, miss or lock needs the earlier source ledger as well. A publication
+// clock is never a substitute for the selected clock of the checkpoint.
+fn pinned_book(
+    point: CourtPointV3,
+    prior: SelectedCourtV3,
+    publication: Position,
+    economic: Option<Position>,
+    has_filing: bool,
+    mut accepted: impl Iterator<Item = Position>,
+) -> io::Result<PinnedBook> {
+    if has_filing || prior.missed.is_some() || prior.locked.is_some() {
+        return Ok(PinnedBook::Outside);
+    }
+    let (approval, _) = prior.g14.ok_or_else(|| invalid("pinned publication lost its approval"))?;
+    if publication.ms < approval.ms
+        || publication.ms > point.ms
+        || publication.block == approval.block && publication.ms != approval.ms
+        || accepted.next() != Some(publication)
+    {
+        return Err(invalid("pinned Court book has a different first publication"));
+    }
+    let mut publications = 1;
+    if let Some(at) = economic {
+        // Leave an older economic opening to its own retained notice
+        // history. Rechecking an equal-time request requires its order.
+        if at.block != point.block {
+            return Ok(PinnedBook::Outside);
+        }
+        if at.ms != point.ms || accepted.next() != Some(at) || prior.certificate.is_none_or(|(c, _)| c.block == at.block) {
+            return Err(invalid("pinned economic publication lacks an earlier certificate"));
+        }
+        publications += 1;
+    }
+    if accepted.next().is_some() {
+        return Err(invalid("pinned Court book has an unaccounted payment"));
+    }
+    Ok(PinnedBook::BeforeFirst { point, publications, certified: prior.certificate.is_some() })
+}
+
 // A complete signed book can outlive its approval block. The first
 // Publish is an accepting position, not the contributor's source DAA.
 // Do not ask for old carriers when even the ending cut is outside.
@@ -169,7 +218,7 @@ fn retained_publication(
     included: impl FnOnce() -> io::Result<bool>,
 ) -> io::Result<Option<(CourtPointV3, u64)>> {
     let (approval, _) = row.g14.ok_or_else(|| invalid("Court publication lacks its original approval"))?;
-    if approval.block == floor.0 || publication.block == approval.block || publication.block == floor.0 {
+    if approval.block == floor.0 || publication.block == floor.0 {
         return Ok(None);
     }
     for cut in [row.missed.map(|p| p.0), row.locked].into_iter().flatten() {
@@ -183,11 +232,23 @@ fn retained_publication(
             return Ok(None);
         }
     }
-    let Some((daa, blue)) = publication_header(publication.block, header(publication.block), included)? else { return Ok(None) };
+    if publication.block == approval.block {
+        if !included()? {
+            return Err(missing_history_v1("pinned Court history lacks its earlier publication"));
+        }
+        return Ok(None);
+    }
+    let (daa, blue) = match header(publication.block) {
+        Ok(pair) => pair,
+        Err(error) => return publication_header(publication.block, Err(error), included).map(|_| None),
+    };
     let point = CourtPointV3 { block: publication.block, daa, ms: publication.ms };
     let retained = service_history_retained(point, floor, || Ok(blue))?;
     if blue == floor.2 || retained != (blue > floor.2) || retained && (daa < approval.daa || publication.ms < approval.ms) {
         return Err(invalid("Court publication conflicts with its retained payment interval"));
+    }
+    if !retained && !included()? {
+        return Err(missing_history_v1("pinned Court history lacks its earlier publication"));
     }
     Ok(retained.then_some((point, blue)))
 }
@@ -273,15 +334,15 @@ fn next_group(last: u64, blue: u64) -> io::Result<u64> {
 
 fn check_publication_order(
     g14: ServiceOrder,
-    published: u64,
+    published: ServiceOrder,
     certified: Option<ServiceOrder>,
     economic: Option<u64>,
 ) -> io::Result<()> {
     // A C1 marker is written at the end of an accepting block. Its
     // economic publication must therefore use a later acceptance.
-    if ServiceOrder::At(published) < g14
+    if published < g14
         || certified.is_some_and(|at| at < g14)
-        || economic.is_some_and(|at| at < published || certified.is_none_or(|cut| ServiceOrder::At(at) <= cut))
+        || economic.is_some_and(|at| ServiceOrder::At(at) < published || certified.is_none_or(|cut| ServiceOrder::At(at) <= cut))
     {
         return Err(invalid("Court publication crosses its approval or certificate"));
     }
@@ -812,7 +873,13 @@ impl<'a> History<'a> {
         }
     }
 
-    fn published_by_floor(&mut self, row: SelectedCourtV3, book: &Book, records: &[Carrier], contract: &Contract) -> io::Result<bool> {
+    fn published_by_floor(
+        &mut self,
+        row: SelectedCourtV3,
+        book: &Book,
+        records: &[Carrier],
+        contract: &Contract,
+    ) -> io::Result<Option<PinnedBook>> {
         let floor = self.selected.court_history_floor_v3();
         let vp = self.vp;
         if self.publication_floor.is_none() {
@@ -826,19 +893,31 @@ impl<'a> History<'a> {
             {
                 return Err(invalid("Court publication snapshot differs from the retained floor"));
             }
-            let mut present = false;
+            let mut present = None;
             state.visit_gc2_court_funding_v3(row.claim, |old, prefix, terms| {
-                if terms != contract || old.times.g14 != book.times.g14 || prefix.is_empty() || !records.starts_with(prefix) {
+                if terms != contract
+                    || old.times.g14 != book.times.g14
+                    || old.times.economic.is_some_and(|w| Some(w) != book.times.economic)
+                    || prefix.is_empty()
+                    || !records.starts_with(prefix)
+                {
                     return Err(invalid("Court publication differs from its signed prefix at the retained floor"));
                 }
-                present = true;
-                Ok(())
-            })?;
-            if present {
                 let prior =
                     state.gc2_selected_court_v3(row.claim)?.ok_or_else(|| invalid("Court publication lost its selected origin"))?;
                 check_publication_generation(row, prior)?;
-            }
+                let ms =
+                    state.selected_rate_clock_ms()?.ok_or_else(|| missing_history_v1("pinned Court book lacks its selected clock"))?;
+                present = Some(pinned_book(
+                    CourtPointV3 { block: floor.0, daa: floor.1, ms },
+                    prior,
+                    old.times.g14.ok_or_else(|| invalid("pinned Court book lost its publication"))?.origin,
+                    old.times.economic.map(|w| w.origin),
+                    !old.entries.is_empty() || !old.releases.is_empty(),
+                    prefix.iter().map(Carrier::position),
+                )?);
+                Ok(())
+            })?;
             Ok(present)
         })();
         vp.check_palw_historical_state_v1(owner)?;
@@ -890,6 +969,7 @@ impl<'a> History<'a> {
             Ok(blue)
         };
         let publication = book.times.g14.ok_or_else(|| invalid("missing G14 publication"))?.origin;
+        let mut pinned = None;
         let (start, earliest, approval, boundary_publications) = if let Some(start) = retained_supplier_start(row, floor, score)? {
             let blue = self.position(start, row.original.daa, through)?;
             (start, blue, ServiceOrder::At(blue), 0)
@@ -917,18 +997,32 @@ impl<'a> History<'a> {
             }
             let approval = if at == start { ServiceOrder::At(floor.2) } else { ServiceOrder::BeforeFloor };
             (start, floor.2, approval, count)
-        } else {
-            let Some((start, blue)) =
-                retained_publication(row, floor, publication, header, || self.published_by_floor(row, book, records, contract))?
-            else {
-                return Ok(());
-            };
+        } else if let Some((start, blue)) = retained_publication(row, floor, publication, header, || {
+            pinned = self.published_by_floor(row, book, records, contract)?;
+            Ok(pinned.is_some())
+        })? {
             (start, blue, ServiceOrder::BeforeFloor, 0)
+        } else if let Some(PinnedBook::BeforeFirst { point, publications, .. }) = pinned {
+            if book.entries.is_empty() && account.failure.is_none() || !self.anchor_service(floor, point)? {
+                return Ok(());
+            }
+            (point, floor.2, ServiceOrder::BeforeFloor, publications)
+        } else {
+            return Ok(());
         };
         // C1 may precede the first Publish. Only the already checked
         // pre-floor approval branch permits a certificate in that prefix.
         let certified = if let Some((at, _)) = row.certificate {
-            Some(if at == start {
+            let known = matches!(pinned, Some(PinnedBook::BeforeFirst { certified: true, .. }));
+            if known && at.block == floor.0 && at != start {
+                return Err(invalid("pinned certificate differs from its selected boundary clock"));
+            }
+            Some(if known && at.block != floor.0 {
+                if at.daa > floor.1 || at.ms > start.ms {
+                    return Err(invalid("pinned Court certificate follows the retained boundary"));
+                }
+                ServiceOrder::BeforeFloor
+            } else if at == start {
                 ServiceOrder::At(earliest)
             } else if approval == ServiceOrder::BeforeFloor && !service_history_retained(at, floor, || score(at))? {
                 if at.block == floor.0 { ServiceOrder::At(floor.2) } else { ServiceOrder::BeforeFloor }
@@ -939,6 +1033,11 @@ impl<'a> History<'a> {
         } else {
             None
         };
+        if let Some(PinnedBook::BeforeFirst { certified: present, .. }) = pinned
+            && present != certified.is_some_and(|order| order <= ServiceOrder::At(floor.2))
+        {
+            return Err(invalid("Court certificate is missing from the pinned prefix"));
+        }
         // Only a retained start can have an incoming First debit. The
         // boundary case above has already excluded every such deposit.
         self.service_cuts(row, contract.limits, through, earliest)?;
@@ -954,6 +1053,7 @@ impl<'a> History<'a> {
         book: &Book,
         g14: ServiceOrder,
         certified: Option<ServiceOrder>,
+        boundary_publications: usize,
         account: &MaterialAccount,
     ) -> io::Result<()> {
         let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
@@ -965,7 +1065,14 @@ impl<'a> History<'a> {
         } else {
             None
         };
-        check_publication_order(g14, score(start.origin.block)?, certified, economic)
+        // A pruned first Publish is already authenticated in the signed
+        // prefix. Never use the checkpoint's score as its acceptance.
+        let publication = if boundary_publications != 0 && start.origin.block != self.selected.court_history_floor_v3().0 {
+            ServiceOrder::BeforeFloor
+        } else {
+            ServiceOrder::At(score(start.origin.block)?)
+        };
+        check_publication_order(g14, publication, certified, economic)
     }
 
     fn carrier_debits<'r>(&mut self, records: &'r [Carrier], after: u64, from: u64, through: u64) -> io::Result<OrdinaryMeter<'r>> {
@@ -994,7 +1101,7 @@ impl<'a> History<'a> {
         let from = row.original.daa;
         let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
         let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
-        self.check_publications(book, g14, certified, account)?;
+        self.check_publications(book, g14, certified, boundary_publications, account)?;
         let failure = account.failure;
         self.cash.include(state, book, records, contract, failure)?;
         // Even if every First came later, the empty inventory at the
@@ -1166,6 +1273,79 @@ mod tests {
     }
 
     #[test]
+    fn pruned_first_publication_reopens_unfunded_prefix_only_at_its_verified_checkpoint_clock() {
+        let h = Hash64::from_u64_word;
+        let at = |n, ms| CourtPointV3 { block: h(n), daa: n, ms };
+        let prior = SelectedCourtV3 {
+            reservation: h(1),
+            claim: h(2),
+            original: at(30, 700),
+            work: h(3),
+            g14: Some((at(32, 720), h(4))),
+            certificate: None,
+            adverse: None,
+            missed: None,
+            locked: None,
+        };
+        let point = at(40, 850);
+        let first = Position { block: h(34), ms: 770, group: 1, order: 2 };
+        let reopen = |row, has_first, records: &[Position]| pinned_book(point, row, first, None, has_first, records.iter().copied());
+        assert_eq!(reopen(prior, false, &[first]).unwrap(), PinnedBook::BeforeFirst { point, publications: 1, certified: false });
+        assert_eq!(reopen(prior, true, &[first]).unwrap(), PinnedBook::Outside);
+        assert_eq!(reopen(SelectedCourtV3 { locked: Some(point), ..prior }, false, &[first]).unwrap(), PinnedBook::Outside);
+        let missed = Some((point, kaspa_consensus_core::palw_gc2::court_v3::Failure::NotCertified));
+        assert_eq!(reopen(SelectedCourtV3 { missed, ..prior }, false, &[first]).unwrap(), PinnedBook::Outside);
+        assert!(reopen(prior, false, &[]).is_err());
+        assert!(reopen(prior, false, &[first, first]).is_err());
+        assert!(pinned_book(at(40, 769), prior, first, None, false, [first].into_iter()).is_err());
+        let economic = Position { block: point.block, ms: point.ms, ..first };
+        let second = |row| pinned_book(point, row, first, Some(economic), false, [first, economic].into_iter());
+        assert!(second(prior).is_err());
+        assert!(second(SelectedCourtV3 { certificate: Some((point, h(5))), ..prior }).is_err());
+        let certified = SelectedCourtV3 { certificate: Some((at(38, 850), h(5))), ..prior };
+        assert_eq!(second(certified).unwrap(), PinnedBook::BeforeFirst { point, publications: 2, certified: true });
+    }
+
+    #[test]
+    fn older_publication_requires_the_pinned_journal_even_if_its_header_survives() {
+        use ServiceOrder::{At, BeforeFloor};
+        let h = Hash64::from_u64_word;
+        let point = |n| CourtPointV3 { block: h(n), daa: n, ms: 1000 };
+        let row = SelectedCourtV3 {
+            reservation: h(1),
+            claim: h(2),
+            original: point(30),
+            work: h(3),
+            g14: Some((point(32), h(4))),
+            certificate: None,
+            adverse: None,
+            missed: None,
+            locked: Some(point(50)),
+        };
+        let floor = (h(40), 40, 90);
+        let mut reads = 0;
+        let mut read = |n, result| {
+            retained_publication(
+                row,
+                floor,
+                Position { block: h(n), ms: 1000, group: 1, order: 2 },
+                |_| Ok((34, 81)),
+                || {
+                    reads += 1;
+                    result
+                },
+            )
+        };
+        assert_eq!(read(34, Ok(false)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(read(32, Err(io::ErrorKind::Interrupted.into())).unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(read(34, Ok(true)).unwrap(), None);
+        assert_eq!(reads, 3);
+        check_publication_order(BeforeFloor, BeforeFloor, Some(At(90)), Some(91)).unwrap();
+        assert!(check_publication_order(BeforeFloor, BeforeFloor, Some(At(90)), Some(90)).is_err());
+        assert!(check_publication_order(At(90), BeforeFloor, None, None).is_err());
+    }
+
+    #[test]
     fn publication_only_payment_boundary_preserves_every_later_first_and_never_skips_a_deposit() {
         let h = Hash64::from_u64_word;
         let floor = (h(40), 35, 90);
@@ -1281,7 +1461,8 @@ mod tests {
         assert_eq!(retained_supplier_start(row, floor, |_| panic!("pruned G14")).unwrap(), None);
         assert_eq!(supplier_boundary(row, floor, publication), None);
         let no_read = || -> io::Result<bool> { panic!("unexpected floor read") };
-        let read = |pair| {
+        let read = |pair: io::Result<(u64, u64)>| {
+            let old = pair.as_ref().is_ok_and(|&(daa, blue)| daa <= floor.1 && blue < floor.2);
             let mut reply = Some(pair);
             retained_publication(
                 row,
@@ -1291,7 +1472,10 @@ mod tests {
                     assert_eq!(block, publication.block);
                     reply.take().expect("single accepting header")
                 },
-                no_read,
+                || {
+                    assert!(old);
+                    Ok(true)
+                },
             )
         };
         let missing = read(Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
@@ -1308,7 +1492,11 @@ mod tests {
             retained_publication(row, floor, Position { block, ..publication }, |_| panic!("unavailable old publication"), no_read)
                 .unwrap()
         };
-        assert_eq!(pruned(row, h(40)), None);
+        assert_eq!(
+            retained_publication(row, floor, Position { block: h(40), ..publication }, |_| panic!("old approval"), || Ok(true))
+                .unwrap(),
+            None
+        );
         assert_eq!(pruned(row, h(50)), None);
         assert_eq!(pruned(SelectedCourtV3 { locked: Some(at(49, 39)), ..row }, h(43)), None);
         let tied = SelectedCourtV3 { locked: Some(at(52, 40)), ..row };
@@ -1332,12 +1520,12 @@ mod tests {
     #[test]
     fn pruned_approval_keeps_retained_certificate_cut_separate_from_publication() {
         use ServiceOrder::{At, BeforeFloor};
-        check_publication_order(BeforeFloor, 91, Some(BeforeFloor), Some(91)).unwrap();
-        check_publication_order(BeforeFloor, 91, Some(At(90)), Some(91)).unwrap();
-        check_publication_order(BeforeFloor, 91, Some(At(91)), Some(92)).unwrap();
-        assert!(check_publication_order(BeforeFloor, 91, Some(At(91)), Some(91)).is_err());
-        assert!(check_publication_order(BeforeFloor, 91, None, Some(92)).is_err());
-        assert!(check_publication_order(At(91), 92, Some(BeforeFloor), None).is_err());
+        check_publication_order(BeforeFloor, At(91), Some(BeforeFloor), Some(91)).unwrap();
+        check_publication_order(BeforeFloor, At(91), Some(At(90)), Some(91)).unwrap();
+        check_publication_order(BeforeFloor, At(91), Some(At(91)), Some(92)).unwrap();
+        assert!(check_publication_order(BeforeFloor, At(91), Some(At(91)), Some(91)).is_err());
+        assert!(check_publication_order(BeforeFloor, At(91), None, Some(92)).is_err());
+        assert!(check_publication_order(At(91), At(92), Some(BeforeFloor), None).is_err());
     }
 
     #[test]
@@ -1577,15 +1765,15 @@ mod tests {
     #[test]
     fn court_equal_milliseconds_preserve_g14_and_end_of_block_certificate_order() {
         use ServiceOrder::At;
-        check_publication_order(At(5), 5, None, None).unwrap();
-        check_publication_order(At(5), 7, Some(At(7)), Some(8)).unwrap();
-        assert!(check_publication_order(At(7), 5, None, None).is_err());
-        check_publication_order(At(5), 7, Some(At(6)), None).unwrap();
-        check_publication_order(At(5), 7, Some(At(6)), Some(7)).unwrap();
-        assert!(check_publication_order(At(5), 7, Some(At(4)), None).is_err());
-        assert!(check_publication_order(At(5), 7, Some(At(5)), Some(6)).is_err());
-        assert!(check_publication_order(At(5), 7, Some(At(8)), Some(8)).is_err());
-        assert!(check_publication_order(At(5), 7, None, Some(9)).is_err());
+        check_publication_order(At(5), At(5), None, None).unwrap();
+        check_publication_order(At(5), At(7), Some(At(7)), Some(8)).unwrap();
+        assert!(check_publication_order(At(7), At(5), None, None).is_err());
+        check_publication_order(At(5), At(7), Some(At(6)), None).unwrap();
+        check_publication_order(At(5), At(7), Some(At(6)), Some(7)).unwrap();
+        assert!(check_publication_order(At(5), At(7), Some(At(4)), None).is_err());
+        assert!(check_publication_order(At(5), At(7), Some(At(5)), Some(6)).is_err());
+        assert!(check_publication_order(At(5), At(7), Some(At(8)), Some(8)).is_err());
+        assert!(check_publication_order(At(5), At(7), None, Some(9)).is_err());
     }
 
     #[test]
