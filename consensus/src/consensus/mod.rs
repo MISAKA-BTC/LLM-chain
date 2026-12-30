@@ -2097,6 +2097,19 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.positive_source_payment_v2(request, result, unit)
     }
 
+    /// Find the oldest unpaid first response under the selected Result at one
+    /// publication. This does not acquire or extend the responder duty.
+    fn palw_positive_next_source_payment_v2(
+        &self,
+        parent: kaspa_consensus_core::Hash64,
+        result: misaka_palw_positive_contract::identity::ResultId,
+    ) -> Result<
+        Option<(kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceViewIdV2, kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourcePaymentV2)>,
+        kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        self.virtual_processor.positive_next_source_payment_v2(parent,result)
+    }
+
     fn palw_positive_source_duty_v2(
         &self,
         request: misaka_palw_positive_contract::identity::RequestId,

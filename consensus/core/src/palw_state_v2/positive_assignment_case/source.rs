@@ -108,6 +108,18 @@ const _: () = assert!(
         == std::mem::size_of::<Option<(AcceptedMaterial, NativeOutpoint, u32)>>()
 );
 
+/// One bounded pass over the authenticated first-response map. Its key
+/// is a digest, not acceptance order. Never order by DAA alone or use a
+/// caller's overlapping request to identify the actual op4 duty.
+fn earliest_unpaid<'a>(
+    rows: impl Iterator<Item = &'a CheckedAssignedSourceResponseV2>,
+) -> Option<&'a CheckedAssignedSourceResponseV2> {
+    rows.filter(|row| row.payment.is_none()).min_by_key(|row| {
+        let at = row.fee.accepted_response.origin;
+        (at.accepted_blue_score, at.accepted_tx_ordinal, at.event_ordinal)
+    })
+}
+
 impl CheckedAssignedSourceResponseV2 {
     fn charge(
         &self,
@@ -194,6 +206,29 @@ pub(in crate::palw_state_v2) fn closing_source_due_v2(
 }
 
 impl NativeAssignedCourtV2 {
+    /// Called only after the entire replay and selected receipt/debit census.
+    pub(super) fn next_source_unit_v2(&self, unpaid: u64) -> Result<Option<(RequestId, u64)>, PalwStateV2Error> {
+        let Some(row) = earliest_unpaid(self.source_responses.values()) else {
+            return if unpaid == 0 { Ok(None) } else { Err(missing()) };
+        };
+        let NativeRowKey::ServiceReceipt { case, kind, source, unit } = row.fee.receipt_key else { return Err(missing()) };
+        let ledger = self.source_ledger.as_ref().ok_or_else(missing)?;
+        let body = ledger.history().resolve(&row.fee.accepted_response).map_err(refuse)?;
+        let (id, _) = crate::palw_positive_source_v2::history::response_body_data(case, body).map_err(refuse)?;
+        let duty = ledger.request(id).ok_or_else(missing)?;
+        if unpaid == 0
+            || duty.material != row.duty
+            || duty.request.case != case
+            || duty.request.kind != kind
+            || duty.request.source != source
+            || !(duty.request.first..duty.request.end).contains(&unit)
+            || ledger.receipt(kind, source, unit).is_none_or(|r| r.response != row.fee.accepted_response)
+        {
+            return Err(refuse("next source payment differs from the selected first response"));
+        }
+        Ok(Some((id, unit)))
+    }
+
     pub(super) fn source_charge_v2(
         &self,
         receipt: &ServiceReceiptRow,
@@ -1750,6 +1785,56 @@ mod selected_source_tests {
         assert_eq!(source_floor(15, 4, 12, 8), None);
         assert_eq!(source_floor(15, 16, 0, 0), None);
         assert_eq!(source_floor(u64::MAX, 0, 0, 1), None);
+    }
+
+    #[test]
+    fn next_first_response_tracks_accepted_order_payment_and_detach_at_equal_daa() {
+        let at = |n: u8, blue, ordinal| AcceptedMaterial {
+            digest: Digest([n; 64]),
+            origin: AcceptedOrigin {
+                accepting_block: NativeHash64([blue as u8; 64]),
+                carrier_block: NativeHash64([19; 64]),
+                carrier_transaction: NativeHash64([n; 64]),
+                accepted_tx_ordinal: ordinal,
+                event_ordinal: 0,
+                accepted_daa: 5,
+                accepted_blue_score: blue,
+            },
+        };
+        let first = |unit, accepted_response| CheckedAssignedSourceResponseV2 {
+            fee: SourceFeeDeltaIntent {
+                receipt_key: NativeRowKey::ServiceReceipt {
+                    case: CaseId(Digest([1; 64])),
+                    kind: SourceKind::Input,
+                    source: Digest([2; 64]),
+                    unit,
+                },
+                result: ResultId(Digest([3; 64])),
+                funding_scope: FundingScopeId(Digest([4; 64])),
+                schedule: Digest([5; 64]),
+                provider: PrincipalId(Digest([6; 64])),
+                amount: 7,
+                accepted_response,
+            },
+            duty: at(20, 6, 1),
+            data_bytes: 18,
+            payment: None,
+        };
+        let mut rows = [first(0, at(1, 8, 1)), first(1, at(2, 7, 4)), first(2, at(3, 7, 3))];
+        let next = |items: &[CheckedAssignedSourceResponseV2]| earliest_unpaid(items.iter()).map(|r| r.fee.accepted_response);
+        let paid = Some((at(9, 9, 1), NativeOutpoint { transaction: NativeHash64([11; 64]), index: 1 }, 0));
+        assert_eq!(next(&rows), Some(at(3, 7, 3)));
+        rows[2].payment = paid;
+        assert_eq!(next(&rows), Some(at(2, 7, 4)));
+        rows[1].payment = paid.map(|(m, p, _)| (m, p, 1));
+        assert_eq!(next(&rows), Some(at(1, 8, 1)));
+        rows[0].payment = paid.map(|(m, p, _)| (m, p, 2));
+        assert_eq!(next(&rows), None);
+        for row in &mut rows {
+            row.payment = None
+        }
+        assert_eq!(next(&rows), Some(at(3, 7, 3)));
+        assert_eq!(next(&[]), None);
     }
 
     #[test]

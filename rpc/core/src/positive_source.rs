@@ -14,6 +14,7 @@ use std::io;
 pub const VIEW: &str = "positive-source-payment-v2";
 /// Same op and query. Opt in so old strict readers never receive new fields.
 pub const ACCOUNTING_VIEW: &str = "positive-source-accounting-v2";
+pub const NEXT_VIEW: &str = "positive-source-next-unpaid-v2";
 pub const MAX_BYTES: usize = 8192;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -444,15 +445,21 @@ impl Observation {
         if !reply.available || reply.view_json.len() > MAX_BYTES || genesis == Hash64::default() {
             return Err(bad());
         }
-        query.key()?;
         let o: Self = serde_json::from_str(&reply.view_json)?;
+        o.check_view(genesis, query, accounting, (reply.found, reply.now_daa))?;
+        Ok(o)
+    }
+
+    fn check_view(&self, genesis: Hash64, query: Query, accounting: bool, envelope: (bool, u64)) -> io::Result<()> {
+        let o = self;
+        query.key()?;
         let expected = if accounting { ACCOUNTING_VIEW } else { VIEW };
         if o.kind != expected
             || o.status.as_ref().is_ok_and(|s| s.basis.is_some() != accounting)
             || !o.read_only
             || o.genesis != genesis
             || o.query != query
-            || o.envelope() != (reply.found, reply.now_daa)
+            || o.envelope() != envelope
             || o.closure_hold != o.status.as_ref().ok().map(Selected::closure_hold)
         {
             return Err(bad());
@@ -465,7 +472,100 @@ impl Observation {
                 return Err(bad());
             }
         }
-        Ok(o)
+        Ok(())
+    }
+}
+
+/// Operator discovery by Result. Empty means there is no unpaid first
+/// response at this tip. It says nothing about pending work or release.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NextQuery {
+    pub selected_parent: Hash64,
+    pub result: Hash64,
+}
+impl NextQuery {
+    pub fn key(self) -> io::Result<String> {
+        if [self.selected_parent, self.result].contains(&Hash64::default()) {
+            return Err(bad());
+        }
+        Ok(format!("{}/{}", self.selected_parent, self.result))
+    }
+    pub fn parse(key: &str) -> io::Result<Self> {
+        if key.len() != 257 {
+            return Err(bad());
+        }
+        let (p, r) = key.split_once('/').ok_or_else(bad)?;
+        if p.len() != 128 || r.len() != 128 {
+            return Err(bad());
+        }
+        let q = Self { selected_parent: p.parse().map_err(|_| bad())?, result: r.parse().map_err(|_| bad())? };
+        if q.key()? != key {
+            return Err(bad());
+        }
+        Ok(q)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NextObservation {
+    kind: String,
+    genesis: Hash64,
+    query: NextQuery,
+    pub status: Result<Option<Observation>, Hold>,
+}
+
+impl NextObservation {
+    pub fn derive(
+        genesis: Hash64,
+        query: NextQuery,
+        answer: Result<Option<(PositiveSourceViewIdV2, PositiveSourcePaymentV2, u64)>, E>,
+    ) -> Self {
+        let status = answer.map_err(Hold::from).and_then(|found| {
+            let Some((v, p, epoch)) = found else { return Ok(None) };
+            let exact = Query {
+                selected_parent: query.selected_parent,
+                result: query.result,
+                request: Hash64::from_bytes(p.request.id().0.0),
+                unit: p.unit,
+            };
+            let o = Observation::derive_view(genesis, exact, Ok((v, p, epoch)), true);
+            if !matches!(o.status?.charge, Charge::Unpaid { .. }) {
+                return Err(Hold::Mismatch);
+            }
+            Ok(Some(o))
+        });
+        Self { kind: NEXT_VIEW.into(), genesis, query, status }
+    }
+
+    pub fn envelope(&self) -> (bool, u64) {
+        match &self.status {
+            Ok(Some(o)) => o.envelope(),
+            _ => (false, 0),
+        }
+    }
+
+    pub fn decode(reply: &crate::GetPalwFenceScheduleResponse, genesis: Hash64, query: NextQuery) -> io::Result<Self> {
+        query.key()?;
+        if !reply.available || reply.view_json.len() > MAX_BYTES || genesis == Hash64::default() {
+            return Err(bad());
+        }
+        let next: Self = serde_json::from_str(&reply.view_json)?;
+        if next.kind != NEXT_VIEW || next.genesis != genesis || next.query != query || next.envelope() != (reply.found, reply.now_daa)
+        {
+            return Err(bad());
+        }
+        if let Ok(Some(o)) = &next.status {
+            if o.query.selected_parent != query.selected_parent
+                || o.query.result != query.result
+                || !matches!(o.status, Ok(Selected { charge: Charge::Unpaid { .. }, .. }))
+            {
+                return Err(bad());
+            }
+            o.check_view(genesis, o.query, true, next.envelope())?;
+        }
+        Ok(next)
     }
 }
 
@@ -552,6 +652,52 @@ mod tests {
         let mut forged = envelope;
         forged.found = true;
         assert!(Observation::decode(&forged, h(22), q).is_err());
+    }
+
+    #[test]
+    fn discovery_separates_empty_from_missing_and_rejects_another_result_or_paid_unit() {
+        let q = query();
+        let target = NextQuery { selected_parent: q.selected_parent, result: q.result };
+        let key = target.key().unwrap();
+        assert_eq!(NextQuery::parse(&key).unwrap(), target);
+        assert!(NextQuery::parse(&q.key().unwrap()).is_err());
+        assert!(Query::parse(&key).is_err());
+        let wire = |n: &NextObservation| {
+            let (found, now_daa) = n.envelope();
+            crate::GetPalwFenceScheduleResponse { available: true, found, now_daa, view_json: serde_json::to_string(n).unwrap() }
+        };
+        let decode = |n: &NextObservation| NextObservation::decode(&wire(n), h(4), target);
+        let mut n = NextObservation::derive(h(4), target, Err(E::Missing));
+        assert_eq!(decode(&n).unwrap().status, Err(Hold::MissingOriginal));
+        n.status = Ok(None);
+        assert_eq!(decode(&n).unwrap().status, Ok(None));
+        let mut s = priced();
+        let mut o = Observation {
+            kind: ACCOUNTING_VIEW.into(),
+            read_only: true,
+            genesis: h(4),
+            query: q,
+            status: Ok(s),
+            closure_hold: Some(s.closure_hold()),
+        };
+        n.status = Ok(Some(o.clone()));
+        assert!(decode(&n).is_err());
+        let Charge::Paid { duty, response, .. } = s.charge else { unreachable!() };
+        s.charge = Charge::Unpaid { duty, response };
+        s.basis.as_mut().unwrap().unit_opening_bytes = 5;
+        s.unit_amount = 6;
+        o.status = Ok(s);
+        o.closure_hold = Some(s.closure_hold());
+        n.status = Ok(Some(o.clone()));
+        assert_eq!(decode(&n).unwrap(), n);
+        assert!(NextObservation::decode(&wire(&n), h(4), NextQuery { selected_parent: h(6), ..target }).is_err());
+        for wrong in [Query { result: h(5), ..q }, Query { unit: 4, ..q }, Query { request: Hash64::default(), ..q }] {
+            n.status = Ok(Some(Observation { query: wrong, ..o.clone() }));
+            assert!(decode(&n).is_err());
+        }
+        o.status.as_mut().unwrap().basis = None;
+        n.status = Ok(Some(o));
+        assert!(decode(&n).is_err());
     }
 
     fn priced() -> Selected {

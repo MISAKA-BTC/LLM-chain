@@ -9,7 +9,8 @@ use kaspa_consensus_core::Hash64;
 use kaspa_rpc_core::api::rpc::RpcApi;
 use misaka_palw_sdk::{
     positive_source::{
-        Charge, Observation, PaymentCandidate, Query, selected_source_accounting, selected_source_candidate, selected_source_payment,
+        Charge, Hold, NextQuery, Observation, PaymentCandidate, Query, selected_next_source_payment, selected_source_accounting,
+        selected_source_candidate, selected_source_payment,
     },
     resident_job::checked_import,
 };
@@ -93,7 +94,24 @@ fn candidate_document(candidate: std::io::Result<Option<PaymentCandidate>>) -> V
     }
 }
 
+fn discovery_status(network: &str, genesis: Hash64, query: NextQuery, hold: Option<Hold>) -> Value {
+    json!({
+        "kind":"positive-source-next-unpaid-v2","version":2,"network":network,"genesis":genesis,
+        "result":query.result,"selectedBlock":query.selected_parent,"readOnly":true,"found":false,
+        "signingAuthorized":false,"spendingAuthorized":false,"reason":hold,
+        "status":if hold.is_some() {"held"} else {"noUnpaidFirstResponse"}
+    })
+}
+
 fn summary(d: &Value) -> String {
+    if d["kind"] == "positive-source-next-unpaid-v2" {
+        let message = if d["status"] == "held" {
+            format!("Discovery held · {}", text(&d["reason"]))
+        } else {
+            "No unpaid first response at this selection. Pending work and other obligations may remain.".to_string()
+        };
+        return format!("Selected block {}\nResult {}\n{}\n", text(&d["selectedBlock"]), text(&d["result"]), message);
+    }
     let mut out = format!(
         "Selected block {}\nRequest {}  Result {}  Unit {}\n",
         text(&d["selectedBlock"]),
@@ -156,15 +174,14 @@ fn summary(d: &Value) -> String {
 
 pub(crate) async fn read(
     ctx: &Ctx,
-    request: Hash64,
     result: Hash64,
-    unit: u64,
+    exact: Option<(Hash64, u64)>,
     json: bool,
     amounts_only: bool,
     service_costs: bool,
     payment_candidate: bool,
 ) -> CliResult {
-    if request == Hash64::default() || result == Hash64::default() {
+    if exact.is_some_and(|(id, _)| id == Hash64::default()) || result == Hash64::default() || (exact.is_none() && amounts_only) {
         return Err(CliError::generic("enter the accepted source RequestId and ResultId"));
     }
     let reader = crate::palw_derived::connect(ctx).await?;
@@ -174,23 +191,36 @@ pub(crate) async fn read(
         let changed = || CliError::generic("selected source ledger or import changed; repeat the read");
         let epoch = checked_import(client, &reader.params).await.map_err(|_| changed())?;
         let parent = client.get_sink().await.map_err(|_| changed())?.sink;
-        let q = Query { selected_parent: parent, request, result, unit };
         let genesis = reader.params.genesis.hash;
-        let observation = if amounts_only {
-            selected_source_payment(client, genesis, q).await
+        let unavailable = |_| CliError::generic("source history unavailable on the configured operator RPC");
+        let query = NextQuery { selected_parent: parent, result };
+        let status = if let Some((request, unit)) = exact {
+            let q = Query { selected_parent: parent, request, result, unit };
+            let o = if amounts_only {
+                selected_source_payment(client, genesis, q).await
+            } else {
+                selected_source_accounting(client, genesis, q).await
+            };
+            Ok(Some(o.map_err(unavailable)?))
         } else {
-            selected_source_accounting(client, genesis, q).await
-        }
-        .map_err(|_| CliError::generic("source history unavailable on the configured operator RPC"))?;
-        let candidate =
-            if payment_candidate { Some(selected_source_candidate(client, &reader.params, &observation).await) } else { None };
+            selected_next_source_payment(client, genesis, query).await.map_err(unavailable)?.status
+        };
+        let observation = status.as_ref().ok().and_then(Option::as_ref);
+        let candidate = match observation {
+            Some(o) if payment_candidate => Some(selected_source_candidate(client, &reader.params, o).await),
+            _ => None,
+        };
         if client.get_sink().await.map_err(|_| changed())?.sink != parent
             || checked_import(client, &reader.params).await.map_err(|_| changed())? != epoch
-            || observation.status.as_ref().is_ok_and(|s| epoch.is_some_and(|e| e != s.import_epoch))
+            || observation.is_some_and(|o| o.status.as_ref().is_ok_and(|s| epoch.is_some_and(|e| e != s.import_epoch)))
             || !client.same_read_session(&session)
         {
             return Err(changed());
         }
+        let observation = match status {
+            Ok(Some(o)) => o,
+            other => return Ok(discovery_status(&ctx.network, genesis, query, other.err())),
+        };
         let mut doc = document(&ctx.network, observation, amounts_only, service_costs)?;
         if let Some(candidate) = candidate {
             doc["paymentCandidate"] = candidate_document(candidate);
@@ -207,6 +237,23 @@ pub(crate) async fn read(
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn discover_unpaid_unit_by_result_excludes_manual_selection_and_keeps_empty_read_only() {
+        let q = NextQuery { selected_parent: Hash64::from_bytes([1; 64]), result: Hash64::from_bytes([2; 64]) };
+        let id = q.result.to_string();
+        let args = ["misaka", "palw", "positive-source-payment", "--result", &id, "--next-unpaid"];
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--payment-candidate", "--json"])).is_ok());
+        for extra in [vec!["--request", id.as_str()], vec!["--unit", "0"], vec!["--amounts-only"]] {
+            assert!(crate::Cli::try_parse_from(args.into_iter().chain(extra)).is_err());
+        }
+        for hold in [None, Some(Hold::Changed)] {
+            let d = discovery_status("devnet-1", Hash64::from_bytes([3; 64]), q, hold);
+            assert_eq!(d["status"], if hold.is_some() { "held" } else { "noUnpaidFirstResponse" });
+            assert!(!d["spendingAuthorized"].as_bool().unwrap());
+            assert!(d.get("paymentCandidate").is_none() && d.get("unit").is_none());
+        }
+    }
     #[test]
     fn source_holds_do_not_emit_payment_amounts_or_take_signing_parameters() {
         let h = |i| Hash64::from_bytes([i; 64]);

@@ -518,6 +518,19 @@ pub trait ConsensusApi: Send + Sync {
         Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Unavailable)
     }
 
+    /// Find the oldest unpaid first response under the selected Result at one
+    /// publication. This does not acquire or extend the responder duty.
+    fn palw_positive_next_source_payment_v2(
+        &self,
+        _parent: crate::Hash64,
+        _result: misaka_palw_positive_contract::identity::ResultId,
+    ) -> Result<
+        Option<(crate::palw_positive_source_read_v2::PositiveSourceViewIdV2, crate::palw_positive_source_read_v2::PositiveSourcePaymentV2)>,
+        crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Unavailable)
+    }
+
     /// Acquire a read session for a literal accepted Positive source request.
     /// The actual implementation revalidates current generation/root/prefix
     /// on each operation. This default grants no duty or completion authority.

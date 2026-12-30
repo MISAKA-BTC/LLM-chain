@@ -3305,14 +3305,17 @@ enum PalwCmd {
         #[arg(long)]
         claim: Option<kaspa_consensus_core::Hash64>,
     },
-    /// Read one assigned Case source unit and its closure holds on the configured operator node.
+    /// Read a Case source unit or discover the next unpaid response on the configured operator node.
     PositiveSourcePayment {
-        #[arg(long)]
-        request: kaspa_consensus_core::Hash64,
+        #[arg(long, required_unless_present = "next_unpaid")]
+        request: Option<kaspa_consensus_core::Hash64>,
         #[arg(long)]
         result: kaspa_consensus_core::Hash64,
-        #[arg(long)]
-        unit: u64,
+        #[arg(long, required_unless_present = "next_unpaid")]
+        unit: Option<u64>,
+        /// Resolve the oldest unpaid first response from this Result's selected Case.
+        #[arg(long, conflicts_with_all = ["request", "unit", "amounts_only"])]
+        next_unpaid: bool,
         #[arg(long)]
         json: bool,
         /// Request only the legacy amounts on a node without the original funding breakdown.
@@ -5715,8 +5718,12 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { palw_position::account(ctx, model, owner, bond.as_deref()).await }),
         Command::Palw(PalwCmd::PositionHoldings { model, owner, bond, claim }) =>
             Box::pin(async move { palw_position::holdings(ctx, model, owner, bond.as_deref(), claim).await }),
-        Command::Palw(PalwCmd::PositiveSourcePayment { request, result, unit, json, amounts_only, service_costs, payment_candidate }) =>
-            Box::pin(positive_source::read(ctx, request, result, unit, json, amounts_only, service_costs, payment_candidate)),
+        Command::Palw(PalwCmd::PositiveSourcePayment {
+            request, result, unit, next_unpaid, json, amounts_only, service_costs, payment_candidate,
+        }) => {
+            let exact = if next_unpaid { None } else { request.zip(unit) };
+            Box::pin(positive_source::read(ctx, result, exact, json, amounts_only, service_costs, payment_candidate))
+        }
         Command::Palw(PalwCmd::ServiceIncomeContract) => Box::pin(palw_position::service_income_contract(ctx)),
         Command::Palw(PalwCmd::ServiceIncome { claim, recipient, successor }) =>
             Box::pin(palw_position::service_income(ctx, claim, recipient, successor)),

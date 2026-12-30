@@ -78,8 +78,13 @@ pub fn source_ids(
     request: Hash64,
     result: Hash64,
 ) -> (misaka_palw_positive_contract::identity::RequestId, misaka_palw_positive_contract::identity::ResultId) {
-    use misaka_palw_positive_contract::identity::{Digest, RequestId, ResultId};
-    (RequestId(Digest(request.as_bytes())), ResultId(Digest(result.as_bytes())))
+    use misaka_palw_positive_contract::identity::{Digest, RequestId};
+    (RequestId(Digest(request.as_bytes())), source_result_id(result))
+}
+
+pub fn source_result_id(result: Hash64) -> misaka_palw_positive_contract::identity::ResultId {
+    use misaka_palw_positive_contract::identity::{Digest, ResultId};
+    ResultId(Digest(result.as_bytes()))
 }
 
 /// Facts only. No combination of these observations authorizes a release.

@@ -93,6 +93,19 @@ pub fn replay_assigned_source_projection_v2(
     now: u64,
     inspect: Option<u64>,
 ) -> Result<(NativeAssignedSourceSnapshotV2, Option<PositiveSourcePaymentV2>), PalwStateV2Error> {
+    replay_assigned_source_lookup_v2(state, backing, result, now, Some((request, inspect)))?.ok_or_else(missing)
+}
+
+/// An explicit request optionally inspects one unit. With no request, find
+/// the oldest still-earned unit under this Result. Only a complete selected
+/// replay with no unpaid first response can produce an empty answer.
+pub fn replay_assigned_source_lookup_v2(
+    state: &PalwChainStateV2,
+    backing: &NativeCommittedAssignedCaseV2,
+    result: ResultId,
+    now: u64,
+    lookup: Option<(RequestId, Option<u64>)>,
+) -> Result<Option<(NativeAssignedSourceSnapshotV2, Option<PositiveSourcePaymentV2>)>, PalwStateV2Error> {
     if state.last_point().map(|p| p.block) != Some(backing.parent())
         || state.state_root() != backing.parent_state_root()
         || result != backing.pin().result
@@ -104,6 +117,22 @@ pub fn replay_assigned_source_projection_v2(
         return Err(refuse("source read archive does not match the rooted Case"));
     }
     let (machine, totals) = replay_assigned_court_and_sources_v2(state, backing, &bundle)?;
+    let material = backing.material();
+    let schedule = &material.native_preimages.source_policy.work;
+    let scan = if lookup.is_none() { u64::try_from(machine.source_responses.len()).map_err(|_| capacity())? } else { 0 };
+    let (request, inspect) = match lookup {
+        Some(target) => target,
+        None => {
+            if state.last_point().is_none_or(|p| p.daa_score > now) {
+                return Err(refuse("source discovery precedes the selected Case"));
+            }
+            if schedule.court_operation_work(0, scan, 0, 0).map_err(refuse)? > machine.remaining_work {
+                return Err(capacity());
+            }
+            let Some((id, unit)) = machine.next_source_unit_v2(totals.unpaid_units.units)? else { return Ok(None) };
+            (id, Some(unit))
+        }
+    };
     let ledger = machine.source_ledger.as_ref().ok_or_else(missing)?;
     let retained = ledger.request(request).ok_or_else(missing)?;
     if retained.request.id() != request
@@ -121,7 +150,6 @@ pub fn replay_assigned_source_projection_v2(
         return Err(refuse("source read lacks its funded Case"));
     };
     source::payments::cursor::check_head(&funding, &bundle.case, &pin.head)?;
-    let material = backing.material();
     if funding.consent.scope != funding_scope(ledger.result(), ledger.service(), &funding.basis)
         || funding.basis.schedule != material.native_preimages.case_fees.id()
         || machine.settled_source_fee != funding.fee.paid
@@ -129,10 +157,9 @@ pub fn replay_assigned_source_projection_v2(
         return Err(refuse("source read funding scope differs from original service"));
     }
     let count = request.end.checked_sub(request.first).ok_or_else(capacity)?;
-    let schedule = &material.native_preimages.source_policy.work;
     // Keep the original work ceiling even though replay already classified
     // every first response by its actual selected debit.
-    let controls = ledger.quoted_units_v2().checked_add(count).ok_or_else(capacity)?;
+    let controls = ledger.quoted_units_v2().checked_add(count).and_then(|n| n.checked_add(scan)).ok_or_else(capacity)?;
     if schedule.court_operation_work(0, controls, 0, 0).map_err(refuse)? > machine.remaining_work {
         return Err(refuse("source read projection exceeds the original replay work"));
     }
@@ -242,7 +269,7 @@ pub fn replay_assigned_source_projection_v2(
     } else {
         None
     };
-    Ok((
+    Ok(Some((
         NativeAssignedSourceSnapshotV2 {
             request,
             result: ledger.result().clone(),
@@ -259,7 +286,7 @@ pub fn replay_assigned_source_projection_v2(
             _lease: lease,
         },
         payment,
-    ))
+    )))
 }
 
 #[test]
