@@ -349,3 +349,30 @@ Python対象回帰は運転準備154件、ドリル342件、Genesis 7件。Rust�
 ツリー外の `../evidence/t12-devnet-succession/` に `python28fixed.log` 353件、`direct28fixed.log` 196件、`genesis28fixed.log` 9件の結果を保存した。合計558件成功。過去のRust321件は再実行件数に加算しない。集計は `verified28.json`。再読取は `inspect28.py`、`offline26c/results28.json` と各間隔の `supply28.json`。T13側 `f899a274f9` と未コミット作業を含む一時indexの仮マージは共通12ファイル、競合なし。記録は `merge28all.log`。実マージと結合版CIは未実施。共通API予約枠の不足により外部送信なし、入出力0、採用なし。
 
 [固定分割の検査](#w11-26)は1秒・2秒とも不成立。署名前の実供給保証は未取得。観測結果を将来の生成権や容量として扱わない。[再開条件](#w11-27)は維持する。新規Devnet会期、無人Final、公開作業はいずれも0件。46項目とTB1追加6群の実績には計上しない。
+
+<a id="w11-29"></a>
+### 2026-12-30　起動前の容量と選択履歴の担当順
+
+対象は新規Genesisの専用搬送候補。採択 [2d81ecbd3b](tb1-carriage-final-handoff.md) と[選択辺ごとの予約](../rfc/0014-exec-schedule-and-capacity.md#tb1-selected-reservation)を照合した。Python版は `df59fce450acb4ca8a01c3d4132acc2eac07189d`。Rustの差分がないため [固定ビルド](#w11-27) の `177c0a44109509f3d6f61c875f7bc64f25b9b2c1` を使用。
+
+|入口|照合するもの|試験結果|
+|---|---|---|
+|direct_launch.prepare → direct_preflight.require_genesis_capacity|元のGenesis、規則ID、実行物、署名前の必要配分を照合。供給確認は引き続きseal_paidでも行う|1秒・2秒の実行物の読取結果で両方とも[固定分割](#w11-26)に不足。8台の起動仕様、DB、署名の作成前に停止。旧版の読み戻しに変更なし|
+|direct_resident._projection と _agreed_lease|初代Leaseの6資源、4席の鍵、担保負担、各段階、元の役務・証拠期限、選択元、通番と4席のCLIの導出結果|署名前の合成回帰。4席で同じ値でも委任や選択元と違えば拒否。専用Leaseは所有者と担当の8、時刻票3、生成者1、支払入力最低1で検証13以上。実際の入力、手数料、保持量は選択時に再検査|
+|tb1_selected_series._resident_read → tb1_control_history.verify|開始・Lease収録ヘッダーの時刻から担当順の起点を再計算。通常収録を含め、同じ席番号に戻る4枠の改変、別の権限・予約、費用・storage Mass・署名数の欠落を拒否|8台を模したRPC回帰で再編時の受理子の取り直しと原本再読込を確認。停止中の実引継ぎ、再編、Pruned IBDの実機判定は未達|
+
+外部証跡は `../evidence/t12-devnet-succession/`。対象回帰 `python29fixed.log` 355件、`direct29fixed.log` 201件、`genesis29fixed.log` 9件、計565件成功。`verified29.json` でCargo.lock、既存実行物6本と過去のRust321件の記録を照合した。今回の回帰件数に過去分は含めない。`bare29.json`、`offline26c/results29.json`、各間隔の `supply29.json` に起動前の停止と各6件の異常入力の結果を保存した。T13側 `ba5f654015` の作業中差分を含む仮マージは共通12ファイル、競合なし、差分検査成功（`merge29all.log`）。実マージと全体CIは未実施。GPT APIは共通枠の予約上限で送信なし。入力・出力0、採用なし。
+
+#### 市場保管と初代Leaseの競合
+
+両Genesis単体では取引規則は未選択。以下はT13-MARKET-1を選択する場合の必要条件。計算結果は `stock29.json`。初代登録時のMass不足とは別に判定する。
+
+- [listing::stock_per_lane](../../consensus/core/src/palw_state_v2/fast_vss/listing.rs) は6時間保持分36、準備2、現行1の39周期を計上する。各周期に独立した5対と9件の公開用予約を取る。1レーンの下限は 39 × (5 × 1,223,392 + 9 × 65,536) = 261,564,576 バイト。
+- [market_preparation_fits](../../consensus/core/src/palw_state_v2/fast_cycle.rs) は最初の有償EXEC・PANEL用に別途1対を求める。1レーンでも計262,787,968バイトとなり、9,437,184バイトの段階枠を253,350,784バイト超える。さらに実際の記録、索引、担保、計画と履歴が必要。1件目の終了時に保持中の原本を消さない。後続2件目に対する予約は実際の重なりで判断する。
+- [reserve_marketとend_market](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/supply.rs) は新規上場の市場ごとに専用レーンを確保し、[40回の終了時](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/control.rs)に解放する。仮に6市場を同時開設すれば1,570,610,848バイト以上、予約変更上限54以上が必要。6有償モデルという条件から同時上場数を推定しない。GC2の既定共有枠640 MiBと[市場のDB上限](../rfc/0018-storage-pruning-and-ibd.md#t13-market-envelope)はTB1が自由に使える空きではない。
+
+#### 新規Genesisに限る解消案と再開条件（未採択）
+
+1. 同じ署名済み義務を実際に二重計上している場合のみ、選択親、root、取込世代、規則ID、所有者、義務ID、原本、拘束期限を全て照合して一度計上する。異なる独立回・別目的の原本を同一視しない。市場分は原本共有だけで解消できる根拠がない。市場の証拠保管者と実容量を新規契約で明示し、全体の保存上限、既存のCourt予約と原期限を満たすことを別途立証する。
+2. 登録、開始、Lease、SCHEDULE公開に異なる絶対選択辺を割り当てられる範囲を確定する。SCHEDULEの段階はBlueとDAA、常駐Leaseは合意時刻も使う。異なる時計を換算せず、重なる可能性が残る部分は合算する。単に最大値だけ取る変更では不可。受理子、通常取引、Court、GC2、ROLEの枠を保護し、実際の署名・支払前、受付、再編とIBD後に同じ配分を再現する。
+3. 既存契約の固定分割は維持。新規Genesisで適用する配分・保持契約を確定後、通常受付の同じ規則で必要な全位置と独立原資を先取りできることを確認する。実供給を認定するネイティブ照会と停止時の引継ぎも必要。現在は不足を解除しない。会期開始0、実測Final 0、46項目とTB1追加6群は実機未判定。公開Testnet12の規則、資産、期限、DBは変更なし。
