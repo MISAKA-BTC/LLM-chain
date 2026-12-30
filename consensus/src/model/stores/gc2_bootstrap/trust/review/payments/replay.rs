@@ -84,6 +84,32 @@ fn selected_edge(cut: Publication, edge: &Edge<'_>, reader: Reader<'_>) -> io::R
     read_edge(cut, edge, |tip, child| reader.read_route(|native| native.gc2_read_payment_edge_v3(tip, child)))
 }
 
+// A detached export remains the independently reviewed end of the
+// commitment, never a selected point. Only use its original tail beyond
+// the exact join. Missing native history before that join is a hold.
+fn displaced_edges<'a>(
+    cut: Publication,
+    current: Publication,
+    prior: Hash64,
+    through: Hash64,
+    original: &[Edge<'a>],
+    native: &'a [Gc2ReviewedPaymentEdgeV3],
+) -> io::Result<Vec<Edge<'a>>> {
+    confirm_publication(cut, current)?;
+    if native.len() >= original.len() {
+        return Err(invalid("missing detached recovery payment tail"));
+    }
+    let mut rows = reserved(original.len())?;
+    for row in native {
+        rows.push(observed_edge(cut, row)?);
+    }
+    if rows.as_slice() != &original[..native.len()] || rows.last().map_or(prior, |edge| edge.block) != through {
+        return Err(invalid("native payment replay differs from the selected recovery prefix"));
+    }
+    rows.extend_from_slice(&original[native.len()..]);
+    Ok(rows)
+}
+
 pub(in super::super) struct Replay<'a> {
     cut: Publication,
     opening: Opening<'a>,
@@ -180,17 +206,38 @@ impl<'a> Opening<'a> {
         params: &Params,
         reader: Reader<'_>,
     ) -> io::Result<(Inherited<'a>, Hash64, u64)> {
-        let (_, _, authenticated, prior_root) = self.read_anchors(guard, target, approved, cut, params, reader)?;
+        let (prior, corrected, authenticated, prior_root) = self.read_anchors(guard, target, approved, cut, params, reader)?;
         guard.reviewing(Progress::PaidCommitment);
         let _ = self.require_verifier()?;
         guard.reviewing(Progress::Payments);
-        let prefix = self.displaced(
+        let mut native = Vec::new();
+        let prefix = self.read_displaced_prefix(
             guard.manifest,
             target,
             export,
-            |edge| selected_edge(cut, edge, reader).map(drop),
+            |edge| {
+                native.try_reserve(1).map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+                native.push(selected_edge(cut, edge, reader)?);
+                Ok(())
+            },
             |block| reader.ancestor(block, cut.tip),
         )?;
+        let Inherited::Displaced { through, .. } = &prefix else {
+            return Err(invalid("expected a displaced recovery payment export"));
+        };
+        guard.reviewing(Progress::PaidCommitment);
+        let rows = displaced_edges(cut, publication(reader)?, guard.manifest.block, *through, self.payments, &native)?;
+        // Both protected points were opened on this publication. The
+        // orphaned export itself must never be passed to a live reader.
+        let observed = Opening {
+            key: self.key,
+            verifier: self.verifier,
+            payments: &rows,
+            prior_external: prior.rows(),
+            corrected_external: corrected.rows(),
+            exported_external: self.exported_external,
+        };
+        observed.recompute(guard.manifest, target, export)?;
         Ok((prefix, prior_root, authenticated))
     }
 
@@ -338,6 +385,47 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
 
 #[cfg(test)]
 #[test]
+fn displaced_payment_recomputation_uses_native_rows_through_the_exact_join_only() {
+    let h = Hash64::from_u64_word;
+    let cut = Publication { tip: h(1), generation: 2, import_epoch: 3 };
+    let drain = [(h(4), PalwPayoutV2 { payload: h(5), amount: 6 })];
+    let archive = [
+        Edge { parent: h(7), block: h(8), coinbase: h(9), drain: &drain },
+        Edge { parent: h(8), block: h(10), coinbase: h(11), drain: &[] },
+        Edge { parent: h(10), block: h(12), coinbase: h(13), drain: &drain },
+    ];
+    let mut observed: Vec<_> = archive
+        .iter()
+        .map(|edge| Gc2ReviewedPaymentEdgeV3 {
+            tip: cut.tip,
+            generation: cut.generation,
+            parent: edge.parent,
+            block: edge.block,
+            coinbase: edge.coinbase,
+            drain: edge.drain.to_vec(),
+        })
+        .collect();
+    let rows = displaced_edges(cut, cut, h(7), h(10), &archive, &observed[..2]).unwrap();
+    assert_eq!(rows.as_slice(), &archive[..]);
+    assert_eq!(rows[0].drain.as_ptr(), observed[0].drain.as_ptr());
+    assert_ne!(rows[0].drain.as_ptr(), archive[0].drain.as_ptr());
+    assert_eq!(rows[2].drain.as_ptr(), archive[2].drain.as_ptr());
+    drop(rows);
+    // An empty drain is still a mandatory observation at the join.
+    assert!(displaced_edges(cut, cut, h(7), h(10), &archive, &observed[..1]).is_err());
+    assert!(displaced_edges(cut, cut, h(7), h(8), &archive, &observed[..2]).is_err());
+    assert!(displaced_edges(cut, cut, h(7), h(12), &archive, &observed).is_err());
+    let changed = Publication { import_epoch: cut.import_epoch + 1, ..cut };
+    assert_eq!(displaced_edges(cut, changed, h(7), h(10), &archive, &observed[..2]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    observed[0].drain[0].1.amount += 1;
+    assert!(displaced_edges(cut, cut, h(7), h(10), &archive, &observed[..2]).is_err());
+    observed[0].generation += 1;
+    assert_eq!(displaced_edges(cut, cut, h(7), h(10), &archive, &observed[..2]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(displaced_edges(cut, cut, h(7), h(7), &archive, &[]).unwrap().as_slice(), &archive[..]);
+}
+
+#[cfg(test)]
+#[test]
 fn detached_export_replays_shared_native_drains_and_empty_edges_without_external_locks() {
     use super::super::super::tests::local;
     let dir = kaspa_database::utils::get_kaspa_tempdir();
@@ -370,7 +458,8 @@ fn detached_export_replays_shared_native_drains_and_empty_edges_without_external
     };
     let replay = |changed| {
         let mut visited = Vec::new();
-        opening.displaced(
+        let mut native = Vec::new();
+        let prefix = opening.read_displaced_prefix(
             old,
             target,
             h(7),
@@ -396,10 +485,16 @@ fn detached_export_replays_shared_native_drains_and_empty_edges_without_external
                     }
                     Ok(row)
                 })
-                .map(drop)
+                .map(|row| native.push(row))
             },
             |block| Ok(block == h(4) || block == h(5)),
         )?;
+        let Inherited::Displaced { through, .. } = prefix else { panic!() };
+        let actual = displaced_edges(cut, cut, old.block, through, &edges, &native)?;
+        let observed = Opening { payments: &actual, ..opening };
+        observed.recompute(old, target, h(7))?;
+        let wrong = Opening { key: Binding { commitment: h(30), ..opening.key }, ..observed };
+        assert!(wrong.recompute(old, target, h(7)).is_err());
         Ok::<_, io::Error>(visited)
     };
     assert_eq!(replay(h(99)).unwrap(), [target.block, h(4), h(5)]);

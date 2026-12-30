@@ -48,7 +48,9 @@ type Recompute =
     fn(ManifestV1, ManifestV1, Hash64, &[Edge<'_>], External<'_>, External<'_>, Option<(Hash64, External<'_>)>) -> io::Result<Hash64>;
 
 impl<'a> Opening<'a> {
-    fn displaced(
+    // Decide which archive edges are still required before native replay.
+    // The paid verifier runs on those observations in replay_protected_prefix.
+    fn read_displaced_prefix(
         self,
         old: ManifestV1,
         target: ManifestV1,
@@ -56,7 +58,7 @@ impl<'a> Opening<'a> {
         read: impl FnMut(&Edge<'a>) -> io::Result<()>,
         selected: impl FnMut(Hash64) -> io::Result<bool>,
     ) -> io::Result<Inherited<'a>> {
-        let required = self.recompute(old, target, export)?;
+        let required = self.inventory(old, target, export)?;
         let end = selected_prefix(self.payments, required, selected)?;
         let prefix = &self.payments[..end];
         let last = prefix.last().map_or(target.block, |edge| edge.block);
@@ -1384,10 +1386,12 @@ fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_r
     let moved = invalid_rows.iter_mut().find(|row| row.request == other.request).unwrap();
     moved.paid.as_mut().unwrap().prefix.block = h(24);
     let wrong = Opening { exported_external: Some((h(24), External { locks: &[], payouts: &invalid_rows })), ..opening };
-    assert!(wrong.displaced(old, target, h(24), |_| panic!("unverified payment reached native replay"), |_| panic!()).is_err());
+    assert!(
+        wrong.read_displaced_prefix(old, target, h(24), |_| panic!("unverified payment reached native replay"), |_| panic!()).is_err()
+    );
     let mut visited = Vec::new();
     let retained = opening
-        .displaced(
+        .read_displaced_prefix(
             old,
             target,
             h(24),
@@ -1404,7 +1408,7 @@ fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_r
     for missing in [target.block, h(21), receipt.block, h(23)] {
         assert!(
             opening
-                .displaced(
+                .read_displaced_prefix(
                     old,
                     target,
                     h(24),
@@ -1435,7 +1439,7 @@ fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_r
     assert!(Settlements::default().check_paid(&rows, |_| Err(io::ErrorKind::NotFound.into())).is_err());
     let unchanged = Opening { exported_external: Some((h(24), original)), ..opening };
     let unspent = unchanged
-        .displaced(
+        .read_displaced_prefix(
             old,
             target,
             h(24),
