@@ -2,12 +2,30 @@
 //! the existing selected reverse walk. A release with no refund or judgment
 //! has no payout leg at all. Its retained custody obligations still matter.
 use super::*;
+use sha3::{Digest, Sha3_512};
 use upload::ServiceIds;
+
+// Local to the reverse walk. No new receipt ID or payment authority.
+// Stream each canonical carrier once, including provider approvals,
+// contributing blocks and input identities. Clone the hash state at the
+// parent boundary, never the signed lease or the part bodies.
+fn fingerprints(prefix: &[Carrier], added: &[Carrier]) -> io::Result<(Hash64, Hash64)> {
+    let mut hash = Sha3_512::new();
+    for row in prefix {
+        borsh::to_writer(&mut hash, row)?;
+    }
+    let prior = Hash64::from_bytes(hash.clone().finalize().into());
+    for row in added {
+        borsh::to_writer(&mut hash, row)?;
+    }
+    Ok((prior, Hash64::from_bytes(hash.finalize().into())))
+}
 
 #[derive(Default)]
 pub(super) struct Receipts {
     deposits: BTreeMap<Hash64, ServiceIds>,
     reserves: BTreeSet<Hash64>,
+    carriers: BTreeMap<Hash64, Hash64>,
 }
 
 impl Receipts {
@@ -41,7 +59,43 @@ impl Receipts {
                 return Err(invalid());
             }
             Ok(())
-        })
+        })?;
+        if self.carriers.insert(book.times.claim, fingerprints(&[], records)?.1).is_some() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    // A matching balance or provider share does not establish which
+    // publication and delivery transactions survived a slot handoff.
+    // Stop at the first deposit: the earlier publication can be outside
+    // the payment walk and is already bound by the selected prefix.
+    pub(super) fn rewind_carriers(
+        &mut self,
+        block: Hash64,
+        claim: Hash64,
+        before: Option<&Journal>,
+        after: &Journal,
+    ) -> io::Result<()> {
+        if after.book.entries.is_empty() {
+            return if self.carriers.contains_key(&claim) { Err(invalid()) } else { Ok(()) };
+        }
+        let expected = self.carriers.get_mut(&claim).ok_or_else(invalid)?;
+        let prefix = before.map_or(&[][..], |j| j.accepted.as_slice());
+        let added = after.accepted.strip_prefix(prefix).ok_or_else(invalid)?;
+        let (prior, next) = fingerprints(prefix, added)?;
+        if *expected != next || added.iter().any(|c| !matches!(c.record, Record::Publish(..)) && c.at.block != block) {
+            return Err(invalid());
+        }
+        if before.is_some_and(|j| !j.book.entries.is_empty()) {
+            *expected = prior;
+        } else {
+            if prefix.iter().any(|c| !matches!(c.record, Record::Publish(..))) {
+                return Err(invalid());
+            }
+            self.carriers.remove(&claim);
+        }
+        Ok(())
     }
 
     // A slot number is reusable, its provider account is not. At a
@@ -141,7 +195,7 @@ impl Receipts {
     }
 
     pub(super) fn finish(self) -> io::Result<()> {
-        if !self.deposits.is_empty() || !self.reserves.is_empty() {
+        if !self.deposits.is_empty() || !self.reserves.is_empty() || !self.carriers.is_empty() {
             return Err(invalid());
         }
         Ok(())
@@ -603,6 +657,40 @@ mod tests {
     }
 
     #[test]
+    fn open_storage_rewind_preserves_both_signed_statements_even_for_a_zero_share() {
+        let (first, part, records) = reserved_filing();
+        let claim = first.times.claim;
+        let opening = journal(&first, &money::derive(&first).unwrap(), &records);
+        let mut ready = opening.clone();
+        ready.accepted.push(continuation(&records[2], &part));
+        ready.book.append(part.clone()).unwrap();
+        ready.finish(Observed { block: part.accepted.block, daa: 3, ms: part.accepted.ms }).unwrap();
+        assert!(ready.book.releases.is_empty());
+        let setup = || {
+            let mut audit = Receipts::default();
+            audit.bind_storage(&ready.book, &ready.accepted, &ready.balances, &BTreeMap::new()).unwrap();
+            audit
+        };
+        // The Book, the pending amount and even the signer list match.
+        // A different approval cannot take the selected statement's place.
+        for i in 0..2 {
+            let mut old = opening.clone();
+            let mut new = ready.clone();
+            for j in [&mut old, &mut new] {
+                let Record::Publish(_, approvals) = &mut j.accepted[i].record else { unreachable!() };
+                approvals[2].signature[0] ^= 1;
+            }
+            assert!(new.accepted.starts_with(&old.accepted));
+            assert!(setup().rewind_carriers(part.accepted.block, claim, Some(&old), &new).is_err());
+        }
+        let mut audit = setup();
+        audit.rewind_carriers(part.accepted.block, claim, Some(&opening), &ready).unwrap();
+        assert!(setup().finish().is_err());
+        audit.rewind_carriers(part.origin.block, claim, None, &opening).unwrap();
+        audit.finish().unwrap();
+    }
+
+    #[test]
     fn continuation_reopens_the_same_provider_terms_before_rewinding_the_delivery_credit() {
         let h = Hash64::from_u64_word;
         let (first, part, records) = reserved_filing();
@@ -644,6 +732,12 @@ mod tests {
         let next = |audit: &mut CourtPaymentAuditV3, parent: &Journal, child: &Journal| {
             audit.rewind(&point(part.accepted.block, 3), &[credit(part.fee_recipient, 5, 10), edge(Some(parent), child)], None)
         };
+        let mut other = ready.clone();
+        other.accepted.last_mut().unwrap().source_block = h(152);
+        assert!(next(&mut setup(), &opening, &other).is_err());
+        let mut absent = opening.clone();
+        absent.accepted.pop();
+        assert!(next(&mut setup(), &absent, &ready).is_err());
         let mut changed = opening.clone();
         let terms = &mut changed.book.entries.get_mut(&case).unwrap().start.quote.providers;
         terms[0].bytes -= 1;

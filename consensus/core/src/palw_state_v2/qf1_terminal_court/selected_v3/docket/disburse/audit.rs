@@ -143,6 +143,7 @@ impl CourtPaymentAuditV3 {
             .checked_add(book.entries.len() as u64)
             .and_then(|n| n.checked_add(displayed))
             .and_then(|n| n.checked_mul(1024))
+            .and_then(|n| n.checked_add(crate::palw_native_resource_v1::btree_node_envelope_bytes_v1::<Hash64, Hash64>() as u64))
             .and_then(|n| n.checked_add(borsh::object_length(book).ok()? as u64))
             .ok_or_else(invalid)?;
         let lease = reserve_native_pending_requests_v1(bytes).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
@@ -155,9 +156,7 @@ impl CourtPaymentAuditV3 {
             }
             Ok(row.map_or(0, |p| p.amount))
         })?;
-        if !book.releases.is_empty() {
-            self.receipts.bind_storage(book, records, &balances, &self.sources)?;
-        }
+        self.receipts.bind_storage(book, records, &balances, &self.sources)?;
         if let Some(fixed) = failure {
             self.prepare_cuts(book, contract, fixed)?;
         }
@@ -322,6 +321,7 @@ impl CourtPaymentAuditV3 {
                     }
                     let next = decode(new.as_deref().ok_or_else(invalid)?)?;
                     let previous = old.as_deref().map(decode).transpose()?;
+                    self.receipts.rewind_carriers(block, claim, previous.as_ref(), &next)?;
                     if matches!(next.book.times.failure, Some(Failure::NotCertified | Failure::CertifiedUnsettled))
                         && previous.as_ref().is_none_or(|j| j.book.times.failure.is_none())
                     {
