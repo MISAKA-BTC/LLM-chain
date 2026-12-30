@@ -1954,20 +1954,39 @@ fn personal_service_replay(wrong_recipient: bool) {
         boundary.check_archived_assignment_debit_v2((&prefix, &tip), delta, (frame, Some(open)), tx, &populated, None)
     };
     boundary.check_populated_data(&tx, &populated, 0).unwrap();
+    let payment = (&tx, populated.as_slice(), 0);
+    let states = (&prefix, &tip, &tip);
     if wrong_recipient {
+        assert!(archive::join_step(states, payment, &frame, &after).is_err());
         assert!(archived(&delta, &tx).is_err());
         return;
     }
     archived(&delta, &tx).unwrap();
     check_next_service(aux, new_head, next.funding_outpoint, row, marker);
-    assert_eq!(archive::join_step(&prefix, &tx, &frame, &after).unwrap(), f);
-    assert!(archive::join_step(&tip, &tx, &frame, &after).is_err());
+    assert_eq!(archive::join_step(states, payment, &frame, &after).unwrap(), f);
+    assert!(archive::join_step((&tip, &tip, &tip), payment, &frame, &after).is_err());
+    assert!(archive::join_step(states, (&tx, &populated, 1), &frame, &after).is_err());
+    let mut altered = populated.clone();
+    altered[0].amount += 1;
+    assert!(archive::join_step(states, (&tx, &altered, 0), &frame, &after).is_err());
+    for key in [
+        (PALW_SETTLEMENT_ONCE_TABLE_V1, row.once.digest.0.to_vec()),
+        (KERNEL_AUX_TABLE, Body::AssignmentSettlement(row).key().encode()),
+    ] {
+        let mut lost = tip.clone();
+        lost.kernel_route.as_mut().unwrap().aux.remove(&key).unwrap();
+        assert!(archive::join_step((&prefix, &lost, &tip), payment, &frame, &after).is_err());
+        assert!(archive::join_step((&prefix, &tip, &lost), payment, &frame, &after).is_err());
+    }
+    let mut displaced = tip.clone();
+    insert(&mut displaced.kernel_route.as_mut().unwrap().aux, Body::AssignmentSettlement(redirected));
+    assert!(archive::join_step((&prefix, &displaced, &displaced), payment, &frame, &after).is_err());
     let mut changed = after.clone();
     changed.liability_floor -= 1;
-    assert!(archive::join_step(&prefix, &tx, &frame, &changed).is_err());
+    assert!(archive::join_step(states, payment, &frame, &changed).is_err());
     let mut changed = frame;
     changed.payload.digest.0[0] ^= 1;
-    assert!(archive::join_step(&prefix, &tx, &changed, &after).is_err());
+    assert!(archive::join_step(states, payment, &changed, &after).is_err());
     for invalid in [
         None,
         Some(AssignmentRelayOpenV2 { refund_before: 501, ..open }),
@@ -1981,6 +2000,7 @@ fn personal_service_replay(wrong_recipient: bool) {
     let mut torn = tip.clone();
     let frame_key = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal: head.next_ordinal };
     torn.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, frame_key.encode())).unwrap();
+    assert!(archive::join_step((&prefix, &torn, &tip), payment, &frame, &after).is_err());
     assert!(
         boundary.check_archived_assignment_debit_v2((&prefix, &torn), &delta, (frame, Some(open)), &tx, &populated, None).is_err()
     );

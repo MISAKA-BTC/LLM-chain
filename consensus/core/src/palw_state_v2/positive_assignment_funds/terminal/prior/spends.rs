@@ -2,6 +2,7 @@
 //! A Case source payment belongs to its separate Case journal.
 use super::*;
 use misaka_palw_positive_contract::assignment::funding_relay_rows::{FundingRelayAuthorizationRowV2, FundingRelayCustodyRowV2};
+use settlement::archive::check_group;
 
 pub(in super::super) struct Spends<'a> {
     pub(in super::super) prefix: &'a PalwChainStateV2,
@@ -55,8 +56,6 @@ impl<'a> Spends<'a> {
             return None;
         }
         let prior = PositiveRowsV2::new(before);
-        let a = prior.assignment(assignment).ok()?;
-        let expected = frame.append_to(Some(&a.journal), a.journal.retention_until_daa).ok()?;
         // The first subsequent Assignment control still owns the post-spend
         // cursor. A further payment may replace it before closure.
         let after = match self.controls.get(i.checked_add(1)?) {
@@ -64,73 +63,12 @@ impl<'a> Spends<'a> {
             None => self.prefix,
         };
         let post = PositiveRowsV2::new(after);
-        let mut advanced = a.assignment.clone();
-        if advanced.last_event != a.journal.origin || !precedes(advanced.last_event, at) {
-            return None;
-        }
-        advanced.last_event = at;
-        if post.read(NativeRowKey::Assignment(assignment)).ok()??.body != NativeRowBody::Assignment(advanced)
-            || post.read(NativeRowKey::AssignmentJournalHead(assignment)).ok()??.body != NativeRowBody::AssignmentJournalHead(expected)
-            || post.read(key).ok()??.body != NativeRowBody::AssignmentJournalFrame(frame)
-            || prior.read(key).ok()?.is_some()
-        {
-            return None;
-        }
+        let a = settlement::archive::paid_control(&prior, &post, frame)?;
         let after_aux = &after.kernel_route_state_v1()?.aux;
         check_group(&before.kernel_route_state_v1()?.aux, after_aux, &self.prefix.kernel_route_state_v1()?.aux, group)?;
         self.remaining = self.remaining.checked_sub(1)?;
         Some(Event { prior, post, after_aux, a, carrier, payload: frame.payload })
     }
-}
-
-// The ordinal belongs to (Assignment, leg, party), not to one payer.
-// In particular a J service can follow an A service or another J's.
-// Compare the actual preceding debit and its once marker, even when the
-// accounts are replayed separately and their coins have since rotated.
-fn check_group(before: &Aux, after: &Aux, selected: &Aux, group: &[AssignmentSettlementRow]) -> Option<()> {
-    let first = group.first()?;
-    let key = |ordinal| {
-        (
-            KERNEL_AUX_TABLE,
-            NativeRowKey::AssignmentSettlement { assignment: first.assignment, leg: first.leg, party: first.party, ordinal }.encode(),
-        )
-    };
-    let once = |row: &AssignmentSettlementRow| (PALW_SETTLEMENT_ONCE_TABLE_V1, row.once.digest.0.to_vec());
-
-    // Only the first row can depend on the old tail. A second refund
-    // tranche or service in the same carrier has no independent prefix.
-    settlement::check_selected_payment_tail(before, first).ok()?;
-    if let Some(ordinal) = first.ordinal.checked_sub(1) {
-        let prev = key(ordinal);
-        let NativeRowBody::AssignmentSettlement(row) = NativeRowValue::decode(&prev.1, selected.get(&prev)?).ok()?.body else {
-            return None;
-        };
-        for entry in [prev, once(&row)] {
-            retained(before, selected, entry.clone())?;
-            retained(after, selected, entry)?;
-        }
-    }
-    let mut previous = None;
-    for row in group {
-        if row.assignment != first.assignment
-            || row.funding != first.funding
-            || row.origin != first.origin
-            || row.debit != first.debit
-            || previous.is_some_and(|p| !crate::palw_positive_assignment_funds_v2::assignment_payment_follows_v2(p, row))
-        {
-            return None;
-        }
-        // Each input row was decoded from the closure prefix. Match its
-        // original bytes on the first post-spend image, never a later tip.
-        for entry in [key(row.ordinal), once(row)] {
-            if before.contains_key(&entry) {
-                return None;
-            }
-            retained(after, selected, entry)?;
-        }
-        previous = Some(row);
-    }
-    settlement::check_payment_tail(after, group.last()?).ok()
 }
 
 // A bound registration is immutable until spent. A different reservation
@@ -310,6 +248,17 @@ mod tests {
         add(&mut wrong, AssignmentSettlementRow { recipient: f.authorization.refund_payload, ..old });
         assert!(check_group(&wrong, &after, &selected, &group).is_none());
         let prior_marker = (PALW_SETTLEMENT_ONCE_TABLE_V1, old.once.digest.0.to_vec());
+        let original = before[&prior_marker].clone();
+        let obligation = PalwSettlementObligationV1::assignment_service_v2(old.assignment, old.receipt.digest, old.party);
+        let marker = assignment_marker(obligation, first.debit, old.amount, old.origin.accepted_daa);
+        for image in [&mut before, &mut after, &mut selected] {
+            image.insert(prior_marker.clone(), borsh::to_vec(&marker).unwrap());
+        }
+        assert!(check_group(&before, &after, &selected, &group).is_none());
+        for image in [&mut before, &mut after, &mut selected] {
+            image.insert(prior_marker.clone(), original.clone());
+        }
+        check_group(&before, &after, &selected, &group).unwrap();
         before.remove(&prior_marker);
         assert!(check_group(&before, &after, &selected, &group).is_none());
         add(&mut before, old);

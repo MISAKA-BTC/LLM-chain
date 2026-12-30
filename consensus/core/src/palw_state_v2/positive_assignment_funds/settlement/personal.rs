@@ -14,6 +14,60 @@ use misaka_palw_positive_contract::{
     identity::principal,
 };
 
+/// Reopen the populated J input, every paid output, the exact op12 list
+/// and the single locked remainder. Neither the active prover nor today's
+/// UTXO set determines a historical beneficiary or the original fee.
+pub(in super::super) fn debit(
+    f: &AssignmentProverFundingRow,
+    event: AcceptedMaterial,
+    group: &[AssignmentSettlementRow],
+    case: Option<misaka_palw_positive_contract::identity::CaseId>,
+    tx: &Transaction,
+    entries: &[crate::tx::UtxoEntry],
+    fee: u64,
+) -> Option<(NativeOutpoint, u64)> {
+    use crate::palw_native_settlement_v1::conditional;
+    let current = f.current_outpoint?;
+    let at = event.origin;
+    let owner = kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes();
+    let created = f.last_settlement.map_or(f.funding_origin, |m| m.origin);
+    if !assignment_tx_precedes_v2(created, at)
+        || tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+        || tx.id().as_bytes() != at.carrier_transaction.0
+        || !tx.id_is_current()
+        || group.is_empty()
+        || group.len() > 2
+        || !conditional::locked_input(tx, entries, native_assignment_outpoint_v2(current), created, f.remaining().ok()?, &owner)
+    {
+        return None;
+    }
+    let mut spend = conditional::Spend::new(tx);
+    for row in group {
+        if row.assignment != f.assignment
+            || row.origin != at
+            || row.once.origin != at
+            || row.amount == 0
+            || row.debit != current
+            || row.leg != AssignmentSettlementLegV2::ServiceFee
+            || row.funding != AssignmentSettlementFundingV2::Prover(f.consent.prover)
+        {
+            return None;
+        }
+        spend.pay(&row.recipient.0, row.amount).ok()?;
+    }
+    receipts::ordered(tx.payload.strip_prefix(&[1, 0, 176])?, f.assignment, case, group.iter().map(|row| Ok((row.leg, row.receipt))))
+        .ok()?;
+    if spend.paid() > f.earned_service_due {
+        return None;
+    }
+    let paid = f.fee.paid.checked_add(spend.paid())?;
+    let tail = spend.finish(entries.iter().map(|e| e.amount), &owner, 0, 0).ok()?;
+    if tail.gross_fee != fee || tail.continued != f.initial_locked.checked_sub(paid)? {
+        return None;
+    }
+    Some((NativeOutpoint { transaction: at.carrier_transaction, index: tail.continuation? }, paid))
+}
+
 /// The terminal service history and the accepted delta use the same
 /// debit. No other leg, accrued service, lease or identity may change.
 pub(in super::super) fn reconcile(

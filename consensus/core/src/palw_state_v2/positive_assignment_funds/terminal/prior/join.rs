@@ -201,56 +201,11 @@ impl Cursor {
         entries: &[UtxoEntry],
         fee: u64,
     ) -> Option<Self> {
-        let at = event.origin;
-        let owner = kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes();
-        let created = self.last.map_or(f.funding_origin, |m| m.origin);
-        if !crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(created, at)
-            || tx.id().as_bytes() != at.carrier_transaction.0
-            || !tx.id_is_current()
-            || group.is_empty()
-            || group.len() > 2
-            || !conditional::locked_input(
-                tx,
-                entries,
-                native_assignment_outpoint_v2(self.current),
-                created,
-                f.remaining().ok()?,
-                &owner,
-            )
-        {
+        if f.current_outpoint != Some(self.current) || f.last_settlement != self.last || f.fee.paid != self.paid {
             return None;
         }
-        let mut spend = conditional::Spend::new(tx);
-        for row in group {
-            if row.origin != at
-                || row.debit != self.current
-                || row.leg != AssignmentSettlementLegV2::ServiceFee
-                || row.funding != AssignmentSettlementFundingV2::Prover(f.consent.prover)
-            {
-                return None;
-            }
-            spend.pay(&row.recipient.0, row.amount).ok()?;
-        }
-        settlement::receipts::ordered(
-            tx.payload.strip_prefix(&[1, 0, 176])?,
-            f.assignment,
-            case,
-            group.iter().map(|row| Ok((row.leg, row.receipt))),
-        )
-        .ok()?;
-        if spend.paid() > f.earned_service_due {
-            return None;
-        }
-        let paid = self.paid.checked_add(spend.paid())?;
-        let tail = spend.finish(entries.iter().map(|e| e.amount), &owner, 0, 0).ok()?;
-        if tail.gross_fee != fee || tail.continued != f.initial_locked.checked_sub(paid)? {
-            return None;
-        }
-        Some(Self {
-            current: NativeOutpoint { transaction: at.carrier_transaction, index: tail.continuation? },
-            paid,
-            last: Some(event),
-        })
+        let (current, paid) = settlement::personal::debit(f, event, group, case, tx, entries, fee)?;
+        Some(Self { current, paid, last: Some(event) })
     }
 }
 

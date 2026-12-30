@@ -185,41 +185,194 @@ pub(in crate::palw_state_v2) fn retained_join(
     (&current == original).then_some(false).ok_or_else(mismatch)
 }
 
-// The native archive checked Full and every literal receipt at load time.
-// When a Case reopens a paid J, walk only its actual predecessors back to F.
-// An equal-sized A payment or another prover cannot explain the continuation.
+// Full spends have separate fixed slots. Neither their order nor a reorg
+// may silently substitute an older partial payment or a different journal.
+pub(in super::super) fn retained(prefix: &Aux, selected: &Aux, key: (u8, Vec<u8>)) -> Option<()> {
+    (prefix.get(&key)? == selected.get(&key)?).then_some(())
+}
+
+// The ordinal belongs to (Assignment, leg, party), not to one payer.
+// In particular a J service can follow an A service or another J's.
+// Compare the actual preceding debit and its once marker, even when the
+// accounts are replayed separately and their coins have since rotated.
+pub(in super::super) fn check_group(before: &Aux, after: &Aux, selected: &Aux, group: &[AssignmentSettlementRow]) -> Option<()> {
+    let first = group.first()?;
+    let key = |ordinal| {
+        (
+            KERNEL_AUX_TABLE,
+            NativeRowKey::AssignmentSettlement { assignment: first.assignment, leg: first.leg, party: first.party, ordinal }.encode(),
+        )
+    };
+    // Matching bytes on every image are insufficient if all copies
+    // point to a different debit, amount or worker obligation.
+    let once = |row: &AssignmentSettlementRow| {
+        let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, row.once.digest.0.to_vec());
+        let marker = marker_data(&key.1, selected.get(&key)?, row).ok()?;
+        if row.once.origin != row.origin
+            || (row.leg == AssignmentSettlementLegV2::ServiceFee
+                && marker.obligation
+                    != PalwSettlementObligationV1::assignment_service_v2(row.assignment, row.receipt.digest, row.party))
+        {
+            return None;
+        }
+        Some(key)
+    };
+
+    // Only the first row can depend on the old tail. A second refund
+    // tranche or service in the same carrier has no independent prefix.
+    super::check_selected_payment_tail(before, first).ok()?;
+    if let Some(ordinal) = first.ordinal.checked_sub(1) {
+        let prev = key(ordinal);
+        let NativeRowBody::AssignmentSettlement(row) = NativeRowValue::decode(&prev.1, selected.get(&prev)?).ok()?.body else {
+            return None;
+        };
+        for entry in [prev, once(&row)?] {
+            retained(before, selected, entry.clone())?;
+            retained(after, selected, entry)?;
+        }
+    }
+    let mut previous = None;
+    for row in group {
+        if row.assignment != first.assignment
+            || row.funding != first.funding
+            || row.origin != first.origin
+            || row.debit != first.debit
+            || previous.is_some_and(|p| !crate::palw_positive_assignment_funds_v2::assignment_payment_follows_v2(p, row))
+        {
+            return None;
+        }
+        // Each input row was decoded from the selected prefix. Match its
+        // original bytes on the first post-spend image, never a later tip.
+        for entry in [key(row.ordinal), once(row)?] {
+            if before.contains_key(&entry) {
+                return None;
+            }
+            retained(after, selected, entry)?;
+        }
+        previous = Some(row);
+    }
+    super::check_payment_tail(after, group.last()?).ok()
+}
+
+// A and J share one Assignment journal. Reopen the control at its actual
+// pre-payment Use. Neither an eventual Case nor another control's post-state
+// can supply a missing payment frame.
+#[inline(never)]
+pub(in super::super) fn paid_control(
+    prior: &PositiveRowsV2<'_>,
+    post: &PositiveRowsV2<'_>,
+    frame: AssignmentJournalFrameRow,
+) -> Option<crate::palw_positive_rows_v2::assignment::PositiveAssignmentRowsV2> {
+    let assignment = frame.header.assignment;
+    let at = frame.header.origin;
+    let key = NativeRowKey::AssignmentJournalFrame { assignment, ordinal: frame.header.ordinal };
+    let a = prior.assignment(assignment).ok()?;
+    let expected = frame.append_to(Some(&a.journal), a.journal.retention_until_daa).ok()?;
+    let mut advanced = a.assignment.clone();
+    if advanced.last_event != a.journal.origin
+        || !crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(advanced.last_event, at)
+    {
+        return None;
+    }
+    advanced.last_event = at;
+    if post.read(NativeRowKey::Assignment(assignment)).ok()??.body != NativeRowBody::Assignment(advanced)
+        || post.read(NativeRowKey::AssignmentJournalHead(assignment)).ok()??.body != NativeRowBody::AssignmentJournalHead(expected)
+        || post.read(key).ok()??.body != NativeRowBody::AssignmentJournalFrame(frame)
+        || prior.read(key).ok()?.is_some()
+        || post.read(NativeRowKey::AssignmentUse(assignment)).ok()?.map(|v| v.body) != a.use_row.map(NativeRowBody::AssignmentUse)
+    {
+        return None;
+    }
+    Some(a)
+}
+
+// Service ordinals are dense across A and all J for this worker, even
+// when LE key order wraps. Locate the first unused ordinal in the actual
+// pre-payment image. Each preceding control could pay at most two units.
+// The adjacent row, once keys and actual post-image are checked separately.
+fn first_service_ordinal(limit: u64, mut present: impl FnMut(u64) -> bool) -> Option<u64> {
+    let (mut lo, mut hi) = (0, limit.checked_mul(2)?);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if present(mid) {
+            lo = mid.checked_add(1)?;
+        } else {
+            hi = mid;
+        }
+    }
+    (!present(lo)).then_some(lo)
+}
+
+// Reopen a J even when the prover has retired. Compare the actual payment
+// with the first subsequent Assignment prefix and with the retained tip.
+// No other J or poster payment can stand in for this coin.
+#[inline(never)]
 pub(in crate::palw_state_v2) fn join_step(
-    prefix: &PalwChainStateV2,
-    tx: &Transaction,
+    (prefix, post, selected): (&PalwChainStateV2, &PalwChainStateV2, &PalwChainStateV2),
+    (tx, populated, fee): (&Transaction, &[crate::tx::UtxoEntry], u64),
     frame: &AssignmentJournalFrameRow,
     current: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
 ) -> Result<misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow, PalwStateV2Error> {
-    let key = NativeRowKey::AssignmentProverFunding { assignment: current.assignment, prover: current.consent.prover };
-    let Some(NativeRowBody::AssignmentProverFunding(old)) =
-        PositiveRowsV2::new(prefix).read(key).map_err(|_| mismatch())?.map(|r| r.body)
-    else {
+    use misaka_palw_positive_contract::identity::principal;
+    let before = &prefix.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
+    let after = &post.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
+    let tip = &selected.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
+    let id = current.assignment;
+    let key = NativeRowKey::AssignmentProverFunding { assignment: id, prover: current.consent.prover };
+    let rows = PositiveRowsV2::new(prefix);
+    let Some(NativeRowBody::AssignmentProverFunding(old)) = rows.read(key).map_err(|_| mismatch())?.map(|v| v.body) else {
         return Err(mismatch());
     };
     let next = current.current_outpoint.ok_or_else(mismatch)?;
-    let before = old.current_outpoint.ok_or_else(mismatch)?;
-    let paid = current.fee.paid.checked_sub(old.fee.paid).ok_or_else(mismatch)?;
-    if frame.header.assignment != current.assignment
+    if frame.header.assignment != id
         || frame.header.kind != AssignmentJournalEventKindV2::Settlement
         || current.last_settlement != Some(frame.payload)
         || frame.header.origin != frame.payload.origin
-        || tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-        || tx.payload.get(7) != Some(&12)
-        || next.transaction.0 != tx.id().as_bytes()
-        || tx.inputs.first().is_none_or(|input| input.previous_outpoint != native_assignment_outpoint_v2(before))
         || !matches!(next.index, 1 | 2)
-        || !crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(
-            old.last_settlement.map_or(old.funding_origin, |s| s.origin),
-            frame.header.origin,
-        )
     {
         return Err(mismatch());
     }
-    personal::reconcile(old.clone(), current, paid, next, frame.payload).ok_or_else(mismatch)?;
+    check_preceding_frame(before, frame)?;
+    let installed = PositiveRowsV2::new(post);
+    let a = paid_control(&rows, &installed, *frame).ok_or_else(mismatch)?;
+    let Some(NativeRowBody::AssignmentProverFunding(f)) = installed.read(key).map_err(|_| mismatch())?.map(|v| v.body) else {
+        return Err(mismatch());
+    };
+    if &f != current
+        || installed.read(NativeRowKey::AssignmentFunding(id)).map_err(|_| mismatch())?.map(|v| v.body)
+            != Some(NativeRowBody::AssignmentFunding(a.funding))
+    {
+        return Err(mismatch());
+    }
+    let case = a.use_row.map(|u| u.case);
+    let party = principal(&a.assignment.worker_key);
+    let address = |ordinal| {
+        (
+            KERNEL_AUX_TABLE,
+            NativeRowKey::AssignmentSettlement { assignment: id, leg: AssignmentSettlementLegV2::ServiceFee, party, ordinal }.encode(),
+        )
+    };
+    let first = first_service_ordinal(frame.header.ordinal, |n| before.contains_key(&address(n))).ok_or_else(mismatch)?;
+    let read = |ordinal| {
+        let key = address(ordinal);
+        let NativeRowBody::AssignmentSettlement(row) = native(&key.1, tip.get(&key).ok_or_else(mismatch)?)? else {
+            return Err(mismatch());
+        };
+        crate::palw_positive_rows_v2::restore::check_replayed_join_service_v2(before, &row).map_err(|_| mismatch())?;
+        Ok(row)
+    };
+    let mut lines = [read(first)?; 2];
+    if next.index == 2 {
+        lines[1] = read(first.checked_add(1).ok_or_else(mismatch)?)?;
+        if (lines[0].receipt.origin == old.funding_origin) == (lines[1].receipt.origin == old.funding_origin) {
+            return Err(mismatch());
+        }
+    }
+    let group = &lines[..next.index as usize];
+    check_group(before, after, tip, group).ok_or_else(mismatch)?;
+    let (outpoint, paid) = personal::debit(&old, frame.payload, group, case, tx, populated, fee).ok_or_else(mismatch)?;
+    let amount = paid.checked_sub(old.fee.paid).ok_or_else(mismatch)?;
+    personal::reconcile(old.clone(), current, amount, outpoint, frame.payload).ok_or_else(mismatch)?;
     Ok(old)
 }
 
@@ -558,6 +711,23 @@ mod tests {
     use super::*;
     use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
     use crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
+
+    #[test]
+    fn retired_service_uses_the_shared_numeric_tail_across_interleaved_accounts() {
+        // The actual worker can have an A and many J. The first gap
+        // comes from accepted controls, never from a dense Join number.
+        for n in [0, 1, 2, 255, 256, 257, 65536] {
+            let mut reads = 0;
+            let ordinal = first_service_ordinal(32768, |i| {
+                reads += 1;
+                i < n
+            });
+            assert_eq!(ordinal, Some(n));
+            assert!(reads <= 18);
+        }
+        assert!(first_service_ordinal(2, |_| true).is_none());
+        assert!(first_service_ordinal(u64::MAX, |_| false).is_none());
+    }
 
     #[test]
     fn poster_relay_follows_open_and_the_actual_debit_not_a_later_control_at_the_same_daa() {

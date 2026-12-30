@@ -132,11 +132,7 @@ pub(super) fn fixed_units(
 
 type Aux = BTreeMap<(u8, Vec<u8>), Vec<u8>>;
 
-// Full spends have separate fixed slots. Neither their order nor a reorg
-// may silently substitute an older partial payment or a different journal.
-fn retained(prefix: &Aux, selected: &Aux, key: (u8, Vec<u8>)) -> Option<()> {
-    (prefix.get(&key)? == selected.get(&key)?).then_some(())
-}
+use settlement::archive::retained;
 
 // A partial debit replaces the spend cursor, not the identity of its
 // original R. Compare the selected bytes with the authenticated closing

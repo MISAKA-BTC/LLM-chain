@@ -441,10 +441,29 @@ impl NativeAssignmentRulesV2 {
                     if debit.origin() != last.origin || frame.header.ordinal != ordinal {
                         return Err(refusal("personal payment differs from retained carrier"));
                     }
+                    // The service ordinal search, writer frames and previous split
+                    // use numeric bisection. At most two services, with up to
+                    // three frame searches and one earlier obligation per line.
+                    let levels = u64::from(u64::BITS - ordinal.leading_zeros()) + 1;
+                    let bytes = borsh::object_length(debit.transaction())
+                        .map_err(refusal)?
+                        .checked_add(controls[pos].raw().len())
+                        .ok_or_else(capacity)?;
+                    charge(remaining, 0, 64 + 9 * levels, u64::try_from(bytes).map_err(refusal)?)?;
+                    let (record, _) = close::reopen_control(&controls[pos], id, ordinal, policy.max_frame_bytes)?;
+                    if record.frame() != frame {
+                        return Err(refusal("personal debit differs from the original populated control"));
+                    }
                     let before = debit.prefix_state().map_err(|_| missing_assignment_history())?;
+                    // Another account can pay this same worker before this J
+                    // moves again. Only the very next prefix owns its tail.
+                    let immediate = match controls.get(pos + 1) {
+                        Some(next) => next.carriage().prefix_state().map_err(|_| missing_assignment_history())?,
+                        None => state,
+                    };
                     let prior = super::super::positive_assignment_funds::settlement::archive::join_step(
-                        before,
-                        debit.transaction(),
+                        (before, immediate, state),
+                        (debit.transaction(), debit.entries(), debit.fee()),
                         &frame,
                         &account,
                     )?;
