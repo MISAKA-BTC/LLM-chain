@@ -9654,3 +9654,5 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - mine-paid-series で初回の署名済みOriginalと選択Finalを確認後に次の新規登録を許可。2件それぞれの原本と4台の同一Claim Final、両者の選択順と再編後の一致を観測。既署名の復元は旧契約を維持。自動実動に先立ち、専用リポジトリ外 ../evidence/t12-devnet-succession/ の resume05 に版と再開点を記録し、check05 → node05 の順でCLIとFinal readerを検証する。
 
 - P0の初回回帰は984fec7e19。読取ツールの版照合と間接原本の固定後に resume06 の固定候補で再検証し、通常の隔離用6実行物を build06 へ記録する。実動用は既定の tb1-paired-test.toml の最適化を維持し、回帰用の最適化変更を持ち込まない。
+
+- 12月30日 P0 のネイティブ固定版033b443cf2は check06、node06、build06 と6本の版照合を完了。旧試験の固定版を変更せず、新しい検査入口 testnet12_tb1_short_candidate.py を追加。短期の入力検査結果 short-check06.json と対象回帰 python06b.log、python06-opsb.log を保存。[100倍時計による診断、実時間と合意日の判定、実動の再開点](docs/maintenance/t12-devnet-succession-progress.md#p0固定候補と100倍速の適用範囲2026-12-30)を参照。実走、全体CI合格、公開切替は未確認。

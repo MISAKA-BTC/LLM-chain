@@ -46,8 +46,12 @@ def stamp(path):
 
 def verify(assets):
     """Read the large model in place. Never copy it into a new session."""
+    return _verify_assets(assets, PINS)
+
+
+def _verify_assets(assets, pins):
     records = {}
-    for name,pin in PINS.items():
+    for name,pin in pins.items():
         path = getattr(assets,name)
         records[name] = stamp(path)
         with os.fdopen(os.open(path,os.O_NOFOLLOW|os.O_RDONLY|os.O_NONBLOCK),'rb') as stream:
