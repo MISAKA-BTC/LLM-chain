@@ -13,7 +13,7 @@
 | [0001/11.7.1/先取り](t13-recovery-closure-0001.md) | ②・統合① | [§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)　`4e19a9bf17` の新規CALL受付条件、発効表、全方式・全経路の合算と再生を照合 | 静的分は割当前、動的分は実行前、料金とcacheで緩和しない |
 | [0001/11.8/信頼起点](t13-recovery-closure-0001.md) | ②・統合① | [§11.8.1](../rfc/0001-principles-and-governance.md#t13-trust-anchor)　`dd7f485a83` で保全記録の再検査と中継。独立復帰の適用、全署名・払出経路と全同期方式での照合 | 同一保全先での停止と復帰資料の照合は `fad0452e81`・`dfa73c54a9` |
 | [0009/GC2/進行中](t13-recovery-closure-0009.md) | ②・統合① | [§15.2](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　`acef930879` の原登録・応答同意と `1ecb6895b6` の原資別再検算に受付時の認証済みStartと専用拘束・公開原本を接続 | 有償upload、申立途中 |
-| [0009/GC2/放棄](t13-recovery-closure-0009.md) | ②・統合① | [§15.2](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　放棄記録と未使用額の一回返還を検査済み差分から同時確定 | upload・進捗期限 |
+| [0009/GC2/放棄](t13-recovery-closure-0009.md) | [188で実装確認](t13-implementation-finish92-handoff.md#handoff188) | [§15.2](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　放棄記録と未使用額の一回返還を検査済み差分から同時確定 | upload・進捗期限 |
 | [0009/GC2/再利用](t13-recovery-closure-0009.md) | ②・統合① | [§15.4](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　世代別の再割当と旧原本の保全 | 現active・bytes・検証量・総枠 |
 | [0009/GC2/全費用](t13-recovery-closure-0009.md) | ②・統合① | [§15.3](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　見積と受取先の照合、終端で差額精算 | 先頭占有、全part、裁定、保存 |
 | [0009/GC2/費用分離](t13-recovery-closure-0009.md) | ②・統合① | [§15.3](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　費目・受取先別の残高と一回支出 | 占有料・実費・返金・没収 |

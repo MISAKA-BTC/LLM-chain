@@ -182,3 +182,5 @@
 第186回 LLMarket `b1561a7dd3 bbd86108ff dc8bcff5f0 55bcfc03bb 595d5e845d`、Studio `690996f`。[C口の全要求、解放後の留保、TFO2、復旧後の選択履歴とWallet購入待ち](t13-implementation-finish92-handoff.md#handoff186)。0001・0009・0010・0012・0018。要修正19行を継続。
 
 第187回 LLMarket `de65ed8707 b0261b68df 6f976a2bf5 2f9b5f582c 553f183a9a`、Studio `9bd839f`。[J交代、C口の数量、GC2履歴下限、TFO2、復旧審査とWallet購入](t13-implementation-finish92-handoff.md#handoff187)。0001・0009・0010・0012・0018。要修正19行を継続。
+
+第188回 LLMarket `8a3abd13c0 e395fdcc8c 17b14682c6 fae497468c c7cbe966b8`、Studio `0a3d95b`。[A口の留保、継続原資、放棄と返金、VSS、復旧とWallet補填](t13-implementation-finish92-handoff.md#handoff188)。0001・0009・0010・0012・0018。99行は実装確認78、要修正18、検証のみ1、外部待ち2。R07の範囲は放棄記録と未使用額の同時返還。

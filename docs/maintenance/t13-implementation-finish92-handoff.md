@@ -1743,3 +1743,34 @@ LLMarket Rust 27ファイル +988/−268、新規回帰6件と既存回帰の改
 ### 統合
 
 LLMarket Rust 23ファイル +803/−258、新規回帰10件と既存回帰の拡張。Studio 2ファイル +51/−18、既存回帰を拡張。LLMarket統合先 `e18e8117c3`、Studio `44faee8`、復旧枝 `84193b6da2` と仕様枝を含む仮マージで競合なし。累積の構文確認はLLMarket Rust 881（関数内断片1件含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。構文確認と整形確認は別。統合版と同じ作業中のAGENTS.mdはコミット対象外。[合成API](t13-recovery-closure-api.md)は必要予約額に届かず8件ともプレビューのみ。採用・課金なし。型検査、ビルド、回帰実行、実動検証、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、資金操作、配備、pushなし。
+
+<a id="handoff188"></a>
+## 第188回　A口の一回消費、継続原資、放棄返金とWalletの補填
+
+第187回のLLMarket `95cc06fedf`、Studio `9bd839f` からの差分。T13新規Genesis。[①の全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds188)。99行は実装確認78、要修正18、検証のみ1、承認・外部入力待ち2。固定91行は73と18。4親に残件がある。5 RFCの780要件IDは維持し、各版の履歴は当時の判定として読む。
+
+### 原資と支払
+
+- R01・R02・R20〜R25・R30、`8a3abd13c0`。従来の候補は費目、種類、受領書、当事者の組を重複検査し、保存時の債権IDとは別の判定だった。qualify_assignment_spend_v2 と保存が AssignmentAuthorizedDueV2::obligation を共用する。返還は元outpoint・費目・既返還額、役務とburnは原債権を維持。poster_reserves_preserved_v2 を候補と再生で共用し、役務既得額は実支払分しか減らせない。accepted_funding_row_v2 は直前の実支出と選択位置を比較する。
+- `e395fdcc8c`。check_restored_custody_v1 → SelectedFundingV2::check_restored_utxos_v2。選択UTXO照合では既存の原資ごとの減少額から元入力分を引き、残りと継続入力の一回消費行合計、最終DAAを突合。追加索引なし。口ごとの金額、受取人と時系列の正本は従来の履歴再生とFundingCarriers。残高や合計だけで履行を推定しない。
+- 回帰 `partial_preview_cannot_erase_other_legs_or_duplicate_a_refund_under_another_receipt`、`partial_preview_cannot_repeat_a_single_burn_across_fee_and_surplus`、`payer_signed_partial_op12_projects_without_inventing_acceptance`、`later_poster_debit_preserves_every_earned_and_returned_tranche`、`selected_assignment_coin_requires_the_original_or_exact_paid_continuation_at_the_same_cut`。候補の算術fixtureは支払権を作らない。§11の後任・先代を結ぶ署名原本、全口の終端と支出を束ねる受付、帰責別の役務と実返金は残る。r1からの読み替えなし。
+
+### 放棄と保管
+
+- R07を実装確認。RFC-0009 §15.2のうち放棄記録と未使用額の一回返還。GC2CRT03は未発効。通常の selected_v3::observe → docket::plan → Journal::finish → Book::sweep で有効partの反映後に原期限超過を判定。money::derive、visit_holds、disburse::enqueue と DOCKET の同一差分で元の署名済み返還先へ計上し、未決の保管分を留保する。check_child、replay_selected、check_replayed_payouts で撤回と再適用を確認。CourtPaymentAuditV3::rewind と verify_coinbase_transaction は実支出を照合する。
+- `17b14682c6` は個別照会 check_gc2_court_upload_step_v3 の check_credit_edge を補強。親の実払出し、同じ口への全加算、子残高までを検査。この照会の製品内呼出しは未確認。通常の書込みと全差分再生は上記の既存経路を照合した。回帰 `abandoned_refund_crosses_the_real_parent_drain_and_each_shared_key_addition_once`、`ordered_last_piece_precedes_sweep_and_only_the_original_branch_has_a_refund`、`selected_refund_reopens_unused_storage_but_never_consumes_a_signed_provider_hold`、`payout_restore_uses_ordered_drain_not_later_credit_or_one_identical_output`。
+- R09・R10・R13・R14・R26は要修正。Publish・First・Nextでは適時事件を妨げた供給障害、各保管者の全期間の履行と失権の認証原本が不足。未取得で不履行を推定しない。不成功時の全支払・解放も未完。
+
+### 認可と復旧
+
+- R03・R04、`fae497468c`。preview_plan → first_child_may_fit で登録鍵を再利用し、実行と同じVSS走査を子の枠で見積もる。再送や不成功の検査を含む。旧CALLの選択列、登録再読とReadyが入らない組は発効保留を維持。全搬送元と内部呼出しの通算が残る。回帰 `legacy_mixed_sources_keep_the_full_selected_stream_before_execution`、`fee_preview_skips_full_ready_and_failed_enrollment_copies_before_selecting_a_sibling`、`schedule_vss_counts_all_attempted_phases_but_not_skipped_or_bootstrap_rows`。
+- R05・R17、`c7cbe966b8`。gc2_checkpoint_ready_v1 → gc2_check_published_origin_v3 → check_published_prefix。取込み元、独立起点、confirmed、secure、先端と保全した実DBを同一世代で照合。回帰 `live_checkpoint_requires_the_published_anchor_confirmed_in_the_same_physical_view`。隔離専用。Archivalを含む全同期方式の接続、通知・保全喪失・合意障害と修正版profileの復帰、独立承認原本が残る。
+
+### 採掘分のWallet付与
+
+- 仕様 `6261f0c428`。新契約の登録済み64バイトpayloadを元のJob、Ticket、Final、Bond、受付版から開く。maturity_candidate と maturity の check_capacity、install_market は payment_target → destination を使い、永久LPは同じ宛先と支払時の増分を再検査する。旧Bond残高の移行なし。注文は accepted_for_market → authenticated_first_payer_key。中間移転、追加鍵、市場用のFalcon登録・EVM接続は不要。D07の認可は維持。回帰 `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell`。
+- Studio `0a3d95b`。保有照会と採掘結果で Allocation::amounts_match を共用。SDKの checked_allocation と MinimalReviewRewardQuoteV1::validate に合わせ、実発行＋未発行＝名目、payer補填＋未発行＝名目の20分の1の切捨てを直接付与で照合する。旧応答の成熟状態欠落を未取得として扱う。回帰 holdings_publication_counters_are_optional_canonical_decimal_strings、position_balance_must_belong_to_the_registered_award_destination_even_after_sale と UI の direct miner credits follow the registered recipient を拡張。新しいDB、署名、資産台帳なし。
+
+### 統合
+
+LLMarket Rust 19ファイル +613/−77、新規回帰5件と既存回帰の拡張。Studio 5ファイル +45/−17、既存回帰を拡張。LLMarket統合先 `e18e8117c3`、Studio `44faee8`、復旧枝 `84193b6da2` と仕様枝を含む仮マージで競合なし。累積の構文確認はLLMarket Rust 881（関数内断片1件含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。構文確認と整形確認は別。統合版と同じ作業中のAGENTS.mdはコミット対象外。[合成API](t13-recovery-closure-api.md)は必要予約額に届かず8件ともプレビューのみ。採用・課金なし。型検査、ビルド、回帰実行、実動検証、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、資金操作、配備、pushなし。
