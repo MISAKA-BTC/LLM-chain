@@ -2765,3 +2765,15 @@ kaspadは既定でevmを含み標準DevnetはDAA 0発効。非搭載版の `nati
 - R05・17、8fe62a893d。再受理の予約を起動・独立審査と通常writerで受理時の未払行・DAAに照合。未払のままでも原本欠落は保留、同じ変更で支払済みなら予約・署名・実支払を個別照合。回帰 `unpaid_reacceptance_uses_the_exact_reviewed_reservation_or_reopens_its_native_block`、`writer_reopens_reaccepted_reservations_before_and_after_same_transition_payment`。独立配布・承認・既払の原本と原因別解除は未完。
 
 064df47670以降のRust 9ファイル +455/−69、追加回帰5件。Studio 867deaeは今回変更なし。99行は実装確認80、要修正16、検証のみ1、外部待ち2。R19・63・66は実証担当。構文確認はRust 1055・旧復旧枝26・Studio 30、Python 116、TOML 7、lock 1、JSON 3、TS/TSX 30とproto。合成APIは共通予算不足で8件のプレビュー照合のみ。①が型検査・ビルド・回帰・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds232)を行う。T13公開Genesis未承認。公開操作なし。
+
+<a id="handoff233"></a>
+## 233　現在Rの署名期限、既入金後の支払、再停止時の保護点
+
+- R01系、206c93d460。これまでの現存するペアの署名検査と実UTXOの選択照合に、当時のOpenから必須の原資を引き直す検査を追加。check_journalsとPrunedのwrite_ownerからcheck_retained_relay_cursors_v2へ渡す。残高のあるA・消費済みAssignmentのC・旧担当を含む各Jについて現在のoutpointから両行を読み、Fullのrelay_cursorと既存の各口の予約・金額検査を再使用。退任者も元の加入上限と当該Assignmentの範囲だけを走査し、原本のメモリ・読取予算不足は保留する。残額ゼロの口や旧協調契約を追加のR必須条件に含めない。中間Rの保管、Fullが別途開くJの初期原本、署名検査、支払履歴の義務は維持。
+- 受付・部分精算・Full・復元に共通のcovered_until_daaを使用する。署名期間と実保管期限の短い方から元のrollback余裕を控除し、保管延長で短い署名を補えないようにした。GC期限は旧来の実保管値。新しい口座、wire、DB行なし。①の対象は `selected_open_alone_decides_whether_restored_money_requires_relay_workspace`、`retained_join_requires_a_complete_live_pair_even_after_retirement_but_not_after_discharge`、`retained_join_rotation_checks_the_current_coin_and_original_refund_tail_independently`、拡張 `pending_case_rotation_requires_the_selected_case_reservation_and_a_positive_debit`、`pending_poster_rotation_reopens_the_unspent_account_and_bound_pair_on_both_edges`。
+- R06系、6046d60102。既Firstの固定下限も元の署名済み履歴、登録と世代、既解放を確認し、下限後の入金・通常費・原期限での失敗と解放・実coinbaseの出金を照合。後半の照合だけで旧給付の総額を決めない。対象は `funded_checkpoint_owns_the_entire_first_block_but_not_a_later_tied_extension`、`pending_deposits_require_actual_drains_without_inventing_a_first_edge`、`retained_next_after_a_funded_prefix_never_supplies_the_missing_total`。
+- R05・17、61fed32004。旧発行元が停止した時の保護点を、独立審査で開く同じ起点のヘッダー時刻に照合。初回の保存時刻がない場合も後継の保護点で埋めない。対象は `stopped_payment_replay_uses_only_its_own_retained_header_and_never_renews_the_clock`、拡張 `repeated_stop_after_an_ordinary_update_keeps_the_original_owner_across_each_move`。
+
+99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名済み目録、閉鎖・再提示・Fullの通常受付、下限前のFirst元入金と給付帰属、提供者別の全期間履行・失権、独立承認・既払原本と原因別の解除が残る。R19・63・66は実証担当。通常市場のnative認可とD07を維持。EVM非搭載での有償運転は未達。
+
+76e2727b3b以降のRust 21ファイル +582/−41、回帰追加7件。Studio 867deaeは変更なし。構文確認はRust 1056・旧復旧枝26・Studio 30、Python 116、TOML 7、lock 1、JSON 3、TS/TSX 30とproto。合成APIは予算不足で8件のプレビューとハッシュ照合のみ。①が型検査・ビルド・回帰・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds233)を実施する。公開操作なし。
