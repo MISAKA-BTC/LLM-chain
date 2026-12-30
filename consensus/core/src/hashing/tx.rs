@@ -104,7 +104,7 @@ fn write_transaction<T: HasherBase>(hasher: &mut T, tx: &Transaction, encoding_f
 }
 
 #[inline(always)]
-fn write_input<T: HasherBase>(hasher: &mut T, input: &TransactionInput, encoding_flags: TxEncodingFlags) {
+pub(crate) fn write_input<T: HasherBase>(hasher: &mut T, input: &TransactionInput, encoding_flags: TxEncodingFlags) {
     write_outpoint(hasher, &input.previous_outpoint);
     if !encoding_flags.contains(TxEncodingFlags::EXCLUDE_SIGNATURE_SCRIPT) {
         hasher.write_var_bytes(input.signature_script.as_slice()).update([input.sig_op_count]);
@@ -121,10 +121,14 @@ fn write_outpoint<T: HasherBase>(hasher: &mut T, outpoint: &TransactionOutpoint)
 
 #[inline(always)]
 fn write_output<T: HasherBase>(hasher: &mut T, output: &TransactionOutput) {
-    hasher
-        .update(output.value.to_le_bytes())
-        .update(output.script_public_key.version().to_le_bytes())
-        .write_var_bytes(output.script_public_key.script());
+    write_output_fields(hasher, output.value, output.script_public_key.version(), output.script_public_key.script());
+}
+
+/// The retained native journal can lend arbitrarily long script bytes
+/// without constructing a second TransactionOutput.
+#[inline(always)]
+pub(crate) fn write_output_fields<T: HasherBase>(hasher: &mut T, value: u64, version: u16, script: &[u8]) {
+    hasher.update(value.to_le_bytes()).update(version.to_le_bytes()).write_var_bytes(script);
 }
 
 #[cfg(test)]

@@ -1,7 +1,16 @@
 //! Borrow the canonical Borsh transaction. No vector or script is
 //! allocated according to an untrusted count. This only checks the
 //! recorded bytes, not the signature or accepted input preimages.
-use crate::subnets::{SUBNETWORK_ID_PALW_LIFECYCLE, SUBNETWORK_ID_SIZE};
+use crate::{
+    hashing::{
+        HasherExtensions,
+        tx::{TxEncodingFlags, write_input, write_output_fields},
+    },
+    palw_positive_assignment_funds_v2::native_assignment_outpoint_v2,
+    subnets::{SUBNETWORK_ID_PALW_LIFECYCLE, SUBNETWORK_ID_SIZE},
+    tx::TransactionInput,
+};
+use kaspa_hashes::{HasherBase, TransactionId64};
 use misaka_palw_positive_contract::rows::NativeOutpoint;
 
 pub(super) struct Carrier<'a> {
@@ -54,11 +63,16 @@ fn read_vec<'a>(raw: &mut &'a [u8]) -> Option<&'a [u8]> {
 }
 
 pub(super) fn parse(raw: &[u8]) -> Option<Carrier<'_>> {
-    let mut rest = raw.get(2..)?;
+    // Only lifecycle transactions are admitted below. For non-coinbase
+    // IDs the input scripts, sigop counts and mass are excluded. Borsh
+    // uses u32 lengths; the transaction hash writer uses u64 lengths.
+    let (version, mut rest) = raw.split_first_chunk::<2>()?;
+    let mut hash = TransactionId64::new();
     let inputs = read_count(&mut rest)?;
     if inputs == 0 {
         return None;
     }
+    hash.update(version).write_len(inputs);
     let point_bytes = rest.get(..68)?;
     let first: NativeOutpoint = borsh::from_slice(point_bytes).ok()?;
     for index in 0..inputs {
@@ -68,13 +82,19 @@ pub(super) fn parse(raw: &[u8]) -> Option<Carrier<'_>> {
         }
         rest = remaining;
         read_vec(&mut rest)?;
-        rest = rest.get(8 + 1..)?;
+        let (sequence, after) = rest.split_first_chunk::<8>()?;
+        rest = after.get(1..)?;
+        let outpoint = if index == 0 { first } else { borsh::from_slice(point).ok()? };
+        let input = TransactionInput::new(native_assignment_outpoint_v2(outpoint), Vec::new(), u64::from_le_bytes(*sequence), 0);
+        write_input(&mut hash, &input, TxEncodingFlags::EXCLUDE_SIGNATURE_SCRIPT);
     }
     let remaining = read_count(&mut rest)?;
+    hash.write_len(remaining);
     let outputs = Outputs { remaining, bytes: rest };
     let mut scan = outputs;
     for _ in 0..remaining {
-        scan.next()?;
+        let (value, version, script) = scan.next()?;
+        write_output_fields(&mut hash, value, version, script);
     }
     let (subnetwork, tail) = scan.bytes.get(8..)?.split_at_checked(SUBNETWORK_ID_SIZE)?;
     let lifecycle: &[u8] = SUBNETWORK_ID_PALW_LIFECYCLE.as_ref();
@@ -83,6 +103,10 @@ pub(super) fn parse(raw: &[u8]) -> Option<Carrier<'_>> {
     }
     rest = tail.get(8..)?;
     let payload = read_vec(&mut rest)?;
-    let id = rest.get(8..)?.try_into().ok()?;
+    hash.update(scan.bytes.get(..8)?).update(subnetwork).update(tail.get(..8)?).write_var_bytes(payload);
+    let id: &[u8; 64] = rest.get(8..)?.try_into().ok()?;
+    if hash.finalize().as_bytes() != *id {
+        return None;
+    }
     Some(Carrier { inputs, first, outputs, payload, id })
 }

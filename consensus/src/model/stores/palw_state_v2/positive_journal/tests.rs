@@ -1,8 +1,9 @@
 use super::*;
 use kaspa_consensus_core::{
-    BlockHash, subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    BlockHash,
     palw_positive_journal_chain_v2::{CaseJournalChainLimitsV2, CaseJournalPinV2, check_case_journal_links_v2},
     palw_state_v2::PalwBlockContextV2,
+    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
 use kaspa_database::{create_temp_db, prelude::*};
 use misaka_palw_positive_contract::{
@@ -165,6 +166,61 @@ fn chain_limits() -> CaseJournalChainLimitsV2 {
 }
 
 #[test]
+fn assigned_op12_journal_recomputes_change_even_when_the_record_head_is_fresh() {
+    use kaspa_consensus_core::{
+        palw_positive_court_v2::coordinator::assignment_body::PositiveAssignmentNativeOperationV2,
+        tx::{ScriptPublicKey, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput},
+    };
+    let mut payload = vec![1, 0, 176];
+    payload.extend(
+        borsh::to_vec(&PositiveAssignmentNativeBodyV2 {
+            version: 2,
+            revision: 1,
+            operation: PositiveAssignmentNativeOperationV2::SettleAssignment {
+                assignment: misaka_palw_positive_contract::assignment::AssignmentId(d(20)),
+                case: Some(case(2).case),
+                receipts: vec![AcceptedMaterial { digest: d(7), origin: origin(1) }],
+            },
+        })
+        .unwrap(),
+    );
+    let mut tx = Transaction::new(
+        0,
+        vec![TransactionInput::new(TransactionOutpoint::new(BlockHash::from_u64_word(50), 0), vec![1, 2], 0, 1)],
+        vec![
+            TransactionOutput::new(3, ScriptPublicKey::from_vec(0, vec![4])),
+            TransactionOutput::new(7, ScriptPublicKey::from_vec(0, vec![5])),
+        ],
+        0,
+        SUBNETWORK_ID_PALW_LIFECYCLE,
+        0,
+        payload,
+    );
+    let check = |tx: &Transaction| {
+        let (_, heads) = fixture();
+        let header = CaseJournalHeader {
+            version: 2,
+            revision: 1,
+            scope: scope(),
+            case: case(2).case,
+            result: case(2).result,
+            sequence: 2,
+            previous: heads[0].head,
+            origin: AcceptedOrigin { carrier_transaction: NativeHash64(tx.id().as_bytes()), event_ordinal: 0, ..origin(2) },
+            kind: CaseJournalEventKind::NativeTransaction,
+        };
+        let raw =
+            CaseJournalRecord { header, payload: borsh::to_vec(tx).unwrap(), aux: vec![] }.encode(limits().record_limits).unwrap();
+        valid_case_carrier(CaseJournalRecordView::decode(&raw, limits().record_limits).unwrap())
+    };
+    assert!(check(&tx));
+    tx.outputs[1].value += 1;
+    assert!(!check(&tx));
+    assert!(journal_hash_bound(u64::MAX / 4 + 1, 0).is_err());
+    assert!(journal_hash_bound(1, u64::MAX / 4).is_err());
+}
+
+#[test]
 fn assigned_op9_journal_survives_reopen_and_allows_append() {
     use kaspa_consensus_core::{
         palw_positive_court_v2::coordinator::assignment_body::{AssignedResultPayloadV2, PositiveAssignmentNativeOperationV2},
@@ -300,6 +356,15 @@ fn assigned_op9_journal_survives_reopen_and_allows_append() {
             )
             .is_err()
     );
+    assert_eq!(batch.len(), 0);
+
+    // Same framing, matching row hashes and cached transaction ID, but
+    // different actual funding. Reject before staging any journal writes.
+    let mut stale = tx.clone();
+    stale.outputs[0].value += 1;
+    let (altered_raw, altered_head) = record_head(&CaseJournalRecord { payload: borsh::to_vec(&stale).unwrap(), ..first.clone() });
+    let altered = delta(vec![case_row_entry(None, first_case), head_entry(None, altered_head)]);
+    assert!(store.stage_positive_case_journal_batch_v2(&mut batch, &altered, &[&altered_raw], policy).is_err());
     assert_eq!(batch.len(), 0);
 
     let (first_raw, first_head) = record_head(&first);

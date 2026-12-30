@@ -178,6 +178,56 @@ fn retained_case_rejects_repeated_receipts_reordered_amounts_and_diverted_change
 }
 
 #[test]
+fn retained_transaction_recomputes_each_input_output_and_change_before_trusting_cached_id() {
+    use crate::tx::ScriptPublicKey;
+    let first = NativeOutpoint { transaction: binding().origin.carrier_transaction, index: 3 };
+    let mut tx = pay(first, &[event(2)], &[(3, 9), (28, 8)]);
+    let mut external = tx.inputs[0].clone();
+    external.previous_outpoint.index += 1;
+    external.sequence = u64::MAX;
+    tx.inputs.push(external);
+    tx.outputs.push(TransactionOutput::new(7, ScriptPublicKey::from_vec(2, vec![8; 257])));
+    tx.version = 1;
+    tx.lock_time = 57;
+    tx.gas = 31;
+    tx.finalize();
+    let check = |t: &Transaction| {
+        let raw = borsh::to_vec(t).unwrap();
+        assert_eq!(retained_case_transaction_v2(&raw).is_some(), t.id_is_current());
+    };
+    check(&tx);
+    // These fields belong to other checks, not the non-coinbase ID.
+    tx.inputs[1].signature_script = vec![42; 4097];
+    tx.inputs[0].sig_op_count += 1;
+    tx.set_mass(29);
+    assert!(tx.id_is_current());
+    check(&tx);
+    let changes: [fn(&mut Transaction); 10] = [
+        |t| t.version ^= 1,
+        |t| t.inputs[0].previous_outpoint.index ^= 8,
+        |t| t.inputs[1].previous_outpoint.index ^= 8,
+        |t| t.inputs[1].sequence ^= 1,
+        |t| t.outputs[0].value += 1,
+        |t| t.outputs[1].script_public_key = p2pkh_mldsa87_spk(&[11; 64]),
+        |t| t.outputs[2].value += 1,
+        |t| t.lock_time += 1,
+        |t| t.gas ^= 2,
+        |t| t.payload.push(0),
+    ];
+    for change in changes {
+        let mut stale = tx.clone();
+        change(&mut stale);
+        assert!(!stale.id_is_current());
+        check(&stale);
+        stale.finalize();
+        check(&stale);
+    }
+    let mut raw = borsh::to_vec(&tx).unwrap();
+    *raw.last_mut().unwrap() ^= 1;
+    assert!(retained_case_transaction_v2(&raw).is_none());
+}
+
+#[test]
 fn retained_case_prices_first_responses_once_including_unpaid_units() {
     let input = native_assignment_outpoint_v2(NativeOutpoint { transaction: binding().origin.carrier_transaction, index: 1 });
     let mut paid = Response { receipt: receipt(2, Some(event(4))), debit: Some((input, 8)), seen: false };

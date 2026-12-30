@@ -362,6 +362,11 @@ impl<'a> RetainedCaseFundingV2<'a> {
             }
             return self.usage.observe(shape);
         }
+        // Charge the ID reconstruction before opening the transaction.
+        // Even with u32 lengths expanded to u64, every encoded field
+        // occupies at most twice its Borsh extent.
+        let id_work = (record.payload().len() as u64).checked_mul(2).ok_or_else(unavailable)?;
+        self.work = self.work.checked_sub(id_work).ok_or_else(unavailable)?;
         let mut tx = carrier::parse(record.payload()).ok_or_else(different)?;
         let body = tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(different)?;
         if tx.id != &h.origin.carrier_transaction.0

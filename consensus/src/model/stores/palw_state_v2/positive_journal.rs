@@ -121,7 +121,6 @@ struct RecordSlot<'a> {
     header: CaseJournalHeader,
     head: Digest,
     history: AcceptedMaterial,
-    valid_initial: bool,
 }
 const FIXED_ROW_WORKSPACE: usize =
     MAX_NATIVE_ROW_BYTES + MAX_NATIVE_KEY_BYTES + 8 * size_of::<NativeRowValue>() + 2 * size_of::<NativeRowKey>();
@@ -135,15 +134,23 @@ fn decode_row(key: &[u8], bytes: &[u8]) -> StoreResult<Option<RowState>> {
     })
 }
 
-fn valid_initial_case_record(record: CaseJournalRecordView<'_>) -> bool {
+// Two raw journal identities, plus at most twice the Borsh extent for
+// the native transaction ID (lengths widen from u32 to u64).
+// Reserve before reading a predecessor whose kind is not yet known.
+fn journal_hash_bound(raw: u64, rows: u64) -> StoreResult<u64> {
+    add(mul(raw, 4)?, mul(rows, 4)?)
+}
+
+fn valid_case_carrier(record: CaseJournalRecordView<'_>) -> bool {
     let header = record.header();
     match header.kind {
-        CaseJournalEventKind::NativeBody => record.payload().get(4) == Some(&0),
+        CaseJournalEventKind::NativeBody => header.sequence != 1 || record.payload().get(4) == Some(&0),
         CaseJournalEventKind::NativeTransaction => {
             let Some((payload, id)) = retained_case_transaction_v2(record.payload()) else { return false };
-            header.origin.event_ordinal == 0
-                && id == &header.origin.carrier_transaction.0
-                && payload.get(..8) == Some(&[1, 0, 176, 2, 0, 1, 0, 9])
+            let op = if header.sequence == 1 { 9 } else { 12 };
+            id == &header.origin.carrier_transaction.0
+                && payload.get(..8) == Some(&[1, 0, 176, 2, 0, 1, 0, op])
+                && (header.sequence != 1 || header.origin.event_ordinal == 0)
                 && preflight_native_value_v1::<PositiveAssignmentNativeBodyV2>(&payload[3..], (payload.len() - 3) as u64).is_ok()
         }
     }
@@ -225,7 +232,7 @@ impl DbPalwStateV2Store {
             }
         }
         let total_raw = add(raw, mul(old_heads, bounds.max_record_bytes)?)?;
-        let hash = add(mul(total_raw, 2)?, mul(row_bytes, 4)?)?;
+        let hash = journal_hash_bound(total_raw, row_bytes)?;
         let index = add(mul(count, size_of::<RecordSlot<'_>>() as u64)?, mul(row_count, size_of::<RowSlot>() as u64)?)?;
         let batch_bytes = add(batch.size_in_bytes() as u64, added)?;
         let workspace = add(
@@ -318,7 +325,7 @@ impl DbPalwStateV2Store {
         let predecessor_bound = mul(old_head_rows, limits.record_limits.max_record_bytes)?;
         bounded(add(raw_bytes, predecessor_bound)?, limits.max_total_raw_bytes, "new/predecessor raw limit")?;
         let hash_bytes =
-            bounded(add(mul(add(raw_bytes, predecessor_bound)?, 2)?, mul(row_bytes, 4)?)?, limits.max_hash_bytes, "hash-work limit")?;
+            bounded(journal_hash_bound(add(raw_bytes, predecessor_bound)?, row_bytes)?, limits.max_hash_bytes, "hash-work limit")?;
         let index_bytes = bounded(
             add(mul(count, size_of::<RecordSlot<'_>>() as u64)?, mul(row_count, size_of::<RowSlot>() as u64)?)?,
             limits.max_index_bytes,
@@ -386,8 +393,10 @@ impl DbPalwStateV2Store {
                 return Err(corrupt("head/history domains were aliased"));
             }
             let header = view.header();
-            let valid_initial = header.sequence == 1 && valid_initial_case_record(view);
-            record_slots.push(RecordSlot { raw, header, head, history, valid_initial });
+            if !valid_case_carrier(view) {
+                return Err(corrupt("invalid Case journal carrier"));
+            }
+            record_slots.push(RecordSlot { raw, header, head, history });
         }
         row_slots.sort_unstable_by_key(|row| (row.case, row.kind, row.order));
         record_slots.sort_unstable_by_key(|record| (record.header.case, record.header.sequence));
@@ -457,7 +466,7 @@ impl DbPalwStateV2Store {
                     }
                 })?;
                 let header = view.header();
-                // Both hashes were conservatively reserved before this DB read.
+                // Both journal hashes and the possible transaction ID were reserved before this read.
                 if view.head() != old.head
                     || view.history() != old.history
                     || header.previous != old.previous
@@ -468,8 +477,8 @@ impl DbPalwStateV2Store {
                 {
                     return Err(corrupt("selected predecessor differs from old native JournalHead/Case"));
                 }
-                if header.sequence == 1 && !valid_initial_case_record(view) {
-                    return Err(corrupt("selected predecessor initial event is invalid"));
+                if !valid_case_carrier(view) {
+                    return Err(corrupt("selected predecessor carrier is invalid"));
                 }
             }
             offset = end;
@@ -583,9 +592,6 @@ fn validate_case(cases: &[RowSlot], heads: &[RowSlot], records: &[RecordSlot<'_>
                 || record.header.result != first.header.result
             {
                 return Err(corrupt("raw record sequence/scope/result/previous mismatch"));
-            }
-            if sequence == 1 && !record.valid_initial {
-                return Err(corrupt("invalid initial Case journal event"));
             }
             previous = record.head;
             offset += 1;
