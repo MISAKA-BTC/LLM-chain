@@ -42,7 +42,7 @@ pub(in super::super) fn check(state: &State, entries: &[Entry], point: &Point) -
         // A different role on the same claim keeps its own release rules.
         let rows = &claims.get(&consumed.claim_id).ok_or_else(invalid)?.rows;
         let Ok(index) = rows.binary_search_by_key(&id, |r| r.offence) else { return Ok(None) };
-        payment::observe(state, &rows[index])?;
+        payment::observe(state, consumed.claim_id, &rows[index])?;
         let receipt = qf1::recovery_from_route(route, id)?.ok_or_else(invalid)?;
         let award = native_reporter_binding_id_v1(id);
         let reporter = state.bond_budget().and_then(|b| b.reporter_income.get(&award)).and_then(|b| b.recipient);

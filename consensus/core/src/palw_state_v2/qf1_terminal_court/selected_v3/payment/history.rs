@@ -43,8 +43,8 @@ pub(in super::super) struct Trace {
     bonds: BTreeMap<Bond, Held<()>>,
     // Candidates survive only to their corresponding earlier queue
     // insertion, including when an unrelated user has the same payee.
-    outputs: BTreeMap<Hash64, Held<(Hash64, CourtDrainV3)>>,
-    retired: BTreeMap<Hash64, Held<(Hash64, Debt, Option<material::Receipt>)>>,
+    outputs: BTreeMap<Hash64, Held<(Hash64, CourtDrainV3, usize)>>,
+    retired: BTreeMap<Hash64, Held<(Hash64, Debt, Option<material::Receipt>, usize)>>,
     expired: BTreeMap<Hash64, Held<(Hash64, Debt, material::Expiry)>>,
     observed: Option<CourtReporterV3>,
 }
@@ -187,7 +187,16 @@ impl Trace {
             tranche.check_creation(run, now, window, params.settlement_once_active_at(now))?;
             let drain = self.outputs.remove(&queue).map(|v| v.0);
             let retired = self.retired.remove(&income).map(|v| v.0);
-            let payment = retired.map(|(block, row, _)| (block, row));
+            // The budget tick consumes only queues already drained into
+            // this coinbase. Compare journal positions, not output indices:
+            // a compact payout may not have a separate physical index.
+            if let (Some((_, _, drained)), Some((_, _, _, confirmed))) = (drain, retired)
+                && drained >= confirmed
+            {
+                return Err(invalid());
+            }
+            let drain = drain.map(|(payee, output, _)| (payee, output));
+            let payment = retired.map(|(block, row, _, _)| (block, row));
             let output = tranche.payment(point, tip.pending_payout(&queue).copied(), drain, payment)?;
             let live = tip.bond_budget_native_queue_income_v1(queue, &next.bond);
             // An absent cache entry must reopen through its actual expiry
@@ -196,8 +205,8 @@ impl Trace {
             if rooted {
                 let stage = match (retired, expired) {
                     (None, None) => material::Stage::Queued,
-                    (Some((_, _, Some(r))), None) => material::Stage::Paid(r),
-                    (Some((_, _, Some(r))), Some((_, _, material::Expiry::One(end)))) if r == end => material::Stage::Expired(r),
+                    (Some((_, _, Some(r), _)), None) => material::Stage::Paid(r),
+                    (Some((_, _, Some(r), _)), Some((_, _, material::Expiry::One(end)))) if r == end => material::Stage::Expired(r),
                     _ => return Err(invalid()),
                 };
                 tranche.check_material(run, a.claim, next, tip, now, stage)?;
@@ -239,7 +248,7 @@ impl Trace {
                     if self.payees.contains_key(&p.payload) {
                         let (transaction, _) = payout.ok_or_else(invalid)?;
                         let output = CourtDrainV3 { transaction, block: point.block, index: end, value: p.amount };
-                        add(&mut self.outputs, *key, (p.payload, output))?;
+                        add(&mut self.outputs, *key, (p.payload, output, index))?;
                     }
                 }
                 Entry::BondBudgetRow { table: CLAIMS, key, old: Some(old), new: None } => {
@@ -271,7 +280,7 @@ impl Trace {
                         let id = Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?);
                         if window::paid(&entries[..index], id, before, window) {
                             let receipt = material::Receipt::payment(entries.get(index + 1), id, now, after.reuse_not_before);
-                            add(&mut self.retired, id, (point.block, after, receipt))?;
+                            add(&mut self.retired, id, (point.block, after, receipt, index))?;
                         }
                     }
                 }

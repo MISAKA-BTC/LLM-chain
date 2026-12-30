@@ -510,7 +510,7 @@ pub(in crate::palw_state_v2) fn check_response_restore(state: &State) -> Result<
         // marker audit separately enforces the original activation fences.
         if row.adverse.is_some() {
             for debit in recovery::read_selected(route, &row, Some(state)).map_err(mismatch)? {
-                payment::observe(state, &debit).map_err(mismatch)?;
+                payment::observe(state, claim, &debit).map_err(mismatch)?;
             }
         }
         // The journal itself can be older than the selected tip on a

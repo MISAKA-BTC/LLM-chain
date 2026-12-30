@@ -412,7 +412,7 @@ impl FundingCut {
         let native = recovery::read_selected(state.kernel_route.as_ref().ok_or_else(invalid)?, &row, Some(state))?;
         // Award and queue progress never become another deduction.
         for debit in &native {
-            payment::observe(state, debit)?;
+            payment::observe(state, claim, debit)?;
         }
         Ok(Self { contract: selection.contract, row, fixed, pending: account.pending(), native })
     }

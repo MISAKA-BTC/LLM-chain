@@ -36,7 +36,7 @@ pub(super) fn basis(
         if row.awarded == 0 {
             continue;
         }
-        let known = observe(state, &row)?;
+        let known = observe(state, claim, &row)?;
         let award = native_reporter_binding_id_v1(row.offence);
         let Some(&debt) = state.bond_budget().and_then(|b| b.claims.get(&award)) else { continue };
         let payee = row.beneficiary.ok_or_else(invalid)?;

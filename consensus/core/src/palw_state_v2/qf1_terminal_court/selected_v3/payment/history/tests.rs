@@ -123,6 +123,9 @@ fn check_finder_income(material: bool) {
         finish(trace, &cold, &open, &params)
     };
     assert_eq!(reopen(&later, &released).unwrap().paid, 15);
+    let mut premature = later.clone();
+    premature.rotate_left(1);
+    assert!(reopen(&premature, &released).is_err());
     for i in 0..later.len() {
         let mut missing = later.clone();
         missing.remove(i);
@@ -191,6 +194,9 @@ fn check_finder_income(material: bool) {
         Ok(trace)
     };
     let result = finish(rewind(&paid).unwrap(), &tip, &open, &params).unwrap();
+    let mut premature = paid.clone();
+    premature.rotate_left(1);
+    assert!(finish(rewind(&premature).unwrap(), &tip, &open, &params).is_err());
     assert_eq!((result.tranches, result.paid, result.queued), (1, 15, 0));
     assert_ne!(result.history, pending.history);
     assert_eq!(result.history, settled_result.history);
