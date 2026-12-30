@@ -2,7 +2,7 @@
 //! workflow so it cannot accept an outbox, signing key or submit flag.
 use super::super::{CliResult, Ctx, Hash64, error, selected_carriage, wallet, worker_sink};
 use misaka_palw_sdk::{
-    positive_source::{AssignmentStatusV2, committed_assignment_refund_quote},
+    positive_source::{AssignmentRefundCoin, AssignmentStatusV2, observed_assignment_refund_quote},
     resident_job::{checked_import, live_publication},
 };
 use serde_json::json;
@@ -12,6 +12,26 @@ pub(crate) struct Args {
     /// Exact original Assignment ID.
     #[arg(long)]
     assignment: Hash64,
+}
+
+fn observation(coin: &AssignmentRefundCoin) -> (bool, serde_json::Value) {
+    use AssignmentRefundCoin::*;
+    let (status, daa) = match coin {
+        Matched { virtual_daa, .. } => ("matched", Some(*virtual_daa)),
+        Mismatch { virtual_daa } => ("mismatch", Some(*virtual_daa)),
+        Absent { virtual_daa } => ("absent", Some(*virtual_daa)),
+        Unavailable => ("unavailable", None),
+        Unconfirmed => ("unconfirmed", None),
+    };
+    let mut value = json!({
+        "source":"getPalwAcceptanceReads", "stateAt":"virtual", "status":status,
+        "virtualDaa":daa.map(|n| n.to_string())
+    });
+    if let Matched { entry, .. } = coin {
+        value["amountSompi"] = json!(entry.amount.to_string());
+        value["fundingDaa"] = json!(entry.block_daa_score.to_string());
+    }
+    (daa.is_some(), value)
 }
 
 pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
@@ -26,7 +46,9 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     if cut.import_epoch() != epoch || cut.selected_daa().is_some_and(|daa| daa != header.daa_score) {
         return Err(error("Assignment publication differs from the selected header or import"));
     }
-    let quote = committed_assignment_refund_quote(params, &view, &header, args.assignment).map_err(error)?;
+    let (quote, coin) =
+        observed_assignment_refund_quote(client, params, &view, &header, args.assignment, &cut).await.map_err(error)?;
+    let (checked, live) = observation(&coin);
     let reason = match quote.status {
         AssignmentStatusV2::Cancelled => "cancelled",
         AssignmentStatusV2::ExpiredUnconsumed => "expiredUnconsumed",
@@ -52,7 +74,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         "debit":quote.debit, "recipient":quote.recipient,
         "sompi":{"worker":quote.worker.to_string(),"surplus":quote.surplus.to_string(),
                  "returned":quote.returned.to_string(),"continued":quote.continued.to_string()},
-        "liveUtxoChecked":false, "signedControlsReplayed":false, "signingAuthorized":false, "spendingAuthorized":false,
+        "liveUtxoChecked":checked, "liveUtxo":live, "signedControlsReplayed":false, "signingAuthorized":false, "spendingAuthorized":false,
         "submissionAuthorized":false, "fullSettlementAuthorized":false
     });
     drop(view);
@@ -80,4 +102,23 @@ fn assignment_refund_quote_requires_one_exact_id_and_has_no_payment_controls() {
     }
     assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--submit"])).is_err());
     assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--series"])).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn assignment_coin_observation_distinguishes_absence_from_incomplete_reads() {
+    use AssignmentRefundCoin::*;
+    for (coin, status) in [(Unavailable, "unavailable"), (Unconfirmed, "unconfirmed")] {
+        let (checked, read) = observation(&coin);
+        assert!(!checked);
+        assert_eq!(read["status"], status);
+        assert!(read["virtualDaa"].is_null());
+    }
+    for (coin, status) in [(Absent { virtual_daa: 93 }, "absent"), (Mismatch { virtual_daa: 93 }, "mismatch")] {
+        let (checked, read) = observation(&coin);
+        assert!(checked);
+        assert_eq!(read["status"], status);
+        assert_eq!(read["virtualDaa"], "93");
+        assert!(read.get("amountSompi").is_none());
+    }
 }

@@ -102,8 +102,8 @@ async fn selected_fee_coin(
     fee::decode(&reply, report, point)
 }
 
-mod assignment;
-pub use assignment::{AssignmentStatusV2, committed_assignment_refund_quote};
+pub(crate) mod assignment;
+pub use assignment::{AssignmentRefundCoin, AssignmentStatusV2, committed_assignment_refund_quote, observed_assignment_refund_quote};
 
 mod candidate;
 pub use candidate::{
