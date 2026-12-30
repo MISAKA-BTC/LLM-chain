@@ -806,13 +806,26 @@ impl<'a> History<'a> {
                 None => state.visit_gc2_funded_turns_v3(visit),
             }
         })?;
-        match settlement {
-            Settlement::Accepted(child) => trail.edge(self.vp, state, child, self.tip)?,
-            Settlement::Pending(inputs) => trail.unspent_tip(self.tip, inputs)?,
-        }
-        let result = self.selected.finish_with_edges(self.tip, self.clock, |child, parent| {
-            trail.edge(self.vp, state, child, parent)?;
-            payments.revert(child, parent, &mut cash)
+        // The block we undo carries the payment, but its immediate
+        // selected child accepted it. Delay that child's UTXO read by
+        // one step to join all payouts and material inputs in one scan.
+        let mut accepting = match settlement {
+            Settlement::Accepted(child) => Some(child),
+            Settlement::Pending(inputs) => {
+                trail.unspent_tip(self.tip, inputs)?;
+                None // No synthetic child for a checkpoint or the virtual tip.
+            }
+        };
+        let result = self.selected.finish_with_edges(self.tip, self.clock, |block, parent| {
+            let additions = match parent {
+                Some(prior) => payments.revert(block, prior, &mut cash)?,
+                None => None, // The floor may supply a carrier but has no incoming journal.
+            };
+            if let Some(next) = accepting {
+                trail.edge(self.vp, state, next, block, additions)?;
+            }
+            accepting = Some(block);
+            Ok(())
         });
         if let Some(owner) = &self.publication_floor {
             self.vp.check_palw_historical_state_v1(owner)?;

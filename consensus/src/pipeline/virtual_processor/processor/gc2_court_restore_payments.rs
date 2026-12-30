@@ -1,6 +1,7 @@
 //! Audit the terminal queue through the first retained filing or earlier failure. Each
 //! selected edge is consumed once, including quiet blocks and unrelated
 //! credits to the same payee. No state or accounting is published here.
+use super::super::payout_restore::PayoutAdditions;
 use super::super::super::palw_historical_state_v1::{missing_history_v1, walk_error};
 use super::{Hash64, NativeChainStateV1, VirtualStateProcessor, check_history_header_v1, invalid, reader_store_io_error};
 use crate::{model::stores::headers::HeaderStoreReader, processes::palw_state_walk::PalwStateWalkError};
@@ -263,9 +264,11 @@ fn rewind(
 }
 
 impl Cursor<'_> {
-    pub(super) fn revert(&mut self, child: Hash64, parent: Hash64, cash: &mut CourtPaymentAuditV3) -> io::Result<()> {
+    pub(super) fn revert(
+        &mut self, child: Hash64, parent: Hash64, cash: &mut CourtPaymentAuditV3,
+    ) -> io::Result<Option<PayoutAdditions>> {
         if self.first.is_none() && self.anchor.is_none() {
-            return Ok(());
+            return Ok(None);
         }
         let vp = self.vp;
         let params = vp.palw_state_params_v2.as_ref().ok_or_else(|| missing_history_v1("missing Court payment parameters"))?;
@@ -290,9 +293,16 @@ impl Cursor<'_> {
             return Err(invalid("Court payment journal differs from selected child"));
         }
         let last = self.first.map(|first| reaches(first, header.blue_score, child)).transpose()?.unwrap_or(false);
-        let payout = if (self.first.is_some() || self.funded.is_some())
-            && delta.entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. }))
-        {
+        let mut count = 0usize;
+        let mut tracked = false;
+        for entry in &delta.entries {
+            if let PalwDeltaEntryV2::Payout { key, old: Some(row), new: None } = entry {
+                count += 1;
+                tracked |= self.first.is_some() && cash.tracks_drain(*key, row.payload)
+                    || self.funded.as_ref().is_some_and(|audit| audit.tracks_drain(*key, row.payload));
+            }
+        }
+        let (payout, additions) = if (self.first.is_some() || self.funded.is_some()) && count != 0 {
             let body = vp.restored_court_body_v3(state, child)?;
             let coinbase = body
                 .transactions
@@ -300,9 +310,10 @@ impl Cursor<'_> {
                 .filter(|tx| tx.is_coinbase() && tx.id_is_current())
                 .ok_or_else(|| invalid("Court payment edge lost its selected coinbase"))?;
             let end = vp.court_payout_end_v3(&delta.entries, &body, coinbase)?;
-            Some((coinbase.id(), end))
+            let additions = tracked.then(|| PayoutAdditions::drain(coinbase, count, end)).transpose()?;
+            (Some((coinbase.id(), end)), additions)
         } else {
-            None
+            (None, None)
         };
         if self.first.is_some() {
             cash.check_cut_child(state)?;
@@ -343,7 +354,7 @@ impl Cursor<'_> {
         if self.first.is_some() || self.anchor.is_some() {
             self.current = Some(prior);
         }
-        Ok(())
+        Ok(additions)
     }
 
     pub(super) fn finish(self) -> io::Result<()> {

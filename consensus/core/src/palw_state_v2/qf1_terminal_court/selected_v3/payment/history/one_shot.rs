@@ -217,6 +217,8 @@ mod tests {
         };
         let tip = State::genesis();
         let mut trace = start(&tip);
+        assert!(trace.tracks_drain(key, award.payload));
+        assert!(!trace.tracks_drain(h(99), award.payload));
         assert!(trace.finish().is_err());
         assert!(start(&tip).rewind(&tip, &p(4), &drain, None, &params).is_err());
         assert!(start(&tip).rewind(&tip, &p(3), &moved, None, &params).is_err());

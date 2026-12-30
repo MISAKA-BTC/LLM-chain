@@ -180,24 +180,41 @@ impl<'a> History<'a> {
         self.finish_with_edges(block, clock, |_, _| Ok(()))
     }
 
+    // Include the last visited block (without an incoming edge) before
+    // checking the pinned generation, even for an empty schedule.
     pub(super) fn finish_with_edges(
         mut self, block: BlockHash, clock: u64,
-        mut verify: impl FnMut(BlockHash, BlockHash) -> io::Result<()>,
+        mut verify: impl FnMut(BlockHash, Option<BlockHash>) -> io::Result<()>,
     ) -> io::Result<()> {
         let vp = self.vp;
-        let result = walk(self.events, block, clock, |block| {
+        let result = walk_with_boundary(self.events, block, clock, |block| {
             if vp.is_consensus_exiting.load(Ordering::Acquire) { return Err(ErrorKind::Interrupted.into()); }
             let header = vp.headers_store.get_header(block).map_err(reader_store_io_error)?;
             check_history_header_v1(&header, block)?;
             Ok((header.blue_score, header.timestamp))
-        }, |block| {
-            let parent = self.floor.parent(vp, block)?;
-            verify(block, parent)?;
-            Ok(parent)
+        }, |block| self.floor.parent(vp, block), |block, prior| {
+            if vp.is_consensus_exiting.load(Ordering::Acquire) { return Err(ErrorKind::Interrupted.into()); }
+            verify(block, prior)
         });
         self.floor.check(vp)?;
         result
     }
+}
+
+fn walk_with_boundary(
+    events: Vec<Event>, block: BlockHash, clock: u64,
+    read: impl FnMut(BlockHash) -> io::Result<(u64, u64)>,
+    mut parent: impl FnMut(BlockHash) -> io::Result<BlockHash>,
+    mut verify: impl FnMut(BlockHash, Option<BlockHash>) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut last = block;
+    walk(events, block, clock, read, |child| {
+        let prior = parent(child)?;
+        verify(child, Some(prior))?;
+        last = prior;
+        Ok(prior)
+    })?;
+    verify(last, None)
 }
 
 fn walk(
@@ -366,6 +383,30 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn court_payment_walk_visits_the_original_boundary_once_without_inventing_a_child() {
+        let h = BlockHash::from_u64_word;
+        let mut visited = Vec::new();
+        for has_history in [false, true] {
+            visited.clear();
+            let events = if has_history { vec![(2, h(2), None, None)] } else { vec![] };
+            walk_with_boundary(events, h(4), 100, |b| {
+                Ok((if b == h(4) { 4 } else if b == h(3) { 3 } else { 2 }, 100))
+            }, |b| {
+                assert_ne!(b, h(2));
+                Ok(if b == h(4) { h(3) } else { h(2) })
+            }, |b, parent| {
+                visited.push((b, parent));
+                Ok(())
+            }).unwrap();
+            if has_history {
+                assert_eq!(visited, [(h(4), Some(h(3))), (h(3), Some(h(2))), (h(2), None)]);
+            } else {
+                assert_eq!(visited, [(h(4), None)]);
+            }
+        }
+    }
 
     #[test]
     fn round_restore_checks_original_consent_version_and_complete_packet() {

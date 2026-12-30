@@ -1,6 +1,7 @@
 //! A material fee is carried in the block whose PALW journal records
 //! the duty. Its transaction is spent when that block becomes the
 //! security parent of the next selected block. Keep these clocks apart.
+use super::super::super::payout_restore::PayoutAdditions;
 use super::super::super::bmr1_restore::material::{Leg, TipInputs};
 use super::{Hash64, HeaderStoreReader, MaterialCharge, Transaction, VirtualStateProcessor, invalid, io, reader_store_io_error};
 use kaspa_consensus_core::{
@@ -188,6 +189,31 @@ pub(super) struct Trail {
     related: Option<related::Sources>,
 }
 
+// One authenticated diff must account for both sides of this step.
+struct PaidEdge {
+    turn: Option<Turn>,
+    payouts: Option<PayoutAdditions>,
+}
+
+impl PaidEdge {
+    fn observe(&mut self, daa: u64, removed: bool, point: TransactionOutpoint, coin: UtxoEntry) -> Result<(), StoreError> {
+        if let Some(batch) = &mut self.payouts {
+            batch.observe(daa, removed, point, &coin)?;
+        }
+        if let Some(turn) = &mut self.turn {
+            turn.observe(daa, removed, point, coin)?;
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> io::Result<Option<Turn>> {
+        if let Some(batch) = self.payouts {
+            batch.finish()?;
+        }
+        self.turn.map(Turn::finish).transpose()
+    }
+}
+
 impl Trail {
     pub(super) fn scope(&mut self, claim: Hash64) {
         self.related = Some(related::Sources::new(claim));
@@ -360,32 +386,50 @@ impl Trail {
         state: &super::PalwChainStateV2,
         child: Hash64,
         parent: Hash64,
+        payouts: Option<PayoutAdditions>,
     ) -> io::Result<()> {
         if let Some(sources) = &mut self.related {
             sources.reach(child)?;
         }
         let (turn, _lease, related) = if let Some((turn, lease)) = self.turns.remove(&parent) {
-            (turn, lease, false)
-        } else if let Some(sources) = &mut self.related
-            && let Some(turn) = sources.open(vp, state, parent)?
-        {
-            (turn, None, true)
+            (Some(turn), lease, false)
+        } else if let Some(sources) = &mut self.related {
+            (sources.open(vp, state, parent)?, None, true)
         } else {
-            return Ok(());
+            (None, None, false)
         };
+        if turn.is_none() && payouts.is_none() {
+            return Ok(());
+        }
         let link = vp.with_accepted_link_inner_v1(child, |link, accepted| {
             if link.parent() != parent || link.block() != child || parent == child {
-                return Err(invalid("wrong material settlement edge"));
+                return Err(invalid("wrong Court settlement edge"));
             }
-            turn.accepted(parent, accepted)?;
+            if let Some(turn) = &turn {
+                turn.accepted(parent, accepted)?;
+            }
+            if let Some(batch) = &payouts {
+                let profile = vp.native_redemption_params_v33.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
+                if !kaspa_consensus_core::palw_autonomous_income::credit::included_in(
+                    accepted, profile.manifest().history, batch.transaction(), Some((parent, 0)),
+                )? {
+                    return Err(invalid("missing accepted Court payout coinbase"));
+                }
+            }
             Ok(link)
         })?;
         let daa = vp.headers_store.get_daa_score(child).map_err(reader_store_io_error)?;
-        let checked =
-            vp.reopen_debits_v3(link, daa, None, turn, |t, removed, point, coin| t.observe(daa, removed, point, coin), Turn::finish)?;
+        let checked = vp.reopen_debits_v3(
+            link, daa, None, PaidEdge { turn, payouts },
+            |edge, removed, point, coin| edge.observe(daa, removed, point, coin),
+            PaidEdge::finish,
+        )?;
         // An external producer is an input witness only. Never follow
         // its inputs recursively or credit its costs to the subject.
-        if related { Ok(()) } else { self.require_changes(checked) }
+        if !related && let Some(turn) = checked {
+            self.require_changes(turn)?;
+        }
+        Ok(())
     }
 
     pub(super) fn finish(self) -> io::Result<()> {
@@ -429,6 +473,33 @@ mod tests {
 
     fn coin(daa: u64) -> UtxoEntry {
         UtxoEntry::new(14, p2pkh_mldsa87_spk(&h(5).as_bytes()), daa, false)
+    }
+
+    #[test]
+    fn court_payout_and_material_debit_must_both_exist_at_the_same_accepting_step() {
+        let leg = fixture(2);
+        let script = p2pkh_mldsa87_spk(&h(9).as_bytes());
+        let tx = Transaction::new(
+            0, vec![], vec![TransactionOutput::new(23, script.clone())], 0,
+            kaspa_consensus_core::subnets::SUBNETWORK_ID_COINBASE, 0, vec![],
+        );
+        let point = TransactionOutpoint::new(tx.id(), 0);
+        let edge = || PaidEdge {
+            turn: Some(Turn::new(12, leg, None).unwrap()),
+            payouts: Some(PayoutAdditions::drain(&tx, 1, Some(1)).unwrap()),
+        };
+        let output = |daa| UtxoEntry::new(23, script.clone(), daa, true);
+        let mut debit_only = edge();
+        debit_only.observe(13, true, leg.input, coin(12)).unwrap();
+        assert!(debit_only.finish().is_err());
+        let mut credit_only = edge();
+        credit_only.observe(13, false, point, output(13)).unwrap();
+        assert!(credit_only.finish().is_err());
+        assert!(edge().observe(13, false, point, output(12)).is_err());
+        let mut both = edge();
+        both.observe(13, false, point, output(13)).unwrap();
+        both.observe(13, true, leg.input, coin(12)).unwrap();
+        assert!(both.finish().unwrap().is_some());
     }
 
     #[test]

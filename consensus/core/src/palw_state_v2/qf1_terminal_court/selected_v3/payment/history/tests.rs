@@ -50,6 +50,8 @@ fn material_import_counts_only_the_outstanding_principal_and_excludes_old_queues
     let check = |row, entries: &[Entry]| {
         let mut trace = Trace::default();
         trace.register(h(99), h(7), h(20), row, decision).unwrap();
+        assert!(trace.tracks_drain(h(90), h(20)));
+        assert!(!trace.tracks_drain(h(90), h(21)));
         trace.check_import(entries, &params)
     };
     book.activate_material_income_v3(&mut writes);

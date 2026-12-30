@@ -128,6 +128,9 @@ mod tests {
         let coinbase = Some((h(90), Some(1)));
         assert!(audit(0).rewind(&point(4), &[drain], coinbase).is_err());
         let mut valid = audit(0);
+        assert!(valid.tracks_drain(key, payee));
+        assert!(valid.tracks_drain(key, other.payload));
+        assert!(!valid.tracks_drain(h(99), payee));
         // A different queue can pay the same address independently.
         let unrelated = Entry::Payout { key: h(99), old: None, new: Some(PalwPayoutV2 { payload: payee, amount: 1 }) };
         valid.rewind(&point(4), &[row(payee, 10, 0), unrelated], coinbase).unwrap();

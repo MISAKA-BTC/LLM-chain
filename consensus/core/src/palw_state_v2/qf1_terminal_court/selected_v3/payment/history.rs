@@ -56,6 +56,10 @@ pub(in super::super) struct Trace {
 }
 
 impl Trace {
+    pub(in super::super) fn tracks_drain(&self, key: Hash64, payload: Hash64) -> bool {
+        self.singles.contains_key(&key) || self.payees.contains_key(&payload)
+    }
+
     fn register(&mut self, claim: Hash64, offence: Hash64, payee: Hash64, debt: Debt, decision: Observed) -> io::Result<()> {
         if !self.bonds.contains_key(&debt.bond) {
             add(&mut self.bonds, debt.bond, ())?;

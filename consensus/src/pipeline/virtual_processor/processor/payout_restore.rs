@@ -16,9 +16,9 @@ use crate::{
 use kaspa_consensus_core::{
     BlockHash,
     block::Block,
-    mldsa87_primitives::p2pkh_mldsa87_spk,
+    mldsa87_primitives::{p2pkh_mldsa87_payload, p2pkh_mldsa87_spk},
     palw_native_resource_v1::{NativeDecodeErrorV1, reserve_native_requests_v1},
-    palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwChainStateV2, PalwDeltaEntryV2},
+    palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwChainStateV2, PalwDeltaEntryV2, PalwPayoutV2},
     tx::{Transaction, TransactionOutpoint, TransactionOutput, UtxoEntry},
 };
 use kaspa_database::prelude::{CachePolicy, StoreResultExt};
@@ -114,26 +114,76 @@ fn check_acceptance(
     Ok(())
 }
 
-// The queue rank distinguishes equal outputs. A removal with the
-// coinbase id would replace an earlier output, even at another index.
-fn observe_market_credit(
-    target: TransactionOutpoint,
-    expected: &UtxoEntry,
-    seen: &mut bool,
-    removed: bool,
-    point: TransactionOutpoint,
-    coin: &UtxoEntry,
-) -> Result<(), kaspa_database::prelude::StoreError> {
-    if point.transaction_id != target.transaction_id {
-        return Ok(());
+// One bounded scan of the accepting child's net UTXO change. Queue
+// rank distinguishes identical payments, including a shared payout
+// that legitimately discharges several service obligations.
+pub(super) struct PayoutAdditions {
+    first: TransactionOutpoint,
+    count: usize,
+    pending: [Option<PalwPayoutV2>; PALW_V2_MAX_PAYOUTS_PER_BLOCK + 1],
+}
+
+impl PayoutAdditions {
+    fn single(first: TransactionOutpoint, row: PalwPayoutV2) -> Self {
+        let mut pending = [None; PALW_V2_MAX_PAYOUTS_PER_BLOCK + 1];
+        pending[0] = Some(row);
+        Self { first, count: 1, pending }
     }
-    if removed || (point == target && (*seen || coin != expected)) {
-        return Err(kaspa_database::prelude::StoreError::DataInconsistency(
-            "market coinbase output disagrees with original UTXO change".into(),
-        ));
+
+    /// Called only after court_payout_end_v3 verified the entire ordered
+    /// drain. If both endings match, require the union of both runs but
+    /// leave the receipt's index unknown. Never assign the bonus to a key.
+    pub(super) fn drain(coinbase: &Transaction, count: usize, end: Option<u32>) -> io::Result<Self> {
+        if !(1..=PALW_V2_MAX_PAYOUTS_PER_BLOCK).contains(&count) {
+            return Err(invalid("native payout count outside the selected block limit"));
+        }
+        let stop = end.map_or(coinbase.outputs.len(), |n| n as usize);
+        let count = count + usize::from(end.is_none());
+        let start = stop.checked_sub(count).ok_or_else(|| invalid("native payout range underflow"))?;
+        let outputs = coinbase.outputs.get(start..stop).ok_or_else(|| invalid("missing native payout suffix"))?;
+        let first = TransactionOutpoint::new(coinbase.id(), u32::try_from(start).map_err(|_| invalid("payout index overflow"))?);
+        let mut pending = [None; PALW_V2_MAX_PAYOUTS_PER_BLOCK + 1];
+        for (slot, output) in pending.iter_mut().zip(outputs) {
+            let payload = p2pkh_mldsa87_payload(&output.script_public_key).ok_or_else(|| invalid("invalid payout script"))?;
+            *slot = Some(PalwPayoutV2 { payload, amount: output.value });
+        }
+        Ok(Self { first, count, pending })
     }
-    *seen |= point == target;
-    Ok(())
+
+    pub(super) fn transaction(&self) -> BlockHash {
+        self.first.transaction_id
+    }
+
+    pub(super) fn observe(
+        &mut self, daa: u64, removed: bool, point: TransactionOutpoint, coin: &UtxoEntry,
+    ) -> Result<(), kaspa_database::prelude::StoreError> {
+        use kaspa_database::prelude::StoreError;
+        if point.transaction_id != self.transaction() {
+            return Ok(());
+        }
+        let mismatch = || StoreError::DataInconsistency("native payment disagrees with original UTXO change".into());
+        if removed {
+            return Err(mismatch());
+        }
+        let Some(offset) = point.index.checked_sub(self.first.index).map(|n| n as usize).filter(|i| *i < self.count) else {
+            return Ok(());
+        };
+        let row = self.pending[offset].ok_or_else(mismatch)?;
+        if !coin.is_coinbase || coin.block_daa_score != daa || coin.amount != row.amount
+            || p2pkh_mldsa87_payload(&coin.script_public_key) != Some(row.payload)
+        {
+            return Err(mismatch());
+        }
+        self.pending[offset] = None;
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> io::Result<()> {
+        if self.pending.iter().any(Option::is_some) {
+            return Err(invalid("accepted payout missing from original UTXO additions"));
+        }
+        Ok(())
+    }
 }
 
 // Only the consumed rows matter. A key can be credited again by the very
@@ -300,29 +350,25 @@ impl VirtualStateProcessor {
             {
                 return Err(invalid("market credit is not on the paying branch"));
             }
-            let _script = reserve_native_requests_v1(69).map_err(unavailable)?;
-            let expected = UtxoEntry::new(row.amount, p2pkh_mldsa87_spk(&row.payload.as_bytes()), credit.utxo_daa, true);
+            let outputs = PayoutAdditions::single(point, row);
             let maximum = limits.max_io_bytes.min(limits.max_ram_bytes / 2);
             let start = std::time::Instant::now();
             let expired = || start.elapsed() > std::time::Duration::from_millis(limits.max_replay_millis);
             let mut remaining = limits.max_replay_ops;
             self.reopen_debits_v3(
-                link, credit.utxo_daa, Some(maximum), false,
+                link, credit.utxo_daa, Some(maximum), outputs,
                 |seen, removed, at, coin| {
                     if remaining == 0 || expired() {
                         return Err(StoreError::LocalResourceUnavailable("market UTXO replay budget exhausted".into()));
                     }
                     remaining -= 1;
-                    observe_market_credit(point, &expected, seen, removed, at, &coin)
+                    seen.observe(credit.utxo_daa, removed, at, &coin)
                 },
                 |seen| {
                     if expired() {
                         return Err(unavailable("market UTXO replay timed out"));
                     }
-                    if !seen {
-                        return Err(invalid("accepted market payout missing from original UTXO additions"));
-                    }
-                    Ok(())
+                    seen.finish()
                 },
             )
         })
@@ -428,7 +474,7 @@ impl VirtualStateProcessor {
 mod tests {
     use super::*;
     use kaspa_consensus_core::{
-        constants::TX_VERSION, palw_state_v2::PalwPayoutV2, subnets::SUBNETWORK_ID_COINBASE, tx::ValidatedTransaction,
+        constants::TX_VERSION, subnets::SUBNETWORK_ID_COINBASE, tx::ValidatedTransaction,
     };
 
     fn output(owner: u64, value: u64) -> TransactionOutput {
@@ -505,31 +551,49 @@ mod tests {
         let target = TransactionOutpoint::new(tx.id(), 1);
         let sibling = TransactionOutpoint::new(tx.id(), 0);
         let expected = &old.utxo_diff.add[&target];
-        let observe = |seen: &mut bool, removed, point, entry: &UtxoEntry| {
-            observe_market_credit(target, expected, seen, removed, point, entry)
-        };
-        let mut seen = false;
+        let single = || PayoutAdditions::single(target, PalwPayoutV2 { payload: BlockHash::from_u64_word(7), amount: 23 });
+        let mut outputs = single();
         // The same script and amount at a different rank cannot prove this sale.
-        observe(&mut seen, false, sibling, &old.utxo_diff.add[&sibling]).unwrap();
-        assert!(!seen);
-        assert!(observe(&mut seen, false, target, &replacement.utxo_diff.add[&target]).is_err());
-        assert!(observe(&mut seen, true, sibling, expected).is_err());
+        outputs.observe(28, false, sibling, &old.utxo_diff.add[&sibling]).unwrap();
+        assert!(outputs.finish().is_err());
+        let mut outputs = single();
+        assert!(outputs.observe(28, false, target, &replacement.utxo_diff.add[&target]).is_err());
+        assert!(outputs.observe(28, true, sibling, expected).is_err());
         for wrong in [
             UtxoEntry { is_coinbase: false, ..expected.clone() },
             UtxoEntry { amount: 24, ..expected.clone() },
             UtxoEntry { script_public_key: output(8, 23).script_public_key, ..expected.clone() },
         ] {
-            assert!(observe(&mut seen, false, target, &wrong).is_err());
+            assert!(outputs.observe(28, false, target, &wrong).is_err());
         }
-        assert!(!seen);
-        observe(&mut seen, false, target, expected).unwrap();
-        assert!(seen);
-        assert!(observe(&mut seen, false, target, expected).is_err());
-        // After undo the same output id can be accepted at a different DAA.
-        let mut fresh = false;
-        let replaced = &replacement.utxo_diff.add[&target];
-        observe_market_credit(target, replaced, &mut fresh, false, target, replaced).unwrap();
-        assert!(fresh);
+        outputs.observe(28, false, target, expected).unwrap();
+        assert!(outputs.observe(28, false, target, expected).is_err());
+        let mut fresh = single();
+        fresh.observe(34, false, target, &replacement.utxo_diff.add[&target]).unwrap();
+        fresh.finish().unwrap();
+    }
+
+    #[test]
+    fn court_payouts_check_each_accepted_rank_once_even_when_the_bounty_is_indistinguishable() {
+        let tx = paid();
+        let child = accept(&tx, 27);
+        let at = |i| TransactionOutpoint::new(tx.id(), i);
+        let observe = |out: &mut PayoutAdditions, index| out.observe(27, false, at(index), &child.utxo_diff.add[&at(index)]);
+        for (count, end) in [(2, Some(2)), (1, None)] {
+            let mut incomplete = PayoutAdditions::drain(&tx, count, end).unwrap();
+            observe(&mut incomplete, 1).unwrap();
+            assert!(observe(&mut incomplete, 1).is_err());
+            assert!(incomplete.finish().is_err());
+            let mut complete = PayoutAdditions::drain(&tx, count, end).unwrap();
+            observe(&mut complete, 1).unwrap();
+            observe(&mut complete, 0).unwrap();
+            complete.finish().unwrap();
+        }
+        let mut before_bounty = PayoutAdditions::drain(&tx, 1, Some(1)).unwrap();
+        observe(&mut before_bounty, 1).unwrap();
+        assert!(before_bounty.finish().is_err());
+        assert!(PayoutAdditions::drain(&tx, 2, None).is_err());
+        assert!(PayoutAdditions::drain(&tx, 0, Some(1)).is_err());
     }
 
     #[test]

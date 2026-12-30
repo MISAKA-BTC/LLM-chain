@@ -70,6 +70,12 @@ impl CourtPaymentAuditV3 {
         self.reporter.include(state, claim, decision, self.requested.is_some())
     }
 
+    /// A drain outside both indexes still needs the ordinary ordered
+    /// coinbase check, but no additional Court UTXO replay.
+    pub fn tracks_drain(&self, key: Hash64, payload: Hash64) -> bool {
+        self.recipients.contains_key(&key) || self.reporter.tracks_drain(key, payload)
+    }
+
     pub fn rewind_reporters(
         &mut self,
         tip: &State,
