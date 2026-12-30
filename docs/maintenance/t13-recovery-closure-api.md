@@ -1733,3 +1733,20 @@ GPT-6.3 Astra。合成入力のみ。主・Court・復旧のimplement（xhigh）
 | 208 認可量 review | `27cf512151a12e7b05ebbec4bb9f8838f12fb6c0676c40d9040d43cdeba0c6a7` | 0 | 0（0） | 0 | プレビューのみ |
 
 課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。
+
+## 209　R2支出の原資別復元、J初回登録、資料要求順と停止中の移設
+
+GPT-6.3 Astra。合成入力のみ。主・Court・復旧のimplement（xhigh）、認可量のinvestigate（high）と、各担当の別会話のreview（high）。共通予算残5.092032米ドルに対し必要な予約額5.25米ドルのため全8件ともプレビューのみ。各入力とSHA256の一致を再照合。回答・採用なし。[手元での実装・回帰作成](t13-implementation-finish92-handoff.md#handoff209)と独立監査を区別する。
+
+| 担当と工程 | SHA256 | 入力 | 出力（推論） | 推定米ドル | 状態 |
+|---|---|---:|---:|---:|---|
+| 209 主 implement | `5c860708718328d7339beb536161fec7d90934e0f1a352b9a5b980e586e7fbaa` | 0 | 0（0） | 0 | プレビューのみ |
+| 209 主 review | `84dda2eb10debdbdad0e9b8fdcfd91ef2ecf691f7330f69e4ada60adc74fabb0` | 0 | 0（0） | 0 | プレビューのみ |
+| 209 Court implement | `aa2cdbf0a207d113bcb40515fb06dc27481aeafb4a125628ee49756c4e77e216` | 0 | 0（0） | 0 | プレビューのみ |
+| 209 Court review | `38032711967ebb7d8defa7d87762d5fecf103c888984a2d5dc02a6298bde224a` | 0 | 0（0） | 0 | プレビューのみ |
+| 209 復旧 implement | `c0f14896b84d62439a4832b961028f4526da58911c20b078afd9600da005c603` | 0 | 0（0） | 0 | プレビューのみ |
+| 209 復旧 review | `7a379bdd31fcca41e3cc3d59fa62d2547a2beaba8e15fcb58823077ddd84dfaf` | 0 | 0（0） | 0 | プレビューのみ |
+| 209 認可量 investigate | `fd436b5cb51df0108554436e177d3e1786fa12772a613dc1b105d0bf183234ba` | 0 | 0（0） | 0 | プレビューのみ |
+| 209 認可量 review | `2ca5397f91beaa1aa163949f9bdb4a8114537fe7b7e96dc80fc9879c692ebfa5` | 0 | 0（0） | 0 | プレビューのみ |
+
+課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。

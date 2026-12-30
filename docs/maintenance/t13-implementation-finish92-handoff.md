@@ -2316,3 +2316,28 @@ kaspadは既定でevmを含む。標準DEVNET_PARAMSはDAA 0からEVM有効で�
 統合先の `34354ca3b4` でRFC-0006・0014・0020に加わった初代4席の直接起動は未発効。従来99行外の追加条件としてS01・S06〜S11に関連付ける。開始権の一回消費、登録・予約の一括選択、再編と両IBD、同一任期の独立ラウンドで次Jobを受ける通常経路は確認未了。①の証跡検査追加だけで実装確認にしない。
 
 前回からRust 22ファイル +844/−218、新規回帰9件。DB、wire、資産台帳、UTXO種別の追加なし。累積構文確認はLLMarket Rust 915、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。仮マージ先はLLMarket `6172117cb8`、Studio `44faee8`。既存AGENTS.md差分を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予算の予約不足でプレビューのみ。型検査・ビルド・実動、R19独立監査、R63資源実測、R66性能検証は①。公開操作・実資金操作・配備・pushなし。
+
+<a id="handoff209"></a>
+## 第209回　原資ごとの支出と保管、公開順、復旧の再確認
+
+LLMarket実装 `5054b3755a`、Studio `0a3d95b`。T13新規Genesis。99行は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。[①の全46項目と今回の再検査](t13-recovery-closure-drill.md#funds209)。
+
+### R01系9件
+
+- `48ed67f786`。check_restored_custody_v1からcheck_restored_utxos_v2へ。従来は中間支出の合計を照合していた。保持された拘束済みR2の各端点を既存の認可と保管の組から引き、原資別に同一入力の一回消費行を合算する。前後の額が判明する区間は元額、支払と継続額の保存、支払DAA、終端と現UTXOを確認。競合と他の拘束との重複を拒否。未拘束候補は含めない。回収済みで対応するR2が残らない部分は従来の合計照合と別途の原本・journal再生に依存し、現在残高だけで履行を認めない。回帰は `retained_rotations_cannot_offset_another_sources_missing_debit`、拡張は `duplicate_join_payload_gc_reopens_the_terminal_refund_and_every_predecessor`。
+- `eac58f8099`。Jの部分支出後、Full事前検査と資本解放でoriginal_join_relayを共有。初回の登録組と本人予約を選択親から再取得し、現在R2と各巻戻し余裕控除後の短い期限を適用。初回の欠落・予約差替えは再照合まで保留。署名確認は既存の精算条件を維持。拡張は `full_join_preflight_reopens_the_personal_reservation_after_a_partial_spend`。
+- `5054b3755a`。原資とR2の一時領域を拡張前に既存のメモリ予算へ予約。再確保中は旧領域の予約を維持。失敗時はWouldBlockで照合結果を捨てる。回帰は `restore_scratch_failure_keeps_the_existing_owner_and_allows_retry`。
+
+RFC-0010 §11.1で未割当の署名範囲や番号は作らず、旧r1の新規Full拒否を維持。新版の交代原本・固定目録、MetadataReceipt、first_archive生成、J実支払から全額精算と両IBDまでの通常経路が残る。
+
+### R06系5件
+
+`d5a40ebe78`。通常のMaterialOpenedと同じ告知期限を保管中・解除後に照合。G14告知期限後の要求と経済公開の時計が等しい場合、未回答でも証明された受理順を使用する。Court搬送がない要求は主支出から選択Blueを照合。原本欠落時は再取得待ち。回帰は `unanswered_request_at_c1_cannot_borrow_a_later_publications_notice_window`、`released_request_without_a_carrier_must_follow_the_publication_that_reopened_notice`。旧期限内の要求に旧裁定限後の応答があり、同時刻の後発公開との順序が通常writerの保持情報で決まらない場合と、提供者ごとの全期間履行の原本が残る。失権を推定しない。
+
+### R05・R17
+
+`d44300a2cc`。旧writerの移設・同期後、次の改名前に旧ディレクトリ実体、既払原本、世代資料、停止記録と保全喪失、選択状態と原期限を再確認。差異があれば後継をstagedに残す。回帰は `changed_payment_or_stop_after_archival_leaves_the_corrected_owner_staged`。独立承認表、既払原本、発効値と全writerの実証が必要。
+
+### 統合
+
+前回からRust 11ファイル +605/−68、新規回帰5件。資産台帳・wire・DB形式の追加なし。LLMarket Rust 915、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30の累積構文確認と差分検査済み。仮マージ先はLLMarket `6172117cb8`、Studio `44faee8`。既存AGENTS.md差分を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予約予算不足でプレビューのみ。初代TB1直接起動・同一任期の後続Jobは従前の追加未確認条件。型検査、ビルド、実動、R19独立監査、R63資源実測、R66性能検証は①。公開操作・実資金操作・配備・pushなし。
