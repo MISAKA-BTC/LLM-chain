@@ -2,6 +2,7 @@
 //! First signature and a provider's publication signature cover different
 //! statements. Neither certifies that a particular part was stored.
 use super::*;
+mod parts;
 
 /// Borrow the original terms and the exact accepted prefix without
 /// cloning part bodies. A caller may retrieve the corresponding physical
@@ -90,6 +91,7 @@ impl<'a> StorageOriginals<'a> {
         at: Option<Position>,
         mut visit: impl FnMut(Self) -> io::Result<()>,
     ) -> io::Result<()> {
+        book.check_delivery_carriers(records)?;
         // The writer needs only the releases on this exact edge. Older
         // releases keep their independent allocation, even at a tied clock.
         let expected = match at {
@@ -102,7 +104,7 @@ impl<'a> StorageOriginals<'a> {
         let mut announcements = [None, None];
         let mut closed = 0usize;
         for first in records {
-            let (s, filing_approvals, body) = match &first.record {
+            let (s, filing_approvals) = match &first.record {
                 Record::Publish(a, signatures) => {
                     let i = usize::from(a.economic.is_some());
                     if announcements[i].replace((first, a, signatures)).is_some() {
@@ -111,7 +113,7 @@ impl<'a> StorageOriginals<'a> {
                     continue;
                 }
                 Record::Next { .. } => continue,
-                Record::First(s, signatures, body) => (s, signatures, body),
+                Record::First(s, signatures, _) => (s, signatures),
             };
             let Some(release) = book.releases.get(&s.case) else { continue };
             if at.is_some_and(|cut| release.accepted != cut) {
@@ -131,14 +133,7 @@ impl<'a> StorageOriginals<'a> {
             } else {
                 None
             };
-            let initial = entry.parts.first().ok_or_else(invalid)?;
-            if first.locked != Some((s.source, opening))
-                || first.actor != s.payer
-                || first.ordinary != entry.ordinary_source
-                || first.receiver != initial.fee_recipient
-                || body != &initial.data
-                || first.profile != book.scope.profile
-                || publication.profile != book.scope.profile
+            if publication.profile != book.scope.profile
                 || publication.at != entry.window.origin
                 || publication.locked.is_some()
                 || announcement.economic != economic
@@ -149,8 +144,6 @@ impl<'a> StorageOriginals<'a> {
                 || announcement.original != book.times.original
                 || lease.quotes[price].1 != s.quote
                 || lease.providers.iter().copied().ne(s.quote.providers.iter().map(|p| p.recipient))
-                || entry.origin != first.at
-                || entry.start != *s
                 || signatures.len() != s.quote.providers.len()
                 || !release.failed.is_empty()
             {

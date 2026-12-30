@@ -1,0 +1,126 @@
+//! Reconcile the bytes charged to each dedicated source with the exact
+//! First and Next carriers in selected order. The book has already checked
+//! the original part digests, price, upload clock and generation history.
+//! These carriers establish delivery, never individual custody performance.
+use super::*;
+use crate::palw_native_resource_v1::reserve_native_pending_requests_v1;
+
+#[derive(Default)]
+struct Progress {
+    generation: u64,
+    next: usize,
+    parts: usize,
+    bytes: u64,
+}
+
+impl Progress {
+    fn accept(&mut self, generation: u64, index: usize, parts: usize, bytes: usize, stored: u64) -> io::Result<()> {
+        if index == 0 {
+            if self.next != self.parts || self.generation.checked_add(1) != Some(generation) {
+                return Err(invalid());
+            }
+            *self = Self { generation, parts, ..Default::default() };
+        }
+        if self.generation != generation || self.parts != parts || index != self.next || index >= parts {
+            return Err(invalid());
+        }
+        self.bytes = self.bytes.checked_add(u64::try_from(bytes).map_err(|_| invalid())?).ok_or_else(invalid)?;
+        self.next += 1;
+        if self.bytes > stored || self.next == parts && self.bytes != stored {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+impl upload::Book {
+    // Only one cursor per occupied slot, even after many retired filings.
+    // Match the full retained prefix before exposing the first reserve.
+    pub(crate) fn check_delivery_carriers(&self, records: &[Carrier]) -> io::Result<()> {
+        let count = self.slots.len();
+        if count > self.times.limits.parts.cases_per_claim as usize {
+            return Err(invalid());
+        }
+        let mut progress = Vec::<(u32, Progress)>::new();
+        let size = count.checked_mul(std::mem::size_of::<(u32, Progress)>()).ok_or_else(invalid)?;
+        let lease = if size == 0 {
+            None
+        } else {
+            reserve_native_pending_requests_v1(size as u64).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?
+        };
+        progress.try_reserve_exact(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
+        progress.extend(self.slots.keys().map(|&slot| (slot, Progress::default())));
+        if let Some(lease) = &lease {
+            lease.materialized_v1();
+        }
+        let mut filings = self.entries.len();
+        for row in records {
+            let (e, index, data) = match &row.record {
+                Record::Publish(..) => continue,
+                Record::First(s, _, body) => {
+                    let e = self.entries.get(&s.case).ok_or_else(invalid)?;
+                    if &e.start != s
+                        || e.ordinary_source != row.ordinary
+                        || e.origin != row.at
+                        || row.actor != s.payer
+                        || row.locked != Some((s.source, s.quote.total()?))
+                    {
+                        return Err(invalid());
+                    }
+                    filings = filings.checked_sub(1).ok_or_else(invalid)?;
+                    (e, 0, body)
+                }
+                Record::Next { case, generation, index, origin, data } => {
+                    let e = self.entries.get(case).ok_or_else(invalid)?;
+                    if *index == 0 || row.locked.is_some() || e.origin != *origin || e.start.generation != *generation {
+                        return Err(invalid());
+                    }
+                    (e, *index as usize, data)
+                }
+            };
+            let part = e.parts.get(index).ok_or_else(invalid)?;
+            if row.profile != self.scope.profile
+                || part.accepted != row.at
+                || part.payer != row.actor
+                || part.fee_recipient != row.receiver
+                || &part.data != data
+            {
+                return Err(invalid());
+            }
+            let i = progress.binary_search_by_key(&e.start.slot, |p| p.0).map_err(|_| invalid())?;
+            progress[i].1.accept(e.start.generation, index, e.parts.len(), data.len(), e.stored)?;
+        }
+        if filings != 0
+            || progress.iter().zip(self.slots.values()).any(|((_, p), slot)| p.generation != slot.generation || p.next != p.parts)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_part_cannot_follow_a_new_slot_generation_even_at_the_same_clock() {
+        let mut a = Progress::default();
+        let mut b = Progress::default();
+        assert!(a.accept(2, 0, 1, 4, 4).is_err());
+        assert!(a.accept(1, 1, 2, 4, 8).is_err());
+        a.accept(1, 0, 2, 4, 8).unwrap();
+        b.accept(1, 0, 2, 4, 8).unwrap();
+        // The selected book charges a second part. A successor cannot
+        // replace the missing carrier, even if the combined bytes match.
+        assert!(a.accept(2, 0, 1, 4, 4).is_err());
+        a.accept(1, 1, 2, 4, 8).unwrap();
+        assert!(a.accept(3, 0, 1, 4, 4).is_err());
+        a.accept(2, 0, 2, 4, 8).unwrap();
+        assert!(a.accept(1, 1, 2, 4, 8).is_err());
+        assert!(a.accept(2, 0, 2, 4, 8).is_err());
+        b.accept(1, 1, 2, 4, 8).unwrap();
+        a.accept(2, 1, 2, 4, 8).unwrap();
+        assert!(a.accept(3, 0, 1, 4, 5).is_err());
+    }
+}

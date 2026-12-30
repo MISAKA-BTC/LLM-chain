@@ -288,6 +288,76 @@ mod tests {
     }
 
     #[test]
+    fn missing_next_holds_the_delivery_and_lock_refund_until_the_exact_carrier_reopens() {
+        let h = Hash64::from_u64_word;
+        let (mut book, part, records) = reserved_filing();
+        let id = part.case;
+        let source = book.entries[&id].start.source;
+        let before = money::derive(&book).unwrap();
+        let mut next = records[1].clone();
+        next.at = part.accepted;
+        next.actor = part.payer;
+        next.receiver = part.fee_recipient;
+        next.ordinary = h(118);
+        next.tx = h(119);
+        next.locked = None;
+        next.record =
+            Record::Next { case: id, generation: part.generation, index: part.index, origin: part.origin, data: part.data.clone() };
+        let last = Observed { block: part.accepted.block, daa: 3, ms: part.accepted.ms };
+        let lock = Observed { block: h(120), daa: 4, ms: book.times.limits.lock_ms };
+        book.append(part).unwrap();
+        let reopen = |tail: &[Carrier], at| {
+            let mut j = journal(&book, &before, &records);
+            j.accepted.extend_from_slice(tail);
+            j.finish(at)?;
+            Ok::<_, io::Error>(j)
+        };
+        assert!(reopen(&[], last).is_err());
+        assert!(reopen(&[], lock).is_err());
+        assert!(reopen(&[next.clone(), next.clone()], lock).is_err());
+        for i in 0..8 {
+            let mut wrong = next.clone();
+            let Record::Next { generation, index, origin, data, .. } = &mut wrong.record else { unreachable!() };
+            match i {
+                0 => *generation += 1,
+                1 => *index = 0,
+                2 => origin.block = h(121),
+                3 => data[0] ^= 1,
+                4 => wrong.receiver = h(122),
+                5 => wrong.actor = h(123),
+                6 => wrong.locked = records[1].locked,
+                _ => wrong.at.ms += 1,
+            }
+            assert!(reopen(&[wrong], lock).is_err());
+        }
+        let full = reopen(std::slice::from_ref(&next), last).unwrap();
+        assert_eq!(full.balances[&source].delivery.len(), 2);
+        assert_eq!(full.balances[&source].refund, None);
+        let mut credits = Vec::new();
+        visit(&before, &full.balances, invalid, |id, to, n, role| {
+            credits.push((id, to, n, role));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(credits, [(source, next.receiver, 5, ServicePurpose::Delivery(1))]);
+        credits.clear();
+        let closed = reopen(&[next], lock).unwrap();
+        visit(&full.balances, &closed.balances, invalid, |id, to, n, role| {
+            credits.push((id, to, n, role));
+            Ok(())
+        })
+        .unwrap();
+        let recipient = book.entries[&id].start.refund;
+        assert_eq!(credits, [(source, recipient, 10, ServicePurpose::Refund)]);
+        assert_eq!(closed.balances[&source].retained().unwrap(), 5);
+        let frame = borsh::to_vec(&closed).unwrap();
+        let restored: Journal = borsh::from_slice(&frame).unwrap();
+        restored.book.check_delivery_carriers(&restored.accepted).unwrap();
+        let truncated = &restored.accepted[..restored.accepted.len() - 1];
+        assert!(visit_holds(&restored.book, truncated, &restored.balances, None, |_| panic!("incomplete history")).is_err());
+    }
+
+    #[test]
     fn writer_checks_the_signed_storage_split_before_posting_an_abandonment_refund() {
         let h = Hash64::from_u64_word;
         let (first, part, records) = reserved_filing();
