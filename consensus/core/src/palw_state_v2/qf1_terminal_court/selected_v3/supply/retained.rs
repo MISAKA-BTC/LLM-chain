@@ -34,22 +34,14 @@ fn check_slot(
     Ok(())
 }
 
-fn check_assigned(
-    state: &State,
-    claim: Hash64,
-    requested: u64,
-    deadline: u64,
-    remaining: usize,
-    turn: (u64, u64),
-) -> io::Result<bool> {
+fn check_assigned(state: &State, claim: Hash64, requested: u64, deadline: u64, remaining: usize, turn: (u64, u64)) -> io::Result<()> {
     let (interval, _, covered) = state.material_service_terms(claim).ok_or_else(invalid)?;
     let delay = if covered.is_some() {
         Some(state.qf1_supplier_funding(claim).ok_or_else(invalid)?.attribution.inclusion_delay_daa)
     } else {
         None
     };
-    check_slot(requested, deadline, remaining, interval, delay, turn)?;
-    Ok(covered.is_some())
+    check_slot(requested, deadline, remaining, interval, delay, turn)
 }
 
 // The native writer emits owner rows in packet order. The GC2 mirror
@@ -61,11 +53,12 @@ pub(super) fn check_turns(
     account: &court::MaterialAccount,
     entries: &[Entry],
 ) -> io::Result<()> {
+    let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
+    funding::check_calendar(route, claim, account, now.daa)?;
     let mut remaining = account.duties.values().filter(|d| d.requested.block == now.block).count();
     if remaining == 0 {
         return Ok(());
     }
-    let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
     let prefix = public_key(REQUEST_SUPPLIER, claim);
     let mut end = None;
     for entry in entries {
@@ -78,13 +71,8 @@ pub(super) fn check_turns(
             return Err(invalid());
         }
         let k = [REQUEST_TURN.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
-        // Only a covered assignment promises a real original booking.
-        // A historical nominal interval can collide with another claim.
-        if let Some(turn) = get::<(u64, u64)>(route, k)?
-            && check_assigned(state, claim, now.daa, deadline, remaining, turn)?
-            && state.qf1_original_material_turn_at(turn.0) != Some((claim, actor))
-        {
-            return Err(invalid());
+        if let Some(turn) = get::<(u64, u64)>(route, k)? {
+            check_assigned(state, claim, now.daa, deadline, remaining, turn)?;
         }
         // Even a coordinate with no attributable opportunity occupies
         // its position. Absence alone does not establish non-delivery.

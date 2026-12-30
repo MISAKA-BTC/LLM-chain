@@ -380,6 +380,94 @@ fn funded_empty_turn_requires_change_descended_from_the_frozen_pair_even_after_r
 }
 
 #[test]
+fn covered_supplier_keeps_the_original_turn_until_answer_or_sweep_and_never_borrows_a_retry() {
+    use crate::palw_state_v2::qf1_terminal_court::{
+        COVERED_MATERIAL_SERVICE, MATERIAL_TURN_DUE, REQUEST_RETRY, REQUEST_TURN, SUPPLIER_DEFAULT_DUE,
+    };
+    let mut r = route();
+    let (claim, actor) = (h(71), h(72));
+    let origin = frozen();
+    let requested = Observed { daa: 94, ..at(73) };
+    let mut duty = Duty {
+        owner: (h(74), origin.2.bond, origin.2.lot),
+        deadline: 106,
+        request: requested,
+        paid: reply(35, 37, 9),
+        reply: None,
+        inconclusive: None,
+    };
+    let due = |n: u64| (TABLE, [MATERIAL_TURN_DUE.as_slice(), &n.to_be_bytes()].concat());
+    let scoped = |tag: &[u8; 8]| (TABLE, [tag.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat());
+    let service = (TABLE, public_key(COVERED_MATERIAL_SERVICE, claim));
+    let marker = borsh::to_vec(&(claim, actor)).unwrap();
+    let retry = borsh::to_vec(&((claim, actor), true)).unwrap();
+    let check = |r: &Route, d: Duty, daa| {
+        let mut account = Account::default();
+        account.record(actor, d)?;
+        check_calendar(r, claim, &account.receipts, daa)
+    };
+    r.aux.insert((TABLE, key(RESPONSE, claim)), borsh::to_vec(&origin).unwrap());
+    r.aux.insert((TABLE, index(claim, actor)), borsh::to_vec(&duty).unwrap());
+    r.aux.insert(scoped(REQUEST_TURN), borsh::to_vec(&(100u64, 105u64)).unwrap());
+    r.aux.insert(due(100), borsh::to_vec(&(h(96), actor)).unwrap());
+    check(&r, duty, 99).unwrap(); // historical nominal overlap
+    r.aux.insert(service.clone(), borsh::to_vec(&(6u64, 1u64, 0u64)).unwrap());
+    assert!(check(&r, duty, 99).is_err());
+    r.aux.remove(&due(100));
+    assert!(check(&r, duty, 99).is_err());
+    r.aux.insert(due(100), retry.clone());
+    assert!(check(&r, duty, 99).is_err());
+    r.aux.insert(due(100), marker.clone());
+    check(&r, duty, 99).unwrap();
+    check_assessments(&r).unwrap();
+    let mut opening = PalwStateDeltaV2 {
+        point: Point { block: requested.block, daa_score: requested.daa, blue_score: 229, subsidy: 0 },
+        entries: vec![Entry::KernelRouteRow { table: TABLE, key: due(100).1, old: None, new: Some(marker.clone()) }],
+    };
+    check_edge(&r, &opening).unwrap();
+    opening.point.block = h(95);
+    assert!(check_edge(&r, &opening).is_err());
+    r.aux.insert(due(101), marker.clone());
+    assert!(check_assessments(&r).is_err());
+    r.aux.remove(&due(101));
+    assert!(check(&r, duty, 100).is_err());
+    r.aux.remove(&due(100));
+    check(&r, duty, 100).unwrap();
+    r.aux.insert(scoped(REQUEST_RETRY), borsh::to_vec(&102u64).unwrap());
+    assert!(check(&r, duty, 100).is_err());
+    r.aux.insert(due(102), retry);
+    check(&r, duty, 100).unwrap();
+    assert!(check(&r, duty, 102).is_err());
+    r.aux.remove(&due(102));
+    r.aux.remove(&scoped(REQUEST_RETRY));
+    let reminder =
+        (TABLE, [SUPPLIER_DEFAULT_DUE.as_slice(), &106u64.to_be_bytes(), claim.as_byte_slice(), actor.as_byte_slice()].concat());
+    r.aux.insert(reminder.clone(), borsh::to_vec(&h(87)).unwrap());
+    assert!(check(&r, duty, 106).is_err());
+    assert!(check(&r, duty, 110).is_err());
+    r.aux.remove(&reminder);
+    check(&r, duty, 110).unwrap();
+
+    let mut cancel = PalwStateDeltaV2 {
+        point: Point { block: h(85), daa_score: 99, blue_score: 239, subsidy: 0 },
+        entries: vec![Entry::KernelRouteRow { table: TABLE, key: due(100).1, old: Some(marker), new: None }],
+    };
+    assert!(check_edge(&r, &cancel).is_err());
+    cancel.point.daa_score = 100;
+    check_edge(&r, &cancel).unwrap();
+    cancel.point.daa_score = 99;
+    duty.reply = Some((Observed { daa: 99, ..at(85) }, reply(7, 11, 2)));
+    r.aux.insert((TABLE, index(claim, actor)), borsh::to_vec(&duty).unwrap());
+    check_edge(&r, &cancel).unwrap();
+    check(&r, duty, 99).unwrap();
+    cancel.point.block = h(86);
+    assert!(check_edge(&r, &cancel).is_err());
+    cancel.point.block = h(85);
+    r.aux.remove(&service);
+    assert!(check_edge(&r, &cancel).is_err()); // nominal reservations have no early cancellation
+}
+
+#[test]
 fn funded_assessment_keeps_the_original_lot_and_retires_without_default_after_a_reply() {
     use crate::palw_state_v2::qf1_terminal_court::{
         MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_TURN_DUE, SUPPLIER_DEFAULT_DUE,
@@ -447,7 +535,12 @@ fn funded_assessment_keeps_the_original_lot_and_retires_without_default_after_a_
     r.aux.insert((TABLE, index(claim, actor)), borsh::to_vec(&duty).unwrap());
     r.aux.insert((TABLE, public_key(SUPPLIER_CHANGE, claim)), borsh::to_vec(&inputs(11)).unwrap());
     check_assessments(&r).unwrap();
+    let mut answered = Account::default();
+    answered.record(actor, duty).unwrap();
+    check_calendar(&r, claim, &answered.receipts, 105).unwrap();
+    assert!(check_calendar(&r, claim, &answered.receipts, 106).is_err());
     r.aux.remove(&(TABLE, due.clone()));
+    check_calendar(&r, claim, &answered.receipts, 106).unwrap();
     let mut retire = PalwStateDeltaV2 {
         point: Point { block: h(86), daa_score: 105, blue_score: 239, subsidy: 0 },
         entries: vec![Entry::KernelRouteRow { table: TABLE, key: due, old: Some(raw.clone()), new: None }],

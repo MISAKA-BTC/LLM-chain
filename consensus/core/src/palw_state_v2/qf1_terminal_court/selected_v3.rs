@@ -535,6 +535,7 @@ pub(in crate::palw_state_v2) fn check_response_restore(state: &State) -> Result<
         let at = Observed::new(state.last_point().ok_or_else(|| mismatch(invalid()))?, state).map_err(mismatch)?;
         docket::checked_through(route, &row, at).map_err(origin::failure)?;
         let current = state.gc2_court_material_account_v3(claim).map_err(origin::failure)?.ok_or_else(|| mismatch(invalid()))?;
+        supply::funding::check_calendar(route, claim, &current, now).map_err(origin::failure)?;
         if state.qf1_material_required_at_tip(claim).map_err(origin::failure)? {
             origin::reopen(state, &row).map_err(origin::failure)?;
             super::shared_openings::check_gc2_material_bytes(route, claim).map_err(mismatch)?;

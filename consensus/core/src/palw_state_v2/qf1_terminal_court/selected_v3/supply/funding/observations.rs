@@ -4,7 +4,8 @@
 use super::*;
 use crate::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1};
 use crate::palw_state_v2::qf1_terminal_court::{
-    MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_TURN_DUE, REQUEST_TURN, SUPPLIER_DEFAULT_DUE,
+    COVERED_MATERIAL_SERVICE, MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_TURN_DUE, REQUEST_RETRY,
+    REQUEST_TURN, SUPPLIER_DEFAULT_DUE, supplier_turn,
 };
 
 const TAGS: [&[u8; 8]; 3] = [MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_FUNDED_BLOCK];
@@ -66,6 +67,58 @@ fn read_turn(
     Ok(Some((block, daa, pair)))
 }
 
+// Read only the slots referenced by this Claim, after the completed
+// sweep. The caller may be restoring an archived calendar. Its DAA is
+// independent of the publication clock and of when a bond was released.
+pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_calendar(
+    route: &Route,
+    claim: Hash64,
+    account: &court::MaterialAccount,
+    daa: u64,
+) -> io::Result<()> {
+    let covered = route.aux.contains_key(&(TABLE, public_key(COVERED_MATERIAL_SERVICE, claim)));
+    let booking = |at: u64| {
+        let k = [MATERIAL_TURN_DUE.as_slice(), &at.to_be_bytes()].concat();
+        route.aux.get(&(TABLE, k)).map(|v| supplier_turn::due_booking(v)).transpose()
+    };
+    for (&actor, duty) in &account.duties {
+        let end = duty.deadline_exclusive_daa;
+        if daa >= end {
+            let due = [SUPPLIER_DEFAULT_DUE.as_slice(), &end.to_be_bytes(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
+            if route.aux.contains_key(&(TABLE, due)) {
+                return Err(invalid());
+            }
+        }
+        let retry = get::<u64>(route, scoped(REQUEST_RETRY, claim, actor))?;
+        let Some((first, through)) = get::<(u64, u64)>(route, scoped(REQUEST_TURN, claim, actor))? else {
+            if retry.is_some() {
+                return Err(invalid());
+            }
+            continue;
+        };
+        // A nominal interval may have collided with another Claim. A
+        // covered original, however, remains its own untagged booking
+        // until a timely reply or the first sweep at or past that DAA.
+        let owner = (claim, actor);
+        let original = booking(first)?;
+        if covered && daa < first && duty.reply.is_none() {
+            if original != Some((owner, false)) {
+                return Err(invalid());
+            }
+        } else if (daa >= first || covered) && original.is_some_and(|(pair, _)| pair == owner) {
+            return Err(invalid());
+        }
+        // A catch-up opportunity can only follow the consumed original.
+        // It never replaces the original observation or moves the deadline.
+        if let Some(next) = retry
+            && (duty.reply.is_some() || daa < first || next <= daa || next > through || booking(next)? != Some((owner, true)))
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 struct Assessment {
     claim: Hash64,
     actor: Hash64,
@@ -100,7 +153,33 @@ fn assessment(route: &Route, k: &[u8], raw: &[u8]) -> io::Result<Option<Assessme
     Ok(Some(Assessment { claim, actor, block, daa, end }))
 }
 
+// The reverse direction matters as well. A second marker at another
+// DAA must not reserve an unrelated turn for the same coordinate.
+fn original_booking(route: &Route, k: &[u8], raw: &[u8]) -> io::Result<Option<(u64, Hash64, Duty)>> {
+    if raw.len() != 128 {
+        return Ok(None); // tagged retries have their own reverse index
+    }
+    let (claim, actor): (Hash64, Hash64) = borsh::from_slice(raw)?;
+    if !tracks_supplier(route, claim) {
+        return Ok(None);
+    }
+    let daa = u64::from_be_bytes(k[8..].try_into().map_err(|_| invalid())?);
+    let duty: Duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
+    let (first, _): (u64, u64) = get(route, scoped(REQUEST_TURN, claim, actor))?.ok_or_else(invalid)?;
+    if first != daa {
+        return Err(invalid());
+    }
+    Ok(Some((daa, claim, duty)))
+}
+
 pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_assessments(route: &Route) -> io::Result<()> {
+    for ((_, k), raw) in route
+        .aux
+        .range((TABLE, MATERIAL_TURN_DUE.to_vec())..)
+        .take_while(|((t, k), _)| *t == TABLE && k.starts_with(MATERIAL_TURN_DUE))
+    {
+        original_booking(route, k, raw)?;
+    }
     // The native key starts with the deadline. Scan the index once per
     // snapshot, not once per claim, to catch a substituted deadline.
     for ((_, k), raw) in route
@@ -414,6 +493,26 @@ impl Edge {
         old: Option<&[u8]>,
         new: Option<&[u8]>,
     ) -> io::Result<()> {
+        if k.starts_with(MATERIAL_TURN_DUE) {
+            // Check the original booking even when the selected calendar
+            // has since been archived. The previous owner and its successor
+            // can legitimately appear in separate writes on this edge.
+            if let Some(raw) = old
+                && let Some((daa, claim, duty)) = original_booking(route, k, raw)?
+                && point.daa_score < daa
+                && (!route.aux.contains_key(&(TABLE, public_key(COVERED_MATERIAL_SERVICE, claim)))
+                    || duty.reply.is_none_or(|(at, _)| (at.block, at.daa) != (point.block, point.daa_score)))
+            {
+                return Err(invalid());
+            }
+            if let Some(raw) = new
+                && let Some((daa, _, duty)) = original_booking(route, k, raw)?
+                && ((duty.request.block, duty.request.daa) != (point.block, point.daa_score) || daa <= point.daa_score)
+            {
+                return Err(invalid());
+            }
+            return Ok(());
+        }
         if k.starts_with(SUPPLIER_DEFAULT_DUE) {
             let Some(Assessment { claim, actor, block, daa, end }) = assessment(route, k, new.or(old).ok_or_else(invalid)?)? else {
                 return Ok(());
