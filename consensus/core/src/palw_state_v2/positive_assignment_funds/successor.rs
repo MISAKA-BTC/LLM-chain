@@ -547,7 +547,7 @@ pub(in crate::palw_state_v2) fn prior_relay_covers(
     refund_before: u64,
     personal_retention: u64,
 ) -> bool {
-    relay_origin_precedes_v2(open, registered)
+    assignment_tx_precedes_v2(open, registered)
         && crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2(registered, funding)
         && service_cutoff >= refund_before.max(personal_retention)
 }
@@ -1010,6 +1010,7 @@ mod tests {
         let r = accepted(2).origin;
         let f = AcceptedOrigin { accepting_block: NativeHash64([89; 64]), accepted_blue_score: 52, ..accepted(3).origin };
         assert!(prior_relay_covers(open, r, f, 170, 170, 160));
+        assert!(!prior_relay_covers(open, AcceptedOrigin { carrier_transaction: open.carrier_transaction, ..r }, f, 170, 170, 160));
         assert!(!prior_relay_covers(open, r, accepted(3).origin, 170, 170, 160));
         assert!(!prior_relay_covers(open, r, f, 169, 170, 160));
         assert!(!prior_relay_covers(open, r, f, 169, 160, 170));

@@ -73,8 +73,14 @@ pub(crate) fn assignment_tx_precedes_v2(
     earlier: misaka_palw_positive_contract::rows::AcceptedOrigin,
     later: misaka_palw_positive_contract::rows::AcceptedOrigin,
 ) -> bool {
-    earlier.carrier_transaction != later.carrier_transaction
-        && (earlier.accepting_block != later.accepting_block || earlier.accepted_tx_ordinal < later.accepted_tx_ordinal)
+    earlier.carrier_transaction != later.carrier_transaction && earlier_tx_position(earlier, later)
+}
+
+fn earlier_tx_position(
+    earlier: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    later: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> bool {
+    (earlier.accepting_block != later.accepting_block || earlier.accepted_tx_ordinal < later.accepted_tx_ordinal)
         && relay_origin_precedes_v2(earlier, later)
 }
 
@@ -327,7 +333,7 @@ pub(crate) fn check_join_owner_v2(
         || role.admission.origin != role.origin
         || role.bond == assignment.bundle.terms.prover
         || funds.original_outpoint == role.bond
-        || funds.last_settlement.is_some_and(|last| !relay_origin_precedes_v2(role.origin, last.origin))
+        || funds.last_settlement.is_some_and(|last| !assignment_tx_precedes_v2(role.origin, last.origin))
         || role.funding != Some(AcceptedMaterial { origin: role.origin, digest: join.id() })
     {
         return Err(ContractError::Identity);
@@ -350,9 +356,12 @@ mod join_tests {
             accepted_daa: 8,
             accepted_blue_score: 9,
         };
-        let check = |last, status, end| valid_join_registration_prefix(at(1), last, status, at(3), end);
+        let check = |last, status, end| valid_registration_prefix(at(1), last, status, at(3), end);
         assert!(check(at(1), Open, 9));
         assert!(check(at(2), Open, 9));
+        for carrier_transaction in [at(1).carrier_transaction, at(3).carrier_transaction] {
+            assert!(!check(AcceptedOrigin { carrier_transaction, ..at(2) }, Open, 9));
+        }
         assert!(!check(at(0), Open, 9));
         assert!(!check(at(2), Open, 8));
         assert!(!check(at(3), Open, 9));
@@ -1198,7 +1207,7 @@ pub fn check_initial_assignment_relay_target_v2(
     Ok(())
 }
 
-fn valid_join_registration_prefix(
+fn valid_registration_prefix(
     open: misaka_palw_positive_contract::rows::AcceptedOrigin,
     latest: misaka_palw_positive_contract::rows::AcceptedOrigin,
     status: misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2,
@@ -1207,8 +1216,9 @@ fn valid_join_registration_prefix(
 ) -> bool {
     use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2;
     matches!(status, AssignmentStatusV2::Open | AssignmentStatusV2::Consumed { .. })
-        && (open == latest || relay_origin_precedes_v2(open, latest))
-        && relay_origin_precedes_v2(latest, registration)
+        && (open == latest || assignment_tx_precedes_v2(open, latest))
+        && open.carrier_transaction != registration.carrier_transaction
+        && assignment_tx_precedes_v2(latest, registration)
         && registration.accepted_daa < register_before
 }
 
@@ -1241,8 +1251,7 @@ pub fn check_join_relay_registration_assignment_v2(
     {
         return Err(ContractError::Identity);
     }
-    if !valid_join_registration_prefix(assignment.origin, assignment.last_event, assignment.status, origin, terms.register_before_daa)
-    {
+    if !valid_registration_prefix(assignment.origin, assignment.last_event, assignment.status, origin, terms.register_before_daa) {
         return Err(ContractError::Range);
     }
     Ok(())
@@ -1270,9 +1279,8 @@ pub fn check_case_relay_registration_assignment_v2(
     assignment.validate_shape()?;
     let bundle = &assignment.bundle;
     let bounds = bundle.future_case;
-    if !relay_origin_precedes_v2(assignment.origin, origin)
-        || assignment.status != AssignmentStatusV2::Open
-        || origin.accepted_daa >= terms.register_before_daa
+    if assignment.status != AssignmentStatusV2::Open
+        || !valid_registration_prefix(assignment.origin, assignment.last_event, assignment.status, origin, terms.register_before_daa)
         || terms.funding_admission_before_daa > bounds.case_admission_before_daa
     {
         return Err(ContractError::Range);
@@ -1378,6 +1386,19 @@ pub fn case_funding_coin_matches_v2(
         })
 }
 
+// A and C use the same accepted R2 position. Validate the carrier
+// separately so a re-used outpoint still reports an identity mismatch.
+fn check_rotation_registration(
+    terms: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
+    previous: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    registration: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> Result<(), ContractError> {
+    if registration.accepted_daa >= terms.register_before_daa || !earlier_tx_position(previous, registration) {
+        return Err(ContractError::Range);
+    }
+    check_rotation_carriers_v2(terms, registration)
+}
+
 /// Check the actual A cursor both at R2 and on historical replay. This
 /// declaration cannot itself authorize a future native debit.
 pub fn check_assignment_relay_continuation_account_v2(
@@ -1394,10 +1415,7 @@ pub fn check_assignment_relay_continuation_account_v2(
         return Err(ContractError::Identity);
     };
     let before = funding.last_settlement.map_or(funding.funding_origin, |material| material.origin);
-    if !relay_origin_precedes_v2(before, registration) || registration.accepted_daa >= terms.register_before_daa {
-        return Err(ContractError::Range);
-    }
-    check_rotation_carriers_v2(terms, registration)?;
+    check_rotation_registration(terms, before, registration)?;
     let contract = &assignment.bundle;
     let signed = &contract.terms;
     if terms.funding_purpose != RelayFundingPurposeV2::PosterA
@@ -1459,10 +1477,7 @@ pub fn check_case_relay_continuation_account_v2(
         return Err(ContractError::Identity);
     };
     let accepted = funding.last_settlement.map_or(funding.funding_origin, |material| material.origin);
-    if !relay_origin_precedes_v2(accepted, origin) || origin.accepted_daa >= terms.register_before_daa {
-        return Err(ContractError::Range);
-    }
-    check_rotation_carriers_v2(terms, origin)?;
+    check_rotation_registration(terms, accepted, origin)?;
     let signed = &assignment.bundle.terms;
     if terms.funding_purpose != RelayFundingPurposeV2::CaseC
         || terms.assignment != assignment.id()
@@ -1548,7 +1563,7 @@ pub(crate) fn check_bound_initial_case_relay_v2(
     result: misaka_palw_positive_contract::identity::ResultId,
     funds: &misaka_palw_positive_contract::rows::FundingRow,
 ) -> Result<(), ContractError> {
-    if !relay_origin_precedes_v2(assignment.origin, auth.origin)
+    if !assignment_tx_precedes_v2(assignment.origin, auth.origin)
         || !relay_registered_before_funding_v2(auth.origin, funds.funding_origin)
     {
         return Err(ContractError::Range);
