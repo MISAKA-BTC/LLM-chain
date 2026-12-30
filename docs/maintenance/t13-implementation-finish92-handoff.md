@@ -2035,3 +2035,30 @@ T13新規Genesis、仕様枝 `6261f0c428`。LLMarket `9ba2ad12e9` からコー�
 Walletは maturity_candidate と maturity の check_capacity、install_market、永久LPの resolve_at_fill で元契約と登録先の判定を共有。通常注文の accepted_for_market は authenticated_first_payer_key を利用。回帰 `wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell`。既存の `direct_position_shows_the_original_recipient_without_selecting_a_legacy_balance` と `direct_issuance_reports_maturity_before_purchase_and_expiry_without_credit` も対象。元の支払時点と売却後の残高を分けてSDK・CLI・Wallet・Studioを照合する。
 
 LLMarket Rust 18ファイル +481/−146。Studio変更なし。UTXO、署名形式、DB、wire、残高台帳の追加なし。LLMarket統合先 `e18e8117c3`、Studio `44faee8`、復旧枝 `84193b6da2`、仕様枝を含む仮マージは競合なし。累積構文はLLMarket Rust 903（関数内断片1件を含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先と同じ作業中のAGENTS.mdは保全。[合成API](t13-recovery-closure-api.md)は予算予約不足で全8件未送信・採用なし。型検査、ビルド、実動、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、実資金操作、配備、pushなし。
+
+<a id="handoff200"></a>
+## 第200回　J支払の復元、個別担保回収と世代別の既払照合
+
+T13新規Genesis、仕様枝 `6261f0c428`。LLMarket `7ba52501e8` からコード `490deb16a5`、Studio `0a3d95b`。99行は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。今回は判定変更なし。[全46項目](t13-recovery-closure-drill.md#funds200)と追加回帰8件は①が実行する。
+
+### R01・02・20〜25・30
+
+- `0a6ac8b57b` と `490deb16a5`。従来はJの更新を新規加入と同じ扱いで拒否し、履歴読込時はすべてのSettlementをAの最終支払にしていた。差分検査の visit_entries で、各役務の一回消費と受領行、R2の予約、J・Assignmentの変更、frameとheadを一まとまりにした。旧担当の原資、契約、鍵、役務原本、交代前の責任、手数料枠からの控除、継続先を適用・撤回の同じ時点で照合。既存の終端照合と予約更新・金額控除を共有。AとJの保存済み支払で元入力・実出力・額と手数料・他口拘束の照合を共有し、従来のA専用入口も残した。Aの後続支払がJの直後に来たときはJの継続先を再照合。選択履歴では実入力がAのときだけAの支払位置を進める。
+- `personal_binding_debits_only_earned_fees_and_keeps_both_reservations`、`personal_service_replays_one_atomic_debit_with_the_selected_r2_and_literal_worker_output`、`personal_service_rejects_a_payer_output_even_with_the_matching_transaction_id_and_r2`。20のうち既得役務2を支払い、残りは費用3・資本10・余剰5。中途切断、原本・受取先・責任額・予約の差替え、再適用、撤回後の再生、保存行復元を照合。誤送先の対照例は取引・R2・境界を作り直す。旧Aの `expired_poster_refund_replays_both_legs_and_the_same_selected_cursor` も対象。
+- 検査対象は選択済みの支払差分と保存履歴。合成回帰でFull署名や新規受付を実証しない。Rの有無から§11適用を推定しない。旧版の空のop12をJ部分払に転用しない。RFC-0010 §11.1の適用版・未割当符号と署名対象を混同せず、op8の追加目録とop13の同意、保持確認の全原本と実料金、通常のJ支出・全額精算への接続が残る。原本不足時は支払を保留し、選択原本再取得後に再検査。
+
+### R09・10・13・14・26
+
+- `69f517d801`。selected_v3 の初回回収で違反消費位置を一度走査し、直前のBond・予約元・対象lot・役務額の4更新と照合する。後からの解除を回収可能額に足さず、枯渇時も違反は一回だけ消費する。部分欠落時は停止し元の差分を再取得。個別回収の検査範囲はR14。提供者別の全期間履行、旧責任と失権、実返還・支払・未発行分を同時確定する処理は引き続き要修正。
+- `mixed_bond_uses_the_debit_cut_on_detach_and_reapply_even_if_later_released`、`mixed_debit_requires_one_matching_slash_source_lot_and_role_counter`、`exhausted_lot_consumes_one_offence_without_reusing_another_roles_debit`。
+
+### R05・17
+
+- `4033886c12`。check_selected_writer は全世代で同じ既払照合を使う。重複範囲の原本一致と各未払点からの進行を確認し、別請求への払出・手数料入力の再使用を拒否する。停止後の独立承認、既払原本供給と原因別の復帰条件は未完。隔離専用の範囲を維持。
+- `overlapping_writer_archives_keep_one_receipt_and_every_unpaid_cut`、`writer_refuses_a_reused_payment_transaction_or_fee_output_across_recovery_generations`。
+
+### ①への引継ぎ
+
+既存の `mdc24_issue_position_and_permanent_lp_share_one_reversible_journal`、`permanent_lp_reopens_original_curve_without_turning_receipt_into_balance` を旧版と新版で維持する。Walletは maturity_candidate と maturity の check_capacity、install_market、永久LPの resolve_at_fill で元契約と登録先の判定を共有。通常注文の accepted_for_market は authenticated_first_payer_key を利用。回帰 `wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell`。既存の `direct_position_shows_the_original_recipient_without_selecting_a_legacy_balance` と `direct_issuance_reports_maturity_before_purchase_and_expiry_without_credit` も対象。元の支払時点と売却後の残高を分けてSDK・CLI・Wallet・Studioを照合する。
+
+LLMarket Rust 20ファイル +1086/−110。Studio変更なし。UTXO、署名形式、DB、wire、残高台帳の追加なし。LLMarket統合先 `e18e8117c3`、Studio `44faee8`、復旧枝 `84193b6da2`、仕様枝を含む仮マージは競合なし。累積構文はLLMarket Rust 905（関数内断片1件を含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先と同じ作業中のAGENTS.mdは保全。[合成API](t13-recovery-closure-api.md)は予算予約不足で全8件未送信・採用なし。型検査、ビルド、実動、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、実資金操作、配備、pushなし。
