@@ -1,7 +1,7 @@
 //! Verify retained Court admissions against the restored acceptance fold.
 //! Only the accepting block belongs to the selected path. A contributor
 //! can be a different block of the actual mergeset.
-use super::super::round_restore;
+use super::super::{palw_historical_state_v1::PalwHistoricalStateV1, round_restore};
 use super::{VirtualStateProcessor, check_event, check_history_header_v1, invalid, reader_store_io_error};
 use crate::model::stores::headers::HeaderStoreReader;
 use kaspa_consensus_core::{
@@ -21,6 +21,10 @@ use kaspa_consensus_core::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
 };
+use kaspa_database::{
+    prelude::{DbKey, StoreError},
+    registry::DatabaseStorePrefixes,
+};
 use std::io;
 
 #[path = "gc2_court_restore_funding.rs"]
@@ -39,6 +43,9 @@ pub(super) struct History<'a> {
     fee_basis: Option<MaterialFees>,
     ordinary: Option<OrdinaryFees>,
     cash: CourtPaymentAuditV3,
+    // Only opened when a released Publish header has already been
+    // deleted. Share this detached owner across the whole restore.
+    publication_floor: Option<PalwHistoricalStateV1>,
 }
 
 // At equal DAA use the actual Blue score. A conflicting block at the
@@ -110,6 +117,47 @@ enum ServiceOrder {
     At(u64),
 }
 
+// A deleted header carries no chronology. Only the identical signed
+// prefix in the pinned post-state can put it outside the rewind. Resource
+// refusals and corrupt headers must never take the alternate read.
+fn publication_header(
+    block: Hash64,
+    read: io::Result<(u64, u64)>,
+    included: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<Option<(u64, u64)>> {
+    match read {
+        Ok(pair) => Ok(Some(pair)),
+        Err(error) => {
+            if error.kind() == io::ErrorKind::WouldBlock
+                && let Some(StoreError::KeyNotFound(key)) = error.get_ref().and_then(|e| e.downcast_ref::<StoreError>())
+                && [DatabaseStorePrefixes::Headers, DatabaseStorePrefixes::CompressedHeaders]
+                    .into_iter()
+                    .any(|tag| key.as_ref() == DbKey::new(&[tag as u8], block).as_ref())
+                && included()?
+            {
+                return Ok(None);
+            }
+            Err(error)
+        }
+    }
+}
+
+fn check_publication_generation(row: SelectedCourtV3, prior: SelectedCourtV3) -> io::Result<()> {
+    if prior.claim != row.claim
+        || prior.reservation != row.reservation
+        || prior.original != row.original
+        || prior.work != row.work
+        || prior.g14 != row.g14
+        || prior.certificate.is_some_and(|c| Some(c) != row.certificate)
+        || prior.adverse.is_some_and(|a| Some(a) != row.adverse)
+        || prior.missed.is_some_and(|m| Some(m) != row.missed)
+        || prior.locked.is_some_and(|l| Some(l) != row.locked)
+    {
+        return Err(invalid("Court publication differs from its pinned generation"));
+    }
+    Ok(())
+}
+
 // A complete signed book can outlive its approval block. The first
 // Publish is an accepting position, not the contributor's source DAA.
 // Do not ask for old carriers when even the ending cut is outside.
@@ -118,6 +166,7 @@ fn retained_publication(
     floor: (Hash64, u64, u64),
     publication: Position,
     mut header: impl FnMut(Hash64) -> io::Result<(u64, u64)>,
+    included: impl FnOnce() -> io::Result<bool>,
 ) -> io::Result<Option<(CourtPointV3, u64)>> {
     let (approval, _) = row.g14.ok_or_else(|| invalid("Court publication lacks its original approval"))?;
     if approval.block == floor.0 || publication.block == approval.block || publication.block == floor.0 {
@@ -134,7 +183,7 @@ fn retained_publication(
             return Ok(None);
         }
     }
-    let (daa, blue) = header(publication.block)?;
+    let Some((daa, blue)) = publication_header(publication.block, header(publication.block), included)? else { return Ok(None) };
     let point = CourtPointV3 { block: publication.block, daa, ms: publication.ms };
     let retained = service_history_retained(point, floor, || Ok(blue))?;
     if blue == floor.2 || retained != (blue > floor.2) || retained && (daa < approval.daa || publication.ms < approval.ms) {
@@ -364,6 +413,7 @@ impl<'a> History<'a> {
             fee_basis: None,
             ordinary: None,
             cash: Default::default(),
+            publication_floor: None,
         })
     }
 
@@ -413,10 +463,14 @@ impl<'a> History<'a> {
         if let Some(child) = carriage {
             trail.edge(self.vp, child, self.tip)?;
         }
-        self.selected.finish_with_edges(self.tip, self.clock, |child, parent| {
+        let result = self.selected.finish_with_edges(self.tip, self.clock, |child, parent| {
             trail.edge(self.vp, child, parent)?;
             payments.revert(child, parent, &mut cash)
-        })?;
+        });
+        if let Some(owner) = &self.publication_floor {
+            self.vp.check_palw_historical_state_v1(owner)?;
+        }
+        result?;
         trail.finish(carriage.is_none().then_some(self.tip))?;
         payments.finish()?;
         Ok(cash)
@@ -727,6 +781,39 @@ impl<'a> History<'a> {
         }
     }
 
+    fn published_by_floor(&mut self, row: SelectedCourtV3, book: &Book, records: &[Carrier], contract: &Contract) -> io::Result<bool> {
+        let floor = self.selected.court_history_floor_v3();
+        let vp = self.vp;
+        if self.publication_floor.is_none() {
+            self.publication_floor = Some(vp.palw_historical_state_checked_v1(floor.0)?);
+        }
+        let owner = self.publication_floor.as_ref().ok_or_else(|| invalid("missing Court history floor owner"))?;
+        let state = owner.state();
+        let result = (|| {
+            if state.last_point().map(|p| (p.block, p.daa_score, p.blue_score)) != Some(floor)
+                || vp.gc2_palw_inner_root_checked_v1(floor.0)? != owner.inner_root()
+            {
+                return Err(invalid("Court publication snapshot differs from the retained floor"));
+            }
+            let mut present = false;
+            state.visit_gc2_court_funding_v3(row.claim, |old, prefix, terms| {
+                if terms != contract || old.times.g14 != book.times.g14 || prefix.is_empty() || !records.starts_with(prefix) {
+                    return Err(invalid("Court publication differs from its signed prefix at the retained floor"));
+                }
+                present = true;
+                Ok(())
+            })?;
+            if present {
+                let prior =
+                    state.gc2_selected_court_v3(row.claim)?.ok_or_else(|| invalid("Court publication lost its selected origin"))?;
+                check_publication_generation(row, prior)?;
+            }
+            Ok(present)
+        })();
+        vp.check_palw_historical_state_v1(owner)?;
+        result
+    }
+
     // The signed lease and approvals were checked at the docket boundary.
     // A retained G14 approval covers the entire later service ledger,
     // even when earlier Original and material history are out of range.
@@ -781,7 +868,11 @@ impl<'a> History<'a> {
             }
             (start, floor.2, ServiceOrder::At(floor.2))
         } else {
-            let Some((start, blue)) = retained_publication(row, floor, publication, header)? else { return Ok(()) };
+            let Some((start, blue)) =
+                retained_publication(row, floor, publication, header, || self.published_by_floor(row, book, records, contract))?
+            else {
+                return Ok(());
+            };
             (start, blue, ServiceOrder::BeforeFloor)
         };
         // C1 may precede the first Publish. Only the already checked
@@ -1017,6 +1108,77 @@ mod tests {
     }
 
     #[test]
+    fn deleted_publish_header_needs_same_pinned_generation_and_positive_prefix_evidence() {
+        let h = Hash64::from_u64_word;
+        let at = |n| CourtPointV3 { block: h(n), daa: n, ms: 900 };
+        let row = SelectedCourtV3 {
+            reservation: h(1),
+            claim: h(2),
+            original: at(30),
+            work: h(3),
+            g14: Some((at(32), h(4))),
+            certificate: Some((at(47), h(5))),
+            adverse: None,
+            missed: None,
+            locked: Some(at(55)),
+        };
+        let prior = SelectedCourtV3 { certificate: None, locked: None, ..row };
+        let floor = (h(40), 40, 90);
+        let publication = Position { block: h(34), group: 1, order: 2, ms: 900 };
+        let read = |prior: Option<SelectedCourtV3>| {
+            retained_publication(
+                row,
+                floor,
+                publication,
+                |block| {
+                    assert_eq!(block, publication.block);
+                    Err(reader_store_io_error(StoreError::KeyNotFound(DbKey::new(&[DatabaseStorePrefixes::Headers as u8], block))))
+                },
+                || {
+                    let Some(previous) = prior else { return Ok(false) };
+                    check_publication_generation(row, previous)?;
+                    Ok(true)
+                },
+            )
+        };
+        assert_eq!(read(Some(prior)).unwrap(), None);
+        assert_eq!(read(None).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        for other in [
+            SelectedCourtV3 { reservation: h(8), ..prior },
+            SelectedCourtV3 { claim: h(9), ..prior },
+            SelectedCourtV3 { original: at(31), ..prior },
+            SelectedCourtV3 { work: h(10), ..prior },
+            SelectedCourtV3 { g14: Some((at(33), h(4))), ..prior },
+            SelectedCourtV3 { certificate: Some((at(35), h(6))), ..prior },
+            SelectedCourtV3 { locked: Some(at(39)), ..prior },
+        ] {
+            assert_eq!(read(Some(other)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn publication_floor_never_substitutes_for_resource_failures_or_other_missing_rows() {
+        let h = Hash64::from_u64_word;
+        let missing = |tag: DatabaseStorePrefixes, id| reader_store_io_error(StoreError::KeyNotFound(DbKey::new(&[tag as u8], h(id))));
+        let no_read = || -> io::Result<bool> { panic!("unrelated floor read") };
+        assert_eq!(publication_header(h(34), Ok((48, 105)), no_read).unwrap(), Some((48, 105)));
+        for error in [
+            missing(DatabaseStorePrefixes::Headers, 35),
+            missing(DatabaseStorePrefixes::UtxoDiffs, 34),
+            reader_store_io_error(StoreError::LocalResourceUnavailable("pending".into())),
+            io::ErrorKind::Interrupted.into(),
+            invalid("corrupt header"),
+        ] {
+            let kind = error.kind();
+            assert_eq!(publication_header(h(34), Err(error), no_read).unwrap_err().kind(), kind);
+        }
+        let pending = publication_header(h(34), Err(missing(DatabaseStorePrefixes::CompressedHeaders, 34)), || {
+            Err(io::ErrorKind::Interrupted.into())
+        });
+        assert_eq!(pending.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
     fn pruned_supplier_approval_still_reopens_the_first_publish_above_the_pinned_floor() {
         let h = Hash64::from_u64_word;
         let floor = (h(50), 40, 90);
@@ -1035,12 +1197,19 @@ mod tests {
         };
         assert_eq!(retained_supplier_start(row, floor, |_| panic!("pruned G14")).unwrap(), None);
         assert_eq!(supplier_boundary(row, floor, publication), None);
+        let no_read = || -> io::Result<bool> { panic!("unexpected floor read") };
         let read = |pair| {
             let mut reply = Some(pair);
-            retained_publication(row, floor, publication, |block| {
-                assert_eq!(block, publication.block);
-                reply.take().expect("single accepting header")
-            })
+            retained_publication(
+                row,
+                floor,
+                publication,
+                |block| {
+                    assert_eq!(block, publication.block);
+                    reply.take().expect("single accepting header")
+                },
+                no_read,
+            )
         };
         let missing = read(Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
         assert_eq!(missing.kind(), io::ErrorKind::WouldBlock);
@@ -1051,23 +1220,30 @@ mod tests {
         for pair in [(40, 90), (41, 89), (39, 91)] {
             assert_eq!(read(Ok(pair)).unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
-        assert!(retained_publication(row, floor, Position { ms: 899, ..publication }, |_| Ok((40, 91))).is_err());
+        assert!(retained_publication(row, floor, Position { ms: 899, ..publication }, |_| Ok((40, 91)), no_read).is_err());
         let pruned = |row, block| {
-            retained_publication(row, floor, Position { block, ..publication }, |_| panic!("unavailable old publication")).unwrap()
+            retained_publication(row, floor, Position { block, ..publication }, |_| panic!("unavailable old publication"), no_read)
+                .unwrap()
         };
         assert_eq!(pruned(row, h(40)), None);
         assert_eq!(pruned(row, h(50)), None);
         assert_eq!(pruned(SelectedCourtV3 { locked: Some(at(49, 39)), ..row }, h(43)), None);
         let tied = SelectedCourtV3 { locked: Some(at(52, 40)), ..row };
         assert_eq!(
-            retained_publication(tied, floor, publication, |id| {
-                assert_eq!(id, h(52));
-                Ok((40, 89))
-            })
+            retained_publication(
+                tied,
+                floor,
+                publication,
+                |id| {
+                    assert_eq!(id, h(52));
+                    Ok((40, 89))
+                },
+                no_read
+            )
             .unwrap(),
             None
         );
-        assert!(retained_publication(tied, floor, publication, |_| Ok((41, 91))).is_err());
+        assert!(retained_publication(tied, floor, publication, |_| Ok((41, 91)), no_read).is_err());
     }
 
     #[test]
