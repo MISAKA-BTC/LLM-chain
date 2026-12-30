@@ -440,6 +440,37 @@ fn poster_funding_v2(rows: &PositiveRowsV2<'_>, id: AssignmentId) -> Result<Assi
 
 const ARCHIVE_WORK_PER_DELTA_BYTE_V2: u64 = 6;
 
+// check_replay_tail authenticates each newly installed role and both
+// signatures at relay registration, in either direction. A binding update
+// compares the existing bytes. Price only the applied interval, on a fresh
+// historical block budget, before starting the first signature check.
+fn reserve_archive_replay_v2(
+    budget: Option<kaspa_consensus_core::pq_accounts::auth_limits::Block>,
+    entries: &[PalwDeltaEntryV2],
+) -> Result<(), NativeAssignmentArchiveErrorV2> {
+    use NativeAssignmentArchiveErrorV2 as E;
+    use kaspa_consensus_core::pq_accounts::auth_limits::{Declaration, Scheme};
+    let Some(mut budget) = budget else { return Ok(()) };
+    for entry in entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: None, new: Some(_) } = entry else {
+            continue;
+        };
+        let (_, _, kind): (u16, u16, NativeRowKey) = borsh::from_slice(key).map_err(|_| E::Invalid("archive replay row key"))?;
+        let checks = match kind {
+            NativeRowKey::AssignmentRole { .. } => 1,
+            NativeRowKey::FundingRelayCustody { .. } => 2,
+            _ => continue,
+        };
+        Scheme::MlDsa87
+            .cost()
+            .times(checks)
+            .and_then(|cost| budget.reserve(cost, Declaration::default()))
+            .and_then(|op| op.finish())
+            .map_err(|_| E::Unavailable("archive replay authorization budget"))?;
+    }
+    Ok(())
+}
+
 fn charge_archive_work_v2(remaining: &mut u64, amount: u64) -> Result<(), NativeAssignmentArchiveErrorV2> {
     *remaining = remaining.checked_sub(amount).ok_or(NativeAssignmentArchiveErrorV2::Unavailable("native archive replay work cap"))?;
     Ok(())
@@ -1850,6 +1881,8 @@ impl VirtualStateProcessor {
             }
             ibd.checked(selected_parent, root, end, &delta.entries)?
         } else {
+            let applied = delta.entries.get(..end).ok_or(E::Invalid("archive prefix exceeds delta"))?;
+            reserve_archive_replay_v2(self.transaction_validator.source_auth_meter(actual_header.daa_score), applied)?;
             Arc::new(parent.try_delta_prefix_v2(&delta, end, root, params, replay_heap).map_err(|e| match e {
                 kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(r) => E::Resource(r),
                 _ => E::Invalid("original executed native prefix mismatch"),
@@ -1975,6 +2008,12 @@ impl VirtualStateProcessor {
             if previous == cursor {
                 return Err(E::Invalid("archive parent walk did not advance"));
             }
+            charge_archive_work_v2(remaining_work, 1)?;
+            let daa = self.headers_store.get_daa_score(cursor).map_err(|_| E::Unavailable("archive parent walk header"))?;
+            if daa != delta.point.daa_score {
+                return Err(E::Invalid("archive parent walk clock differs"));
+            }
+            reserve_archive_replay_v2(self.transaction_validator.source_auth_meter(daa), &delta.entries)?;
             let (next, requests) =
                 NativeChainStateV1::try_revert_archive_delta_v2(state, &delta, params, heap).map_err(|why| match why {
                     NativeDecodeErrorV1::Resource(why) => E::Resource(why),
@@ -2751,6 +2790,40 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod archive_fault_tests {
     use super::*;
+
+    #[test]
+    fn archive_replay_charges_new_roles_and_registrations_only_in_the_applied_interval() {
+        use kaspa_consensus_core::pq_accounts::auth_limits::{BLOCK_MAX, Block, Scheme};
+        use misaka_palw_positive_contract::{
+            assignment::{AssignmentRoleV2, funding_relay::RelayFundingPurposeV2},
+            rows::NativeOutpoint,
+        };
+        let insert = |key: NativeRowKey, old| PalwDeltaEntryV2::KernelRouteRow {
+            table: KERNEL_AUX_TABLE,
+            key: key.encode(),
+            old,
+            new: Some(vec![2]),
+        };
+        let point = |index| NativeOutpoint { transaction: NativeHash64([5; 64]), index };
+        let relay = |index| NativeRowKey::FundingRelayCustody { funding: point(index), purpose: RelayFundingPurposeV2::ProverJoin };
+        let role = |index| NativeRowKey::AssignmentRole {
+            assignment: AssignmentId(Digest([6; 64])),
+            role: AssignmentRoleV2::Prover,
+            bond: point(index),
+        };
+        let n = (BLOCK_MAX.auth_bytes / Scheme::MlDsa87.cost().auth_bytes) as u32;
+        let mut entries: Vec<_> = (0..(n - 1) / 2).map(|i| insert(relay(i), None)).collect();
+        entries.push(insert(relay(0), Some(vec![1])));
+        for i in 2 * ((n - 1) / 2)..=n {
+            entries.push(insert(role(i), None));
+        }
+        reserve_archive_replay_v2(Some(Block::default()), &entries[..entries.len() - 1]).unwrap();
+        assert!(matches!(
+            reserve_archive_replay_v2(Some(Block::default()), &entries),
+            Err(NativeAssignmentArchiveErrorV2::Unavailable(_))
+        ));
+        reserve_archive_replay_v2(None, &entries).unwrap();
+    }
 
     #[test]
     fn retention_walk_charges_each_read_and_never_treats_an_absent_header_as_a_negative_finding() {
