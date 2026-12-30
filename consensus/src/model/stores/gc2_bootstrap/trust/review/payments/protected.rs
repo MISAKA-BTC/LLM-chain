@@ -255,6 +255,7 @@ impl<'a> Settlements<'a> {
     }
 
     fn retained_locks<'b>(&'b self, inherited: &'b [Inherited<'b>]) -> io::Result<BTreeMap<Hash64, Locks<'b>>> {
+        self.check_legacy_scope(&self.legacy_suffix)?;
         let mut wanted = BTreeMap::<Hash64, Locks<'b>>::new();
         for origin in inherited {
             let (rows, selected) = match origin {

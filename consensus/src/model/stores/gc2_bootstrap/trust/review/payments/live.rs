@@ -257,6 +257,71 @@ fn recovered_writer_counts_reaccepted_requests_once_and_rejects_reused_transacti
 
 #[cfg(test)]
 #[test]
+fn reopened_v1_obligation_tracks_its_replacement_across_writer_cuts() {
+    let h = Hash64::from_u64_word;
+    let original = legacy_fixture(payout_fixture().0);
+    let id = original.request.id().unwrap();
+    let replacement = v1::LockRow { block: h(80), intent_tx: h(81), ..original };
+    let through = h(79);
+    let tip = h(82);
+    let locks = [original];
+    let rows = External { locks: &locks, payouts: &[] };
+    let mut roots = reviewed_fixture();
+    roots.anchor.block = through;
+    roots.export.block = original.block;
+    let mut reviewed = points_fixture(roots);
+    reviewed.snapshots[2].locks = &locks;
+    let suffix = [Edge { parent: through, block: original.block, coinbase: h(83), drain: &[] }];
+    let live =
+        Live { reviewed, rows, mandatory: through, last_paid: None, suffix: &suffix, index: BTreeMap::from([(original.block, 0)]) };
+    let cold = |row| {
+        let mut ledger = Settlements::default();
+        ledger.bind_replay(reviewed, h(88), &suffix).unwrap();
+        Inherited::Displaced { rows, through, selected: BTreeSet::new() }.inspect(|_| Ok(row), |_| panic!(), &mut ledger).unwrap();
+        ledger.reopened(tip, BTreeMap::new(), |_, _| Ok(true)).unwrap()
+    };
+    let verified = cold(Some(replacement));
+    assert_ne!(verified, cold(None));
+    let collect = |row| {
+        live.verify(
+            |_| Ok(false),
+            |key| {
+                assert_eq!(key, id);
+                Ok(row)
+            },
+            |_| panic!(),
+        )
+        .unwrap()
+    };
+    let unchanged = collect(Some(replacement));
+    verified.check(&unchanged, tip, |_, _| panic!("unchanged replacement")).unwrap();
+    assert!(cold(None).check(&unchanged, tip, |_, _| panic!()).is_ok());
+    assert!(VerifiedPayments::default().check(&unchanged, tip, |_, _| panic!()).is_err());
+    // Unchanged bytes across consecutive publications cannot make an
+    // orphaned acceptance live or move it behind the shared ancestor.
+    for missing in [(through, replacement.block), (replacement.block, tip)] {
+        assert!(collect(Some(replacement)).confirm(tip, |a, b| Ok((a, b) != missing)).is_err());
+    }
+    unchanged.confirm(tip, |_, _| Ok(true)).unwrap();
+    for row in [None, Some(v1::LockRow { intent_tx: h(85), ..replacement })] {
+        let changed = collect(row);
+        assert!(verified.check(&changed, replacement.block, |_, _| panic!()).is_err());
+        assert!(verified.check(&changed, tip, |_, _| Ok(true)).is_err());
+        let wait = verified.check(&changed, tip, |_, _| Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(wait.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+    // A genuine branch change can remove or replace the lock.
+    for row in [None, Some(v1::LockRow { block: h(86), intent_tx: h(87), ..replacement })] {
+        let changed = collect(row);
+        verified.check(&changed, tip, |block, _| Ok(block != replacement.block)).unwrap();
+        changed.confirm(tip, |block, _| Ok(block != replacement.block)).unwrap();
+    }
+    let original_again = live.verify(|_| Ok(true), |_| Ok(Some(original)), |_| panic!()).unwrap();
+    verified.check(&original_again, tip, |_, _| Ok(false)).unwrap();
+}
+
+#[cfg(test)]
+#[test]
 fn reopened_replacement_keeps_its_original_intent_until_the_reservation_itself_is_detached() {
     let h = Hash64::from_u64_word;
     let (archived, payment) = payout_fixture();

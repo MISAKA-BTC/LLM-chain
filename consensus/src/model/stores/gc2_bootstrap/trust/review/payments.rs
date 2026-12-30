@@ -1073,6 +1073,7 @@ pub(in crate::model::stores::gc2_bootstrap::trust) struct VerifiedPayments {
     reaccepted: BTreeMap<Hash64, v2::LockRow>,
     pending: BTreeSet<Hash64>,
     legacy_suffix: BTreeSet<Hash64>,
+    reaccepted_v1: BTreeMap<Hash64, v1::LockRow>,
 }
 
 impl Settlements<'_> {
@@ -1110,8 +1111,9 @@ impl Settlements<'_> {
         let mut reaccepted = std::mem::take(&mut self.reaccepted);
         reaccepted.retain(|id, _| pending.contains(id));
         let legacy_suffix = std::mem::take(&mut self.legacy_suffix);
+        let reaccepted_v1 = std::mem::take(&mut self.reaccepted_v1);
         let prior_roots = self.confirm(tip, accepted)?;
-        Ok(VerifiedPayments { prior_roots, intermediate, later, reaccepted, pending, legacy_suffix })
+        Ok(VerifiedPayments { prior_roots, intermediate, later, reaccepted, pending, legacy_suffix, reaccepted_v1 })
     }
 }
 
@@ -1134,6 +1136,18 @@ impl VerifiedPayments {
         // One accepting block may include many of these requests. Only
         // query changed records and visit a detached block once per cut.
         let mut detached = BTreeSet::new();
+        // A V1 request has no settlement record. Its accepting state is
+        // still binding on a live prefix read, even without a transition
+        // from which to reopen the previous publication.
+        current.check_legacy_scope(&self.legacy_suffix)?;
+        for (id, lock) in &self.reaccepted_v1 {
+            if current.reaccepted_v1.get(id) != Some(lock)
+                && detached.insert(lock.block)
+                && (lock.block == tip || accepted(lock.block, tip)?)
+            {
+                return Err(super::super::unavailable("selected writer lost or changed a V1 reservation verified at restart"));
+            }
+        }
         for (id, reservation) in &self.reaccepted {
             // The payment may be undone independently of its reservation.
             // Compare the unpaid projection, including the intent and fees.
@@ -1214,6 +1228,16 @@ fn check_selected_locks(
 }
 
 impl Settlements<'_> {
+    // Only cold review derives this set from the independent originals.
+    // The published owner keeps it across selections. A live collection
+    // starts empty and must never treat that as permission to skip V1.
+    fn check_legacy_scope(&self, suffix: &BTreeSet<Hash64>) -> io::Result<()> {
+        if self.reaccepted_v1.keys().any(|id| !suffix.contains(id)) {
+            return Err(invalid("replacement V1 obligation outside reviewed history"));
+        }
+        Ok(())
+    }
+
     fn check_locks(
         &mut self,
         rows: External<'_>,
@@ -1227,13 +1251,12 @@ impl Settlements<'_> {
                 if lock(prior.request.id()?)?.as_ref() != Some(prior) {
                     return Err(invalid("selected recovery prefix lost a V1 lock"));
                 }
-            } else if !self.legacy_suffix.is_empty() {
-                // Cold replay may already be on the replacement branch.
-                // Look up only the request, never the detached acceptance.
+            } else {
+                // Read this request on the selected branch only. A second
+                // reorg may have displaced even an unchanged replacement.
                 let id = prior.request.id()?;
                 let Some(current) = lock(id)? else { continue };
-                if !self.legacy_suffix.contains(&id)
-                    || current.request != prior.request
+                if current.request != prior.request
                     || current.block == prior.block
                     || *self.reaccepted_v1.entry(id).or_insert(current) != current
                 {
@@ -1426,7 +1449,10 @@ fn displaced_export_keeps_pending_locks_only_on_the_replayed_prefix_and_allows_l
     check_selected_locks(
         rows,
         &BTreeSet::new(),
-        |_| panic!("orphan V1 lock"),
+        |id| {
+            assert_eq!(id, legacy.request.id()?);
+            Ok(None)
+        },
         |id| {
             assert_eq!(id, lock.request.id()?);
             Ok(None)
