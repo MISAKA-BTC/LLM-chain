@@ -218,6 +218,25 @@ impl PositiveCertificationFixedV2 {
         decided >= maturity && decided >= last && decided <= now && now > last
     }
 
+    /// Apply the same original Case constraints to a recorded release at
+    /// payment, online inspection, archive replay and snapshot import.
+    pub(crate) fn check_case_release_v2(&self, case: &CaseRow) -> Result<(), ContractError> {
+        use misaka_palw_positive_contract::messages::{ClaimStatus, WitnessStatus};
+        let Some(release) = self.liability_release else { return Ok(()) };
+        self.check_liability_release_v2()?;
+        if self.header.case != case.case
+            || case.status != ClaimStatus::PositivePassed
+            || case.unresolved_fraud != 0
+            || case.witness_status != WitnessStatus::Complete
+            || case.positive_witness != self.finality.map(|f| f.witness)
+            || release.point.daa < case.maturity_daa
+            || self.outcome.is_some_and(|(o, at)| o == PositiveCertificationOutcomeV2::Certified && at < case.maturity_daa)
+        {
+            return Err(ContractError::Identity);
+        }
+        Ok(())
+    }
+
     /// An outcome alone never cancels collateral. This check also runs in
     /// the allocation-free liability reader and the derived index restore.
     pub(crate) fn check_liability_release_v2(&self) -> Result<(), ContractError> {
@@ -766,6 +785,7 @@ pub(crate) fn check_assigned_certification_links_v2(
 ) -> Result<(), ContractError> {
     let h = &fixed.header;
     check_positive_certification_result_links_v2(h, result, case)?;
+    fixed.check_case_release_v2(case)?;
     if h.assignment != assignment.id()
         || h.worker != assignment.bundle.terms.worker
         || h.worker_key != assignment.worker_key
@@ -858,7 +878,7 @@ pub(crate) fn check_worker_terminal_v2(
     let h = &fixed.header;
     h.validate()?;
     check_positive_certification_result_links_v2(h, result, case)?;
-    fixed.check_liability_release_v2()?;
+    fixed.check_case_release_v2(case)?;
     let (outcome, decided) = fixed.outcome.ok_or(ContractError::Identity)?;
     if decided < h.commit_origin.accepted_daa
         || decided > now
@@ -928,10 +948,7 @@ pub(crate) fn check_released_p_snapshot_v2(
     route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
     selected: Option<Option<&crate::palw_state_v2::PalwBlockContextV2>>,
 ) -> std::io::Result<()> {
-    use misaka_palw_positive_contract::{
-        messages::{ClaimStatus, WitnessStatus},
-        native::{KERNEL_AUX_TABLE, NativeRowKey},
-    };
+    use misaka_palw_positive_contract::native::{KERNEL_AUX_TABLE, NativeRowKey};
     let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unbound Positive P collateral release");
     let read = |key: NativeRowKey| {
         let key = (KERNEL_AUX_TABLE, key.encode());
@@ -949,17 +966,10 @@ pub(crate) fn check_released_p_snapshot_v2(
         let NativeRowBody::Case(case) = read(NativeRowKey::Case(h.case))? else { return Err(invalid()) };
         let NativeRowBody::Result(result) = read(NativeRowKey::Result(h.result))? else { return Err(invalid()) };
         check_positive_certification_result_links_v2(h, &result, &case).map_err(|_| invalid())?;
-        if key[1..] != h.subject.0
-            || case.status != ClaimStatus::PositivePassed
-            || case.unresolved_fraud != 0
-            || case.witness_status != WitnessStatus::Complete
-            || case.positive_witness != fixed.finality.map(|f| f.witness)
-            || release.point.daa < case.maturity_daa
-            || fixed.outcome.is_some_and(|(o, at)| o == PositiveCertificationOutcomeV2::Certified && at < case.maturity_daa)
-            || selected.is_some_and(|tip| {
-                tip.is_none_or(|tip| !release.point.visible_at_v2(NativeHash64(tip.block.as_bytes()), tip.daa_score, tip.blue_score))
-            })
-        {
+        fixed.check_case_release_v2(&case).map_err(|_| invalid())?;
+        if selected.is_some_and(|tip| {
+            tip.is_none_or(|tip| !release.point.visible_at_v2(NativeHash64(tip.block.as_bytes()), tip.daa_score, tip.blue_score))
+        }) {
             return Err(invalid());
         }
     }

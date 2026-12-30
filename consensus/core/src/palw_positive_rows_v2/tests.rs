@@ -504,8 +504,16 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         let mut sealed_route: PalwKernelRouteStateV1 = borsh::from_slice(&sealed).unwrap();
         assert_eq!(sealed_route.releasable_positive_certification_subjects_v2(u64::MAX).next(), None);
         assert_eq!(borsh::to_vec(&sealed_route).unwrap(), sealed);
+        released.fixed.check_case_release_v2(&case).unwrap();
+        let mut disputed = case;
+        disputed.unresolved_fraud = 1;
+        assert!(released.fixed.check_case_release_v2(&disputed).is_err());
+        disputed = case;
+        disputed.positive_witness = None;
+        assert!(released.fixed.check_case_release_v2(&disputed).is_err());
         let mut future = case;
         future.maturity_daa = release.point.daa + 1;
+        assert!(released.fixed.check_case_release_v2(&future).is_err());
         put(&mut cold, NativeRowBody::Case(future));
         assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&cold).unwrap()).is_err());
         for bad in [
