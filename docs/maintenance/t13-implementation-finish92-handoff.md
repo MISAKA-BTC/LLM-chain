@@ -2854,3 +2854,19 @@ f6d2ccfd17からRust 21ファイル +665/−238。構文確認はLLMarket Rust 1
 247fae4354からRust 24ファイル +842/−147、新規回帰8件。静的確認はLLMarket Rust 1068、Python 116、TOML 7、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30。既存AGENTS.mdを保全。[合成API](t13-recovery-closure-api.md)は共通予算の予約不足で8件ともプレビューのみ。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・役務別再提示、閉鎖とFull通常受付、R06系5件は保存下限前の実入金・既払帰属と保管者別の全期間履行・失権、R05系2件は独立配布・承認・既払原本、審査済み再計算・原因別解除等が残る。旧契約に未採択の権限を追加せず、通常市場・既存EVMの条件を維持。①が型検査、ビルド、[対象回帰・全46行](t13-recovery-closure-drill.md#funds239)、R19・R63・R66を判定する。公開署名・支出・配備・push・発効なし。
+
+<a id="handoff240"></a>
+## 第240回　EVMを使わない売買、資料費と旧裁定の復元
+
+M01〜M04・S12・C03・R27は静的確認。通常市場は `moe3_order.rs` の先頭native入力のML-DSA-87と `position_fill.rs` のwallet_positionを使用。対象契約の成熟・責任解除・内部購入後は受取先へ直接加算する。①の確認対象は `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`selected_orders_reserve_cancel_close_and_replay`、`funded_refund_waits_at_the_cap_then_pays_once_and_reverts`。
+
+kaspad既定はevm搭載。非搭載時は `kaspad/src/daemon.rs` が発効予定を拒否する。一方、隔離有償の登録は `kaspad/src/bin/misaka-rfc12-private-node.rs` の引数、`consensus/core/src/config/paid_native_pq.rs` の発効下限、`consensus/src/consensus/mod.rs` の選択枝のアドレス占有確認でEVMを要求する。`native_only_build_requires_an_unscheduled_evm_lane_in_resolved_parameters` と `paid_pq_trials_require_the_original_occupancy_and_recovery_floors_before_pinning` を併用。EVM非搭載での全有償一巡は未達。D07と従来の起動条件を維持。
+
+- 7687c734db。op227会計照会のSDK共通読取で目録の総数と単位番号を検査し、元料金の各費目、保管資本、継続額を広幅整数で再計算。個別範囲はノードが元要求を検査する。`source_reader_bounds_the_ordinal_and_rebuilds_the_coin_from_distinct_rate_classes`。
+- 68f1efa01c。選択Caseの再生時に受理済み試行と実記録量、給付と保留、保管元本を照合。閉鎖時にも元見積を使用。`case_costs_require_the_exact_records_and_checked_relations_of_accepted_attempts`、`case_close_distinguishes_paid_source_pending_and_measured_work_at_the_fee_boundary`。
+- f1d013e826。旧裁定の一括給付を専用キューと後続の実coinbaseまで逆順に復元。`pre_fence_recovery_follows_its_own_vesting_and_physical_drain_even_after_expiry`、`expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase`、`rooted_finder_payment_keeps_its_claim_and_material_hold_through_actual_drain_and_expiry`。
+- d2e8973858。保管原本と既払の読取に必要な審査済み設定を事前照合。`recovery_resolves_both_reviewed_readers_before_opening_the_record_or_recomputing`、`original_review_requires_every_retained_cause_and_both_operator_pins_and_never_releases`。
+
+40be7b89c3からRust 12ファイル +675/−45、新規回帰5件。構文確認はLLMarket Rust 1069、Python 116、TOML 7、lock 1、JSON 3、messages.proto及び参照先、復旧枝Rust 26、Studio 867deae Rust 30とTS/TSX 30。既存AGENTS.mdを保全。[合成入力8件](t13-recovery-closure-api.md)は予算の予約不足でプレビューのみ。新しい支払権、台帳、wire変更なし。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖とFull通常受付、R06系5件は保存下限前の入金・既払帰属と提供者別の全期間履行・失権・全原資精算、R05系2件は独立審査原本と再計算・原因別解除などが残る。①が型検査・ビルド・回帰実行、[全46行とTB1追加6群](t13-recovery-closure-drill.md#funds240)、R19・R63・R66を判定。公開署名、実資金操作、配備、push、公開発効なし。
