@@ -2948,3 +2948,19 @@ e623360c2e以降のRust差分は19ファイル +1410/−32、回帰8件追加。
 bdd4eb61ac以降はRust 11ファイル +1240/−101。ローカル承認の入力を追加。台帳、合意wire、署名形式とDBは維持。LLMarket Rust 1091、Python 116、TOML 8、lock 1、JSON 3、messages.proto、復旧枝Rust 26、Studio 867deae Rust 30、TS/TSX 30を静的確認。既存AGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は予算予約不足で未送信。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付と常駐役務への承認供給が残る。現行r1には新版の目録・終了専用枠がなく、未割当のwire・domainを新設しない。R06系5件は外部原資とlot、保管者別全期間の原本・失権・全額精算、R05系2件は独立配布原本・審査済みの読取器と再計算器・独立承認と原因別解除が残る。EVM非搭載時のPQ登録・Falcon起動条件は維持。①が型検査・ビルド・[対象回帰、全46行とTB1追加6群](t13-recovery-closure-drill.md#funds246)、R19・R63・R66を判定。署名・資金操作・公開発効・配備・pushは未実施。
+
+<a id="handoff247"></a>
+## 第247回　EVMを使わない売買とノード起動の境界
+
+通常利用者についてM01〜M04・S12・C03・R27の7行は静的確認。moe3_order.rs の accepted_for_market はnativeの本人入力をML-DSA-87で認証する。moe3_award/position_fill.rs の destination と account は対象契約の元JobとFinalで確定した受取先を wallet_position に使う。自然受賞、成熟・責任解除、内部購入後に直接加算する。旧契約はBond別のまま。売却には本人入力と手数料・nonceが必要。EVM口座、Gas、ブリッジ、Falcon事前登録、中間Transferは不要。
+
+EVM非搭載ノードによる有償一巡は未達。kaspad/src/daemon.rs は非搭載時の発効予定を拒否する。consensus/core/src/config/paid_native_pq.rs は有償PQ登録にその予定を要求し、consensus/src/consensus/mod.rs も選択枝の占有検査を欠くnative PQ登録と有償Falcon起動を拒否する。RFC-0001 §10.3の既存所有者保護とD07は維持した。①は `native_only_build_requires_an_unscheduled_evm_lane_in_resolved_parameters`、`paid_pq_trials_require_the_original_occupancy_and_recovery_floors_before_pinning` と `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas` を別々に判定する。
+
+- R01系　f187070318 はCaseの受付、再生、支払前の共通検査で元の提出上限と記録・署名込みフレームを照合。担当別の上限と全員の累計を区別し、交代後の旧担当の失敗提出も含める。新しい保存行はない。`late_retired_frames_stay_in_the_original_submission_limit_after_handover`。
+- R01系　03e73cda29 はCLI単発・連続の追跡で、同じ選択親でも世代やimportの変化を元の観測と照合。送信の成否が不明なら再送しない。`case_follow_reopens_only_a_changed_publication_of_the_same_unit`、`case_follow_never_treats_a_scope_or_deadline_error_as_a_pending_receipt`。資料種別が異なる同一番号の連続支払は現行CLIの単位番号による重複拒否が残る。旧予約の消費済み権限を再生成しない照合が必要。
+- R06系　5d7a1c8a59 はGC2CRT03の応答担保について、選択・履歴復元とundo前、redo後に実元本の予約・解除を照合。他役務での相殺を拒否。`selected_supplier_moves_exact_principal_even_when_other_roles_share_the_source`。
+- R05・R17　2a5b1e1144 は連続する復旧で共有する区間を、どちらから開いても支払原本と突合。分岐以後の別支払は維持する。`consecutive_recoveries_reconcile_the_previous_export_from_the_shared_pin_in_both_directions`。
+
+246ebd752d以降Rust 6ファイル +502/−51、追加回帰5件。LLMarket Rust 1091、Python 116、TOML 8、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30とTS/TSX 30を静的確認。既存のAGENTS.md差分を保全。[合成入力8件](t13-recovery-closure-api.md)は予約額不足で未送信。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部入力待ち2。R01系9件は新契約の交代署名目録・再提示・閉鎖・Full通常受付等、R06系5件は外部原資とlot、提供者別の全期間履行・失権・全額精算、R05系2件は実配布原本・審査済み読取器と再計算器・独立承認と原因別解除が未完。①が型検査・ビルド・[対象回帰と同一会期の46行、TB1追加6群](t13-recovery-closure-drill.md#funds247)、R19・R63・R66を判定する。公開発効、署名・実資金操作、配備、pushなし。
