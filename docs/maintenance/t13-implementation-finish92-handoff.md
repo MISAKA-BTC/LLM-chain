@@ -2652,3 +2652,18 @@ kaspadは既定でevmを含み、標準DevnetはDAA 0発効。非搭載版は発
 旧r1にA・Jの署名目録や支払権を追加していない。専用終了枠、Fullの初回生成・通常保存とIBD再取得の接続、全期間の提供者別履行・失権・返金、独立承認と既払原本が残る。原本不足は保留。未commitの一括書込みから原本を取得できる前提を置かない。
 
 301b8dfe2bからRust 13ファイル +441/−40、新規回帰4件。新しい残高台帳・UTXO種別・DB形式・wire・署名形式の変更なし。累積構文確認はLLMarket Rust 1027、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージは競合なし。既存AGENTS.mdを保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。①が型検査・ビルド・回帰実行・実動、R19独立監査、R63資源実測、R66性能を別判定。公開署名・資金操作・配備・push・公開発効なし。
+
+<a id="handoff225"></a>
+## 第225回　Caseの原資、応答料の残枠と再編時の未払予約
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。①は[46項目の追加手順](t13-recovery-closure-drill.md#funds225)を参照する。
+
+- 6815988db3。op9の通常受付と差分再生で開始時のCase状態を共用。visit_entriesとHandover::bindで元のAssignmentからUse、Result、ClaimIndex、必要時のR、Case、初期Cとjournalを照合。Case開始は支払に加算しない。原上限の判定を通常受付・差分・保存状態で共用し、既存の供給費照合で開いたCを再利用。新規 `bind_result_reopens_the_original_assignment_and_case_coin_before_replaying_either_edge`。
+- 5f3c8a5005。A・C・各Jの元出力から保存中の初期Rを引き、未結合・契約違い・受理位置違い・継続との混同を拒否。初期J専用の逆引きを共通検査へ置換。旧契約や保存期限後の欠落だけから支払権を作らない。新規 `every_retained_initial_registration_must_bind_the_exact_installed_coin_and_contract`、拡張 `assignment_history_only_shares_an_acceptance_slot_with_a_writer_receipt_of_the_same_transaction`。
+- 2527c2ff49。署名付き取引、入力列、手数料と選択親の比較を3か所から共通化。Fullの転送原本を保存済みdeltaの受理点・支出直前と当該支出の全書込に照合。比較量を予算から差引く。新規 `full_ibd_reopens_the_signed_inputs_and_exact_debit_even_when_the_transaction_id_matches`。
+- f9bf68f735。GC2で最終の資金付き機会までに支払った本人費用と署名済みの残枠を照合。同一DAAでは選択済みのBlueを参照。新規 `funded_turn_reopens_the_signed_allowance_before_a_tied_voluntary_reference_fee`、`same_daa_response_fees_follow_selected_order_around_the_funded_empty_turn`。
+- 0b7deb6194。writer_vetoから未払予約の原ブロックを両枝で確認。同じ先端とブロックの照会を共用。新規 `a_reaccepted_pending_request_can_move_only_between_detached_reservation_blocks`、`changed_reservations_share_one_ancestry_lookup_per_block_and_publication`。
+
+旧r1に新版のFull支払権を付与していない。A・Jの署名済み資料目録、期間末の再提示、終了枠、first_archiveから通常保存・再取得までの接続が未完。EVM非搭載での起動条件は[第224回](#handoff224)を参照。保存下限より前の同DAAの順序、全期間履行・失権・実支払と返金、独立復帰の承認・既払原本・解除規則が残る。原本不足は保留。
+
+8fee954d69からRust 19ファイル +669/−87、新規回帰7件。UTXO種別・署名形式・DB・wire・残高台帳の追加なし。累積構文確認はLLMarket Rust 1027、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージは競合なし。AGENTS.mdの既存変更を保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足のためプレビューのみ。型検査・ビルド・回帰実行・実動、R19の独立監査、R63の資源実測、R66の性能判定は①が担当。公開署名、資金操作、配備、push、公開発効なし。
