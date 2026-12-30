@@ -2705,3 +2705,21 @@ e10ec3a166からRust 20ファイル +804/−155、新規回帰8件、既存1件�
 * R05・R17、b757232f58。起動前の通知審査で同一の取込・選択世代を照合して長い履歴を分割読取。再検査は読取に限定。回帰 `cold_notice_reacquires_both_routes_and_accepts_only_a_complete_replay_on_one_cut`、`retained_notice_header_preserves_resource_holds_without_retrying_other_failures`。実配布・独立承認・既払原本、原因別の解除が残る。
 
 74941af903からRust 20ファイル +811/−84、proto 1ファイル +4。新規回帰6件。既存のDBキー・料金形式・署名・UTXOを使用。構文確認はLLMarket Rust 1036、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。messages.protoとその参照をprotocで構文確認。Studio 867deae。既存AGENTS.md変更は保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。型検査・ビルド・回帰実行・両IBD実動、EVM非搭載の全経路、R19独立監査・R63資源実測・R66性能は①が判定する。公開署名、資金操作、配備、push、発効なし。
+
+<a id="handoff229"></a>
+## 第229回　EVM不要の市場経路とチェーン全体の制約
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。[全46項目とTB1追加6群の引継ぎ](t13-recovery-closure-drill.md#funds229)。判定の引上げなし。
+
+M01〜04、S12、C03、R27は静的確認。通常売買は先頭のnative入力のML-DSA-87で認可。対象契約の採掘POSITIONは成熟・責任解除・内部購入を経て登録済みpayout_payloadのwallet_positionへ加算する。市場専用口座、Falcon登録、EVM接続・Gas・ブリッジ、中間Transferは不要。旧Bondの残高を保全。対象は `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`selected_orders_reserve_cancel_close_and_replay`、`funded_refund_waits_at_the_cap_then_pays_once_and_reverts`。
+
+kaspadは既定でevmを含み標準DevnetはDAA 0発効。非搭載版の `native_only_build_requires_an_unscheduled_evm_lane_in_resolved_parameters` は将来予定も拒否。隔離有償のpaid_falcon.rsとparams/pq_fence/native.rsでは発効下限にevm_activation_daa_scoreを使う。未予定値u64::MAXでは有限の発効点を満たせない。アドレス占有検査、独立復旧、既存EVMの承認条件を維持。EVM非搭載で有償採掘から再利用・両IBDまで一巡した実績はない。公開T13新規Genesisと初回発効は未承認。
+
+### 原本の同期と保存
+
+- R01系9行、8ba19d8b4e。圧縮時の任意の要求includeJournalsと最終応答journalRootを追加。既存の分割転送、同一送信ファイル・期限・転送量上限を共有。受信側は選択したAssignmentのIDと順序、元Openの件数・各長さ・作業枠、CaseのBindResultと前後のリンクを検査し、既存の不変キーをtip、snapshot、登録費と同じ書込単位で保存。先端UTXOの採用は既存の未完了印と後段検査を維持する。旧応答は必要な原本が手元に揃う場合だけ続行。登録費の欠落は再取得対象。検証中断時は未完の追送を破棄し再要求する。DB、署名、資産台帳の新設なし。受理ブロック・署名・差分の代替や支払権の発行には使わない。
+- 新規 `pruning_assignment_reuses_identical_records_and_never_overwrites_a_conflicting_archive`、`pruning_case_replays_the_same_bounded_records_backward_then_forward_without_disk_fallback`、`pruning_journal_chunk_rejects_rebinding_reordering_and_nested_fee_or_root`、`pruning_journal_continuation_reuses_spill_and_rechecks_every_chunk_before_import`。既存 `positive_initial_relay_burns_once_through_the_native_node`、`rfc37_malformed_unavailable_reply_cannot_trigger_a_codec_downgrade` を拡張。旧3引数を維持し `rfc12_c2_a_pruned_join_with_evm_state_installs_the_sidecars_and_follows_the_source` も確認対象。
+- R06系5行、f634e1e053。初回Publishの該当ヘッダー欠落時だけ固定下限の点・root・世代・G14・契約と署名済み履歴の先頭を照合。後続の支払は推定しない。`deleted_publish_header_needs_same_pinned_generation_and_positive_prefix_evidence`、`publication_floor_never_substitutes_for_resource_failures_or_other_missing_rows`。
+- R05・17、94a6860ee3。再編後も停止中の旧発行者は元の保存意図と完全一致する原本の保存だけを完了。`stopped_reader_finishes_only_complete_retained_faults_after_the_selected_branch_changes`。欠落時は再取得。署名と支払停止は維持。
+
+未完は役務交代のA・J署名目録、終了枠・再提示とFullの通常受付、保管者別の全期間履行・失権・精算・返金、独立承認と既払原本・原因別解除。R19・63・66は実証担当。eead9e828dからRust 21ファイル +1228/−149、proto 1ファイル +6。新規回帰7件。Studio 867deaeは変更なし。Rust構文はLLMarket 1041、復旧枝26、Studio 30。Python 116、TOML 7、lock 1、JSON 3、TS/TSX 30とprotoの構文確認。[合成API](t13-recovery-closure-api.md)は予算不足のため8件のプレビューのみ。型検査・ビルド・回帰実行と実動判定は①。公開操作なし。
