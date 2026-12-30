@@ -28,7 +28,17 @@ pub(super) fn reservation_id(point: &PalwBlockContextV2, claim: Hash64) -> Hash6
     ))
 }
 
+#[cfg(test)]
 pub(super) fn admit(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, id: Hash64) -> Result<(), PalwStateV2Error> {
+    admit_checked(builder, point, id, None)
+}
+
+pub(super) fn admit_checked(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    id: Hash64,
+    checked: Option<crate::palw_claim_local_v1::prefix_v1::CheckedExportsV1<'_>>,
+) -> Result<(), PalwStateV2Error> {
     if !builder.params.claim_local_settlement_active_at(point.daa_score) {
         return Ok(());
     }
@@ -63,6 +73,16 @@ pub(super) fn admit(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContex
     let class_id = claim.class_id;
     let bond_key = claim.bond;
     let producer = builder.state.bonds.get(&bond_key).map(|bond| bond.pubkey.clone()).unwrap_or_default();
+    // Only the TFO2 tariff shares the admission check. All claim, bond,
+    // liability, retention and budget predicates remain live at reservation.
+    let family = builder.extras.tir_funded_originals.get(&id).filter(|pair| {
+        pair.claim() == id && !pair.suppliers_v2().is_empty() && pair.public_companion_v3().is_none()
+    });
+    let current = family.is_some_and(|pair| {
+        let source = crate::palw_tir_public_custody_v1::PALW_TIR_SOURCE_PLEDGE_CONTEXT_V1;
+        pair.family_pledge_at(point.block, point.daa_score, source).is_some()
+    });
+    let confirmed = current && checked.is_some_and(|c| c.matches(point, id, bond_key, &producer, envelope));
     for export in &envelope.exports {
         if producer.len() != crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN
             || export.signature.len() != crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN
@@ -73,10 +93,17 @@ pub(super) fn admit(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContex
         if export.intent.base_commitment != id || export.intent.prefix.class_id != class_id {
             return Err(bad("prefix export is not bound to its admitted source birth"));
         }
-        export
-            .intent
-            .verify_signature_v1(&producer, &export.signature)
-            .map_err(|_| bad("prefix export signature differs from the admitted producer"))?;
+        if !confirmed {
+            if let Some(pair) = family {
+                let history = builder.extras.history_custody_pledges.contains_key(&id);
+                crate::pq_accounts::auth_limits::rechecks::unpaired_export_read(pair.carrier(), history, envelope.exports.len())
+                    .map_err(|_| bad("prefix export recheck exceeds the authorization budget"))?;
+            }
+            export
+                .intent
+                .verify_signature_v1(&producer, &export.signature)
+                .map_err(|_| bad("prefix export signature differs from the admitted producer"))?;
+        }
     }
     let claim = builder.state.claims.get(&id).ok_or_else(|| bad("prefix export source was not admitted"))?;
     let liability_sompi = builder.bond_formula_liability_v2(point, claim);

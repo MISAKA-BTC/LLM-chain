@@ -745,10 +745,11 @@ pub fn palw_tir_public_original_quote_with_diagnostics_v1(
 /// (`plan.semantic`, rebased onto the frame's own clocks, and its `semantic_resource_plan_id`); this builds the SAME ClaimBundle
 /// contract the staged semantic courts (constraint, tokenizer, prefix state) hang off, from that component and the producer's
 /// transaction-local history pledge (`TFP1`'s `history_pledge`, authenticated against the original object by the carrier walk).
-/// Every pledge field is compared with the recomputed plan. Installation always verifies the signature independently.
-/// Preparation may match this transaction's checked family witness. The frame's rent and deposit already include the
+/// Every pledge field is compared with the recomputed plan. The same accepted TFO2 can match its exact checked signature
+/// through installation. Standalone callers verify it independently. The frame's rent and deposit already include the
 /// semantic terms. A Valid custodian of a claim a semantic court convicts is charged through kind 3 on the `CourtFraud` void, as
 /// on the ClaimBundle route; its frame exit hold keeps the collateral collectible.
+#[cfg(test)]
 fn frame_semantic_bundle_v1(b: &TransitionBuilder<'_>, frame: &Frame, now_daa: u64) -> Result<Option<Row>, PalwStateV2Error> {
     frame_semantic_bundle_for_preparation_v1(b, frame, now_daa, None)
 }
@@ -1092,9 +1093,9 @@ fn original_frame_route_refusal_v1(
     Ok(None)
 }
 
-// Rent and pre-reservation preparation see the carrier's own ingestion
-// receipt. Installation of the history row deliberately does not. Keep all
-// native plan, clock, scope and current-bond checks around this verifier.
+// Only reuse the exact signature checked at this carrier's ingestion.
+// Installation also has an admitted birth to match. The caller still checks
+// the complete native plan, clocks, scope and live producer bond.
 fn verify_preparing_pledge_v1(
     b: &TransitionBuilder<'_>,
     claim: Hash64,
@@ -1111,7 +1112,12 @@ fn verify_preparing_pledge_v1(
         if pair.claim() != claim {
             return false;
         }
-        if let Some(checked) = pair.family_pledge_at(ctx.block, ctx.daa_score, domain) {
+        if b.state.claim(&claim).is_none_or(|c| {
+            c.accepted_block == ctx.block && c.accepted_daa == ctx.daa_score && c.accepted_blue_score == ctx.blue_score
+        }) && let Some(checked) = pair.family_pledge_at(ctx.block, ctx.daa_score, domain)
+        {
+            // A different tuple for this very carrier is an inconsistency,
+            // even if another signature of the same pledge would be valid.
             return checked == crate::palw_funded_original_coordinator_v1::checked_family_message(key, message, signature, domain);
         }
         // Standalone, old, or a different accepting point: never claim a
@@ -1388,7 +1394,7 @@ fn install_original_frame_rows_v1(
     };
     prep.check_structure_v1(&frame.preparation_key_v1()).map_err(refused)?;
     // G14 R4: a registered semantic stage installs its staged-court contract beside the frame, at the same d0.
-    if let Some(bundle) = frame_semantic_bundle_v1(b, &frame, ctx.daa_score)? {
+    if let Some(bundle) = frame_semantic_bundle_for_preparation_v1(b, &frame, ctx.daa_score, Some(ctx))? {
         let key = Key::Claim(p.original_claim);
         if b.state.staged_court_row_v1(&key).is_some() {
             return Err(refused("TIR original semantic contract would overwrite an existing staged claim contract"));

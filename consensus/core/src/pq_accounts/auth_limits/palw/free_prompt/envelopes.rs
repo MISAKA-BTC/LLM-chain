@@ -25,10 +25,9 @@ pub(super) fn prefix(payload: &[u8]) -> io::Result<(&[u8], usize, bool)> {
     let Some(mut body) = payload.strip_prefix(prefix::PREFIX_DEPENDENCY_ENVELOPE_MAGIC_V1) else { return Ok((payload, 0, false)) };
     let inner = original(&mut body, payload.len())?;
     let exports = count(&mut body, u32::from_le_bytes)?;
-    // Admission rechecks each export in prefix_reservation::admit.
-    // Reject impossible counts before even walking the list.
-    let extra = super::prefix_checks(exports, false)?;
-    seats(extra.checked_add(1).ok_or_else(invalid)?)?;
+    // Even a TFO2 needs at least one verification per export in addition
+    // to the executor. Reject impossible counts before walking the list.
+    seats(exports.checked_add(1).ok_or_else(invalid)?)?;
     for _ in 0..exports {
         skip::<prefix::PalwPrefixExportIntentV1>(&mut body)?;
         signature(&mut body)?;
@@ -45,8 +44,8 @@ pub(super) fn prefix(payload: &[u8]) -> io::Result<(&[u8], usize, bool)> {
     if !body.is_empty() {
         return Err(invalid());
     }
-    // Consumer admission, selected export, and capture_admissions_v8.
-    Ok((inner, super::prefix_checks(exports, consumed == 1)?, consumed == 1))
+    // Price the exports once the caller has unwrapped any answer layer.
+    Ok((inner, exports, consumed == 1))
 }
 
 fn version(body: &mut &[u8]) -> io::Result<u16> {
@@ -115,8 +114,8 @@ fn custody(payload: &[u8], source_checks: usize, history_checks: usize) -> io::R
         // gate's minimum-rent quote and actual admission each construct
         // a custody contract. Only paired TFO2 verifies the frame from
         // the exact same signed pledge under that already checked key.
-        // For TFO2 the same extraction also covers both preparations.
-        // The installation check of the history pledge stays independent.
+        // For TFO2 the same extraction also covers both preparations
+        // and the matching history pledge at installation.
         pledge(&mut body, 3)?;
         let checks = match take(&mut body, 1)?[0] {
             0 => source_checks,

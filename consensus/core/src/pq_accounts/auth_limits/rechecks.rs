@@ -361,12 +361,18 @@ pub(crate) fn signatures(n: usize) -> io::Result<()> {
 }
 
 /// Fresh selection reserves the input plus the extracted family approvals.
-/// A raw legacy pairing may have to check both pledges again in rent and
-/// preparation. Check that entire fallback against the same transaction
-/// ceiling, but debit each actual extra read only once, including failures.
+/// An unpaired carrier can repeat both pledges in rent and preparation,
+/// plus history at installation. A missing export receipt also needs the
+/// original reservation checks. Bound the entire fallback against the same
+/// transaction, but debit each actual read just once, including failures.
 pub(crate) fn unpaired_family_read(tx: &crate::tx::Transaction, history: bool) -> io::Result<()> {
+    unpaired_export_read(tx, history, 0)
+}
+
+pub(crate) fn unpaired_export_read(tx: &crate::tx::Transaction, history: bool, exports: usize) -> io::Result<()> {
     reserve(|| {
-        let extra = Scheme::MlDsa87.cost().times(if history { 4 } else { 2 })?;
+        let reads = u64::try_from(exports).map_err(|_| invalid())?.checked_add(if history { 5 } else { 2 }).ok_or_else(invalid)?;
+        let extra = Scheme::MlDsa87.cost().times(reads)?;
         if !super::native_static(tx)?.add_checked(extra)?.fits(TX_MAX) {
             return Err(invalid());
         }

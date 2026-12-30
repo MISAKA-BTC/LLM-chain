@@ -258,11 +258,11 @@ fn family_capacity(public: Option<ForkActivation>, supplier: Option<ForkActivati
     if !measured || [public, supplier].into_iter().any(|at| at.is_none_or(|f| f == ForkActivation::never())) {
         return Ok(());
     }
-    if !Scheme::MlDsa87.cost().times(HISTORY_FAMILY_CHECKS + 4 + 1).is_ok_and(|u| u.fits(TX_MAX)) {
-        return Err("TFO2 history and complete family approvals exceed AUTH_LIMITS_V1 with PrefixUse and one funding input");
+    if !Scheme::MlDsa87.cost().times(HISTORY_FAMILY_CHECKS + 4 + 1 + 1).is_ok_and(|u| u.fits(TX_MAX)) {
+        return Err("TFO2 history and complete family approvals exceed AUTH_LIMITS_V1 with PrefixUse, one export and one funding input");
     }
-    // Four roles with history, PrefixUse and a single ML-DSA input fit.
-    // A re-export or another input can still exceed the ceiling.
+    // Four roles with history, PrefixUse, one re-export and a single ML-DSA
+    // input fit. A second export or another input can exceed the ceiling.
     Err("TFO2 coexistence needs full prefix and funding input capacity before AUTH_LIMITS_V1")
 }
 
