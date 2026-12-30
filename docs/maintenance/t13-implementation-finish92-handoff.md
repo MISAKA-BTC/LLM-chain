@@ -3218,3 +3218,15 @@ dc1a2df439からRust 7ファイル +532/−51、回帰4件追加。署名・DB�
 445d945d5bからRust 17ファイル +881/−157。回帰8件追加、署名形式・DB・wire変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・最終再提示・全口閉鎖・Full通常受付、R06系5件は古い実支出・提供者別の全期間履行・失権・全額精算、R05系2件は実配布原本、独立承認、審査済み読取器・再計算器と原因別解除が残る。EVM非搭載ノードの有償起動は[前回](#handoff261)の制約を維持。①は型検査、ビルド、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds262)、R19独立監査、R63資源実測、R66性能を担当。
 
 構文検査はLLMarket Rust 1107、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。差分検査合格。既存のAGENTS.md変更とStudio 867deaeを保全。LLMarket 348a9547dc、Studio 44faee8への仮マージで競合なし。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビューのみ。公開操作、配備、資金操作、pushなし。
+
+<a id="handoff263"></a>
+## 第263回　EVMを使わない市場、未使用の資料費と既払履歴
+
+利用者の市場経路は M01〜M04・S12・C03・R27 の7行で静的確認。moe3_order.rs の accepted_for_market が本人の先頭入力をML-DSA-87で確認。position_fill.rs は契約・成熟・責任解除・内部購入を確認した新契約のPOSITIONを登録先のwallet_positionに直接加算。旧Bondは保持。売却代金の再利用まで同一会期の実測は未実施。EVM非搭載での有償PQ起動は未達。daemon.rs の非搭載時の発効予定拒否と、paid_native_pq.rs・consensus/mod.rs の既存所有者の占有照会を維持。判定不能を未使用と扱わない。[第259回の回帰](#handoff259)を併用。
+
+- a568e90409・9f01f6fac8。複数の観測が最古のDAAで並ぶ時、全件を選択順で遡るまで対象入力を保持。再起動、配信用の保存点、IBD取込と独立復旧後に、未使用の主入力と参照入力を同じ選択点で署名確認し、残存する生成差分または保存境界の生成可能範囲と突合。既払にはしない。境界より古い実支出の証明には使わない。`tied_supplier_turns_reopen_every_earliest_observation_in_either_index_order`、`pending_tip_checks_both_physical_origins_without_making_a_payment`。
+- 898554f6ec。SDK・CLIで paymentHistoryUnavailable と paymentNoLongerSelected を区別。selectedReceipt は受取先、額、選択点、受理位置を返す。選択を確認した印は送信モードでのみ既存journalに保持し、印のない旧記録から撤回を推定しない。送信権は増やさない。`history_read_failure_is_not_a_general_retry_for_invalid_receipts`、`a_missing_candidate_or_binding_failure_never_becomes_a_history_retry`、`prior_selection_requires_an_observation_bound_to_the_grant_and_signed_packet`。
+- d60624a8ec。通常更新を挟んだ再停止で、旧起点の一部だけにある予約ブロックを抽出。V1・V2の署名位置と支払原本を開き直す。`ordinary_updates_between_recoveries_reopen_new_reservations_signatures_and_payments`。
+- b270a5bf2f。Court不成功の初回確定で、署名済みEXECに残る未発行の報酬枠だけを既存予算差分で戻す。未決責任、他の予約と原期限は維持し、発行済み報酬や通貨返金と区別する。Fastは元Jobの時点を照合し、旧未拘束EXECは減額対象外。外部の既発行分と成熟・既払・担保lot・処分権限の照合は未完。`failed_court_returns_only_unissued_room_and_replays_before_original_expiry`、`court_cut_honors_adopted_job_clock_and_skips_unbound_exec`、`court_cut_never_converts_another_slot_or_consumed_reward_to_a_refund`。
+
+12584a860dからRust 23ファイル +901/−189、回帰9件追加。署名・wire・DB形式は維持。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代目録の署名、最終再提示、全口閉鎖とFull受付、R06系5件は過去の実支出・全期間履行・失権と全額精算、R05系2件は実配布、審査済み読取器・再計算器、独立承認と原因別解除を残す。型検査、ビルド、[同一会期の46項目とTB1追加6群](t13-recovery-closure-drill.md#funds263)、R19独立監査、R63資源実測、R66性能は①が判定。
