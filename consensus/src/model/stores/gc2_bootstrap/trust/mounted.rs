@@ -176,7 +176,7 @@ impl Inbox {
         &self,
         guard: &Guard,
         params: &Params,
-        native: &dyn ConsensusApi,
+        reader: review::Reader<'_>,
         id: Hash64,
         inspection: Inspection<'_>,
         after_original: impl FnOnce(Hash64, &[u8]) -> io::Result<()>,
@@ -187,6 +187,13 @@ impl Inbox {
         guard.check_directory()?;
         self.check_mount()?;
         let name = format!("notice-{id}");
+        let native = reader.api();
+        // File completion and inspection of the corrected points must
+        // happen once, outside the native history continuation.
+        let replay = |branch, position, paid, data: &[u8]| {
+            reader.notice_route(guard.manifest.block, branch, |api| api.gc2_review_notice_v3(id, branch, position, paid, data))?;
+            after_original(branch, data)
+        };
         // Pinned review is read-only. Before that review the factory may
         // finish a save only when the actual staged envelope matches both
         // the independent approval and the already durable local intent.
@@ -222,8 +229,7 @@ impl Inbox {
                 if original::limits(guard, params, native, branch)? != (maximum, frame) {
                     return Err(invalid("historical notice bounds changed during reacquisition"));
                 }
-                native.gc2_review_notice_v3(id, branch, position, paid, data)?;
-                after_original(branch, data)
+                replay(branch, position, paid, data)
             });
         }
         if !fs::symlink_metadata(&path)?.is_file() {
@@ -269,8 +275,7 @@ impl Inbox {
                     }
                     let header = borsh::to_vec(&(guard.manifest, id, branch, position, guard.manifest.roots.liabilities, paid, size))?;
                     guard.restore_notice_suffix(id, Some(&file), &header, &data, || {
-                        native.gc2_review_notice_v3(id, branch, position, paid, &data)?;
-                        after_original(branch, &data)?;
+                        replay(branch, position, paid, &data)?;
                         inbox.check_mount()
                     })
                 })?;
@@ -286,8 +291,7 @@ impl Inbox {
             if let Some(pin) = approved {
                 verify_review_original(pin, guard.manifest, id, branch, position, paid, &data)?;
             }
-            native.gc2_review_notice_v3(id, branch, position, paid, &data)?;
-            after_original(branch, &data)?;
+            replay(branch, position, paid, &data)?;
             if resume {
                 let len = u32::try_from(data.len()).map_err(|_| invalid("oversized interrupted notice"))?;
                 let header = borsh::to_vec(&(guard.manifest, id, branch, position, guard.manifest.roots.liabilities, paid, len))?;
@@ -458,7 +462,9 @@ impl Watch {
             // Keep rechecking saved causes, one bounded file at a time,
             // after restart and after each import. This never clears a hold.
             match g.retained.scan(true)? {
-                Some((id, _)) => g.retained.review(g, params, native, id, Inspection::Retained, |_, _| Ok(())).map(|_| ()),
+                Some((id, _)) => {
+                    g.retained.review(g, params, review::Reader::Online(native), id, Inspection::Retained, |_, _| Ok(())).map(|_| ())
+                }
                 None => Ok(()),
             }
         } else {

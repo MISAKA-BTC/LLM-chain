@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn limits(guard: &Guard, params: &Params, native: &dyn ConsensusApi, branch: Hash64) -> io::Result<(u32, u32)> {
-    let header = native.get_header(branch).map_err(|_| unavailable("retained notice header unavailable"))?;
+    let header = native.get_header(branch).map_err(|e| e.into_history_io_v1())?;
     let profile = params.isolated_gc2_profile_at(header.daa_score).ok_or(io::ErrorKind::Unsupported)?;
     let contract = registration::release(profile, header.daa_score)?.ok_or(io::ErrorKind::Unsupported)?;
     if header.hash != branch
@@ -88,6 +88,37 @@ mod tests {
     use crate::model::stores::gc2_bootstrap::trust::{self, tests::local};
     use kaspa_consensus_core::config::gc2_input::sha256_reader;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn retained_notice_header_preserves_resource_holds_without_retrying_other_failures() {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+        use kaspa_consensus_core::{
+            config::params::MAINNET_PARAMS,
+            errors::consensus::{ConsensusError, ConsensusResult, HistoryReadV1},
+            header::Header,
+        };
+        struct Blocked(Hash64, HistoryReadV1);
+        impl ConsensusApi for Blocked {
+            fn get_header(&self, branch: Hash64) -> ConsensusResult<Arc<Header>> {
+                assert_eq!(branch, self.0);
+                Err(ConsensusError::History(self.1, "retained notice".into()))
+            }
+        }
+
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let g = local(dir.path());
+        let branch = Hash64::from_u64_word(2);
+        for (reason, hold) in [
+            (HistoryReadV1::Memory, Some(Wait::Memory)),
+            (HistoryReadV1::Storage, Some(Wait::Storage)),
+            (HistoryReadV1::GenerationChanged, None),
+            (HistoryReadV1::InvalidData, None),
+            (HistoryReadV1::Source, None),
+        ] {
+            let err = limits(&g, &MAINNET_PARAMS, &Blocked(branch, reason), branch).unwrap_err();
+            assert_eq!(Wait::classify(&err), hold);
+        }
+    }
 
     #[test]
     fn stopped_reader_reacquires_the_complete_notice_before_its_local_header_survived() {

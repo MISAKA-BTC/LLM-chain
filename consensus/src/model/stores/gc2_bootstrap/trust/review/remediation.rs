@@ -235,7 +235,7 @@ fn complete_local(guard: &Guard, item: &Cause<'_>, path: &Path) -> io::Result<()
 // This is evidence preservation under the stopped issuer, never a remedy.
 // The live worker can independently finish notice saves. A cold corrected
 // reader has no running workers yet, so it must do so before taking a view.
-pub(super) fn complete_pending(guard: &Guard, params: &Params, native: &dyn ConsensusApi) -> io::Result<()> {
+pub(super) fn complete_pending(guard: &Guard, params: &Params, reader: Reader<'_>) -> io::Result<()> {
     guard.reviewing(Progress::IncompleteOriginal);
     let approved = guard.checked_cold_approval()?;
     each(approved.causes, |item| {
@@ -261,7 +261,7 @@ pub(super) fn complete_pending(guard: &Guard, params: &Params, native: &dyn Cons
             guard.retained.review(
                 guard,
                 params,
-                native,
+                reader,
                 id,
                 Inspection::CompletePinnedSave(item.original.sha256, item.original.bytes),
                 |_, _| Ok(()),
@@ -283,14 +283,13 @@ pub(super) fn recheck<'a>(
     params: &Params,
     reader: Reader<'_>,
 ) -> io::Result<Assessment<'a>> {
-    let native = reader.api();
     if approved.causes.is_empty() || cut.tip != export {
         return Err(super::super::unavailable("missing causes or another installed export"));
     }
     let assessment = Assessment::examine(cut, approved.causes, |item, remaining| {
         if let Some(id) = item.name.strip_prefix("notice-") {
             let id = id.parse::<Hash64>().map_err(|_| invalid("invalid approved notice ID"))?;
-            guard.retained.review(guard, params, native, id, Inspection::Pinned(item.original.sha256), |branch, bytes| {
+            guard.retained.review(guard, params, reader, id, Inspection::Pinned(item.original.sha256), |branch, bytes| {
                 // Consume the same bounded envelope authenticated by the old
                 // replay. No reopen, reconstructed witness or peer's decision.
                 if branch != target.block && !reader.ancestor(branch, target.block)? {
@@ -299,7 +298,9 @@ pub(super) fn recheck<'a>(
                 if guard.corrected.is_none() {
                     return Ok(()); // the old build may only reconstruct the original
                 }
-                remaining.notice(target.block, export, |at| native.gc2_review_corrected_notice_v3(cut.tip, at, branch, bytes))
+                remaining.notice(target.block, export, |at| {
+                    reader.read_route(|native| native.gc2_review_corrected_notice_v3(cut.tip, at, branch, bytes))
+                })
             })?;
         } else {
             // Re-open the actual rejected distribution or custody cause.

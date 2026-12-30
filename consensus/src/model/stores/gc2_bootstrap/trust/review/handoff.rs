@@ -607,7 +607,7 @@ pub(crate) fn adopt(
         // Finish only an independently identified, complete interrupted
         // save before freezing the read-only inspection. Never rewrite
         // an original, especially after the handoff batch has committed.
-        remediation::complete_pending(old, params, native)?;
+        remediation::complete_pending(old, params, Reader::Opening(native))?;
         confirm_installation(native, opening, installed)?;
     }
     let sources = sources::Sources::capture(old, input, approved)?;

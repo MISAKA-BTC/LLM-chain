@@ -480,13 +480,13 @@ fn confirm_publication(before: Publication, after: Publication) -> io::Result<()
 // The cold factory holds an actual native owner. An online diagnostics
 // reader, including every trait object, always requires running workers.
 #[derive(Clone, Copy)]
-enum Reader<'a> {
+pub(super) enum Reader<'a> {
     Online(&'a dyn ConsensusApi),
     Opening(&'a crate::consensus::Consensus),
 }
 
 impl<'a> Reader<'a> {
-    fn api(self) -> &'a dyn ConsensusApi {
+    pub(super) fn api(self) -> &'a dyn ConsensusApi {
         match self {
             Self::Online(native) => native,
             Self::Opening(native) => native,
@@ -500,6 +500,23 @@ impl<'a> Reader<'a> {
         }
     }
 
+    // A single notice can span several route walks. Their progress
+    // counters start independently, so drain each long segment before
+    // replaying the native C1 check. Only the latter can verify a notice.
+    pub(super) fn notice_route(
+        self,
+        checkpoint: Hash64,
+        branch: Hash64,
+        read: impl FnMut(&dyn ConsensusApi) -> io::Result<()>,
+    ) -> io::Result<()> {
+        match self {
+            Self::Online(_) => self.read_route(read),
+            Self::Opening(_) => {
+                cold_notice_route(checkpoint, branch, || publication(self), |a, b| self.ancestor(a, b), || self.read_route(read))
+            }
+        }
+    }
+
     // Each attempt owns its observations. Only a completed point or edge
     // may be appended to the review, never a partial callback result.
     fn read_route<T>(self, mut read: impl FnMut(&dyn ConsensusApi) -> io::Result<T>) -> io::Result<T> {
@@ -508,6 +525,19 @@ impl<'a> Reader<'a> {
             Self::Opening(native) => native.virtual_processor.gc2_recovery_route_v3(|| read(native)),
         }
     }
+}
+
+fn cold_notice_route(
+    checkpoint: Hash64,
+    branch: Hash64,
+    mut selected: impl FnMut() -> io::Result<Publication>,
+    ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+    verify: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let before = selected()?;
+    continuity([checkpoint, branch, before.tip], ancestor)?;
+    verify()?;
+    confirm_publication(before, selected()?)
 }
 
 fn publication(reader: Reader<'_>) -> io::Result<Publication> {
@@ -1379,6 +1409,52 @@ mod tests {
             .is_err()
         );
         assert!(q.permit().is_err());
+    }
+
+    #[test]
+    fn cold_notice_reacquires_both_routes_and_accepts_only_a_complete_replay_on_one_cut() {
+        use super::super::super::recovery::availability::Wait;
+        let h = Hash64::from_u64_word;
+        let cut = Publication { tip: h(3), generation: 7, import_epoch: 11 };
+        let mut walked = Vec::new();
+        let error = cold_notice_route(
+            h(1),
+            h(2),
+            || Ok(cut),
+            |a, b| {
+                walked.push((a, b));
+                if b == cut.tip { Err(Wait::Storage.error("notice history held")) } else { Ok(true) }
+            },
+            || panic!("missing branch to selected tip"),
+        )
+        .unwrap_err();
+        assert_eq!(Wait::classify(&error), Some(Wait::Storage));
+        assert_eq!(walked, [(h(1), h(2)), (h(2), cut.tip)]);
+        for after in
+            [Publication { tip: h(4), ..cut }, Publication { generation: 8, ..cut }, Publication { import_epoch: 12, ..cut }, cut]
+        {
+            walked.clear();
+            let mut cuts = [cut, after].into_iter();
+            let mut checked = 0;
+            let result = cold_notice_route(
+                h(1),
+                h(2),
+                || Ok(cuts.next().unwrap()),
+                |a, b| {
+                    walked.push((a, b));
+                    Ok(true)
+                },
+                || {
+                    checked += 1;
+                    Ok(())
+                },
+            );
+            assert_eq!(walked, [(h(1), h(2)), (h(2), cut.tip)]);
+            assert_eq!(checked, 1);
+            assert_eq!(result.is_ok(), after == cut);
+        }
+        assert!(cold_notice_route(h(1), h(2), || Ok(cut), |_, _| Ok(false), || panic!("stale branch")).is_err());
+        assert!(cold_notice_route(h(1), h(2), || Ok(cut), |_, _| Ok(true), || Err(invalid("changed C1"))).is_err());
     }
 
     #[test]
