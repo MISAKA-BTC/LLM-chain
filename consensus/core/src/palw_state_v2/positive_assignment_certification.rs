@@ -114,8 +114,12 @@ fn read_encoded(subject: Digest, bytes: &[u8], pool: u64) -> Result<OwnedP, Palw
 }
 /// Check the whole draw and all votes without allocating an owned P row.
 /// Signature and payment authority still come from the assigned Case replay.
-pub(super) fn settlement_decision_v2(subject: Digest, bytes: &[u8]) -> Result<PositiveCertificationFixedV2, PalwStateV2Error> {
-    let fixed = checked_positive_projection_v2(&positive_subject_key_v2(subject), bytes, None).map_err(refuse)?.fixed;
+pub(super) fn settlement_decision_v2(
+    subject: Digest,
+    bytes: &[u8],
+    debit: AcceptedOrigin,
+) -> Result<PositiveCertificationFixedV2, PalwStateV2Error> {
+    let fixed = worker_projection_at_debit_v2(&positive_subject_key_v2(subject), bytes, debit).map_err(refuse)?.fixed;
     if fixed.outcome.is_none() {
         return Err(refuse("P decision pending"));
     }
@@ -1061,15 +1065,18 @@ fn worker_evidence_at_v2(
     blue: u64,
     debit: Option<AcceptedOrigin>,
 ) -> Result<(), PalwStateV2Error> {
-    use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as before;
-    let visible = |a: AcceptedOrigin| {
-        PositiveCertificationDrawOriginV2 { block: a.accepting_block, daa: a.accepted_daa, blue_score: a.accepted_blue_score }
-            .visible_at_v2(block, daa, blue)
+    let tip = PositiveCertificationDrawOriginV2 { block, daa, blue_score: blue };
+    let Some(draw) = row.draw.as_ref() else {
+        return if row.votes.is_empty() { Ok(()) } else { Err(refuse("worker votes without draw")) };
     };
-    if row.draw.as_ref().is_some_and(|d| !d.meta.origin.visible_at_v2(block, daa, blue))
-        || row.votes.iter().any(|v| !visible(v.origin) || debit.is_some_and(|d| !before(v.origin, d)))
-    {
-        return Err(refuse("worker payment precedes its selected P evidence"));
+    if !draw.meta.origin.visible_at_v2(block, daa, blue) {
+        return Err(refuse("worker payment precedes its selected P draw"));
+    }
+    let mut prior = row.fixed.finality.map(|f| f.origin);
+    for vote in &row.votes {
+        let prev = prior.ok_or_else(|| refuse("worker vote without Finish"))?;
+        check_positive_vote_position_v2(prev, draw.meta.origin, vote.origin, tip, debit).map_err(refuse)?;
+        prior = Some(vote.origin);
     }
     Ok(())
 }
@@ -1312,15 +1319,16 @@ mod tests {
         // The old prefix-only check would also accept a missing vote
         // count, trailing bytes or a NoPopulation decision with no draw.
         let mut selected = borsh::to_vec(&withdrawn).unwrap();
-        assert_eq!(settlement_decision_v2(subject, &selected).unwrap(), withdrawn.fixed);
-        assert!(settlement_decision_v2(subject, &selected[..selected.len() - 1]).is_err());
-        assert!(settlement_decision_v2(subject, &borsh::to_vec(&withdrawn.fixed).unwrap()).is_err());
+        let decision = |bytes: &[u8]| settlement_decision_v2(subject, bytes, case.last_event);
+        assert_eq!(decision(&selected).unwrap(), withdrawn.fixed);
+        assert!(decision(&selected[..selected.len() - 1]).is_err());
+        assert!(decision(&borsh::to_vec(&withdrawn.fixed).unwrap()).is_err());
         selected.push(0);
-        assert!(settlement_decision_v2(subject, &selected).is_err());
-        assert!(settlement_decision_v2(subject, &borsh::to_vec(&p).unwrap()).is_err());
+        assert!(decision(&selected).is_err());
+        assert!(decision(&borsh::to_vec(&p).unwrap()).is_err());
         let mut undecidable = withdrawn.clone();
         undecidable.fixed.outcome = Some((PositiveCertificationOutcomeV2::NoPopulation, case.last_event.accepted_daa));
-        assert!(settlement_decision_v2(subject, &borsh::to_vec(&undecidable).unwrap()).is_err());
+        assert!(decision(&borsh::to_vec(&undecidable).unwrap()).is_err());
         let receipt = AcceptedMaterial { origin: case.last_event, digest: case.liability.digest };
         let now = case.last_event.accepted_daa;
         assert!(recheck_failed_p_v2(&mut withdrawn.clone(), ClaimStatus::EndedUnverified, receipt, now).is_ok());

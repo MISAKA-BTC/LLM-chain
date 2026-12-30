@@ -599,7 +599,12 @@ pub(crate) fn worker_projection_at_debit_v2(
     raw: &[u8],
     debit: AcceptedOrigin,
 ) -> Result<CheckedPositiveProjection, ContractError> {
-    project_positive_row(key, raw, None, Some(debit), None).map(|(row, ..)| row)
+    let tip = PositiveCertificationDrawOriginV2 {
+        block: debit.accepting_block,
+        daa: debit.accepted_daa,
+        blue_score: debit.accepted_blue_score,
+    };
+    project_positive_row(key, raw, None, Some(debit), Some(tip)).map(|(row, ..)| row)
 }
 
 impl PositiveCertificationDrawOriginV2 {
@@ -653,12 +658,9 @@ fn project_positive_row<'a>(
     let mut prior = fixed.finality.map(|f| f.origin);
     let votes = (0..count).map(|_| {
         let vote = PositiveCertificationVoteV2::deserialize(&mut raw).map_err(|_| E::NonCanonical)?;
-        if debit.is_some_and(|d| !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(vote.origin, d)) {
-            return Err(E::Identity);
-        }
         if let Some(tip) = retained {
             let meta = draw.as_ref().ok_or(E::Identity)?;
-            check_retained_vote_position(prior.ok_or(E::Identity)?, meta.origin, vote.origin, tip)?;
+            check_positive_vote_position_v2(prior.ok_or(E::Identity)?, meta.origin, vote.origin, tip, debit)?;
             prior = Some(vote.origin);
         }
         Ok(vote)
@@ -669,18 +671,23 @@ fn project_positive_row<'a>(
     }
     Ok((CheckedPositiveProjection { fixed, draw, tally }, vote_bytes, drawn))
 }
-fn check_retained_vote_position(
+/// Finish, each physical vote and the debit have separate carriers. The
+/// optional debit bounds only this evidence, never a later liability release.
+pub(crate) fn check_positive_vote_position_v2(
     prior: AcceptedOrigin,
     draw: PositiveCertificationDrawOriginV2,
     vote: AcceptedOrigin,
     tip: PositiveCertificationDrawOriginV2,
+    debit: Option<AcceptedOrigin>,
 ) -> Result<(), ContractError> {
+    use crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2 as before;
     let at = PositiveCertificationDrawOriginV2 {
         block: vote.accepting_block,
         daa: vote.accepted_daa,
         blue_score: vote.accepted_blue_score,
     };
-    if !crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(prior, vote)
+    if !before(prior, vote)
+        || debit.is_some_and(|d| !before(vote, d))
         || !draw.visible_at_v2(at.block, at.daa, at.blue_score)
         || !at.visible_at_v2(tip.block, tip.daa, tip.blue_score)
     {
@@ -813,7 +820,7 @@ pub(crate) fn check_worker_debit_decision_v2(
     debit: AcceptedOrigin,
     success: bool,
 ) -> Result<(), ContractError> {
-    use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as before;
+    use crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2 as before;
     if !before(finish.origin, debit) {
         return Err(ContractError::Identity);
     }
@@ -1090,6 +1097,28 @@ mod worker_point_tests {
     }
 
     #[test]
+    fn worker_payment_requires_a_separate_carrier_after_the_physical_vote() {
+        let block = NativeHash64([1; 64]);
+        let tip = PositiveCertificationDrawOriginV2 { block, daa: 40, blue_score: 7 };
+        let finish = AcceptedOrigin {
+            accepting_block: block,
+            carrier_block: block,
+            carrier_transaction: NativeHash64([2; 64]),
+            accepted_tx_ordinal: 1,
+            event_ordinal: 0,
+            accepted_daa: tip.daa,
+            accepted_blue_score: tip.blue_score,
+        };
+        let vote = AcceptedOrigin { carrier_transaction: NativeHash64([3; 64]), accepted_tx_ordinal: 2, ..finish };
+        let debit = AcceptedOrigin { carrier_transaction: NativeHash64([4; 64]), accepted_tx_ordinal: 3, ..finish };
+        let check = |d| check_positive_vote_position_v2(finish, tip, vote, tip, Some(d));
+        check(debit).unwrap();
+        assert!(check(AcceptedOrigin { event_ordinal: 1, ..vote }).is_err());
+        assert!(check(AcceptedOrigin { accepted_tx_ordinal: 2, event_ordinal: 1, ..debit }).is_err());
+        assert!(check(AcceptedOrigin { carrier_transaction: vote.carrier_transaction, ..debit }).is_err());
+    }
+
+    #[test]
     fn retained_votes_follow_finish_draw_and_previous_carrier_within_selected_tip() {
         let block = NativeHash64([1; 64]);
         let tip = PositiveCertificationDrawOriginV2 { block, daa: 40, blue_score: 7 };
@@ -1103,10 +1132,10 @@ mod worker_point_tests {
             accepted_blue_score: tip.blue_score,
         };
         let other = PositiveCertificationDrawOriginV2 { block: NativeHash64([2; 64]), ..tip };
-        check_retained_vote_position(carrier(1), tip, carrier(2), tip).unwrap();
-        assert!(check_retained_vote_position(carrier(2), tip, carrier(2), tip).is_err());
-        assert!(check_retained_vote_position(carrier(2), tip, carrier(1), tip).is_err());
-        assert!(check_retained_vote_position(carrier(1), other, carrier(2), tip).is_err());
-        assert!(check_retained_vote_position(carrier(1), tip, carrier(2), other).is_err());
+        check_positive_vote_position_v2(carrier(1), tip, carrier(2), tip, None).unwrap();
+        assert!(check_positive_vote_position_v2(carrier(2), tip, carrier(2), tip, None).is_err());
+        assert!(check_positive_vote_position_v2(carrier(2), tip, carrier(1), tip, None).is_err());
+        assert!(check_positive_vote_position_v2(carrier(1), other, carrier(2), tip, None).is_err());
+        assert!(check_positive_vote_position_v2(carrier(1), tip, carrier(2), other, None).is_err());
     }
 }

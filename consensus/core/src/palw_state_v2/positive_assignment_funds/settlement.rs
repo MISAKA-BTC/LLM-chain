@@ -337,13 +337,12 @@ pub(super) fn check_selected_payment_tail(
         let subject = certification_subject(&r.result);
         let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(subject));
         let raw = aux.get(&key).ok_or_else(mismatch)?;
-        let p =
-            crate::palw_state_v2::positive_assignment_certification::settlement_decision_v2(subject, raw).map_err(
-                |error| match error {
-                    PalwStateV2Error::NativeResource(_) => error,
-                    _ => mismatch(),
-                },
-            )?;
+        let p = crate::palw_state_v2::positive_assignment_certification::settlement_decision_v2(subject, raw, row.origin).map_err(
+            |error| match error {
+                PalwStateV2Error::NativeResource(_) => error,
+                _ => mismatch(),
+            },
+        )?;
         let success = row.leg == AssignmentSettlementLegV2::WorkerPayment;
         if (u.case, u.result, u.assignment, u.origin) != (case, result, id, r.origin)
             || r.role_assignment != (AcceptedMaterial { origin: a.origin, digest: id.0 })

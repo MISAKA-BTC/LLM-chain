@@ -349,12 +349,21 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         let mut spent = decided.fixed.clone();
         let terminal = material_at(15);
         spent.finality = Some(PositiveCertificationFinalV2 { origin: terminal.origin, material: terminal, ..finality });
-        let at_spend =
-            |daa| AcceptedOrigin { accepting_block: NativeHash64([99; 64]), accepted_blue_score: 8, accepted_daa: daa, ..origin() };
+        let at_spend = |daa| AcceptedOrigin {
+            accepting_block: NativeHash64([99; 64]),
+            carrier_transaction: NativeHash64([98; 64]),
+            accepted_blue_score: 8,
+            accepted_daa: daa,
+            ..origin()
+        };
         let check = |fixed: &PositiveCertificationFixedV2, paid, origin| {
             check_worker_debit_decision_v2(fixed, &result, &case, terminal, origin, paid)
         };
         assert!(check(&spent, true, at_spend(mature)).is_ok());
+        assert!(
+            check(&spent, true, AcceptedOrigin { carrier_transaction: terminal.origin.carrier_transaction, ..at_spend(mature) })
+                .is_err()
+        );
         assert!(check(&spent, false, at_spend(mature)).is_err());
         assert!(check(&spent, true, at_spend(mature - 1)).is_err());
         let mut reorg = spent.clone();
@@ -396,19 +405,23 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         // The payment projection must use the debit position. A later
         // liability release must not retroactively invalidate that payment.
         let mut later = released.clone();
+        later.votes[0].origin = AcceptedOrigin { accepted_tx_ordinal: 5, carrier_transaction: NativeHash64([44; 64]), ..origin() };
         later.fixed.liability_release.as_mut().unwrap().point.blue_score = 9;
         let debit = at_spend(mature);
-        let at_debit = |row: &PositiveCertificationRowV2, origin| {
-            worker_projection_at_debit_v2(&key.1, &borsh::to_vec(row).unwrap(), origin)
-        };
+        let at_debit =
+            |row: &PositiveCertificationRowV2, origin| worker_projection_at_debit_v2(&key.1, &borsh::to_vec(row).unwrap(), origin);
         assert!(at_debit(&later, debit).is_ok());
-        let mut future_vote = decided.clone();
+        let mut future_vote = later.clone();
+        future_vote.fixed.liability_release = None;
         future_vote.votes[0].origin.accepted_blue_score = debit.accepted_blue_score + 1;
         assert!(project(&borsh::to_vec(&future_vote).unwrap()).is_ok());
         assert!(at_debit(&future_vote, debit).is_err());
-        assert!(at_debit(&p, origin_at(6)).is_ok());
-        assert!(at_debit(&p, origin_at(5)).is_err());
-        assert!(at_debit(&p, origin_at(4)).is_err());
+        let next = AcceptedOrigin { accepted_tx_ordinal: 6, carrier_transaction: NativeHash64([45; 64]), ..origin() };
+        assert!(at_debit(&later, next).is_ok());
+        assert!(at_debit(&later, AcceptedOrigin { event_ordinal: 6, ..later.votes[0].origin }).is_err());
+        assert!(at_debit(&later, AcceptedOrigin { accepted_tx_ordinal: 5, event_ordinal: 6, ..next }).is_err());
+        assert!(at_debit(&p, next).is_err()); // vote in the Finish carrier
+        assert!(at_debit(&p, origin_at(6)).is_err());
         let mut drawn = p.clone();
         drawn.votes.clear();
         assert!(at_debit(&drawn, AcceptedOrigin { accepting_block: debit.accepting_block, ..origin() }).is_err());
