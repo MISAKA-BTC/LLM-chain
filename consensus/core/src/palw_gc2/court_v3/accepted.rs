@@ -211,7 +211,23 @@ pub struct FilingInputs<'a> {
 }
 
 pub fn source(point: TransactionOutpoint) -> io::Result<Hash64> {
-    hash(TAG, &point)
+    // Same canonical outpoint as hash(TAG, &point), also used when
+    // rebuilding the in-memory fee index. Avoid an allocation per row.
+    let mut encoded = [0u8; 68];
+    let mut tail = encoded.as_mut_slice();
+    BorshSerialize::serialize(&point, &mut tail)?;
+    if !tail.is_empty() {
+        return Err(invalid());
+    }
+    Ok(Hash64::from_bytes(Sha3_512::new().chain_update(TAG).chain_update(encoded).finalize().into()))
+}
+
+#[test]
+fn funding_source_keeps_the_canonical_outpoint_hash_at_every_index_width() {
+    for index in [0, 1, 255, 256, 65535, 65536, u32::MAX] {
+        let point = TransactionOutpoint::new(Hash64::from_bytes([0x91; 64]), index);
+        assert_eq!(source(point).unwrap(), hash(TAG, &point).unwrap());
+    }
 }
 
 impl Carrier {

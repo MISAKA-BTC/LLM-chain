@@ -11,6 +11,7 @@ use crate::palw_state_v2::PalwBondKeyV2;
 use crate::tx::TransactionOutpoint;
 
 mod direct;
+mod fee_index;
 pub(super) mod funding;
 mod payments;
 mod retained;

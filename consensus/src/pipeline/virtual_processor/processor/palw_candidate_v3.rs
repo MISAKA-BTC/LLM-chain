@@ -1978,6 +1978,7 @@ impl VirtualStateProcessor {
         });
         let class_refusals = court_observation_guard.take_work_refusals();
         let outcome = folded.and_then(|(next, delta, skips, materials)| {
+            state.check_gc2_new_funding_v3(&next, &delta, |block| self.gc2_fee_origin_v3(selected_parent, block))?;
             // One maturity operation includes its confirmations, historical
             // openings and settlement. Earlier selected reads stay charged.
             kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation(selected_auth.as_mut(), || {

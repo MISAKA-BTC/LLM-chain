@@ -25070,6 +25070,7 @@ fn apply_kernel_route_row_v1(
         .update_positive_aux_indexes_v2(&k, install.as_deref())
         .map_err(|_| PalwStateV2Error::DeltaMismatch("a Positive indexed row does not match its canonical key"))?;
     kernel.update_market_schedule(&k, install.as_deref())?;
+    kernel.update_court_fee_origins(&k, install.as_deref()).map_err(|_| PalwStateV2Error::DeltaMismatch("Court fee index mismatch"))?;
     let map = if ledger_table { &mut kernel.rows } else { &mut kernel.aux };
     match install {
         Some(bytes) => {
@@ -27873,6 +27874,7 @@ impl PalwStateCarriageV2 {
                 duty_lot_owners: route.duty_lot_owners.clone(),
                 positive_job_owners_v2: route.positive_job_owners_v2.clone(),
                 positive_gate_c_schedule_v2: route.positive_gate_c_schedule_v2.clone(),
+                court_fee_origins: route.court_fee_origins.clone(),
                 market_schedule: route.market_schedule.clone(),
                 ledger_cache: Default::default(),
             }

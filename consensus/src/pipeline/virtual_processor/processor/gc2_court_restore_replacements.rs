@@ -100,6 +100,37 @@ fn eligible(
     Ok(daa < cut.daa || daa == cut.daa && blue < score(cut.block)?)
 }
 
+impl VirtualStateProcessor {
+    // The selected parent owns the fee row. Open only that block's
+    // retained delta and keep its native lease until the comparison.
+    pub(in super::super::super::super) fn gc2_fee_origin_v3(
+        &self,
+        parent: Hash64,
+        block: Hash64,
+    ) -> io::Result<kaspa_consensus_core::palw_native_resource_v1::NativeStateDeltaV1> {
+        use crate::model::services::reachability::ReachabilityService;
+        if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if block != parent
+            && !self
+                .reachability_service
+                .try_is_chain_ancestor_of(block, parent)
+                .map_err(|_| missing_history_v1("missing Court fee ancestry"))?
+        {
+            return Err(invalid("Court fee carrier is not on the candidate parent"));
+        }
+        let header = self.headers_store.get_header(block).map_err(reader_store_io_error)?;
+        check_history_header_v1(&header, block)?;
+        let store = self.palw_state_v2_store.try_read().ok_or(io::ErrorKind::WouldBlock)?.clone();
+        let (_, delta) = store.delta_of_retained_v1(block).map_err(reader_store_io_error)?;
+        if (delta.point.block, delta.point.daa_score, delta.point.blue_score) != (block, header.daa_score, header.blue_score) {
+            return Err(invalid("Court fee journal and header differ"));
+        }
+        Ok(delta)
+    }
+}
+
 impl History<'_> {
     pub(super) fn reopen_replacements(
         &mut self,

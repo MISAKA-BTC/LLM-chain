@@ -427,6 +427,10 @@ pub struct PalwKernelRouteStateV1 {
     /// attestation decision or the subsequent collateral review.
     #[borsh(skip)]
     pub(crate) positive_gate_c_schedule_v2: std::collections::BTreeSet<(u8, u64, Hash64)>,
+    /// Lookup only. Reconstructed from native material payment rows.
+    /// A hit identifies a carrier to reopen, not an entitlement or a spend.
+    #[borsh(skip)]
+    pub(crate) court_fee_origins: std::collections::BTreeSet<(Hash64, Hash64, u8)>,
     /// Derived from the selected OPEN originals and immutable RUN opening times.
     /// Never part of the wire format, aux root, or journal.
     #[borsh(skip)]
@@ -692,6 +696,7 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
         let mut aux = BTreeMap::new();
         let mut retirement_lots = std::collections::BTreeSet::new();
         let mut duty_lot_owners = BTreeMap::new();
+        let mut court_fee_origins = std::collections::BTreeSet::new();
         let mut positive_job_owners_v2 = std::collections::BTreeSet::new();
         let mut positive_gate_c_schedule_v2 = std::collections::BTreeSet::new();
         // Positive keys must be canonical BEFORE BTreeMap can sort/collapse
@@ -744,6 +749,7 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
                 if frame.remaining() != 0 {
                     return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "trailing aux212 value bytes"));
                 }
+                court_fee_origins.extend(Self::court_fee_origin(table, &key, &value)?);
             }
             if crate::palw_bmr1::is_lot_row(table, &key) {
                 retirement_lots.extend(crate::palw_bmr1::retirement_index_key(&key, &value)?);
@@ -762,6 +768,7 @@ impl BorshDeserialize for PalwKernelRouteStateV1 {
             header,
             rows,
             aux,
+            court_fee_origins,
             market_schedule: Default::default(),
             retirement_lots,
             duty_lot_owners,
@@ -1193,6 +1200,7 @@ impl PalwKernelRouteStateV1 {
             duty_lot_owners: Default::default(),
             positive_job_owners_v2: Default::default(),
             positive_gate_c_schedule_v2: Default::default(),
+            court_fee_origins: Default::default(),
             market_schedule: Default::default(),
             ledger_cache: KernelLedgerCacheV1::default(),
         }
@@ -1211,6 +1219,7 @@ impl PalwKernelRouteStateV1 {
             duty_lot_owners: Default::default(),
             positive_job_owners_v2: Default::default(),
             positive_gate_c_schedule_v2: Default::default(),
+            court_fee_origins: Default::default(),
             market_schedule: Default::default(),
         }
     }
@@ -1864,6 +1873,7 @@ impl PalwKernelRouteStateV1 {
             duty_lot_owners: Default::default(),
             positive_job_owners_v2: Default::default(),
             positive_gate_c_schedule_v2: Default::default(),
+            court_fee_origins: Default::default(),
             market_schedule: Default::default(),
             ledger_cache: KernelLedgerCacheV1::default(),
         };
@@ -1873,6 +1883,7 @@ impl PalwKernelRouteStateV1 {
             } else {
                 let key = (table, key);
                 route.update_bmr1_indexes(&key, Some(&row)).map_err(|error| error.to_string())?;
+                route.update_court_fee_origins(&key, Some(&row)).map_err(|error| error.to_string())?;
                 route
                     .update_positive_aux_indexes_v2(&key, Some(&row))
                     .map_err(|why| format!("invalid Positive indexed row: {why:?}"))?;

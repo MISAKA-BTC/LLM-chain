@@ -520,6 +520,7 @@ impl TransitionBuilder<'_> {
             .update_positive_aux_indexes_v2(&map_key, new.as_deref())
             .map_err(|error| PalwStateV2Error::KernelRouteRefused(format!("invalid Positive indexed row: {error:?}")))?;
         kernel.update_market_schedule(&map_key, new.as_deref())?;
+        kernel.update_court_fee_origins(&map_key, new.as_deref()).map_err(|_| PalwStateV2Error::DeltaMismatch("Court fee index mismatch"))?;
         let map = if ledger_table { &mut kernel.rows } else { &mut kernel.aux };
         let old = match &new {
             Some(bytes) => map.insert(map_key, bytes.clone()),
