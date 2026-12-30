@@ -241,6 +241,7 @@ impl Reader<'_> {
             }
             Ok(())
         })?;
+        self.retained_initial(RelayFundingPurposeV2::CaseC, f.original_outpoint, f.funding_origin, f.consent.id().0)?;
         check_events(&mut events, u.origin)?;
         // One journal frame per distinct request, response or partial
         // spend. A union can repeat the duty of several first receipts,

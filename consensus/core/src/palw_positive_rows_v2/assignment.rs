@@ -17,6 +17,10 @@ pub(super) fn assignment_frame_carrier_v2(
     prior: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
     next: &AssignmentJournalFrameRow,
 ) -> Result<Option<AcceptedOrigin>, PositiveRowErrorV2> {
+    use misaka_palw_positive_contract::assignment::journal::AssignmentJournalEventKindV2 as Kind;
+    if next.header.kind != Kind::MetadataReceipt && next.header.origin.event_ordinal != 0 {
+        return Err(PositiveRowErrorV2::InconsistentLinks);
+    }
     if crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(prior.origin, next.header.origin) {
         return Ok(Some(next.header.origin));
     }
@@ -33,7 +37,7 @@ fn measure_assignment_journal_v2(
     maximum_total_bytes: u64,
     mut read: impl FnMut(u64) -> Result<AssignmentJournalFrameRow, PositiveRowErrorV2>,
 ) -> Result<AssignmentJournalExtentV2, PositiveRowErrorV2> {
-    if head.next_ordinal == 0 {
+    if head.next_ordinal == 0 || open_origin.event_ordinal != 0 {
         return Err(PositiveRowErrorV2::InconsistentLinks);
     }
     if head.next_ordinal > maximum_frames {
@@ -439,6 +443,11 @@ mod assignment_journal_extent_tests {
         let later = AcceptedOrigin { accepted_tx_ordinal: 1, carrier_transaction: NativeHash64([77; 64]), ..first };
         check(E::Settlement, later).unwrap();
         check(E::MetadataReceipt, later).unwrap();
+        let secondary = AcceptedOrigin { event_ordinal: 1, ..later };
+        check(E::MetadataReceipt, secondary).unwrap();
+        for kind in [E::Cancel, E::Expire, E::JoinProver, E::Settlement, E::BindResult] {
+            assert!(check(kind, secondary).is_err());
+        }
     }
 
     #[test]

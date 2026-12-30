@@ -321,22 +321,41 @@ impl Reader<'_> {
             }
         } else if row.purpose == RelayFundingPurposeV2::ProverJoin && matches!(auth.terms.target, RelayTargetV2::Continuation { .. }) {
             self.check_personal_registration(&auth, PersonalEdge::Snapshot)?;
-        } else if let RelayTargetV2::InitialProver { prover, .. } = auth.terms.target {
-            // A competing unaccepted proposal may remain pending. The
-            // exact coin already installed by this Join cannot be pending.
-            let key = NativeRowKey::AssignmentProverFunding { assignment: auth.terms.assignment, prover }.encode();
-            add(&mut self.report.reference_reads, 1)?;
-            let aux = self.aux;
-            if let Some(raw) = aux.get(&(KERNEL_AUX_TABLE, key.clone())) {
-                let NativeRowBody::AssignmentProverFunding(f) = self.decode(&key, raw)? else {
-                    return Err(PositiveRowErrorV2::WrongRowKind);
-                };
-                if f.original_outpoint == row.funding_outpoint {
-                    return inconsistent();
-                }
-            }
         }
         self.no_other_relay_purpose(row.funding_outpoint, row.purpose)
+    }
+
+    // Walk from the accepted account back to its original coin. Looking
+    // up only the proposed Assignment/prover would overlook a pending R
+    // for the same coin under a different subject. The forward custody walk
+    // authenticates both signatures and the complete binding independently.
+    pub(super) fn retained_initial(
+        &mut self,
+        purpose: RelayFundingPurposeV2,
+        funding: NativeOutpoint,
+        origin: AcceptedOrigin,
+        contract: Digest,
+    ) -> Result<(), PositiveRowErrorV2> {
+        let key = NativeRowKey::FundingRelayCustody { funding, purpose }.encode();
+        add(&mut self.report.reference_reads, 1)?;
+        let aux = self.aux;
+        let Some(bytes) = aux.get(&(KERNEL_AUX_TABLE, key.clone())) else {
+            // Older contracts and collected originals can lack a pair.
+            // This check never grants spending authority from its absence.
+            return Ok(());
+        };
+        let NativeRowBody::FundingRelayCustody(row) = self.decode(&key, bytes)? else {
+            return Err(PositiveRowErrorV2::WrongRowKind);
+        };
+        let Some(bound) = row.binding else { return inconsistent() };
+        if bound.predecessor.is_some()
+            || bound.original_funding != funding
+            || bound.original_contract != contract
+            || bound.origin != origin
+        {
+            return inconsistent();
+        }
+        Ok(())
     }
 
     fn validate_initial_assignment_relay_binding(
@@ -769,6 +788,57 @@ mod tests {
 
     // Isolate the grouped debit reader. Pair signatures are checked in
     // the separate registration walk, even for unconsumed candidates.
+    #[test]
+    fn every_retained_initial_registration_must_bind_the_exact_installed_coin_and_contract() {
+        use crate::palw_positive_rows_v2::tests::{d, origin};
+        use RelayFundingPurposeV2::*;
+        let material = AcceptedMaterial { origin: origin(), digest: d(24) };
+        let at = AcceptedOrigin {
+            accepting_block: NativeHash64([15; 64]),
+            carrier_transaction: NativeHash64([16; 64]),
+            accepted_blue_score: origin().accepted_blue_score + 1,
+            event_ordinal: 0,
+            ..origin()
+        };
+        let funding = NativeOutpoint { transaction: at.carrier_transaction, index: 0 };
+        let other = NativeOutpoint { index: 1, ..funding };
+        let bound = FundingRelayBindingV2 {
+            origin: at,
+            original_funding: funding,
+            predecessor: None,
+            original_contract: d(52),
+            reservation: AcceptedMaterial { origin: at, digest: d(25) },
+        };
+        for purpose in [PosterA, CaseC, ProverJoin] {
+            let check = |binding, coin, position, contract| {
+                let custody = FundingRelayCustodyRowV2 {
+                    funding_outpoint: funding,
+                    purpose,
+                    terms: d(54),
+                    relay_signature: [1; SIGNATURE_BYTES],
+                    material,
+                    reservation: material,
+                    retention_until_daa: 100,
+                    binding,
+                };
+                let row = NativeRowValue::new(NativeRowBody::FundingRelayCustody(custody)).unwrap();
+                let key = (KERNEL_AUX_TABLE, row.body.key().encode());
+                let aux = PositiveAuxRowsV2::from([(key, row.encode().unwrap())]);
+                let mut reader = Reader { aux: &aux, report: PositiveRestoreReportV2::default() };
+                let result = reader.retained_initial(purpose, coin, position, contract);
+                assert_eq!(reader.report.reference_reads, 1);
+                result
+            };
+            check(None, other, at, d(52)).unwrap();
+            check(Some(bound), funding, at, d(52)).unwrap();
+            assert!(check(None, funding, at, d(52)).is_err());
+            assert!(check(Some(bound), funding, origin(), d(52)).is_err());
+            assert!(check(Some(bound), funding, at, d(53)).is_err());
+            let rotated = FundingRelayBindingV2 { predecessor: Some(other), ..bound };
+            assert!(check(Some(rotated), funding, at, d(52)).is_err());
+        }
+    }
+
     #[test]
     fn an_exact_paid_output_cannot_be_pending_even_after_another_rotation() {
         use crate::palw_positive_rows_v2::tests::{d, origin};

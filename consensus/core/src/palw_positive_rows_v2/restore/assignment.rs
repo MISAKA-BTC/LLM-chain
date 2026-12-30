@@ -1,5 +1,6 @@
 //! Fixed-row RFC-0045 crosslinks. No cached status grants service or credit.
 use super::*;
+use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2;
 mod payments;
 pub(crate) mod source;
 use crate::palw_positive_assignment_funds_v2::{assignment_tx_precedes_v2, relay_origin_precedes_v2};
@@ -277,6 +278,7 @@ impl Reader<'_> {
         let NativeRowBody::AssignmentFunding(funds) = self.required(NativeRowKey::AssignmentFunding(row.id()))? else {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
+        self.retained_initial(RelayFundingPurposeV2::PosterA, funds.original_outpoint, funds.funding_origin, row.bundle.id())?;
         // The immutable full-table walk authenticates each role once.
         // The funding copy has no separate signing context. It must be
         // byte-identical to the original poster approval, even after a debit.
@@ -824,7 +826,7 @@ impl Reader<'_> {
             return inconsistent();
         }
         if row.header.ordinal == 0 {
-            if row.header.origin != a.origin {
+            if row.header.origin != a.origin || row.header.origin.event_ordinal != 0 {
                 return inconsistent();
             }
             carriers.push(row.header.origin)?;
@@ -865,6 +867,7 @@ impl Reader<'_> {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
         crate::palw_positive_assignment_funds_v2::check_join_owner_v2(&a, &role, row)?;
+        self.retained_initial(RelayFundingPurposeV2::ProverJoin, row.original_outpoint, row.funding_origin, row.consent.id())?;
         // The Assignment walk checks every paid J in one grouped pass.
         // The row codec requires an untouched original if there is no last debit.
         if let Some(last) = row.last_settlement {
