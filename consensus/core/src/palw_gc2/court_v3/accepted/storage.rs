@@ -28,6 +28,42 @@ pub struct StorageOriginals<'a> {
 }
 
 impl<'a> StorageOriginals<'a> {
+    /// Derive the source's single refund independently of the provider
+    /// page. Even if the payer is also a provider, only the unused amounts
+    /// enter this credit. A zero refund has no payout or credit ID.
+    pub fn refund_terms(&self) -> io::Result<(settlement::ReleaseCosts, Option<Hash64>)> {
+        let entry = self.entry;
+        let release = self.release;
+        let costs = entry.start.quote.release_costs(entry.parts.len(), release.measured_units, entry.stored)?;
+        let unused = [costs.unused_delivery, costs.unused_judgment, costs.unused_storage]
+            .into_iter()
+            .try_fold(0u64, u64::checked_add)
+            .ok_or_else(invalid)?;
+        if !release.failed.is_empty()
+            || release.refund != entry.start.refund
+            || release.source != entry.start.source
+            || release.fees.refund != unused
+            || release.fees.adjudication != costs.judgment
+            || self.balance.held != costs.storage
+        {
+            return Err(invalid());
+        }
+        let id = if unused == 0 {
+            None
+        } else {
+            let credit = upload::ServiceCredit {
+                source: release.source,
+                purpose: upload::ServicePurpose::Refund,
+                block: release.accepted.block,
+                recipient: release.refund,
+                amount: unused,
+            };
+            let ids = upload::ServiceIds { deposit: self.deposit_id, terminal: Some(self.release_id) };
+            Some(ids.credit_id(credit, release.accepted)?)
+        };
+        Ok((costs, id))
+    }
+
     /// The selected journal reader has authenticated all publications,
     /// signatures, canonical parts and deposits. Walk First records in
     /// acceptance order, pairing the actual G14 or economic announcement
@@ -215,6 +251,16 @@ mod tests {
         let at = Position { block: h(98), ms: last.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
         book.sweep(at, &[(id, BTreeSet::new())].into()).unwrap();
         let restored: upload::Book = borsh::from_slice(&borsh::to_vec(&book).unwrap()).unwrap();
+        let mut refund = None;
+        restored
+            .visit_identified_credits(|_, id, credit| {
+                if credit.purpose == upload::ServicePurpose::Refund {
+                    assert!(refund.replace(id).is_none());
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(refund.is_some());
         let mut held = Vec::new();
         assert!(StorageOriginals::visit(&restored, &records, Some(prior), |_| panic!("stale inventory")).is_err());
         let inventory = book.service_inventory_id(None).unwrap();
@@ -225,6 +271,9 @@ mod tests {
             assert_eq!(item.entry.stored, 10);
             assert_eq!(item.entry.parts.len(), 1);
             assert_eq!(item.release.fees.refund, 10);
+            let (costs, id) = item.refund_terms()?;
+            assert_eq!(id, refund);
+            assert_eq!((costs.unused_delivery, costs.unused_judgment, costs.unused_storage), (5, 5, 0));
             let d = item.balance;
             assert_eq!((d.opening, d.burned, d.due, d.held), (30, 10, 15, 5));
             assert_eq!(d.prior(5, 10)?.other_obligations, item.amount);
