@@ -133,6 +133,31 @@ fn row(aux: &PositiveAuxRowsV2, key: NativeRowKey) -> io::Result<NativeRowBody> 
     NativeRowValue::decode(&k.1, aux.get(&k).ok_or_else(different)?).map(|r| r.body).map_err(|_| different())
 }
 
+impl crate::palw_positive_certification_v2::CheckedPositiveProjection {
+    /// Reopen the original physical registrations and authenticate each literal
+    /// vote once, both for the retained journal and for an online fee statement.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn authenticate_case_seats_v2<'a>(
+        &self,
+        votes: &[u8],
+        drawn: &'a [u8],
+        result: &misaka_palw_positive_contract::messages::MinerResultCommit,
+        roster: &[u8],
+        lookup: &dyn Fn(&PalwBondKeyV2) -> Option<&'a PalwBondStateV2>,
+        schedule: &crate::palw_positive_assignment_resources_v2::AssignmentWorkScheduleV2,
+        work: &mut u64,
+    ) -> io::Result<request::seats::Seats<'a>> {
+        let count = u64::from(self.tally.physical_votes);
+        let controls = count.checked_mul(1 + u64::from(self.fixed.header.policy.m)).ok_or_else(unavailable)?;
+        let signatures = schedule.court_operation_work(count, controls, 0, 0).map_err(|_| unavailable())?;
+        let replay = if votes.is_empty() { 0 } else { schedule.court_body_work(votes.len() as u64).map_err(|_| unavailable())? };
+        *work = work.checked_sub(signatures).and_then(|n| n.checked_sub(replay)).ok_or_else(unavailable)?;
+        let seats = request::seats::Seats::open(self, roster, drawn, lookup, schedule.per_control, work)?;
+        self.authenticate_retained_votes(votes, result, |id| seats.registered(id)).map_err(|_| different())?;
+        Ok(seats)
+    }
+}
+
 impl<'a> RetainedCaseFundingV2<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn open(
@@ -232,21 +257,14 @@ impl<'a> RetainedCaseFundingV2<'a> {
         // Use the signed schedule before decoding or verifying. The
         // shared ML-DSA leaf owns scratch, one physical vote at a time.
         let scan = policy.work.court_body_work(raw.len() as u64).map_err(|_| unavailable())?;
-        let work = (work - charge).checked_sub(scan).ok_or_else(unavailable)?;
+        let mut work = (work - charge).checked_sub(scan).ok_or_else(unavailable)?;
         let (projection, votes, drawn) = retained_positive_projection_v2(&key.1, raw, tip).map_err(|_| different())?;
         check_assigned_certification_links_v2(&projection.fixed, &r, &c, &a, &original.certification_policy)
             .map_err(|_| different())?;
-        let count = u64::from(projection.tally.physical_votes);
-        // Each physical signature looks up at most m original seats.
-        let controls = count.checked_mul(1 + u64::from(projection.fixed.header.policy.m)).ok_or_else(unavailable)?;
-        let signatures = policy.work.court_operation_work(count, controls, 0, 0).map_err(|_| unavailable())?;
-        let replay = if votes.is_empty() { 0 } else { policy.work.court_body_work(votes.len() as u64).map_err(|_| unavailable())? };
-        let mut work = work.checked_sub(signatures).and_then(|n| n.checked_sub(replay)).ok_or_else(unavailable)?;
         let roster = view
             .open
             .preimage(misaka_palw_positive_contract::assignment::open_material::AssignmentOpenPreimageKindV2::ReservationCustody);
-        let seats = request::seats::Seats::open(&projection, roster, drawn, lookup, policy.work.per_control, &mut work)?;
-        projection.authenticate_retained_votes(votes, &r.result, |id| seats.registered(id)).map_err(|_| different())?;
+        let seats = projection.authenticate_case_seats_v2(votes, drawn, &r.result, roster, lookup, &policy.work, &mut work)?;
         let payee = if n == 0 {
             None
         } else {

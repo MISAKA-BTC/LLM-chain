@@ -709,9 +709,22 @@ pub(crate) fn retained_positive_projection_v2<'a>(
         daa: selected.daa_score,
         blue_score: selected.blue_score,
     };
+    retained_projection_at_v2(key, raw, tip)
+}
+
+fn retained_projection_at_v2<'a>(
+    key: &[u8],
+    raw: &'a [u8],
+    tip: PositiveCertificationDrawOriginV2,
+) -> Result<(CheckedPositiveProjection, &'a [u8], &'a [u8]), ContractError> {
     let (row, votes, drawn) = project_positive_row(key, raw, None, None, Some(tip))?;
     let visible = |p: PositiveCertificationDrawOriginV2| p.visible_at_v2(tip.block, tip.daa, tip.blue_score);
+    let accepted = |a: AcceptedOrigin| {
+        visible(PositiveCertificationDrawOriginV2 { block: a.accepting_block, daa: a.accepted_daa, blue_score: a.accepted_blue_score })
+    };
     if !row.within_point(tip.daa, tip.blue_score)
+        || !accepted(row.fixed.header.commit_origin)
+        || row.fixed.finality.is_some_and(|f| !accepted(f.origin))
         || row.draw.as_ref().is_some_and(|d| !visible(d.origin))
         || row.fixed.liability_release.is_some_and(|r| !visible(r.point))
     {
@@ -929,7 +942,9 @@ pub(crate) fn check_released_p_snapshot_v2(
     for ((_, key), raw) in route.aux.range((table, vec![b'P'])..(table, vec![b'Q'])) {
         let fixed = PositiveCertificationFixedV2::deserialize(&mut raw.as_slice()).map_err(|_| invalid())?;
         let Some(release) = fixed.liability_release else { continue };
-        checked_positive_projection_v2(key, raw, None).map_err(|_| invalid())?;
+        // Even before the outer state exposes its selected tip, the release
+        // names a concrete bound for Finish, the draw and every physical vote.
+        retained_projection_at_v2(key, raw, release.point).map_err(|_| invalid())?;
         let h = &fixed.header;
         let NativeRowBody::Case(case) = read(NativeRowKey::Case(h.case))? else { return Err(invalid()) };
         let NativeRowBody::Result(result) = read(NativeRowKey::Result(h.result))? else { return Err(invalid()) };
@@ -942,12 +957,7 @@ pub(crate) fn check_released_p_snapshot_v2(
             || release.point.daa < case.maturity_daa
             || fixed.outcome.is_some_and(|(o, at)| o == PositiveCertificationOutcomeV2::Certified && at < case.maturity_daa)
             || selected.is_some_and(|tip| {
-                tip.is_none_or(|tip| {
-                    release.point.daa > tip.daa_score
-                        || release.point.blue_score > tip.blue_score
-                        || (release.point.blue_score == tip.blue_score
-                            && (release.point.block.0 != tip.block.as_bytes() || release.point.daa != tip.daa_score))
-                })
+                tip.is_none_or(|tip| !release.point.visible_at_v2(NativeHash64(tip.block.as_bytes()), tip.daa_score, tip.blue_score))
             })
         {
             return Err(invalid());

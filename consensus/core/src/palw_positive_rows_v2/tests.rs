@@ -107,6 +107,18 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
             votes: Vec::new(),
         };
         let pending = borsh::to_vec(&p).unwrap();
+        let at = header.commit_origin;
+        let tip = crate::palw_state_v2::PalwBlockContextV2 {
+            block: crate::Hash64::from_bytes(at.accepting_block.0),
+            daa_score: at.accepted_daa,
+            blue_score: at.accepted_blue_score,
+            subsidy: 0,
+        };
+        let retained = |point| crate::palw_positive_certification_v2::retained_positive_projection_v2(&key.1, &pending, point).is_ok();
+        assert!(retained(&tip));
+        let sibling = crate::palw_state_v2::PalwBlockContextV2 { block: crate::Hash64::from_bytes([95; 64]), ..tip };
+        assert!(!retained(&sibling));
+        assert!(retained(&crate::palw_state_v2::PalwBlockContextV2 { blue_score: tip.blue_score + 1, ..sibling }));
         let last = header.commit_origin.accepted_daa + header.policy.certify_by_daa;
         let mut route = empty_route();
         route.update_positive_aux_indexes_v2(&key, Some(&pending)).unwrap();
@@ -261,7 +273,56 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
                 Ok::<_, ContractError>(projection)
             };
             assert_eq!(read(&signed).unwrap().tally.physical_votes, 1);
+            // Source statements and imported journals both bind the actual
+            // registration and meter one physical signature, even for three seats.
+            use crate::{
+                palw_positive_assignment_material_v2::ASSIGNMENT_COHORT_MAGIC_V2,
+                palw_positive_assignment_resources_v2::AssignmentWorkScheduleV2, palw_state_v2::palw_bond_state_from_registration_v2,
+            };
+            let mut roster = ASSIGNMENT_COHORT_MAGIC_V2.to_vec();
+            roster.extend_from_slice(&1u32.to_le_bytes());
+            roster.extend(borsh::to_vec(&verifier_bond).unwrap());
+            let bond =
+                |key: &[u8]| palw_bond_state_from_registration_v2(key, &[44; 32], 100, Default::default(), 1, Default::default());
+            let mut worker = bond(&h.worker_key);
+            worker.operator_id = crate::Hash64::from_bytes(h.worker_operator.0);
+            let voter = bond(&registered);
+            let other = bond(&voter_key);
+            let worker_key = PalwBondKeyV2(crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(h.worker));
+            let schedule = AssignmentWorkScheduleV2 {
+                version: 2,
+                revision: 1,
+                per_codec_step: 1,
+                per_hash_byte: 1,
+                per_signature: 7,
+                per_element: 1,
+                per_term: 1,
+                per_io_byte: 1,
+                per_control: 1,
+            };
+            let auth = |row: &PositiveCertificationRowV2, available, wrong, mut work: u64| {
+                let raw = borsh::to_vec(row).unwrap();
+                let (projection, votes, drawn) = retained_positive_projection_v2(&key.1, &raw, &tip).unwrap();
+                let lookup = |k: &PalwBondKeyV2| {
+                    if *k == worker_key {
+                        Some(&worker)
+                    } else if available && *k == verifier_bond {
+                        Some(if wrong { &other } else { &voter })
+                    } else {
+                        None
+                    }
+                };
+                projection.authenticate_case_seats_v2(votes, drawn, r, &roster, &lookup, &schedule, &mut work)?;
+                Ok::<_, std::io::Error>(work)
+            };
+            let exact = u64::MAX - auth(&signed, true, false, u64::MAX).unwrap();
+            assert_eq!(auth(&signed, true, false, exact).unwrap(), 0);
+            use std::io::ErrorKind::{InvalidData, WouldBlock};
+            assert_eq!(auth(&signed, true, false, exact - 1).unwrap_err().kind(), WouldBlock);
+            assert_eq!(auth(&signed, false, false, exact).unwrap_err().kind(), WouldBlock);
+            assert_eq!(auth(&signed, true, true, exact).unwrap_err().kind(), InvalidData);
             signed.votes[0].signature[0] ^= 1;
+            assert_eq!(auth(&signed, true, false, exact).unwrap_err().kind(), InvalidData);
             signed.validate_shape().unwrap();
             assert!(matches!(read(&signed), Err(ContractError::Signature)));
             assert!(matches!(signed.authenticate_votes(r), Err(ContractError::Signature)));
@@ -399,13 +460,13 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
             latest_decision_daa: ready_at,
         };
         let mut released = decided.clone();
+        released.votes[0].origin = AcceptedOrigin { accepted_tx_ordinal: 5, carrier_transaction: NativeHash64([44; 64]), ..origin() };
         released.fixed.liability_release = Some(release);
         install(&mut cold, &released);
         assert_eq!(project(&borsh::to_vec(&released).unwrap()).unwrap().tally.reserved, 0);
         // The payment projection must use the debit position. A later
         // liability release must not retroactively invalidate that payment.
         let mut later = released.clone();
-        later.votes[0].origin = AcceptedOrigin { accepted_tx_ordinal: 5, carrier_transaction: NativeHash64([44; 64]), ..origin() };
         later.fixed.liability_release.as_mut().unwrap().point.blue_score = 9;
         let debit = at_spend(mature);
         let at_debit =
@@ -476,6 +537,16 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
             subsidy: 0,
         };
         assert!(check_released_p_snapshot_v2(&sealed_route, Some(Some(&tip))).is_ok());
+        let mut alias = released.clone();
+        alias.votes[0].origin = origin_at(6);
+        alias.validate_shape().unwrap();
+        install(&mut sealed_route, &alias);
+        assert!(check_released_p_snapshot_v2(&sealed_route, None).is_err());
+        assert!(check_released_p_snapshot_v2(&sealed_route, Some(Some(&tip))).is_err());
+        install(&mut sealed_route, &released);
+        let mut wrong_clock = tip;
+        wrong_clock.blue_score += 1;
+        assert!(check_released_p_snapshot_v2(&sealed_route, Some(Some(&wrong_clock))).is_err());
         tip.block = crate::Hash64::from_bytes([96; 64]);
         assert!(check_released_p_snapshot_v2(&sealed_route, Some(Some(&tip))).is_err());
         assert!(check_released_p_snapshot_v2(&sealed_route, Some(None)).is_err());

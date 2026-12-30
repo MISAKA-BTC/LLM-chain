@@ -160,9 +160,11 @@ pub fn replay_assigned_source_lookup_v2(
     // Keep the original work ceiling even though replay already classified
     // every first response by its actual selected debit.
     let controls = ledger.quoted_units_v2().checked_add(count).and_then(|n| n.checked_add(scan)).ok_or_else(capacity)?;
-    if schedule.court_operation_work(0, controls, 0, 0).map_err(refuse)? > machine.remaining_work {
-        return Err(refuse("source read projection exceeds the original replay work"));
-    }
+    let read_work = schedule.court_operation_work(0, controls, 0, 0).map_err(refuse)?;
+    let close_work = machine
+        .remaining_work
+        .checked_sub(read_work)
+        .ok_or_else(|| refuse("source read projection exceeds the original replay work"))?;
     let tariff = material.native_preimages.case_fees;
     let closing::SourceTotals { reserved, paid_units, unpaid_units, outstanding: pending, .. } = totals;
     let unpaid = totals.reconcile(bundle.case.miner_data, ledger.usage().fee, machine.settled_source_fee, funding.fee.remaining)?;
@@ -228,7 +230,7 @@ pub fn replay_assigned_source_lookup_v2(
             current_locked: current_locked(&funding).ok_or_else(capacity)?,
             surplus: funding.surplus.remaining,
         };
-        let close = machine.services.source_close(state, backing, &bundle, machine.accepted_finish, now)?;
+        let close = machine.services.source_close(state, backing, &bundle, machine.accepted_finish, now, close_work)?;
         let amounts = basis
             .reprice(Hash64::from_bytes(quote.schedule.0), &close)
             .ok_or_else(|| refuse("inconsistent Case source reservation"))?;

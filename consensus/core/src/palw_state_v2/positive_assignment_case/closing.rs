@@ -10,7 +10,7 @@ use crate::{
     palw_positive_assignment_resources_v2::CaseServiceCostsV2,
     palw_positive_certification_v2::{
         PositiveCertificationOutcomeV2, check_assigned_certification_links_v2, check_positive_certification_result_links_v2,
-        checked_positive_projection_v2, positive_certification_row_bytes_v2, positive_subject_key_v2,
+        positive_certification_row_bytes_v2, positive_subject_key_v2, retained_positive_projection_v2,
     },
     palw_positive_common_replay_v2::LocalCourtOutcomeV2 as Outcome,
     palw_positive_court_v2::coordinator::native_body::PositiveNativeOperationV2 as Operation,
@@ -185,8 +185,9 @@ impl ServiceReplayV2 {
         bundle: &PositiveRowBundleV2,
         finish: Option<AcceptedMaterial>,
         now: u64,
+        work: u64,
     ) -> Result<crate::palw_positive_source_read_v2::PositiveSourceCloseV2, PalwStateV2Error> {
-        use crate::palw_positive_source_read_v2::{PositiveSourceCloseV2, SourceCertificationV2 as P};
+        use crate::palw_positive_source_read_v2::PositiveSourceCloseV2;
         let a = backing.assignment();
         let m = backing.material();
         if self.terminal != finish.map(|f| f.origin) || self.terminal.is_some_and(|t| t.accepted_daa > now) {
@@ -194,40 +195,10 @@ impl ServiceReplayV2 {
         }
         let selected = state.last_point().ok_or_else(missing)?;
         let latest = self.terminal.map(|f| add(f.accepted_daa, m.certification_policy.prosecution_window_daa)).transpose()?;
-        let subject = certification_subject(&bundle.result.result);
-        let certification = match positive_certification_row_bytes_v2(state, subject).map_err(PalwStateV2Error::NativeResource)? {
-            None => P::Unavailable,
-            Some(bytes) => {
-                let row = checked_positive_projection_v2(&positive_subject_key_v2(subject), bytes, None).map_err(refuse)?;
-                let fixed = &row.fixed;
-                check_assigned_certification_links_v2(fixed, &bundle.result, &bundle.case, a, &m.certification_policy)
-                    .map_err(refuse)?;
-                if fixed.finality.is_some_and(|f| Some(f.material) != finish || f.material.origin != f.origin)
-                    || !row.within_point(selected.daa_score, selected.blue_score)
-                    || selected.daa_score > now
-                {
-                    return Err(refuse("source accounting differs from the original P contract or selected clock"));
-                }
-                let liable = row.tally.liable;
-                if fixed.liability_release.is_some() {
-                    release_status(
-                        liable,
-                        fixed.liability_release,
-                        finish.ok_or_else(missing)?,
-                        latest.ok_or_else(missing)?,
-                        bundle.case.maturity_daa,
-                        selected,
-                    )?;
-                    P::ReleaseRecorded
-                } else if fixed.outcome.is_none() {
-                    P::Pending
-                } else if liable {
-                    P::AwaitingRelease
-                } else {
-                    P::DecisionRecorded
-                }
-            }
-        };
+        if selected.daa_score > now {
+            return Err(refuse("source accounting precedes its selected point"));
+        }
+        let certification = source_certification(state, backing, bundle, finish, latest, selected, work)?;
         Ok(PositiveSourceCloseV2 {
             now_daa: now,
             retention_until_daa: a.source_consent.budget.retention_until,
@@ -390,6 +361,65 @@ enum AttestorState {
     Released,
 }
 
+/// A source unit remains observable when the independent P evidence is
+/// unavailable. A contradictory signature or selected position is an error.
+/// The fee statement never grants a worker payment or releases collateral.
+fn source_certification(
+    state: &PalwChainStateV2,
+    backing: &NativeCommittedAssignedCaseV2,
+    bundle: &PositiveRowBundleV2,
+    finish: Option<AcceptedMaterial>,
+    latest: Option<u64>,
+    selected: &PalwBlockContextV2,
+    work: u64,
+) -> Result<crate::palw_positive_source_read_v2::SourceCertificationV2, PalwStateV2Error> {
+    use crate::palw_positive_source_read_v2::SourceCertificationV2 as P;
+    let subject = certification_subject(&bundle.result.result);
+    let Some(bytes) = positive_certification_row_bytes_v2(state, subject).map_err(PalwStateV2Error::NativeResource)? else {
+        return Ok(P::Unavailable);
+    };
+    let m = backing.material();
+    let schedule = &m.native_preimages.source_policy.work;
+    let scan = schedule.court_body_work(bytes.len() as u64).map_err(refuse)?;
+    let Some(mut work) = work.checked_sub(scan) else { return Ok(P::Unavailable) };
+    let (row, votes, drawn) = retained_positive_projection_v2(&positive_subject_key_v2(subject), bytes, selected).map_err(refuse)?;
+    let fixed = &row.fixed;
+    check_assigned_certification_links_v2(fixed, &bundle.result, &bundle.case, backing.assignment(), &m.certification_policy)
+        .map_err(refuse)?;
+    if fixed.finality.is_some_and(|f| Some(f.material) != finish || f.material.origin != f.origin) {
+        return Err(refuse("source accounting differs from the original P terminal"));
+    }
+    let roster = if drawn.is_empty() {
+        &[][..]
+    } else {
+        let Some(roster) = metered_verifier_roster_bytes_v2(backing, &mut work)? else { return Ok(P::Unavailable) };
+        roster
+    };
+    if let Err(e) =
+        row.authenticate_case_seats_v2(votes, drawn, &bundle.result.result, roster, &|key| state.bond(key), schedule, &mut work)
+    {
+        return if e.kind() == std::io::ErrorKind::WouldBlock { Ok(P::Unavailable) } else { Err(refuse(e)) };
+    }
+    let liable = row.tally.liable;
+    Ok(if fixed.liability_release.is_some() {
+        release_status(
+            liable,
+            fixed.liability_release,
+            finish.ok_or_else(missing)?,
+            latest.ok_or_else(missing)?,
+            bundle.case.maturity_daa,
+            selected,
+        )?;
+        P::ReleaseRecorded
+    } else if fixed.outcome.is_none() {
+        P::Pending
+    } else if liable {
+        P::AwaitingRelease
+    } else {
+        P::DecisionRecorded
+    })
+}
+
 /// Authenticate actual P outcome and any positive-vote collateral release at
 /// its own material and selected position. A clock alone never supplies either.
 fn attestors(
@@ -403,11 +433,8 @@ fn attestors(
     let subject = certification_subject(&bundle.result.result);
     let policy = &backing.material().certification_policy;
     let bytes = positive_certification_row_bytes_v2(state, subject).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(missing)?;
-    let row = checked_positive_projection_v2(&positive_subject_key_v2(subject), bytes, None).map_err(refuse)?;
+    let (row, ..) = retained_positive_projection_v2(&positive_subject_key_v2(subject), bytes, ctx).map_err(refuse)?;
     check_assigned_certification_links_v2(&row.fixed, &bundle.result, &bundle.case, backing.assignment(), policy).map_err(refuse)?;
-    if !row.within_point(ctx.daa_score, ctx.blue_score) {
-        return Err(refuse("P row exceeds the selected Case close point"));
-    }
     let Some((outcome, decided)) = row.fixed.outcome else { return Ok(AttestorState::Waiting) };
     if row.fixed.finality.is_some_and(|f| f.material != finish || f.origin != finish.origin) {
         return Err(refuse("P decision does not precede the selected Case close"));

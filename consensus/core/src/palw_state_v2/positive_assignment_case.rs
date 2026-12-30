@@ -2233,15 +2233,24 @@ fn original_verifier_roster_v2<'a>(
     remaining_work: &mut u64,
 ) -> Result<super::positive_assignment_verifiers::AssignmentVerifierCandidatesV2<'a>, PalwStateV2Error> {
     let schedule = &backing.material().native_preimages.source_policy.work;
-    let quote = schedule.court_body_work(backing.open_raw().len() as u64).map_err(refuse)?;
-    let quote = quote.checked_mul(2).ok_or_else(|| refuse("source roster wire work overflow"))?;
-    *remaining_work = remaining_work.checked_sub(quote).ok_or_else(|| refuse("source roster wire work"))?;
-    let roster = original_verifier_roster_bytes_v2(backing)?;
+    let roster = metered_verifier_roster_bytes_v2(backing, remaining_work)?.ok_or_else(|| refuse("source roster wire work"))?;
     super::positive_assignment_verifiers::AssignmentVerifierCandidatesV2::decode_with_work_bound_v2(
         roster,
         schedule.per_control,
         remaining_work,
     )
+}
+
+fn metered_verifier_roster_bytes_v2<'a>(
+    backing: &'a NativeCommittedAssignedCaseV2,
+    remaining_work: &mut u64,
+) -> Result<Option<&'a [u8]>, PalwStateV2Error> {
+    let schedule = &backing.material().native_preimages.source_policy.work;
+    let quote = schedule.court_body_work(backing.open_raw().len() as u64).map_err(refuse)?;
+    let quote = quote.checked_mul(2).ok_or_else(|| refuse("source roster wire work overflow"))?;
+    let Some(left) = remaining_work.checked_sub(quote) else { return Ok(None) };
+    *remaining_work = left;
+    original_verifier_roster_bytes_v2(backing).map(Some)
 }
 
 pub(super) fn original_verifier_roster_bytes_v2(backing: &NativeCommittedAssignedCaseV2) -> Result<&[u8], PalwStateV2Error> {
