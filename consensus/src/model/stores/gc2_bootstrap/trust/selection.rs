@@ -3,7 +3,10 @@
 //! nor veto an incumbent. Local checks never decide the consensus winner.
 use super::{Guard, Hash64, Ordering, Params, invalid, io, review, unavailable};
 use crate::{
-    model::stores::{gc2_bootstrap::VerifiedBootstrapV1, gc2_ledger::Gc2VirtualSidecarV2},
+    model::stores::{
+        gc2_bootstrap::VerifiedBootstrapV1,
+        gc2_ledger::{Gc2VirtualPublication, Gc2VirtualSidecarV2},
+    },
     pipeline::virtual_processor::VirtualStateProcessor,
 };
 use kaspa_consensus_core::palw_state_v2::PalwChainStateV2;
@@ -103,6 +106,7 @@ impl VerifiedBootstrapV1 {
         row: Gc2VirtualSidecarV2,
         state: &PalwChainStateV2,
         fault: bool,
+        previous: impl FnOnce() -> Option<Gc2VirtualPublication>,
         accepted: impl Fn(Hash64, Hash64) -> io::Result<bool>,
     ) -> Option<Veto<'_>> {
         let owner = self.anchor.as_deref()?;
@@ -115,7 +119,11 @@ impl VerifiedBootstrapV1 {
                 return Err(unavailable("selected branch displaced the pinned import"));
             }
             review::writer_prefix(owner.manifest, row.into(), &accepted)?;
-            review::check_selected_writer(owner, params, row, state, accepted)
+            review::check_selected_writer(owner, params, row, state, &accepted)?;
+            if owner.archived.is_some() || !owner.history.is_empty() {
+                owner.selection.payments()?.check_transition(processor, previous, row, state, accepted)?;
+            }
+            Ok(())
         })
     }
 }

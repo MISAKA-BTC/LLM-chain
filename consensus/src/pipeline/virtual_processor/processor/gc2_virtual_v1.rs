@@ -248,7 +248,11 @@ impl VirtualStateProcessor {
         let path=self.ledger_chain_path_v1(previous_tip,tip)?;
         // Check the actual chosen parent while history reads are still
         // possible. A failed local check never changes the selected branch.
-        let veto = adoption.writer_veto(self, &self.native_redemption_params_v33, sidecar, native.state(), stopped, |low, high| {
+        let veto = adoption.writer_veto(self, &self.native_redemption_params_v33, sidecar, native.state(), stopped, || {
+            // Only the preceding durable publication under this virtual
+            // read guard may supply receipts for the writer check.
+            old.filter(|row| row.ledger_tip == previous_tip && self.lkg_virtual_state.load_gc2_versioned().2 == old)
+        }, |low, high| {
             let view = self.palw_historical_view_checked_v1()?;
             super::gc2_ancestry_v1::resume_route(view.chain_history_scope_v1(),
                 || self.check_palw_historical_view_v1(&view),

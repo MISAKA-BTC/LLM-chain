@@ -1,6 +1,7 @@
 //! The release-reviewed projection is a list of original transactions and
 //! drain rows. It is local review data, not a digest domain or a wire format.
 use super::*;
+mod continuity;
 mod live;
 mod protected;
 mod replay;
@@ -854,6 +855,7 @@ pub(in crate::model::stores::gc2_bootstrap::trust) struct VerifiedPayments {
     prior_roots: BTreeMap<Hash64, Hash64>,
     intermediate: BTreeMap<Hash64, (Hash64, u64)>,
     later: BTreeMap<Hash64, (v2::Payment, u64)>,
+    pending: BTreeSet<Hash64>,
 }
 
 impl Settlements<'_> {
@@ -867,16 +869,27 @@ impl Settlements<'_> {
         // across a reorg, and is already covered by check_paid().
         // Carry only later settlements of previously pending requests.
         let mut later = std::mem::take(&mut self.receipts);
+        // Keep one lookup key per reviewed pending request, including
+        // those on a displaced export that may be selected again. A paid
+        // row at any approved point is already mandatory on every cut.
+        let mut pending = BTreeSet::new();
         for snapshot in self.snapshots.values() {
-            if later.is_empty() {
+            for row in snapshot.rows.iter().filter(|row| row.paid.is_none()) {
+                pending.insert(row.request.id()?);
+            }
+        }
+        for snapshot in self.snapshots.values() {
+            if later.is_empty() && pending.is_empty() {
                 break;
             }
             for row in snapshot.rows.iter().filter(|row| row.paid.is_some()) {
-                later.remove(&row.request.id()?);
+                let id = row.request.id()?;
+                later.remove(&id);
+                pending.remove(&id);
             }
         }
         let prior_roots = self.confirm(tip, accepted)?;
-        Ok(VerifiedPayments { prior_roots, intermediate, later })
+        Ok(VerifiedPayments { prior_roots, intermediate, later, pending })
     }
 }
 
