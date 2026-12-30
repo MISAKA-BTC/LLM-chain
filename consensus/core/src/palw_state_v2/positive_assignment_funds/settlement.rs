@@ -91,12 +91,27 @@ pub(super) fn advances<const N: usize>(
 impl AssignmentFundingProjectionV2 {
     // The writer installs these exact reserves at Open. An untouched coin
     // alone would also admit a reduced liability floor or invented service.
-    fn at_open(row: &AssignmentFundingRow) -> bool {
+    pub(in crate::palw_state_v2) fn at_open(row: &AssignmentFundingRow) -> bool {
         row.last_settlement.is_none()
             && row.current_outpoint == Some(row.original_outpoint)
             && row.worker_reserve == row.worker.initial
             && row.liability_floor == row.capital.initial
             && row.earned_service_due == 0
+    }
+
+    /// Reconcile two decoded observations, possibly separated by other
+    /// accounts' payments. This cannot stand in for the intervening receipts,
+    /// transaction outputs or proof that either observation was selected.
+    pub fn retained_poster_history_v2(old: &AssignmentFundingRow, new: &AssignmentFundingRow) -> bool {
+        if old.validate_shape().is_err() || new.validate_shape().is_err() {
+            return false;
+        }
+        if old == new {
+            return true;
+        }
+        old.current_outpoint.is_some()
+            && later_payment(old.funding_origin, old.last_settlement, new.last_settlement)
+            && poster_progress(old, new)
     }
 
     /// Compare an r1 pre-debit image (or the selected tip) with the last
@@ -113,6 +128,16 @@ impl AssignmentFundingProjectionV2 {
                 Some((event, image)) => row.last_settlement == Some(event) && Self::from(row) == image,
             }
     }
+}
+
+// A later tip may consume the last coin entirely. Its actual debit
+// must still follow the previous payment, not just the original funding.
+fn later_payment(funded: AcceptedOrigin, prior: Option<AcceptedMaterial>, next: Option<AcceptedMaterial>) -> bool {
+    use crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2;
+    let Some(later) = next.map(|p| p.origin) else { return false };
+    later.event_ordinal == 0
+        && assignment_tx_precedes_v2(funded, later)
+        && prior.is_none_or(|p| assignment_tx_precedes_v2(p.origin, later))
 }
 
 /// Identify the control which created the selected A output. Validate
@@ -393,7 +418,7 @@ pub(super) fn check_selected_payment_tail(
         // an unused Cancel/Expire is evidence for these debits.
         return check_worker_debit_decision_v2(&p, &r, &c, row.receipt, row.origin, success).map_err(|_| mismatch());
     }
-    if f.last_settlement.is_some() || !crate::palw_positive_assignment_funds_v2::unused_tranche_matches_v2(&f, row) {
+    if !AssignmentFundingProjectionV2::at_open(&f) || !crate::palw_positive_assignment_funds_v2::unused_tranche_matches_v2(&f, row) {
         return Err(mismatch());
     }
     check_unused_tail(aux, row, a.status, a.bundle.terms.result_before_daa, a.last_event)
@@ -647,7 +672,7 @@ fn assignment_advance(
         return Err(mismatch());
     }
     if matches!(expected.status, Status::Cancelled | Status::ExpiredUnconsumed)
-        && (funding.last_settlement.is_some()
+        && (!AssignmentFundingProjectionV2::at_open(funding)
             || funding.earned_service_due != after.earned_service_due
             || funding.liability_floor != after.liability_floor
             || !crate::palw_positive_assignment_funds_v2::unused_return_complete_v2(after))
@@ -1214,11 +1239,8 @@ fn visit_entries(
                 };
                 let event = after.last_settlement.ok_or_else(mismatch)?;
                 observe(event.origin, None)?;
-                if before.current_outpoint.is_none_or(|p| p.transaction == event.origin.carrier_transaction)
-                    || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(
-                        before.last_settlement.map_or(before.funding_origin, |m| m.origin),
-                        event.origin,
-                    )
+                if before.current_outpoint.is_none()
+                    || !later_payment(before.funding_origin, before.last_settlement, after.last_settlement)
                 {
                     return Err(mismatch());
                 }

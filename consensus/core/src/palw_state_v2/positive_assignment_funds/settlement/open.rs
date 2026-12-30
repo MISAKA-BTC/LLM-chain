@@ -235,12 +235,7 @@ impl AssignmentControlBoundaryV2 {
         if original != *a
             || !admission::retains_nonce(opening.nonce, sequence.nonce)
             || current.journal.retention_until_daa != material.custody.retention_until_daa
-            || (!live
-                && (!poster_progress(&opening.funds, &current.funding)
-                    || current.funding.last_settlement.is_none_or(|last| {
-                        last.origin.event_ordinal != 0
-                            || !crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(a.origin, last.origin)
-                    })))
+            || (!live && !AssignmentFundingProjectionV2::retained_poster_history_v2(&opening.funds, &current.funding))
         {
             return Err(mismatch());
         }

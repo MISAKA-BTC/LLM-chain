@@ -67,10 +67,11 @@ fn retained_funding(key: &[u8], current: &[u8], written: &[u8], at: AcceptedOrig
     // a later event that merely restamps the cursor. The earlier debit
     // must still be included in every cumulative counter at the tip.
     let (prior, last, cursor) = match (native(key, written)?, native(key, current)?) {
-        (NativeRowBody::AssignmentFunding(old), NativeRowBody::AssignmentFunding(new))
-            if old.current_outpoint.is_some() && poster_progress(&old, &new) =>
-        {
-            (old.last_settlement, new.last_settlement, new.current_outpoint)
+        (NativeRowBody::AssignmentFunding(old), NativeRowBody::AssignmentFunding(new)) => {
+            return (old.last_settlement.is_some_and(|m| m.origin == at)
+                && AssignmentFundingProjectionV2::retained_poster_history_v2(&old, &new))
+            .then_some(())
+            .ok_or_else(mismatch);
         }
         (NativeRowBody::AssignmentProverFunding(old), NativeRowBody::AssignmentProverFunding(new)) => {
             let links = (old.last_settlement, new.last_settlement, new.current_outpoint);
@@ -172,13 +173,13 @@ pub(in crate::palw_state_v2) fn retained_join(
     original: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
     mut current: misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
 ) -> Result<bool, PalwStateV2Error> {
-    use crate::palw_positive_assignment_funds_v2::{assignment_tx_precedes_v2, reserve_covered_v2};
+    use crate::palw_positive_assignment_funds_v2::reserve_covered_v2;
     if &current == original {
         return Ok(true);
     }
     current.validate_shape().map_err(|_| mismatch())?;
-    let last = current.last_settlement.ok_or_else(mismatch)?;
-    if !assignment_tx_precedes_v2(original.funding_origin, last.origin)
+    if original.current_outpoint.is_none()
+        || !later_payment(original.funding_origin, original.last_settlement, current.last_settlement)
         || !advances([original.fee, original.capital, original.surplus], [current.fee, current.capital, current.surplus])
         || !reserve_covered_v2(
             original.earned_service_due,
@@ -599,17 +600,29 @@ impl AssignmentControlBoundaryV2 {
         else {
             return Err(mismatch());
         };
-        // The only subsequent r1 change is the unused poster refund. The
-        // outer history walk checks its real input, outputs and once rows.
-        if now.last_event != self.origin {
-            let Some(NativeRowBody::AssignmentFunding(f)) =
-                rows.read(NativeRowKey::AssignmentFunding(self.assignment)).map_err(|_| mismatch())?.map(|r| r.body)
-            else {
+        // A Cancel or Expire never moves A. Only the subsequent r1
+        // refund can replace the coin. It preserves both protected legs.
+        let account = |reader: &PositiveRowsV2<'_>| {
+            let key = NativeRowKey::AssignmentFunding(self.assignment);
+            let Some(NativeRowBody::AssignmentFunding(f)) = reader.read(key).map_err(|_| mismatch())?.map(|r| r.body) else {
                 return Err(mismatch());
             };
+            Ok(f)
+        };
+        let before = account(&PositiveRowsV2::new(prefix))?;
+        let current = account(&rows)?;
+        if now.last_event == self.origin {
+            if before != current {
+                return Err(mismatch());
+            }
+        } else {
             if !assignment_tx_precedes_v2(self.origin, now.last_event)
-                || f.last_settlement.map(|m| m.origin) != Some(now.last_event)
-                || !unused_return_complete_v2(&f)
+                || !AssignmentFundingProjectionV2::at_open(&before)
+                || !AssignmentFundingProjectionV2::retained_poster_history_v2(&before, &current)
+                || current.last_settlement.map(|m| m.origin) != Some(now.last_event)
+                || !unused_return_complete_v2(&current)
+                || before.earned_service_due != current.earned_service_due
+                || before.liability_floor != current.liability_floor
             {
                 return Err(mismatch());
             }

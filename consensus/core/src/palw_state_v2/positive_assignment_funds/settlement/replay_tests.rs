@@ -66,6 +66,50 @@ fn interleaved_poster_history_requires_the_exact_written_reserves_and_tranches()
 }
 
 #[test]
+fn retained_poster_history_tracks_real_spends_in_order_even_at_equal_daa() {
+    let (_, mut initial, ..) = journal_fixture();
+    initial.earned_service_due = 0;
+    let image = |step: u32, tx: u8, paid: u64| {
+        let mut f = initial.clone();
+        let transaction = NativeHash64([tx; 64]);
+        let origin = AcceptedOrigin {
+            accepted_tx_ordinal: f.funding_origin.accepted_tx_ordinal + step,
+            carrier_transaction: transaction,
+            ..f.funding_origin
+        };
+        f.last_settlement = Some(AcceptedMaterial { origin, digest: Digest([tx; 64]) });
+        f.current_outpoint = Some(NativeOutpoint { transaction, index: 1 });
+        f.fee.remaining -= paid;
+        f.fee.paid = paid;
+        f.validate_shape().unwrap();
+        f
+    };
+    let first = image(1, 45, 2);
+    let second = image(3, 46, 3);
+    let check = AssignmentFundingProjectionV2::retained_poster_history_v2;
+    assert!(check(&initial, &initial));
+    assert!(check(&initial, &first));
+    assert!(check(&first, &first));
+    assert!(check(&first, &second));
+    assert!(!check(&second, &first));
+    assert!(!check(&initial, &image(0, 47, 2)));
+    assert!(!check(&first, &image(1, 47, 3)));
+    assert!(!check(&first, &image(3, 45, 3)));
+    assert!(!check(&first, &image(3, 47, 2)));
+    let mut changed = second.clone();
+    changed.last_settlement.as_mut().unwrap().origin.event_ordinal = 1;
+    assert!(!check(&first, &changed));
+    let mut relabeled = second.clone();
+    relabeled.fee.paid = 1;
+    relabeled.fee.refunded = 2;
+    relabeled.validate_shape().unwrap();
+    assert!(!check(&first, &relabeled));
+    let mut foreign = second.clone();
+    foreign.payer_signature[2] ^= 1;
+    assert!(!check(&first, &foreign));
+}
+
+#[test]
 fn later_poster_debit_preserves_every_earned_and_returned_tranche() {
     let (_, mut old, ..) = journal_fixture();
     old.surplus.refunded = 5;
@@ -153,7 +197,11 @@ fn fee_suffix_and_successor_cannot_reuse_either_end_of_a_rotated_cursor() {
 
 #[test]
 fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
-    let (mut a, f, mut tx, limits) = journal_fixture();
+    let (mut a, mut f, mut tx, limits) = journal_fixture();
+    // This prefix has no service receipt. The generic fixture also
+    // models earned service, which this r1 first return must reject.
+    let with_service = f.clone();
+    f.earned_service_due = 0;
     let mut parent = PalwChainStateV2::genesis();
     parent.kernel_route = Some(PalwKernelRouteStateV1::new(
         palw_kernel_route_policy_v1(Hash64::from_u64_word(7), Hash64::from_u64_word(8)),
@@ -239,6 +287,20 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     assert!(quote(&opened, now).is_err());
     assert!(quote(&parent, now - 1).is_err());
     assert!(quote(&parent, head.retention_until_daa).is_err());
+    let replace_poster = |state: &PalwChainStateV2, funding: &AssignmentFundingRow| {
+        let mut changed = state.clone();
+        let row = NativeRowValue::new(NativeRowBody::AssignmentFunding(funding.clone())).unwrap();
+        changed
+            .kernel_route
+            .as_mut()
+            .unwrap()
+            .aux
+            .insert((KERNEL_AUX_TABLE, NativeRowKey::AssignmentFunding(f.assignment).encode()), row.encode().unwrap());
+        changed
+    };
+    let changed = replace_poster(&parent, &with_service);
+    assert!(quote(&changed, now).is_err());
+    assert!(check_close(&changed, &expiry).is_err());
     let quoted = quote(&parent, now).unwrap();
     assert_eq!(quote(&parent, head.retention_until_daa - 1).unwrap(), quoted);
     assert_eq!((quoted.status, quoted.receipt), (AssignmentStatusV2::ExpiredUnconsumed, end.payload));
@@ -444,14 +506,14 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     let mut moved = after.clone();
     moved.current_outpoint.as_mut().unwrap().transaction = later.carrier_transaction;
     moved.last_settlement.as_mut().unwrap().origin = later;
-    let changed_tip = |account: &AssignmentFundingRow| {
-        let mut tip = confirmed.clone();
-        tip.kernel_route.as_mut().unwrap().aux.insert(
-            (KERNEL_AUX_TABLE, NativeRowKey::AssignmentFunding(f.assignment).encode()),
-            NativeRowValue::new(NativeRowBody::AssignmentFunding(account.clone())).unwrap().encode().unwrap(),
-        );
-        tip
-    };
+    let changed_tip = |account: &AssignmentFundingRow| replace_poster(&confirmed, account);
+    check_close(&confirmed, &expiry).unwrap();
+    let mut unearned = after.clone();
+    unearned.earned_service_due = 1;
+    assert!(check_close(&changed_tip(&unearned), &expiry).is_err());
+    let mut changed_before = PositiveRowsV2::new(&parent).assignment(f.assignment).unwrap();
+    changed_before.funding.earned_service_due = 1;
+    assert!(quoted.posted_return(&changed_tip(&unearned), &changed_before, &tx, &populated, 10).is_err());
     assert!(retained(&changed_tip(&moved)).is_err());
     moved.fee.remaining -= 1;
     moved.fee.paid += 1;

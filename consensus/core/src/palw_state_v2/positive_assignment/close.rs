@@ -3,7 +3,9 @@
 use super::*;
 use crate::{
     palw_native_resource_v1::reserve_native_pending_requests_v1,
-    palw_positive_assignment_funds_v2::{AssignmentSpendPlanV2, qualify_unconsumed_assignment_refund_v2},
+    palw_positive_assignment_funds_v2::{
+        AssignmentFundingProjectionV2, AssignmentSpendPlanV2, qualify_unconsumed_assignment_refund_v2,
+    },
     palw_positive_court_v2::coordinator::assignment_body::{
         PositiveAssignmentNativeOperationV2 as O, decode_assignment_body_v2, scan_assignment_body_v2,
     },
@@ -278,8 +280,7 @@ impl UnusedAssignmentRefundQuoteV2 {
             || current.use_row.is_some()
             || expected != current.assignment
             || expected.status != self.status
-            || f.last_settlement.is_some()
-            || f.current_outpoint != Some(f.original_outpoint)
+            || !AssignmentFundingProjectionV2::at_open(f)
             || self.debit != crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(f.original_outpoint)
             || self.worker != f.worker.remaining
             || self.surplus != f.surplus.remaining
@@ -424,8 +425,9 @@ fn check_first_return(
     receipt: misaka_palw_positive_contract::rows::AcceptedMaterial,
 ) -> Result<u64, PalwStateV2Error> {
     use crate::{palw_positive_assignment_funds_v2::poster_return_dues_v2, palw_settlement_once_v1::PALW_SETTLEMENT_ONCE_TABLE_V1};
-    if f.last_settlement.is_some()
-        || f.current_outpoint != Some(f.original_outpoint)
+    // The r1 first-return prefix admits only Open, joins and the
+    // decision. No intervening A service or release writer is present.
+    if !AssignmentFundingProjectionV2::at_open(f)
         || f.remaining().map_err(refusal)? != f.initial_locked
         || kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes() != f.authorization.refund_payload.0
     {

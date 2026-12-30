@@ -1442,6 +1442,13 @@ fn personal_case_replay_reopens_both_signed_images_at_the_original_rotation_budg
     last.fee.remaining -= 1;
     last.current_outpoint = Some(latest);
     last.last_settlement = Some(AcceptedMaterial { origin: later, digest: Digest([63; 64]) });
+    assert!(!archive::retained_join(&current, last.clone()).unwrap());
+    let mut displaced = last.clone();
+    // Both versions follow the Join, but only the real second payment
+    // follows the retained first debit.
+    displaced.last_settlement.as_mut().unwrap().origin = AcceptedOrigin { carrier_transaction: later.carrier_transaction, ..spend };
+    displaced.validate_shape().unwrap();
+    assert!(archive::retained_join(&current, displaced).is_err());
     let mut tip = second.clone();
     let rows = &mut tip.kernel_route.as_mut().unwrap().aux;
     insert(rows, Body::FundingRelayCustody(pending));
