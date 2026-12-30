@@ -11,6 +11,7 @@ use crate::{
 };
 use court::settlement::{AwardPayments, Collection};
 mod basis;
+mod single;
 
 fn marker(route: &Route, obligation: Obligation, consumer: Consumer, from: u64, now: u64) -> io::Result<Option<Marker>> {
     let key = obligation.id_v1();
@@ -48,11 +49,8 @@ pub(super) fn observe(state: &State, claim: Hash64, item: &Collection) -> io::Re
     }
     let id = item.offence;
     let award = native_reporter_binding_id_v1(id);
-    let Some(budget) = state.bond_budget() else {
-        return Ok(AwardPayments { unconfirmed: item.awarded, ..result });
-    };
-    let Some(debt) = budget.claims.get(&award) else {
-        return Ok(AwardPayments { unconfirmed: item.awarded, ..result });
+    let Some((budget, debt)) = state.bond_budget().and_then(|b| b.claims.get(&award).map(|d| (b, d))) else {
+        return single::observe(state, item);
     };
     basis::check_debt(debt, item.awarded)?;
     let binding = budget.reporter_income.get(&award).ok_or_else(invalid)?;
@@ -146,13 +144,25 @@ pub(super) fn observe(state: &State, claim: Hash64, item: &Collection) -> io::Re
     Ok(result)
 }
 
+// The block drains parent cash before issuing awards. A new single
+// payment must still be visible. Deferred rights have their own debt.
+pub(super) fn check_issue(state: &State, claim: Hash64, item: &Collection) -> io::Result<()> {
+    let p = observe(state, claim, item)?;
+    let award = native_reporter_binding_id_v1(item.offence);
+    if p.unqueued.checked_add(p.queued) != Some(item.awarded) && state.bond_budget().is_none_or(|b| !b.claims.contains_key(&award)) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 // Selected-delta readers can resolve expired income only after
 // validating the state-only observation above.
 pub(super) mod history;
 
 impl State {
     /// Observe every offence and physical receipt against one selection.
-    /// An expired or pre-fence receipt leaves that portion unconfirmed.
+    /// Expired receipts leave that portion unconfirmed, including old
+    /// single payments whose exact queue quarantine has ended.
     pub fn gc2_court_recoveries_v3(&self, claim: Hash64) -> io::Result<Option<Vec<(Collection, AwardPayments)>>> {
         let Some(collections) = self.gc2_court_collections_v3(claim)? else { return Ok(None) };
         let mut result = Vec::with_capacity(collections.len());
