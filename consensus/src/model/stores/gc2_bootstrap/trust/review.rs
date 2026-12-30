@@ -91,10 +91,11 @@ const APPROVED: &[Approved<'static>] = &[];
 // approved record. Filtering only by their own endpoint can hide a fork at
 // the other endpoint, or permit the same digest to mean two different cuts.
 fn lookup<'a>(rows: &'a [Approved<'a>], installed: Release, sha256: &str, corrected: bool) -> io::Result<&'a Approved<'a>> {
-    let mut matches = rows.iter().filter(|row| {
-        row.record.sha256 == sha256
-            && [row.old, row.corrected].iter().any(|r| r.network == installed.network && r.genesis == installed.genesis)
-    });
+    // Both manifest digests (including genesis) are in the original
+    // record. Match its identity before checking the installed release,
+    // as in payments::lookup. Cold evidence completion runs before that
+    // payment lookup and must not accept an ambiguous original either.
+    let mut matches = rows.iter().filter(|row| row.record.sha256 == sha256);
     let row = matches.next().ok_or_else(|| invalid("no independently approved recovery record"))?;
     let expected = if corrected { row.corrected } else { row.old };
     if matches.next().is_some()
@@ -113,9 +114,12 @@ fn lookup<'a>(rows: &'a [Approved<'a>], installed: Release, sha256: &str, correc
     for other in rows.iter().filter(|other| other.corrected == row.corrected) {
         if (row.profile, row.anchor, row.state, row.certified, row.liabilities, row.paid_reference)
             != (other.profile, other.anchor, other.state, other.certified, other.liabilities, other.paid_reference)
-            || (row.generation_sha256 == other.generation_sha256 && row.paid != other.paid)
+            // A second list of causes for the same physical export may
+            // narrow the handoff authority, never reset its original end.
+            || (row.generation_sha256 == other.generation_sha256
+                && (row.paid, row.original_end_ms) != (other.paid, other.original_end_ms))
         {
-            return Err(invalid("independent records disagree on the corrected anchor or the same paid export"));
+            return Err(invalid("independent records disagree on the corrected anchor, paid export or original deadline"));
         }
     }
     Ok(row)
@@ -1583,13 +1587,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn both_recovery_readers_reject_competing_paid_pins_before_the_second_opening_arrives() {
-        let temp = kaspa_database::utils::get_kaspa_tempdir();
-        let old = local(temp.path()).release;
+    fn approval_fixture(old: Release) -> Approved<'static> {
         let h = Hash64::from_u64_word;
         let corrected = Release { digest: h(110), ..old };
-        let one = Approved {
+        Approved {
             old,
             corrected,
             local_handoff: false,
@@ -1605,7 +1606,46 @@ mod tests {
             liabilities: h(116),
             paid: h(117),
             causes: &[],
+        }
+    }
+
+    #[test]
+    fn a_cold_recovery_record_cannot_be_reassigned_to_another_genesis_or_extend_the_same_export() {
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let h = Hash64::from_u64_word;
+        let one = approval_fixture(local(temp.path()).release);
+        let other = Approved {
+            old: Release { genesis: h(121), digest: h(122), ..one.old },
+            corrected: Release { genesis: h(121), digest: h(123), ..one.corrected },
+            generation_sha256: "different-generation",
+            ..one
         };
+        let separate = Original { sha256: "second-record", bytes: 2 };
+        let unrelated = Approved { record: separate, ..other };
+        for (installed, updated) in [(one.old, false), (one.corrected, true)] {
+            assert!(lookup(&[one, unrelated], installed, one.record.sha256, updated).is_ok());
+            assert!(lookup(&[one, unrelated], installed, separate.sha256, updated).is_err());
+            for rows in [[one, other], [other, one]] {
+                assert!(lookup(&rows, installed, one.record.sha256, updated).is_err());
+            }
+            let allowed = Approved { record: separate, local_handoff: true, ..one };
+            assert!(lookup(&[one, allowed], installed, separate.sha256, updated).unwrap().local_handoff);
+            let changed = Approved { original_end_ms: one.original_end_ms + 1, ..allowed };
+            for rows in [[one, changed], [changed, one]] {
+                for requested in [one.record.sha256, separate.sha256] {
+                    assert!(lookup(&rows, installed, requested, updated).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn both_recovery_readers_reject_competing_paid_pins_before_the_second_opening_arrives() {
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let old = local(temp.path()).release;
+        let h = Hash64::from_u64_word;
+        let one = approval_fixture(old);
+        let corrected = one.corrected;
         let two = Approved { record: Original { sha256: "cause-b", bytes: 2 }, local_handoff: true, ..one };
         let later = Approved { generation_sha256: "inventory-b", paid: h(118), ..two };
         for sibling in [two, later] {
