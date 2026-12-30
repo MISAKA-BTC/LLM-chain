@@ -412,22 +412,58 @@ impl CheckedCut<'_> {
     }
 }
 
-pub(crate) fn check_recovered_cut<'a>(params: &'a Params, native: &'a crate::consensus::Consensus) -> io::Result<CheckedCut<'a>> {
-    let checked = CheckedCut { params, native, selected: None };
+pub(crate) fn check_recovered_cut<'a>(
+    params: &'a Params,
+    native: &'a crate::consensus::Consensus,
+    progress: &mut crate::model::stores::gc2_bootstrap::recovery::progress::Recorder<'_>,
+) -> io::Result<CheckedCut<'a>> {
+    let mut checked = CheckedCut { params, native, selected: None };
     let Some(old) = trust::guard(params)? else { return Ok(checked) };
     if old.is_held() {
         // Only the already stopped reader may open without a writer view.
         return Ok(checked);
     }
-    old.review_with_custody(|| inspect_selected_cut(old, checked))
+    // Pin both representations once. A resource wait may replay a read,
+    // never pick a later tip, import session or installed ledger row.
+    let selection = old.review_with_custody(|| {
+        let recovered = old.archived.is_some();
+        let cut = if recovered { publication(Reader::Opening(native))? } else { observe_publication(native, |_| Ok(()))? };
+        let installed = native.virtual_processor.gc2_recovery_publication_v3(cut.tip, cut.generation, None)?;
+        Ok(WriterCut { publication: cut, installed, recovered })
+    })?;
+    checked.selected = Some(selection);
+    let mut resumed = false;
+    progress.retry(|_| {
+        review_attempt(
+            old,
+            std::mem::replace(&mut resumed, true),
+            || checked.confirm_selection(),
+            || inspect_selected_cut(old, params, native, selection),
+        )
+    })?;
+    Ok(checked)
 }
 
-fn inspect_selected_cut<'a>(old: &Guard, mut checked: CheckedCut<'a>) -> io::Result<CheckedCut<'a>> {
-    let (params, native) = (checked.params, checked.native);
-    let recovered = old.archived.is_some();
-    let cut = if recovered { publication(Reader::Opening(native))? } else { observe_publication(native, |_| Ok(()))? };
-    let installed = native.virtual_processor.gc2_recovery_publication_v3(cut.tip, cut.generation, None)?;
-    let selection = WriterCut { publication: cut, installed, recovered };
+// No lock, visitor, partial settlement inventory or unverified result
+// survives a wait. Acquisition already checked the first attempt's cut.
+fn review_attempt(
+    old: &Guard,
+    resumed: bool,
+    mut confirm: impl FnMut() -> io::Result<()>,
+    inspect: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    old.review_with_custody(|| {
+        if resumed {
+            old.confirm_archives()?;
+            confirm()?;
+        }
+        inspect()?;
+        confirm()
+    })
+}
+
+fn inspect_selected_cut(old: &Guard, params: &Params, native: &crate::consensus::Consensus, selection: WriterCut) -> io::Result<()> {
+    let WriterCut { publication: cut, installed, recovered } = selection;
     if recovered {
         // The archived export can legitimately be detached. Recheck the
         // actual payments and custody outside the management and writer locks.
@@ -462,10 +498,7 @@ fn inspect_selected_cut<'a>(old: &Guard, mut checked: CheckedCut<'a>) -> io::Res
     if !visited {
         return Err(invalid("missing selected writer history"));
     }
-    later.confirm(cut.tip, |a, b| Reader::Opening(native).ancestor(a, b))?;
-    checked.selected = Some(selection);
-    checked.confirm_selection()?;
-    Ok(checked)
+    later.confirm(cut.tip, |a, b| Reader::Opening(native).ancestor(a, b))
 }
 
 /// Only the factory invokes this after the native cold-open checks and
@@ -593,6 +626,71 @@ mod tests {
             paid: Hash64::from_u64_word(51),
             adopt: None,
         }
+    }
+
+    #[test]
+    fn selected_payment_review_preserves_header_waits_and_rejects_a_different_cut_on_resume() {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+        use kaspa_consensus_core::{
+            config::params::MAINNET_PARAMS,
+            errors::consensus::{ConsensusError, ConsensusResult, HistoryReadV1},
+            header::Header,
+        };
+        struct Pending(HistoryReadV1);
+        impl ConsensusApi for Pending {
+            fn get_header(&self, _: Hash64) -> ConsensusResult<Arc<Header>> {
+                Err(ConsensusError::History(self.0, "payment anchor".into()))
+            }
+        }
+
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let guard = local(dir.path());
+        guard.seal(true).unwrap();
+        guard.prepare_initial_issuer().unwrap();
+        let pin = Publication { tip: guard.manifest.block, generation: 7, import_epoch: 8 };
+        for (reason, expected) in [
+            (HistoryReadV1::Memory, Some(Wait::Memory)),
+            (HistoryReadV1::Storage, Some(Wait::Storage)),
+            (HistoryReadV1::Source, None),
+            (HistoryReadV1::GenerationChanged, None),
+            (HistoryReadV1::InvalidData, None),
+        ] {
+            let failed = review_attempt(
+                &guard,
+                false,
+                || panic!("an incomplete header cannot finish the selected review"),
+                || {
+                    Point::anchor(guard.manifest, None)
+                        .inspect(&guard, &Pending(reason), &MAINNET_PARAMS, pin.tip, |_| Ok(()))
+                        .map(drop)
+                },
+            );
+            assert_eq!(Wait::classify(&failed.unwrap_err()), expected);
+            assert!(!guard.is_held() && guard.permit().is_err());
+        }
+        for changed in [
+            Publication { generation: 9, ..pin },
+            Publication { import_epoch: 10, ..pin },
+            Publication { tip: Hash64::from_u64_word(11), ..pin },
+        ] {
+            let failed = review_attempt(&guard, true, || confirm_publication(pin, changed), || panic!("stale payment retry"));
+            assert_eq!(Wait::classify(&failed.unwrap_err()), None);
+        }
+        let mut checks = 0;
+        review_attempt(
+            &guard,
+            true,
+            || {
+                checks += 1;
+                confirm_publication(pin, pin)
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(checks, 2);
+        assert!(guard.permit().is_err());
+        guard.stop("new-stop", b"retained").unwrap();
+        assert!(review_attempt(&guard, true, || panic!("stopped reader"), || panic!("stopped replay")).is_err());
     }
 
     #[test]

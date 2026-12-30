@@ -484,7 +484,7 @@ fn publication(reader: Reader<'_>) -> io::Result<Publication> {
 fn observe_publication(native: &dyn ConsensusApi, ready: impl FnOnce(u64) -> io::Result<()>) -> io::Result<Publication> {
     let generation = native.palw_producer_read_generation_v1().ok_or_else(|| super::unavailable("missing selected generation"))?;
     let before = native.pruning_import_status().map_err(|_| super::unavailable("missing import owner"))?;
-    let tip = native.get_checked_sink_v1().map_err(|_| super::unavailable("missing selected tip"))?;
+    let tip = native.get_checked_sink_v1().map_err(|e| e.into_history_io_v1())?;
     ready(generation)?;
     let after = native.pruning_import_status().map_err(|_| super::unavailable("missing import owner"))?;
     let import_epoch = checked_import_epoch(before, after)?;
@@ -655,7 +655,7 @@ impl Point {
         tip: Hash64,
         mut check: impl FnMut(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2) -> io::Result<T>,
     ) -> io::Result<(u64, T)> {
-        let header = native.get_header(self.block).map_err(|_| super::unavailable("missing retained recovery header"))?;
+        let header = native.get_header(self.block).map_err(|e| e.into_history_io_v1())?;
         if header.hash != self.block
             || kaspa_consensus_core::hashing::header::hash(&header) != self.block
             || header.daa_score != self.daa

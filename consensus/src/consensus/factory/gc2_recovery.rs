@@ -384,7 +384,7 @@ impl Factory {
         {
             return Err(hold("GC2 owner or archived history changed during cold replay"));
         }
-        let checked = trust::check_recovered_cut(params, consensus).map_err(hold)?;
+        let checked = trust::check_recovered_cut(params, consensus, progress).map_err(hold)?;
         let changed = trust::adopt(params, consensus, &before.props, |stage| {
             let mut store = self.management_store.write();
             let _generation = store.generation_guard();
@@ -917,7 +917,7 @@ impl Import {
                 return Err(hold("bootstrap origin outside confirmed history"));
             }
         }
-        let checked = trust::check_recovered_cut(&factory.config.params, consensus).map_err(hold)?;
+        let checked = trust::check_recovered_cut(&factory.config.params, consensus, progress).map_err(hold)?;
         // Materials, execution and history may each have waited on a
         // different resource. Never switch on a later successful view.
         if let Some(epoch) = import_epoch {
