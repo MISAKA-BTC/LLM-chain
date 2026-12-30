@@ -12,6 +12,7 @@ use kaspa_consensus_core::{
     palw_positive_court_v2::coordinator::assignment_body::{
         ASSIGNMENT_BUNDLE_BYTES_V2, AssignedResultPayloadV2, scan_assignment_continuation_id_v2,
     },
+    palw_positive_journal_chain_v2::CaseJournalChainLimitsV2,
     palw_positive_rows_v2::{PositiveRowErrorV2, PositiveRowsV2},
     pq_accounts::auth_limits::{Declaration, Scheme, TX_MAX, Usage, native_static},
 };
@@ -95,7 +96,11 @@ fn archived_inputs(
 
 // The original Open fixes the replay cap and relay requirement even
 // across a later profile change. This view does not execute Full.
-fn original(processor: &VirtualStateProcessor, state: &PalwChainStateV2, a: &AssignmentRow) -> Result<(bool, u64), RuleError> {
+fn original(
+    processor: &VirtualStateProcessor,
+    state: &PalwChainStateV2,
+    a: &AssignmentRow,
+) -> Result<(bool, u64, Option<CaseJournalChainLimitsV2>), RuleError> {
     let Row::AssignmentJournalFrame(frame) = PositiveRowsV2::new(state)
         .read(Key::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 })
         .map_err(|_| unavailable())?
@@ -116,7 +121,11 @@ fn original(processor: &VirtualStateProcessor, state: &PalwChainStateV2, a: &Ass
             let r = AssignmentJournalRecordViewV2::decode(raw, limit).ok()?;
             let (view, _) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(a, &frame, &r).ok()?;
             let m = &view.material;
-            Some((m.funding_relay.requires_relay(), m.custody.replay_work.min(m.assignment_policy.max_replay_work)))
+            Some((
+                m.funding_relay.requires_relay(),
+                m.custody.replay_work.min(m.assignment_policy.max_replay_work),
+                super::super::positive_assignment_archive::case_journal_limits_v2(m).ok(),
+            ))
         })
         .map_err(|_| unavailable())?
         .ok_or_else(unavailable)
@@ -365,7 +374,7 @@ impl Quote<'_> {
         }
         let id = scan_assignment_continuation_id_v2(raw).map_err(|_| self.refuse())?;
         let Row::Assignment(a) = self.row(Key::Assignment(id))? else { return Err(unavailable()) };
-        let (relay, work) = original(self.processor, self.state, &a)?;
+        let (relay, work, _) = original(self.processor, self.state, &a)?;
         if kind == 12 {
             return self.close(&a, relay, work);
         }

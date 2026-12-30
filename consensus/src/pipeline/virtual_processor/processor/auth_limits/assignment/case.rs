@@ -1,8 +1,10 @@
 //! Object 176 follow-ups. Borrow only the fixed address of an operation
 //! after native_static has walked its entire canonical body. The original
 //! contract and the accepted carriages determine the rest of the cost.
+mod history;
 use super::*;
 use borsh::BorshDeserialize;
+pub(super) use history::draw_inputs;
 use misaka_palw_positive_contract::{
     assignment::AssignmentId,
     certification::PositiveCourtAttestationV2,
@@ -16,9 +18,9 @@ use misaka_palw_positive_contract::{
 // (PreparedCheck::authenticate and ContractCourtV2::new).
 pub(super) const INITIAL_CHECKS: u64 = 2 + 2 + 3 + 1 + 2;
 const INITIAL_FULL_MIN: u64 = 1 + 2; // Open, BindResult in both journals
-// Loading each subsequent carriage checks a prefix pin and Full inputs.
-// NativeAssignedArchiveV2::check_carriage reopens that signed prefix.
-const LATER_EVENT_MIN: u64 = 2 + 1 + 2;
+// Each reader has already authenticated its immutable bundle. A prefix
+// compares the signed bytes and links; its own Full inputs remain payable.
+const LATER_EVENT_MIN: u64 = 1;
 fn replay_floor(sequence: u64) -> Option<u64> {
     sequence.checked_sub(1)?.checked_mul(LATER_EVENT_MIN)?.checked_add(INITIAL_CHECKS + INITIAL_FULL_MIN)
 }
@@ -172,30 +174,40 @@ impl Quote<'_> {
         {
             return Err(unavailable());
         }
-        if head.sequence != 1 {
-            let extra = AuthBlock::assignment_case_rechecks_v2(self.state, &c, &r, kind)
-                .map_err(|why| if why.kind() == std::io::ErrorKind::InvalidData { self.refuse() } else { unavailable() })?;
-            let checks = replay_checks(kind, head.sequence, extra).ok_or_else(|| self.refuse())?;
-            self.ml(checks)?;
-            // The current cap is exhausted before a variable archived
-            // payload is needed. Keep this guard if limits ever change.
-            return Err(self.refuse());
-        }
-        // A frame or Finish requires a committed witness, a response
-        // requires a request, and a vote or settlement requires a terminal.
-        if !matches!(kind, 1 | 3 | 6) {
-            return Err(self.refuse());
+        if head.sequence == 1 {
+            if r.origin != head.history.origin {
+                return Err(unavailable());
+            }
+            if !matches!(kind, 1 | 3 | 6) {
+                return Err(self.refuse());
+            }
+        } else {
+            // A lower bound can reject before opening any retained bytes.
+            // It cannot price extra inputs or coalesced requests.
+            let extra = if matches!(kind, 7 | 12) {
+                AuthBlock::assignment_case_rechecks_v2(self.state, &c, &r, kind)
+                    .map_err(|why| if why.kind() == std::io::ErrorKind::InvalidData { self.refuse() } else { unavailable() })?
+            } else {
+                0
+            };
+            let floor = replay_checks(kind, head.sequence, extra).ok_or_else(|| self.refuse())?;
+            add(self.direct, Usage::default(), Scheme::MlDsa87.cost(), floor).ok_or_else(|| self.refuse())?;
+            // Both require more than today's cap even for one input per
+            // event. Never promote their floor to an exact reservation.
+            if matches!(kind, 7 | 12) {
+                return Err(self.refuse());
+            }
         }
         let Row::AssignmentJournalHead(history) = self.row(Key::AssignmentJournalHead(id)).map_err(|_| unavailable())? else {
             return Err(unavailable());
         };
-        if r.origin != head.history.origin || history.assignment != id || history.next_ordinal < 2 {
+        if history.assignment != id || history.next_ordinal < 2 {
             return Err(unavailable());
         }
         if history.next_ordinal > TX_MAX.checks {
             return Err(self.refuse());
         }
-        let (relay, work) = original(self.processor, self.state, &a)?;
+        let (relay, work, limits) = original(self.processor, self.state, &a)?;
         let open = self.archived_input_cost(a.origin, work)?;
         let result = self.archived_input_cost(r.origin, work)?;
         // initial_usage includes C's original package at checker
@@ -221,13 +233,38 @@ impl Quote<'_> {
                 self.full(at, work, 1)
             },
         )?;
+        let actor = if kind == 2 {
+            // The current frame signature itself is in native_static.
+            self.ml(1)?;
+            Some(self.frame_author(raw)?)
+        } else {
+            actor
+        };
         if actor.is_some() || joins != 0 {
-            self.prover(&a, actor, joins, relay)?;
+            self.prover(&a, actor, joins, relay, None)?;
+        }
+        if head.sequence > 1 {
+            let votes = AuthBlock::assignment_worker_rechecks_v2(self.state, &c, &r).map_err(|_| unavailable())?;
+            self.ml(votes)?;
+            let pin = kaspa_consensus_core::palw_positive_journal_chain_v2::CaseJournalPinV2 {
+                scope: r.result.scope,
+                case,
+                result: c.result,
+                head,
+            };
+            self.history(&a, pin, r.origin, limits.ok_or_else(unavailable)?, work, joins, relay)?;
         }
         Ok(())
     }
 
-    fn prover(&mut self, a: &AssignmentRow, actor: Option<PrincipalId>, mut joins: u64, relay: bool) -> Result<(), RuleError> {
+    fn prover(
+        &mut self,
+        a: &AssignmentRow,
+        actor: Option<PrincipalId>,
+        mut joins: u64,
+        relay: bool,
+        before: Option<AcceptedOrigin>,
+    ) -> Result<(), RuleError> {
         // Match find_prover_step. A requester may instead be a drawn
         // verifier. Only matching roles authenticate, even if retired.
         let assignment = a.id();
@@ -247,7 +284,10 @@ impl Quote<'_> {
             if role.assignment != assignment || role.role != AssignmentRoleV2::Prover {
                 return Err(unavailable());
             }
-            let matching = actor == Some(principal(&role.key));
+            let matching = actor == Some(principal(&role.key))
+                && before.is_none_or(|at| {
+                    kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(role.origin, at)
+                });
             if matching {
                 self.ml(1)?;
             }
@@ -262,10 +302,10 @@ impl Quote<'_> {
                     // History checks the current R2 even for retired roles.
                     // find_prover_step independently opens the active pair.
                     let rotated = f.last_settlement.is_some();
-                    if rotated {
+                    if before.is_none() && rotated {
                         self.ml(1)?;
                     }
-                    if matching && !role.retired {
+                    if matching && (!role.retired || before.is_some()) {
                         self.ml(1 + u64::from(rotated))?;
                     }
                 }
@@ -450,16 +490,17 @@ mod tests {
     }
 
     #[test]
-    fn additional_case_prefix_or_attestation_alone_exhausts_native_capacity() {
+    fn literal_case_inputs_still_bound_the_walk_after_matching_signed_prefixes() {
         let ml = Scheme::MlDsa87.cost();
         assert_eq!(replay_floor(0), None);
         assert_eq!(replay_floor(u64::MAX), None);
         assert_eq!(replay_floor(1), Some(13));
-        assert_eq!(replay_floor(2), Some(18));
-        assert!(add(ml, Usage::default(), ml, replay_floor(2).unwrap()).is_none());
+        assert_eq!(replay_floor(2), Some(14));
+        assert!(add(ml, Usage::default(), ml, replay_floor(2).unwrap()).is_some());
+        assert!(add(ml, Usage::default(), ml, replay_floor(6).unwrap()).is_none());
         assert!(add(ml, Usage::default(), ml, replay_checks(7, 1, 15).unwrap()).is_none());
-        assert_eq!(replay_checks(7, 3, 19), Some(42));
-        assert_eq!(replay_checks(12, 3, 6), Some(52));
+        assert_eq!(replay_checks(7, 3, 19), Some(34));
+        assert_eq!(replay_checks(12, 3, 6), Some(36));
         assert_eq!(replay_checks(12, 2, u64::MAX), None);
     }
 }

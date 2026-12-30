@@ -24,7 +24,8 @@ const BUNDLE: u64 = 2; // miner and funding consent
 const SESSION: u64 = 3 * BUNDLE;
 // Scheduled replay opens three roles, payer and miner twice, plus Full
 // Open and BindResult in both journals. Additional Case records are
-// charged separately, including both pins for each historical event.
+// charged separately. Both readers compare the signed bytes with the
+// bundle already authenticated in that walk. Full inputs remain distinct.
 const REPLAY: u64 = 3 + 1 + 2 + (1 + 2) + SESSION;
 const DECISION_BASE: u64 = 5 * BUNDLE + REPLAY;
 const RELEASE_BASE: u64 = 3 * BUNDLE + REPLAY;
@@ -127,7 +128,6 @@ impl Rechecks {
         let base = if release { RELEASE_BASE } else { DECISION_BASE };
         sequence
             .checked_sub(1)
-            .and_then(|n| n.checked_mul(2 * BUNDLE + 1))
             .and_then(|n| n.checked_add(base))
             .and_then(|n| n.checked_add(history))
             .and_then(|n| n.checked_add(self.votes))
@@ -156,6 +156,15 @@ impl Block {
     pub fn assignment_case_rechecks_v2(state: &PalwChainStateV2, case: &CaseRow, result: &ResultRow, kind: u8) -> io::Result<u64> {
         let p = projection(state, certification_subject(&result.result))?;
         Rechecks::selected(state, case, result, &p)?.current(kind, case.status == ClaimStatus::PositivePassed)
+    }
+
+    /// Worker decisions also run when the *literal* journal is walked.
+    /// The caller prices all requests and attempts from their carriers,
+    /// including coalesced requests absent from the aggregate counters.
+    pub fn assignment_worker_rechecks_v2(state: &PalwChainStateV2, case: &CaseRow, result: &ResultRow) -> io::Result<u64> {
+        let p = projection(state, certification_subject(&result.result))?;
+        let selected = Rechecks::selected(state, case, result, &p)?;
+        selected.votes.checked_mul(selected.worker_receipts).ok_or_else(invalid)
     }
 
     pub fn reserve_assignment_maturities_v2(&mut self, state: &PalwChainStateV2, daa: u64, live: usize) -> io::Result<()> {
@@ -225,7 +234,7 @@ mod tests {
         c.worker_receipts = 1;
         assert_eq!(c.current(6, false).unwrap(), 17);
         assert_eq!(c.current(7, true).unwrap(), 17 + 14 + 2 + 3);
-        assert_eq!(c.scheduled(false, 7).unwrap(), 25 + 6 * 5 + 17 + 2);
+        assert_eq!(c.scheduled(false, 7).unwrap(), 25 + 6 + 17 + 2);
         c.votes = u64::MAX;
         assert!(c.current(7, true).is_err());
         c.votes = 0;
@@ -247,7 +256,7 @@ mod tests {
         assert!(reserve_probe(&mut block, u64::MAX).is_err());
         let decision = Rechecks::default().scheduled(false, 1).unwrap();
         let release = Rechecks { votes: 1, ..Default::default() }.scheduled(true, 2).unwrap();
-        assert_eq!((decision, release), (25, 27));
+        assert_eq!((decision, release), (25, 23));
         for n in [decision, release] {
             let usage = ml.times(n).unwrap();
             assert!(!usage.fits(TX_MAX));

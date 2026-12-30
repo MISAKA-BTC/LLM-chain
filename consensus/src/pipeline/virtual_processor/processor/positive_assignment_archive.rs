@@ -284,6 +284,33 @@ impl NativeArchiveCarriageV2 {
     }
 }
 
+// Both the authorization quote and the actual replay follow the
+// policy signed at Open, including the original byte and history caps.
+pub(super) fn case_journal_limits_v2(
+    m: &AssignmentAdmissionMaterialV2,
+) -> Result<CaseJournalChainLimitsV2, NativeAssignmentArchiveErrorV2> {
+    use NativeAssignmentArchiveErrorV2 as E;
+    let maximum_heap =
+        m.positive_policy.max_case_heap_bytes.min(m.assignment_policy.max_heap_bytes).min(m.native_preimages.physical.max_heap_bytes);
+    let maximum_record = m.positive_policy.max_case_journal_bytes;
+    let maximum_aux = maximum_record / (CASE_JOURNAL_AUX_MATERIAL_BYTES as u64 + 5);
+    let limits = CaseJournalChainLimitsV2 {
+        record_limits: CaseJournalLimits {
+            max_record_bytes: maximum_record,
+            max_payload_bytes: maximum_record,
+            max_aux_entries: u32::try_from(maximum_aux).map_err(|_| E::Invalid("Case aux count extent"))?,
+            max_aux_preimage_bytes: maximum_record,
+            max_total_preimage_bytes: maximum_record,
+            max_logical_heap_bytes: maximum_heap,
+        },
+        max_events: u64::from(m.assignment_policy.max_history_frames),
+        max_total_record_bytes: maximum_record.checked_mul(2).ok_or(E::Invalid("Case journal read extent"))?,
+        max_hash_bytes: maximum_record.checked_mul(4).ok_or(E::Invalid("Case journal hash extent"))?,
+        max_index_bytes: u64::from(m.assignment_policy.max_history_frames) * size_of::<Digest>() as u64,
+    };
+    Ok(limits)
+}
+
 fn case_journal_fault_v2(error: CaseJournalChainErrorV2<StoreError>) -> NativeAssignmentArchiveErrorV2 {
     use NativeAssignmentArchiveErrorV2 as E;
     match error {
@@ -633,22 +660,7 @@ impl VirtualStateProcessor {
             .checked_sub(open.work)
             .ok_or(E::Unavailable("original Open exhausts Assignment replay work"))?;
         let maximum_work = positive.max_case_work.min(available_work);
-        let maximum_record = positive.max_case_journal_bytes;
-        let maximum_aux = maximum_record / (CASE_JOURNAL_AUX_MATERIAL_BYTES as u64 + 5);
-        let limits = CaseJournalChainLimitsV2 {
-            record_limits: CaseJournalLimits {
-                max_record_bytes: maximum_record,
-                max_payload_bytes: maximum_record,
-                max_aux_entries: u32::try_from(maximum_aux).map_err(|_| E::Invalid("Case aux count extent"))?,
-                max_aux_preimage_bytes: maximum_record,
-                max_total_preimage_bytes: maximum_record,
-                max_logical_heap_bytes: maximum_heap,
-            },
-            max_events: u64::from(rules.assignment_policy().max_history_frames),
-            max_total_record_bytes: maximum_record.checked_mul(2).ok_or(E::Invalid("Case journal read extent"))?,
-            max_hash_bytes: maximum_record.checked_mul(4).ok_or(E::Invalid("Case journal hash extent"))?,
-            max_index_bytes: u64::from(rules.assignment_policy().max_history_frames) * size_of::<Digest>() as u64,
-        };
+        let limits = case_journal_limits_v2(&open.material)?;
         let retained_open = open
             .assignment
             .native_heap_v1("retained Assignment")

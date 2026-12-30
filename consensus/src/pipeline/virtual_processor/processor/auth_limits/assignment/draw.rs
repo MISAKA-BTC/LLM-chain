@@ -17,11 +17,10 @@ fn draw_usage(open: Usage, result: Usage) -> Option<Usage> {
     add(Usage::default(), used, result, 4)
 }
 
-// One later Case event needs its own Full and its prefix pin on each
-// walk. Even one ML-only input on every original no longer fits. No
-// implied permission to admit a longer archive if the table ever changes.
+// Each walk authenticates the original bundle once and compares every
+// prefix against it. Charge actual Full inputs for each retained event.
 fn draw_floor(events: u64) -> Option<u64> {
-    events.checked_sub(1)?.checked_mul(2 * (1 + 2))?.checked_add(8 + 2 * (1 + 2))
+    events.checked_sub(1)?.checked_mul(2)?.checked_add(8 + 2 * (1 + 2))
 }
 
 impl VirtualStateProcessor {
@@ -56,7 +55,7 @@ impl VirtualStateProcessor {
             let Row::JournalHead(head) = read(Key::JournalHead(case))? else { return Err(unavailable()) };
             let events = head.sequence;
             let floor = draw_floor(events).ok_or_else(limit)?;
-            if !Scheme::MlDsa87.cost().times(floor).is_ok_and(|u| u.fits(TX_MAX)) || events != 1 {
+            if !Scheme::MlDsa87.cost().times(floor).is_ok_and(|u| u.fits(TX_MAX)) {
                 return Err(limit());
             }
             let Row::Result(r) = read(Key::Result(result))? else { return Err(unavailable()) };
@@ -64,7 +63,8 @@ impl VirtualStateProcessor {
             let Row::Assignment(a) = read(Key::Assignment(id))? else { return Err(unavailable()) };
             let Row::AssignmentJournalHead(history) = read(Key::AssignmentJournalHead(id))? else { return Err(unavailable()) };
             if a.status != (AssignmentStatusV2::Consumed { case, result })
-                || head.history.origin != r.origin
+                || head.case != case
+                || (events == 1 && head.history.origin != r.origin)
                 || r.result.id() != result
                 || history.next_ordinal < 2
             {
@@ -73,18 +73,28 @@ impl VirtualStateProcessor {
             if history.next_ordinal > TX_MAX.checks / 2 {
                 return Err(limit());
             }
-            let (relay, work) = original(self, state, &a)?;
+            let (relay, work, limits) = original(self, state, &a)?;
             let open = archived_inputs(self, state, a.origin, work, limit)?;
-            let result = archived_inputs(self, state, r.origin, work, limit)?;
-            let used = draw_usage(open, result).ok_or_else(limit)?;
+            let result_inputs = archived_inputs(self, state, r.origin, work, limit)?;
+            let used = draw_usage(open, result_inputs).ok_or_else(limit)?;
             // A is checked during both archive loads. Drawing the roster
             // does not run the initial Case checker or reopen C's package.
             let mut usage = poster_reads(Usage::default(), used, live_poster_relay(state, &a, relay)?, 2).ok_or_else(limit)?;
-            case::controls(state, id, r.origin, history.next_ordinal, limit, |_, at| {
+            let mut full = |at| {
                 let input = archived_inputs(self, state, at, work, limit)?;
                 usage = add(Usage::default(), usage, input, 2).ok_or_else(limit)?;
                 Ok(())
-            })?;
+            };
+            case::controls(state, id, r.origin, history.next_ordinal, limit, |_, at| full(at))?;
+            if events > 1 {
+                let pin = kaspa_consensus_core::palw_positive_journal_chain_v2::CaseJournalPinV2 {
+                    scope: r.result.scope,
+                    case,
+                    result,
+                    head,
+                };
+                case::draw_inputs(self, pin, r.origin, limits.ok_or_else(unavailable)?, full)?;
+            }
             meter.reserve(usage, Declaration::default()).and_then(|e| e.finish()).map_err(|_| limit())?;
         }
         Ok(())
@@ -111,7 +121,9 @@ mod tests {
         assert!(draw_usage(ml, dual).is_none());
         assert!(draw_usage(dual, ml).is_none());
         assert_eq!(draw_floor(1), Some(14));
-        assert!(!ml.times(draw_floor(2).unwrap()).unwrap().fits(TX_MAX));
+        assert_eq!(draw_floor(2), Some(16));
+        assert_eq!(draw_floor(3), Some(18));
+        assert!(!ml.times(draw_floor(4).unwrap()).unwrap().fits(TX_MAX));
         assert_eq!(draw_floor(0), None);
         assert_eq!(draw_floor(u64::MAX), None);
     }
