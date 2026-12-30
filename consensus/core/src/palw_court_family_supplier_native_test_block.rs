@@ -413,6 +413,17 @@
     assert!(n<=facts.bodies().iter().find(|f|f.tag==17).unwrap().canonical_bytes_max,"real native Some/None table Option fits proposed quote without a fake grant");
 }
 
+    if source_history.is_none() && !declares_route {
+        // No Prefix or prior source on this path. Restoring all native
+        // packets and the complete calendar costs just one pair per row.
+        use crate::pq_accounts::auth_limits::{Block, Scheme, with_selected_fold};
+        let mut meter = Block::default();
+        let count = accepted.family_supplier_rows_v1().unwrap().len() as u64;
+        for pass in 1..=2 {
+            with_selected_fold(Some(&mut meter), || fs::validate_family_suppliers_v1(&accepted, &family_params)).unwrap().unwrap();
+            assert_eq!(meter.used(), Scheme::MlDsa87.cost().times(2 * count * pass).unwrap());
+        }
+    }
     assert_eq!(accepted.family_supplier_rows_v1().unwrap().len(),family_state.family_supplier_rows_v1().unwrap().len()+consents.len(),"current original adds its exact roles without erasing prior source");
     for (id,row) in accepted.family_supplier_rows_v1().unwrap().iter().filter(|(_,r)|r.consent.terms.claim==claim){
         assert_eq!(signed_profile_generation_v3(&row.consent.terms).unwrap(),3);
