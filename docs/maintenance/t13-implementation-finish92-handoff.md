@@ -3137,3 +3137,19 @@ df7f621247からRust 13ファイル +584/−71、回帰7件追加。DB・署名�
 28352bb30dからRust 22ファイル +894/−151、回帰7件追加。DB・署名・wire変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付、R06系5件は保存下限前やClaim間の実支出・全期間履行・失権・全額精算、R05系2件は実原本・独立承認・審査済み読取器と再計算器・原因別解除が残る。EVM非搭載時の有償PQ起動条件は[第255回](#handoff255)と同じ。型検査・ビルド・回帰実行・[46行とTB1追加6群](t13-recovery-closure-drill.md#funds256)・R19独立監査・R63資源実測・R66性能は①の担当。
 
 累積構文検査はLLMarket Rust 1099、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio専用枝867deaeは変更なし。差分検査、LLMarket 348a9547dc・Studio 44faee8ea8への仮マージで競合なし。既存のAGENTS.md変更は保全。[合成入力8件](t13-recovery-closure-api.md)は共通予約額不足でプレビューのみ。公開操作・実資金操作・配備・pushなし。
+
+<a id="handoff257"></a>
+## 第257回　EVMを使わない市場と精算履歴
+
+M01〜M04・S12・C03・R27は静的確認済み。moe3_order.rs の accepted_for_market は本人の先頭入力をML-DSA-87で認証。新契約は自然受賞・経済成熟・責任解除・内部購入後に position_fill.rs から登録済み受取先の wallet_position へ直接加算する。通常の売買に市場専用の鍵・Falcon登録・EVM口座・Gas・ブリッジ・中間Transferは不要。①は `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas` と `wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart` の後、[同一会期の一巡](t13-recovery-closure-drill.md#funds257)を確認。未実証。
+
+EVM非搭載での有償PQ起動は未達。kaspad/src/daemon.rs は非搭載時にEVM発効予定を拒否。consensus/core/src/config/paid_native_pq.rs は既存所有者の占有確認のため同予定を要求し、consensus/src/consensus/mod.rs は非搭載時のnative PQ登録・有償Falconを拒否する。未取得を空きとみなさず、[第249回の起動回帰](#handoff249)とD07を維持。
+
+- 08defe02ef。既存の物理順の走査で唯一の取消・失効を取得。旧初回返金、交代、A・Jの既払検査で原本・入力・署名対象の読取りを共用。全額精算では決定の前後で原資不変、以後の返金原本一致、交代時の本人と旧責任を照合。①は `unused_decision_survives_service_debits_and_later_retention_on_one_daa`、`unused_close_does_not_move_capital_or_replace_the_original_source`、`projected_joins_follow_numeric_frames_including_retired_roles_on_a_clock_plateau`、`bound_case_projection_requires_the_exact_use_frame_across_post_bind_joins` を確認。r1の初回返金条件は維持。現行の check_row はr1のみ許可し、拡張契約のFull通常受付は未接続。
+- e0a04f1f3d。第256回のBindResult原本4行を読むコールバックをFnMutへ修正。①は `retained_bind_reopens_the_original_literal_and_signatures_after_both_cursors_move` を型検査とともに確認。
+- bbb558d592。SDKがC口のop14登録をop12前の選択済み履歴・実入力・署名・釣銭・保管料と照合。CLI資料別承認で本人負担と二つの上限を確認。①は `case_paid_registration_reopens_the_actual_fee_coin_without_repricing`、`case_series_reopens_the_frozen_window_and_refuses_an_outbox_rollback` で不一致・欠落時の保留を確認。
+- fa30d768c3。GC2全体復元で異なるClaim間の資料費・参照料の釣銭を照合。①は `different_claims_share_one_material_change_even_when_read_in_reverse`、`archived_material_change_checks_owner_and_creation_range_without_a_new_drain` で逆順走査と実際の生成順、二重消費を区別する。
+
+f0bf9f75afからRust 25ファイル +973/−209、回帰5件追加。DB・署名形式・wire変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。R01系9件は署名済み交代目録、再提示、Full通常受付、SDKで末尾以外の閉鎖照合、R06系5件は単一Claim照会と保存下限前の原本、提供者別の全期間履行・失権・全額精算、R05・R17は実原本・独立承認・審査済み読取器と再計算器・原因別解除を残す。型検査・ビルド・回帰実行・実動、R19独立監査・R63資源実測・R66性能は①が担当。
+
+累積構文検査はLLMarket Rust 1100、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio 867deaeは変更なし。差分検査、LLMarket 348a9547dc・Studio 44faee8への仮マージで競合なし。既存のAGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は予約額不足でプレビューのみ。公開操作・実資金操作・配備・pushなし。
