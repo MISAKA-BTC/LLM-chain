@@ -21,7 +21,7 @@ use std::{
 };
 
 mod membership;
-pub use membership::{read_verified_source_slot, read_verified_sources};
+pub use membership::{read_verified_source_scope, read_verified_source_slot, read_verified_sources};
 
 pub const VIEW: &str = "moe3-action-sources-v1";
 pub const MAX_GROUPS: usize = 64;

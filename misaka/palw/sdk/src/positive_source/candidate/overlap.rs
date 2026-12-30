@@ -1,6 +1,7 @@
 //! The Full acceptance page includes every transaction of this accepting
 //! block. Inspect it before dropping the rows other than the requested
 //! payment. An equal DAA alone does not identify an intra-block output.
+pub(super) mod sources;
 use super::*;
 use kaspa_consensus_core::{palw_funded_escrow_v1::palw_wrapped_tfo1_provisional_lock_v1, palw_mode_v2::PalwConsensusMode};
 use kaspa_consensus_core::{palw_minimal_review_v1::fees::MinimalReviewFeeInstructionV1, palw_state_v2::PalwChainStateV2};
@@ -9,6 +10,7 @@ use kaspa_rpc_core::{RpcOptionalTransaction as Row, RpcOptionalTransactionInput}
 #[derive(Debug, Default)]
 pub(super) struct Created {
     pub(super) points: Vec<TransactionOutpoint>,
+    pub(super) origins: Vec<sources::Origin>,
     // Only receipts whose change is actually nominated for a fee.
     reviews: Vec<(MinimalReviewFeeInstructionV1, TransactionOutpoint, Hash64)>,
 }
@@ -62,15 +64,9 @@ fn declared_bond(source: &Transaction) -> Option<TransactionOutpoint> {
 }
 
 // An older coin can be declared again in the raw body, even when the
-// duplicate transaction is omitted from Full. This check covers the
-// payment's own verified carrier, not unseen raw sibling blocks.
-pub(super) fn raw_declarations(payment: &Transaction, body: &[Transaction]) -> io::Result<()> {
-    // Full already bounded the payment's input count and proved it
-    // matches the signed transaction. Index only those inputs.
-    let mut points = Vec::new();
-    points.try_reserve_exact(payment.inputs.len()).map_err(|_| held())?;
-    points.extend(payment.inputs.iter().map(|input| input.previous_outpoint));
-    points.sort_unstable_by_key(|p| (p.transaction_id, p.index));
+// duplicate transaction is omitted from Full. The queried points
+// are indexed once across all sources of the acceptance.
+fn check_declarations(points: &[TransactionOutpoint], body: &[Transaction]) -> io::Result<()> {
     for source in body {
         if source.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
             || points.binary_search_by_key(&source.id(), |p| p.transaction_id).is_err()
@@ -162,6 +158,7 @@ pub(super) fn payment(params: &Params, slot: &Position, mut rows: Vec<Row>) -> i
         // Membership commits the ID, not the verbose input hints. Move
         // one row at a time and recompute its covered outpoints even
         // when the peer claims there is no overlap.
+        let carrier = info.block_hash;
         let signed = info.hash;
         let source = Transaction::try_from(other).map_err(|_| missing_history())?;
         if source.id() != id {
@@ -181,6 +178,14 @@ pub(super) fn payment(params: &Params, slot: &Position, mut rows: Vec<Row>) -> i
         if i >= ordinal || hash(&source) != signed {
             return Err(held());
         }
+        created.origins.try_reserve(1).map_err(|_| held())?;
+        created.origins.push(sources::Origin {
+            source: carrier.ok_or_else(missing_history)?,
+            tx: id,
+            signed,
+            index: None,
+            seen: false,
+        });
         let locked = provisional(params, slot.accepted_daa, &source);
         for (p, input) in &inputs[start..] {
             if p.transaction_id != id {
@@ -211,7 +216,7 @@ mod tests {
     use kaspa_consensus_core::config::params::SIMNET_PARAMS;
     use kaspa_rpc_core::{RpcOptionalTransactionInputVerboseData, RpcOptionalTransactionVerboseData};
 
-    fn row(tx: &Transaction) -> Row {
+    pub(super) fn row(tx: &Transaction) -> Row {
         let mut r = Row::from(tx);
         r.verbose_data = Some(RpcOptionalTransactionVerboseData {
             transaction_id: Some(tx.id()),
@@ -223,7 +228,7 @@ mod tests {
         r
     }
 
-    fn tx(point: TransactionOutpoint, seed: u8) -> Transaction {
+    pub(super) fn tx(point: TransactionOutpoint, seed: u8) -> Transaction {
         let script = p2pkh_mldsa87_spk(&[seed; 64]);
         Transaction::new(
             TX_VERSION,
@@ -236,7 +241,7 @@ mod tests {
         )
     }
 
-    fn receipt(source: &Transaction, index: u32) -> (Position, Row) {
+    pub(super) fn receipt(source: &Transaction, index: u32) -> (Position, Row) {
         let tx = tx(TransactionOutpoint::new(source.id(), index), 3);
         let mut r = row(&tx);
         let output = &source.outputs[index as usize];
@@ -327,7 +332,7 @@ mod tests {
         assert_eq!(check(1).reviews, [(instruction, TransactionOutpoint::new(source.id(), 1), hash(&source))]);
     }
 
-    fn declaration(collateral: u64, index: u32) -> Transaction {
+    pub(super) fn declaration(collateral: u64, index: u32) -> Transaction {
         use kaspa_consensus_core::{
             palw_lifecycle_objects_v2::{PALW_LIFECYCLE_TX_VERSION_V2, PalwLifecycleTxPayloadV2},
             palw_state_v2::{PalwBondKeyV2, PalwConsensusObjectV2},
@@ -368,9 +373,9 @@ mod tests {
         let paid = tx(TransactionOutpoint::new(repeated.id(), 0), 8);
         let change = tx(TransactionOutpoint::new(repeated.id(), 1), 8);
         let peer = declaration(6, 0);
-        raw_declarations(&paid, std::slice::from_ref(&peer)).unwrap();
-        raw_declarations(&change, std::slice::from_ref(&repeated)).unwrap();
-        assert!(raw_declarations(&paid, &[paid.clone(), repeated]).is_err());
+        check_declarations(&[paid.inputs[0].previous_outpoint], std::slice::from_ref(&peer)).unwrap();
+        check_declarations(&[change.inputs[0].previous_outpoint], std::slice::from_ref(&repeated)).unwrap();
+        assert!(check_declarations(&[paid.inputs[0].previous_outpoint], &[paid, repeated]).is_err());
     }
 
     #[test]

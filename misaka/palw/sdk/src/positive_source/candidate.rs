@@ -16,7 +16,7 @@ use kaspa_consensus_core::{
 };
 use kaspa_rpc_core::{
     RpcDataVerbosityLevel,
-    market_action::{ActionCheckpoint, sources::read_verified_source_slot},
+    market_action::{ActionCheckpoint, sources::read_verified_source_scope},
     market_position::PositionPublication,
 };
 use std::sync::Arc;
@@ -169,7 +169,7 @@ async fn locate(
     (parent_tip, import_epoch, generation): (Hash64, u64, u64),
     r: &Position,
     populated: Option<InputScope>,
-) -> io::Result<(Hash64, Hash64, Option<u32>, Option<kaspa_rpc_core::RpcOptionalTransaction>)> {
+) -> io::Result<(Hash64, Hash64, Option<u32>, Option<overlap::sources::Full>)> {
     let raw = client.get_block(r.accepting_block, false).await.map_err(|_| missing_history())?;
     let h = Header::try_from(&raw.header).map_err(|_| held())?;
     let info = raw.verbose_data.as_ref().ok_or_else(missing_history)?;
@@ -254,24 +254,38 @@ async fn locate(
     }
     // GC2 can include a direct EXEC suffix outside the raw mergeset. Its
     // committed effective order, never a raw merge-list hint, decides this.
-    let ordered = if h.version == GC2_HEADER_VERSION || params.isolated_gc2_profile_at(h.daa_score).is_some() {
+    let (ordered, scope) = if h.version == GC2_HEADER_VERSION || params.isolated_gc2_profile_at(h.daa_score).is_some() {
         let view = PositionPublication::read(client, params.net, params.genesis.hash, parent_tip).await.map_err(|_| held())?;
         if view.import_epoch() != Some(import_epoch) || view.virtual_generation() != Some(generation) {
             return Err(held());
         }
-        let (source, index) =
-            read_verified_source_slot(client, &view, params, &h, &details, r.tx_ordinal, r.transaction).await.map_err(|_| held())?;
+        let ((source, index), blocks, locations) =
+            read_verified_source_scope(client, &view, params, &h, &details, r.tx_ordinal, r.transaction).await.map_err(|_| held())?;
         if source != carrier {
             return Err(held());
         }
-        Some(index)
+        (Some(index), populated.map(|_| overlap::sources::Scope::ordered(blocks, locations)))
     } else {
         if carrier != parent && !info.merge_set_blues_hashes.contains(&carrier) && !info.merge_set_reds_hashes.contains(&carrier) {
             return Err(held());
         }
-        None
+        let scope = if populated.is_some() {
+            let rows = &details.chain_block_accepted_transactions.first().ok_or_else(missing_history)?.accepted_transactions;
+            Some(overlap::sources::Scope::legacy(
+                params,
+                parent,
+                r.accepting_block,
+                &info.merge_set_blues_hashes,
+                &info.merge_set_reds_hashes,
+                rows,
+            )?)
+        } else {
+            None
+        };
+        (None, scope)
     };
-    let row = if populated.is_some() {
+    drop(raw);
+    let row = if let Some(scope) = scope {
         // Both pages and the ordered GC2 membership walk have finished.
         // Reuse their already bounded Full image without cloning a page.
         let page = Arc::try_unwrap(details.chain_block_accepted_transactions).map_err(|_| held())?.pop().ok_or_else(held)?;
@@ -280,7 +294,7 @@ async fn locate(
         if !created.points.is_empty() {
             Box::pin(relay::check_same_block_sponsors(client, params, r, &created)).await?;
         }
-        Some(payment)
+        Some(Box::pin(scope.siblings(client, carrier, payment, created.origins)).await?)
     } else {
         None
     };
@@ -351,12 +365,7 @@ async fn accepted_with_scope<T>(
 ) -> io::Result<(Hash64, Option<u32>, T)> {
     let (carrier, signed, ordered_carrier_index, full) = locate(client, params, pin, r, scope).await?;
     {
-        let raw = client.get_block(carrier, true).await.map_err(|_| missing_history())?;
-        if raw.header.hash != carrier {
-            return Err(held());
-        }
-        let block = Block::try_from(raw).map_err(|_| held())?;
-        verify_accepted_body(&block, carrier).map_err(|_| held())?;
+        let block = Box::pin(overlap::sources::load(client, carrier)).await?;
         let mut matches = block.transactions.iter().enumerate().filter(|(_, tx)| tx.id() == r.transaction);
         let (index, tx) = matches.next().ok_or_else(held)?;
         if matches.next().is_some()
@@ -368,13 +377,8 @@ async fn accepted_with_scope<T>(
         {
             return Err(held());
         }
-        let inputs = if let Some(row) = full {
-            let entries = populated_entries(row, tx)?;
-            overlap::raw_declarations(tx, &block.transactions)?;
-            entries
-        } else {
-            Vec::new()
-        };
+        let inputs =
+            if let Some(full) = full { populated_entries(full.finish(carrier, &block.transactions, index)?, tx)? } else { Vec::new() };
         Ok((carrier, ordered_carrier_index, inspect(carrier, tx, inputs)?))
     }
 }

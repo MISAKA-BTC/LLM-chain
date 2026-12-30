@@ -88,8 +88,24 @@ pub async fn read_verified_source_slot(
     ordinal: u32,
     transaction: Hash64,
 ) -> RpcResult<(Hash64, u32)> {
-    let (_, locations) = verified_locations(client, view, params, accepting, Some(page)).await?;
-    requested_slot(page, ordinal, transaction, &locations)
+    read_verified_source_scope(client, view, params, accepting, page, ordinal, transaction).await.map(|(slot, _, _)| slot)
+}
+
+/// Reopen the complete committed GC2 order on the caller's existing
+/// acceptance page. Empty groups are significant. Locations authenticate
+/// indices and transaction IDs, not the signed bodies at those indices.
+pub async fn read_verified_source_scope(
+    client: &(impl RpcApi + ?Sized),
+    view: &PositionPublication,
+    params: &Params,
+    accepting: &Header,
+    page: &Page,
+    ordinal: u32,
+    transaction: Hash64,
+) -> RpcResult<((Hash64, u32), Vec<Hash64>, Locations)> {
+    let (blocks, locations) = verified_locations(client, view, params, accepting, Some(page)).await?;
+    let slot = requested_slot(page, ordinal, transaction, &locations)?;
+    Ok((slot, blocks, locations))
 }
 
 fn requested_slot(page: &Page, ordinal: u32, transaction: Hash64, locations: &Locations) -> RpcResult<(Hash64, u32)> {
