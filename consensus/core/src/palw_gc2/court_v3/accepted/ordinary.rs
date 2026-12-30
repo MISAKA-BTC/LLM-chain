@@ -52,15 +52,15 @@ impl OrdinaryBasis {
 
 impl OrdinaryFees {
     pub fn total(&self) -> io::Result<u128> {
-        self.check_amounts(0)
+        self.check_amounts([0; 3])
     }
 
-    fn check_amounts(&self, earlier_publications: u64) -> io::Result<u128> {
+    fn check_amounts(&self, earlier: [u64; 3]) -> io::Result<u128> {
         let counts = self.basis.counts;
         if self.basis.id == Hash64::default()
-            || !counts[0].checked_add(earlier_publications).is_some_and(|n| (1..=2).contains(&n))
-            || counts[1] == 0 && counts[2] != 0
-            || counts.into_iter().try_fold(earlier_publications, u64::checked_add).is_none_or(|n| n > u64::from(u32::MAX))
+            || !counts[0].checked_add(earlier[0]).is_some_and(|n| (1..=2).contains(&n))
+            || counts[1] == 0 && earlier[1] == 0 && counts[2] != 0
+            || counts.into_iter().chain(earlier).try_fold(0, u64::checked_add).is_none_or(|n| n > u64::from(u32::MAX))
         {
             return Err(invalid());
         }
@@ -114,13 +114,43 @@ impl<'a> OrdinaryMeter<'a> {
         if !self.rest.is_empty() || !(1..=2).contains(&count) {
             return Err(invalid());
         }
-        self.fees.check_amounts(count).map(|_| ())
+        self.fees.check_amounts([count, 0, 0]).map(|_| ())
+    }
+
+    /// Restore only. The caller has authenticated the prefix against
+    /// the pinned journal. A Next can belong to an earlier First.
+    /// Neither the missing fees nor a payable total are reconstructed.
+    pub fn finish_after_funded_prefix(self, prefix: &[Carrier]) -> io::Result<()> {
+        self.finish_funded(OrdinaryBasis::derive(prefix)?.counts)
+    }
+
+    fn finish_funded(self, counts: [u64; 3]) -> io::Result<()> {
+        if !self.rest.is_empty() || counts[0] == 0 || counts[1] == 0 {
+            return Err(invalid());
+        }
+        self.fees.check_amounts(counts).map(|_| ())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_next_after_a_funded_prefix_never_supplies_the_missing_total() {
+        let next = |value| OrdinaryMeter {
+            rest: &[],
+            fees: OrdinaryFees { basis: OrdinaryBasis { id: Hash64::from_u64_word(7), counts: [0, 0, 2] }, amounts: [0, 0, value] },
+        };
+        assert!(next(9).finish().is_err());
+        assert!(next(9).finish_after_publications(1).is_err());
+        next(9).finish_funded([1, 1, 0]).unwrap();
+        next(9).finish_funded([2, 3, 7]).unwrap();
+        assert!(next(1).finish_funded([1, 1, 0]).is_err());
+        for counts in [[1, 0, 0], [0, 1, 0], [3, 1, 0], [1, 1, u32::MAX as u64]] {
+            assert!(next(9).finish_funded(counts).is_err());
+        }
+    }
 
     #[test]
     fn retained_filing_fees_cannot_be_reported_as_a_complete_ordinary_total() {

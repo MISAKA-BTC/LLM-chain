@@ -167,6 +167,19 @@ enum PinnedBook {
     BeforeFirst { point: CourtPointV3, publications: usize, certified: bool },
 }
 
+// The floor owns the entire accepting block, not just the carriers
+// before a particular transaction. Equal clocks on a later block are
+// valid and still require their own physical debit and selected edge.
+fn funded_boundary(point: CourtPointV3, last: Position, next: Option<Position>) -> io::Result<()> {
+    if last.ms > point.ms
+        || last.block == point.block && last.ms != point.ms
+        || next.is_some_and(|at| at.block == point.block || at.ms < point.ms || at.block == last.block)
+    {
+        return Err(invalid("Court funded prefix crosses the selected checkpoint"));
+    }
+    Ok(())
+}
+
 // Only the signed advertisements may be in the older prefix. A preexisting
 // First, miss or lock needs the earlier source ledger as well. A publication
 // clock is never a substitute for the selected clock of the checkpoint.
@@ -945,6 +958,7 @@ impl<'a> History<'a> {
         book: &Book,
         records: &[Carrier],
         contract: &Contract,
+        through: u64,
     ) -> io::Result<Option<PinnedBook>> {
         let floor = self.selected.court_history_floor_v3();
         let vp = self.vp;
@@ -952,10 +966,11 @@ impl<'a> History<'a> {
             self.publication_floor = Some(vp.palw_historical_state_checked_v1(floor.0)?);
         }
         let owner = self.publication_floor.as_ref().ok_or_else(|| invalid("missing Court history floor owner"))?;
-        let state = owner.state();
+        let state = owner.state_owner();
+        let inner_root = owner.inner_root();
         let result = (|| {
             if state.last_point().map(|p| (p.block, p.daa_score, p.blue_score)) != Some(floor)
-                || vp.gc2_palw_inner_root_checked_v1(floor.0)? != owner.inner_root()
+                || vp.gc2_palw_inner_root_checked_v1(floor.0)? != inner_root
             {
                 return Err(invalid("Court publication snapshot differs from the retained floor"));
             }
@@ -974,8 +989,38 @@ impl<'a> History<'a> {
                 check_publication_generation(row, prior)?;
                 let ms =
                     state.selected_rate_clock_ms()?.ok_or_else(|| missing_history_v1("pinned Court book lacks its selected clock"))?;
+                let point = CourtPointV3 { block: floor.0, daa: floor.1, ms };
+                if !old.entries.is_empty() && self.tip != floor.0 {
+                    if old.releases.iter().any(|(case, release)| book.releases.get(case) != Some(release)) {
+                        return Err(invalid("Court payment changed a previously released generation"));
+                    }
+                    if self.anchor_service(floor, point)? {
+                        let retained = &records[prefix.len()..];
+                        funded_boundary(point, prefix[prefix.len() - 1].position(), retained.first().map(Carrier::position))?;
+                        self.payments.funded_boundary(point)?;
+                        if !retained.is_empty() {
+                            self.carrier_debits(retained, floor.2, floor.1, through)?.finish_after_funded_prefix(prefix)?;
+                        }
+                        // Previously committed cuts have no incoming
+                        // edge. Verify every later quiet sweep, including
+                        // the release of an upload started before pruning.
+                        let mut later = row;
+                        if prior.missed.is_some() {
+                            later.missed = None;
+                        }
+                        if prior.locked.is_some() {
+                            later.locked = None;
+                        }
+                        self.service_cuts(later, terms.limits, through, floor.2)?;
+                        self.release_history(row, book, through, Some(old))?;
+                    }
+                    // No incoming debit for the earlier First. Never add
+                    // this book to the complete source/payment totals.
+                    present = Some(PinnedBook::Outside);
+                    return Ok(());
+                }
                 present = Some(pinned_book(
-                    CourtPointV3 { block: floor.0, daa: floor.1, ms },
+                    point,
                     prior,
                     old.times.g14.ok_or_else(|| invalid("pinned Court book lost its publication"))?.origin,
                     old.times.economic.map(|w| w.origin),
@@ -986,6 +1031,7 @@ impl<'a> History<'a> {
             })?;
             Ok(present)
         })();
+        let owner = self.publication_floor.as_ref().ok_or_else(|| invalid("missing Court history floor owner"))?;
         vp.check_palw_historical_state_v1(owner)?;
         result
     }
@@ -1065,7 +1111,7 @@ impl<'a> History<'a> {
             let approval = if at == start { ServiceOrder::At(floor.2) } else { ServiceOrder::BeforeFloor };
             (start, floor.2, approval, count)
         } else if let Some((start, blue)) = retained_publication(row, floor, publication, header, || {
-            pinned = self.published_by_floor(row, book, records, contract)?;
+            pinned = self.published_by_floor(row, book, records, contract, through)?;
             Ok(pinned.is_some())
         })? {
             (start, blue, ServiceOrder::BeforeFloor, 0)
@@ -1089,6 +1135,17 @@ impl<'a> History<'a> {
             }
             (point, floor.2, ServiceOrder::BeforeFloor, publications)
         } else {
+            // A First can share the floor with Publish. A prior decision
+            // can also end the full-ledger search before it opens the
+            // snapshot. In both cases check the retained suffix once.
+            if pinned.is_none() && !book.entries.is_empty() && self.tip != floor.0 {
+                let present = self.published_by_floor(row, book, records, contract, through)?;
+                if present.is_none()
+                    && (publication.block == floor.0 || book.entries.values().any(|entry| entry.origin.block == floor.0))
+                {
+                    return Err(missing_history_v1("Court payment boundary lacks its signed publication"));
+                }
+            }
             return Ok(());
         };
         // C1 may precede the first Publish. Only the already checked
@@ -1218,10 +1275,17 @@ impl<'a> History<'a> {
                     .finish_after_publications(boundary_publications as u64)?;
             }
         }
+        self.release_history(row, book, through, None)
+    }
+
+    fn release_history(&mut self, row: SelectedCourtV3, book: &Book, through: u64, prior: Option<&Book>) -> io::Result<()> {
         for release in book.releases.values() {
+            if prior.is_some_and(|old| old.releases.contains_key(&release.case)) {
+                continue;
+            }
             let at = release.accepted;
             let daa = self.vp.headers_store.get_daa_score(at.block).map_err(reader_store_io_error)?;
-            let blue = self.position(CourtPointV3 { block: at.block, daa, ms: at.ms }, from, through)?;
+            let blue = self.position(CourtPointV3 { block: at.block, daa, ms: at.ms }, row.original.daa, through)?;
             let entry = book.entries.get(&release.case).ok_or_else(|| invalid("Court release missing original filing"))?;
             let part = entry.parts.last().ok_or_else(|| invalid("Court release missing paid prefix"))?;
             let cut = CourtPointV3 { block: at.block, daa, ms: at.ms };
@@ -1233,6 +1297,11 @@ impl<'a> History<'a> {
                     return Err(invalid("Court release differs from locked decision"));
                 }
                 _ => {}
+            }
+            // A last part already in the signed prefix necessarily
+            // precedes this selected release. Its header may be pruned.
+            if prior.and_then(|old| old.entries.get(&release.case)).and_then(|e| e.parts.last()) == Some(part) {
+                continue;
             }
             let head = self.vp.headers_store.get_header(part.accepted.block).map_err(reader_store_io_error)?;
             if blue < head.blue_score {
@@ -1524,6 +1593,28 @@ mod tests {
         check_publication_order(BeforeFloor, BeforeFloor, Some(At(90)), Some(91)).unwrap();
         assert!(check_publication_order(BeforeFloor, BeforeFloor, Some(At(90)), Some(90)).is_err());
         assert!(check_publication_order(At(90), BeforeFloor, None, None).is_err());
+    }
+
+    #[test]
+    fn funded_checkpoint_owns_the_entire_first_block_but_not_a_later_tied_extension() {
+        let h = Hash64::from_u64_word;
+        let point = CourtPointV3 { block: h(4), daa: 11, ms: 680 };
+        let first = Position { block: point.block, ms: point.ms, group: 2, order: 3 };
+        let next = Position { block: h(5), ..first };
+        funded_boundary(point, first, None).unwrap();
+        funded_boundary(point, first, Some(next)).unwrap();
+        let older = Position { block: h(2), ms: 500, ..first };
+        funded_boundary(point, older, Some(next)).unwrap();
+        for (last, later) in [
+            (first, Position { order: 4, ..first }),
+            (older, first),
+            (Position { ms: 679, ..first }, next),
+            (Position { ms: 681, ..older }, next),
+            (older, Position { ms: 679, ..next }),
+            (older, Position { block: older.block, ..next }),
+        ] {
+            assert_eq!(funded_boundary(point, last, Some(later)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@ use std::io;
 struct Anchor {
     original: CourtPointV3,
     blue: u64,
+    funded: bool,
 }
 
 impl Anchor {
@@ -37,15 +38,27 @@ pub(super) struct Span {
 
 impl Span {
     pub(super) fn anchor(&mut self, original: CourtPointV3, blue: u64) -> io::Result<bool> {
-        let proposed = Anchor { original, blue };
         if let Some(known) = self.anchor {
-            if known != proposed {
+            if (known.original, known.blue) != (original, blue) {
                 return Err(invalid("conflicting Court payment boundary"));
             }
             return Ok(false);
         }
-        self.anchor = Some(proposed);
+        self.anchor = Some(Anchor { original, blue, funded: false });
         Ok(true)
+    }
+
+    // Earlier deposits can still own a queued payment. Check every
+    // retained drain, but never seed a source or a paid amount at the
+    // checkpoint. A second claim on this floor must keep this setting.
+    pub(super) fn funded_boundary(&mut self, point: CourtPointV3) -> io::Result<()> {
+        let anchor = self
+            .anchor
+            .as_mut()
+            .filter(|at| at.original == point)
+            .ok_or_else(|| invalid("Court deposits lack a matching payment boundary"))?;
+        anchor.funded = true;
+        Ok(())
     }
 
     pub(super) fn include(&mut self, blue: u64, block: Hash64) -> io::Result<()> {
@@ -130,7 +143,7 @@ impl Cursor<'_> {
             return Err(invalid("Court payment journal differs from selected child"));
         }
         let last = self.first.map(|first| reaches(first, header.blue_score, child)).transpose()?.unwrap_or(false);
-        let payout = if self.first.is_some()
+        let payout = if (self.first.is_some() || self.anchor.is_some_and(|a| a.funded))
             && delta.entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. }))
         {
             let body = vp.restored_body_v1(child)?;
@@ -208,6 +221,24 @@ mod tests {
         assert_eq!(tip.state_root(), c.state_root());
         assert_eq!(tip.last_point(), c.last_point());
     }
+    #[test]
+    fn pending_deposits_require_actual_drains_without_inventing_a_first_edge() {
+        let h = Hash64::from_u64_word;
+        let floor = CourtPointV3 { block: h(5), daa: 18, ms: 390 };
+        let mut span = Span::default();
+        assert!(span.funded_boundary(floor).is_err());
+        assert!(span.anchor(floor, 19).unwrap());
+        assert!(span.funded_boundary(CourtPointV3 { block: h(6), ..floor }).is_err());
+        assert!(!span.anchor.unwrap().funded);
+        span.funded_boundary(floor).unwrap();
+        assert!(!span.anchor(floor, 19).unwrap());
+        assert!(span.anchor.unwrap().funded);
+        assert_eq!(span.first, None);
+        span.include(20, h(7)).unwrap();
+        assert_eq!(span.first, Some((20, h(7))));
+        assert!(span.anchor.unwrap().funded);
+    }
+
     #[test]
     fn payment_anchor_reopens_one_committed_parent_and_never_infers_a_missing_clock() {
         let h = Hash64::from_u64_word;
