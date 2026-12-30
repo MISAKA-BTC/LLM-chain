@@ -127,19 +127,23 @@ pub fn selected_court_storage_v3(
 /// original funding and signed journal. Use selected_court_storage_v3 to
 /// additionally bind a previously observed Job. No docket is not a zero total.
 pub fn court_storage_page_v3(state: &PalwChainStateV2, claim: Hash64, resume: Option<(Hash64, Hash64)>) -> io::Result<Option<Value>> {
-    Ok(with_storage_page(state, claim, resume, |_| Ok(()))?.map(|(page, _)| page))
+    Ok(with_storage_page(state, claim, resume, |_, _| Ok(()))?.map(|(page, _)| page))
 }
 
 pub(in super::super) fn with_storage_page<T>(
     state: &PalwChainStateV2,
     claim: Hash64,
     resume: Option<(Hash64, Hash64)>,
-    funding: impl FnOnce(&Book) -> io::Result<T>,
+    funding: impl FnOnce(&Book, Vec<(Hash64, Hash64, Hash64)>) -> io::Result<T>,
 ) -> io::Result<Option<(Value, T)>> {
     let mut page = Page::new(resume.map(|r| r.1));
     // Several providers can share one dedicated deposit. Show its
     // refund once per page, independently of the open-first ledger prefix.
     let mut sources = BTreeMap::new();
+    // The funding callback follows the last visited row. Pass only
+    // this page's positive (release block, refund credit, recipient)
+    // triples from the same authenticated journal, without a second read.
+    let targets = std::cell::RefCell::new(Vec::new());
     let inventory = state.inspect_gc2_court_storage_v3(
         claim,
         resume.map(|r| r.0),
@@ -154,6 +158,9 @@ pub(in super::super) fn with_storage_page<T>(
                 if let std::collections::btree_map::Entry::Vacant(slot) = sources.entry(s.source) {
                     let (costs, refund) = item.refund_terms()?;
                     let amount = item.release.fees.refund;
+                    if let Some(id) = refund {
+                        targets.borrow_mut().push((item.release.accepted.block, id, s.refund));
+                    }
                     let delivery = d
                         .due
                         .checked_sub(amount)
@@ -191,7 +198,7 @@ pub(in super::super) fn with_storage_page<T>(
                 }))
             })
         },
-        funding,
+        |book| funding(book, targets.take()),
     )?;
     let Some((id, basis)) = inventory else { return Ok(None) };
     let mut report = page.finish(id)?;

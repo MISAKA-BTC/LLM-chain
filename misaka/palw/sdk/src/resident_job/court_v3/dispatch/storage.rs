@@ -42,7 +42,8 @@ fn backing(page: &Value, local: &Value, expected: Expected, ledger: &LedgerObser
 }
 
 // The provider page includes retired sources outside the RPC credit
-// prefix. Only a checked same-block, same-recipient queue can supplement it.
+// prefix. A checked common drain or the exact selected parent's
+// undrainable credit can supplement it.
 // Never allocate the claim-wide paid total to a particular payer.
 fn refunds(page: &Value, payments: &Value) -> Option<Value> {
     let credits = payments["rows"].as_array()?;
@@ -54,13 +55,22 @@ fn refunds(page: &Value, payments: &Value) -> Option<Value> {
         Some(rows) => rows.as_array()?,
         None => &[],
     };
-    if shared.len() > DISPLAY || count.checked_sub(credits.len() as u64)? < shared.len() as u64 {
+    let parent: &[Value] = match payments.get("parentQueueRefunds") {
+        Some(rows) => rows.as_array()?,
+        None => &[],
+    };
+    if shared.len() > DISPLAY
+        || parent.len() > DISPLAY
+        || count.checked_sub(credits.len() as u64)? < (shared.len() + parent.len()) as u64
+        || parent.iter().any(|r| r["parentQueue"] != true || !r.get("drain").is_some_and(Value::is_null))
+    {
         return None;
     }
     let mut result = Vec::new();
     for source in page["pageSources"].as_array()? {
         let amount = field::<u64>(&source["refundSompi"]).ok()?;
-        let mut matches = credits.iter().chain(shared).filter(|row| row["purpose"] == "refund" && row["source"] == source["source"]);
+        let mut matches =
+            credits.iter().chain(shared).chain(parent).filter(|row| row["purpose"] == "refund" && row["source"] == source["source"]);
         let row = matches.next();
         if matches.next().is_some() {
             return None;
@@ -92,6 +102,9 @@ fn refunds(page: &Value, payments: &Value) -> Option<Value> {
                 return None;
             }
             refund["sharedWithCreditId"] = anchor.clone();
+        }
+        if row.is_some_and(|r| r["parentQueue"] == true) {
+            refund["parentQueue"] = json!(true);
         }
         result.push(refund);
     }
@@ -155,14 +168,14 @@ pub async fn court_storage_with_funding_v3(
     if !publication.matches_params(params) {
         return Err(bad("Court storage network changed"));
     }
-    let Some((mut page, basis)) = filings::with_storage_page(&view.state, claim, resume, |book| {
+    let Some((mut page, basis)) = filings::with_storage_page(&view.state, claim, resume, |book, targets| {
         // A First (and every subsequent accepted part) already earns a
         // delivery even if no provider allocation has closed yet. Only a
         // Publish without any First lacks a dedicated payment history.
         if book.entries.is_empty() {
             return Ok(None);
         }
-        Ok(Some((filings::project(book, None)?, credits::ExpectedCredits::new(book, view)?)))
+        Ok(Some((filings::project(book, None)?, credits::ExpectedCredits::for_page(book, view, targets)?)))
     })?
     else {
         return Ok(None);
@@ -258,6 +271,14 @@ mod tests {
         partial["sharedRefunds"][0]["depositId"] = json!(h(99));
         assert!(refunds(&page, &partial).is_none());
         partial["sharedRefunds"] = json!([]);
+        partial["parentQueueRefunds"] = json!([refund]);
+        partial["parentQueueRefunds"][0]["parentQueue"] = json!(true);
+        let pending = refunds(&page, &partial).unwrap();
+        assert_eq!(pending[1]["status"], "queued");
+        assert_eq!(pending[1]["parentQueue"], true);
+        partial["parentQueueRefunds"][0]["drain"] = json!({"block":h(10)});
+        assert!(refunds(&page, &partial).is_none());
+        partial["parentQueueRefunds"] = json!([]);
         partial["count"] = json!(DISPLAY.to_string());
         assert!(refunds(&page, &partial).is_none());
     }

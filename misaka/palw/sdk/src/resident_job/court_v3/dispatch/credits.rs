@@ -30,20 +30,60 @@ pub(super) struct ExpectedCredits {
     by_source: BTreeMap<Hash64, u64>,
     available: BTreeMap<Hash64, u64>,
     shared: BTreeMap<(Hash64, Hash64), SharedQueue>,
+    watched: BTreeMap<Hash64, Hash64>,
+    parent_refunds: Vec<(Hash64, Hash64, ServiceCredit)>,
+    missing_queue: bool,
 }
 
 impl ExpectedCredits {
     pub(super) fn new(book: &Book, view: &PalwStateCarriageVerifiedV1) -> io::Result<Self> {
-        let mut result = Self::default();
-        book.visit_identified_credits(|ids, key, credit| {
-            result.include(ids.deposit, key, credit, view.parent, || {
-                view.state
-                    .pending_payout(&palw_panel_payout_key_v1(&credit.recipient))
-                    .filter(|p| p.payload == credit.recipient)
-                    .map_or(0, |p| p.amount)
-            })
-        })?;
+        let result = Self::for_page(book, view, Vec::new())?;
+        if result.missing_queue {
+            return Err(bad("Court credit absent from selected parent queue"));
+        }
         Ok(result)
+    }
+
+    pub(super) fn for_page(
+        book: &Book,
+        view: &PalwStateCarriageVerifiedV1,
+        targets: Vec<(Hash64, Hash64, Hash64)>,
+    ) -> io::Result<Self> {
+        let mut result = Self::default();
+        let queue = |actor| {
+            view.state.pending_payout(&palw_panel_payout_key_v1(&actor)).filter(|p| p.payload == actor).map_or(0, |p| p.amount)
+        };
+        result.watch_refunds(view.parent, targets, &queue)?;
+        book.visit_identified_credits(|ids, key, credit| {
+            result.include(ids.deposit, key, credit, view.parent, || queue(credit.recipient))
+        })?;
+        if !result.watched.is_empty() {
+            return Err(bad("Court refund absent from selected credits"));
+        }
+        Ok(result)
+    }
+
+    // Enrol the actual beneficiaries before walking the book: a prior
+    // hidden delivery or refund to the same address consumes queue room.
+    fn watch_refunds(
+        &mut self,
+        parent: Hash64,
+        targets: Vec<(Hash64, Hash64, Hash64)>,
+        queue: impl Fn(Hash64) -> u64,
+    ) -> io::Result<()> {
+        if targets.len() > DISPLAY {
+            return Err(bad("Court refund page exceeded"));
+        }
+        for (block, key, actor) in targets {
+            if block != parent {
+                continue;
+            }
+            if self.watched.insert(key, actor).is_some() {
+                return Err(bad("duplicate Court refund"));
+            }
+            self.available.entry(actor).or_insert_with(|| queue(actor));
+        }
+        Ok(())
     }
 
     fn include(
@@ -78,6 +118,17 @@ impl ExpectedCredits {
                 }
             }
         }
+        if let Some(recipient) = self.watched.remove(&key) {
+            if credit.block != parent || credit.purpose != ServicePurpose::Refund || credit.recipient != recipient {
+                return Err(bad("Court refund differs from selected release"));
+            }
+            // Do not repeat a credit already covered by the prefix
+            // or by its same-block shared output.
+            let shared = self.by_source.contains_key(&credit.source) && self.shared.contains_key(&(recipient, credit.block));
+            if !visible && !shared {
+                self.parent_refunds.push((deposit, key, credit));
+            }
+        }
         if credit.block == parent {
             let fresh = &mut self.created[credit.purpose.column()];
             *fresh = fresh.checked_add(credit.amount.into()).ok_or_else(error)?;
@@ -87,19 +138,27 @@ impl ExpectedCredits {
             // Reserve a hidden current-edge contribution before any
             // displayed credit can use this same recipient balance.
             if !visible && let Some(n) = self.available.get_mut(&credit.recipient) {
-                *n = n.checked_sub(credit.amount).ok_or_else(|| bad("Court credit absent from selected parent queue"))?;
+                match n.checked_sub(credit.amount) {
+                    Some(left) => *n = left,
+                    None => self.missing_queue = true,
+                }
             }
         }
         Ok(())
     }
 
     pub(super) fn covers_sources(&self, ledger: &LedgerObservation) -> bool {
-        ledger.visible.len() == self.by_source.len()
-            && ledger.visible.iter().all(|s| self.by_source.get(&s.source).is_some_and(|&n| n <= s.queued))
+        // Older queued amounts already charged to a visible deposit
+        // cannot fund a new refund in the undisplayed source suffix.
+        let room = ledger.visible.iter().try_fold(ledger.totals.queued, |remaining, s| {
+            let older = s.queued.checked_sub(*self.by_source.get(&s.source)?)?;
+            remaining.checked_sub(older.into())
+        });
+        ledger.visible.len() == self.by_source.len() && room.is_some_and(|n| self.covers_total(n))
     }
 
     pub(super) fn covers_total(&self, queued: u128) -> bool {
-        self.created.into_iter().try_fold(0u128, u128::checked_add).is_some_and(|n| n <= queued)
+        !self.missing_queue && self.created.into_iter().try_fold(0u128, u128::checked_add).is_some_and(|n| n <= queued)
     }
 
     // Reopen only credits from the exact same queue and accrual block.
@@ -171,6 +230,18 @@ impl ExpectedCredits {
                 }
             }
         }
+        if !self.parent_refunds.is_empty() {
+            let mut queued = Vec::new();
+            for &(deposit, key, credit) in &self.parent_refunds {
+                if credit.block != query.parent {
+                    return None;
+                }
+                queued.push(json!({"source":credit.source, "depositId":deposit, "creditId":key,
+                    "recipient":credit.recipient, "amountSompi":credit.amount.to_string(),
+                    "block":credit.block, "purpose":"refund", "drain":null, "parentQueue":true}));
+            }
+            result["parentQueueRefunds"] = Value::Array(queued);
+        }
         if !refunds.is_empty() {
             result["sharedRefunds"] = Value::Array(refunds);
         }
@@ -178,7 +249,8 @@ impl ExpectedCredits {
     }
 
     fn project_visible(&self, data: &CourtCreditsV3, query: Query) -> Option<(Value, BTreeMap<Hash64, u64>)> {
-        if self.count != data.count
+        if self.missing_queue
+            || self.count != data.count
             || self.shown.len() != data.visible.len()
             || (0..3).any(|i| data.queued[i] < self.created[i] || data.paid[i].checked_add(data.queued[i]) != Some(self.totals[i]))
         {
@@ -235,6 +307,79 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::api::CourtLegV3;
     #[test]
+    fn parent_refund_beyond_both_prefixes_needs_its_own_undrained_queue_balance() {
+        use kaspa_consensus_core::api::CourtSourcePaymentV3;
+        let h = Hash64::from_u64_word;
+        let q = Query { claim: h(1), tip: h(3), parent: h(2) };
+        let n = DISPLAY as u64;
+        let recipient = h(901);
+        let refund = ServiceCredit { source: h(900), block: q.parent, recipient, purpose: ServicePurpose::Refund, amount: 10 };
+        let project = |balance, release| {
+            let refund = ServiceCredit { block: release, ..refund };
+            let mut expected = ExpectedCredits::default();
+            expected.watch_refunds(q.parent, vec![(release, h(904), recipient)], |_| balance).unwrap();
+            let mut rows = Vec::new();
+            for i in 0..n {
+                let credit = ServiceCredit {
+                    source: h(100 + i),
+                    block: h(90),
+                    recipient: h(80),
+                    purpose: ServicePurpose::Delivery(0),
+                    amount: 1,
+                };
+                expected.include(h(200 + i), h(300 + i), credit, q.parent, || n).unwrap();
+                rows.push(CourtSourcePaymentV3 { source: credit.source, paid: 0, queued: 1 });
+            }
+            // The hidden delivery consumes five units before this page's
+            // refund. None of the displayed credits names this payee.
+            let first = ServiceCredit { purpose: ServicePurpose::Delivery(0), amount: 5, ..refund };
+            expected.include(h(902), h(903), first, q.parent, || unreachable!()).unwrap();
+            expected.include(h(902), h(904), refund, q.parent, || unreachable!()).unwrap();
+            let obs = CreditObservation {
+                current: LedgerObservation {
+                    totals: Observation {
+                        sources: n + 1,
+                        paid: 0,
+                        queued: u128::from(n + 15),
+                        generation: 1,
+                        import_epoch: 2,
+                        parent_daa: 3,
+                    },
+                    visible: rows,
+                },
+                missed: None,
+                locked: None,
+                credits: CourtCreditsV3 {
+                    count: expected.count,
+                    visible: expected.shown.iter().map(|&(_, _, credit)| CourtLegV3 { credit, drain: None }).collect(),
+                    paid: [0; 3],
+                    queued: expected.totals,
+                },
+            };
+            (expected, obs)
+        };
+        let (expected, mut obs) = project(15, q.parent);
+        assert!(expected.covers_sources(&obs.current));
+        let result = expected.project_ledger(&obs, q).unwrap();
+        let row = &result["parentQueueRefunds"][0];
+        assert_eq!(row["creditId"], json!(h(904)));
+        assert_eq!(row["amountSompi"], "10");
+        assert!(row["drain"].is_null());
+        assert!(result.get("sharedRefunds").is_none());
+        obs.current.totals.paid += 1;
+        obs.current.totals.queued -= 1;
+        assert!(!expected.covers_sources(&obs.current));
+        let (short, obs) = project(14, q.parent);
+        assert!(!short.covers_sources(&obs.current));
+        assert!(short.project_ledger(&obs, q).is_none());
+        let (old, obs) = project(15, h(90));
+        assert!(old.project_ledger(&obs, q).unwrap().get("parentQueueRefunds").is_none());
+        let mut wrong = ExpectedCredits::default();
+        wrong.watch_refunds(q.parent, vec![(q.parent, h(904), h(91))], |_| 15).unwrap();
+        assert!(wrong.include(h(902), h(904), refund, q.parent, || 15).is_err());
+    }
+
+    #[test]
     fn refund_past_the_credit_prefix_must_fit_the_shared_queue_and_actual_drain() {
         use kaspa_consensus_core::api::{CourtDrainV3, CourtSourcePaymentV3};
         let h = Hash64::from_u64_word;
@@ -246,6 +391,7 @@ mod tests {
         let refund = ServiceCredit { purpose: ServicePurpose::Refund, amount: 3, ..last };
         let setup = |q: Query, queue: u64, hidden: ServiceCredit, paid: bool| {
             let mut expected = ExpectedCredits::default();
+            expected.watch_refunds(q.parent, vec![(hidden.block, h(201), hidden.recipient)], |_| queue).unwrap();
             for i in 0..first {
                 let c = ServiceCredit { purpose: ServicePurpose::Delivery(i as u32), ..part };
                 expected.include(h(80), h(100 + i), c, q.parent, || queue).unwrap();
@@ -305,6 +451,7 @@ mod tests {
             let (expected, obs) = setup(q, gross, refund, false);
             let queued = expected.project_ledger(&obs, q).unwrap();
             assert!(queued["sharedRefunds"][0]["drain"].is_null());
+            assert!(queued.get("parentQueueRefunds").is_none());
             let (short, obs) = setup(q, gross - 1, refund, false);
             assert!(short.project_ledger(&obs, q).is_none());
         }
