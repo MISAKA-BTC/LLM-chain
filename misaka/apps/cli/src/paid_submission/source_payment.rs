@@ -1,5 +1,6 @@
 //! A private grant covers one selected response, its op14 and one partial
 //! op12. The ordinary wallet's shared book survives an outbox rollback.
+mod standing;
 use super::{
     error, grant_inventory as inventory,
     signing_journal::{self, Journal, Step, digest},
@@ -24,6 +25,7 @@ use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair as Key};
 use misaka_input_reservations::{Mode, shared::RequiredHold};
 use misaka_palw_sdk::{positive_source::*, resident_job::checked_import};
 use serde::{Deserialize, Serialize};
+pub(crate) use standing::series_template;
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -36,6 +38,9 @@ pub(crate) struct Args {
     /// Private JSON approval for the exact native spend and separate registration fee.
     #[arg(long)]
     grant: String,
+    /// Interpret the private grant as a bounded series of exact Case units.
+    #[arg(long)]
+    series: bool,
     #[arg(long)]
     journal: PathBuf,
     #[arg(long, requires = "submit")]
@@ -235,8 +240,14 @@ struct Read<'a> {
 impl Read<'_> {
     async fn current(&self) -> CliResult {
         let client = &self.node.client;
-        if selected_source_accounting(client, self.report.genesis, self.report.query).await.map_err(error)? != self.report
-            || checked_import(client, &self.node.params).await.map_err(error)? != self.epoch
+        if selected_source_accounting(client, self.report.genesis, self.report.query).await.map_err(error)? != self.report {
+            return Err(held());
+        }
+        self.connection_current().await
+    }
+    async fn connection_current(&self) -> CliResult {
+        let client = &self.node.client;
+        if checked_import(client, &self.node.params).await.map_err(error)? != self.epoch
             || client.get_sink().await.map_err(error)?.sink != self.report.query.selected_parent
             || !client.same_read_session(&self.session)
         {
@@ -318,11 +329,25 @@ impl Saved {
     }
 }
 
-async fn step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'static str, CliError> {
-    Box::pin(selected_step(node, g, args)).await
+// Every consumer must re-open the signed transaction from this outbox
+// and the actual selected carrier before using its continuation.
+async fn paid_carrier(node: &NodeView, o: &Observation, g: &Grant, dir: &Path) -> Result<Transaction, CliError> {
+    let out = Outbox::open(g, dir, false)?;
+    let tx = Saved::read(&out, g)?.payment.ok_or_else(held)?;
+    check_selected_case_payment(&node.client, &node.params, o, &tx).await.map_err(error)?;
+    Ok(tx)
 }
 
-async fn selected_step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'static str, CliError> {
+async fn step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'static str, CliError> {
+    Box::pin(selected_step(node, g, args, None)).await
+}
+
+async fn selected_step(
+    node: &NodeView,
+    g: &Grant,
+    args: &Args,
+    pinned: Option<(&Observation, &ReadSession)>,
+) -> Result<&'static str, CliError> {
     let client = &node.client;
     let params = &node.params;
     if !params.is_paid_devnet() || g.genesis != params.genesis.hash {
@@ -332,7 +357,11 @@ async fn selected_step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'stat
     let epoch = checked_import(client, params).await.map_err(error)?;
     let parent = client.get_sink().await.map_err(error)?.sink;
     let query = Query { selected_parent: parent, request: g.request, result: g.result, unit: g.unit };
-    let report = selected_source_accounting(client, g.genesis, query).await.map_err(error)?;
+    let report = match pinned {
+        Some((prior, connection)) if prior.query == query && client.same_read_session(connection) => prior.clone(),
+        Some(_) => return Err(error("selected Case series changed during review; reopen its original journal")),
+        None => selected_source_accounting(client, g.genesis, query).await.map_err(error)?,
+    };
     g.check(&report)?;
     let s = report.status.map_err(|_| held())?;
     if epoch.is_some_and(|e| e != s.import_epoch) {
@@ -340,6 +369,11 @@ async fn selected_step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'stat
     }
     let read = Read { node, session, epoch, report };
     let o = &read.report;
+    if matches!(s.charge, Charge::Paid { .. }) {
+        paid_carrier(node, o, g, &args.journal).await?;
+        read.connection_current().await?;
+        return Ok("selectedPayment");
+    }
     // A retained grant must reopen all earlier literal packets before
     // extending the chain, including after the C cursor has moved.
     let resumed = if inventory::held(g.genesis, g.debit)? {
@@ -349,13 +383,6 @@ async fn selected_step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'stat
     } else {
         None
     };
-    if matches!(s.charge, Charge::Paid { .. }) {
-        let (_out, saved) = resumed.ok_or_else(held)?;
-        let tx = saved.payment.ok_or_else(held)?;
-        check_selected_case_payment(client, params, o, &tx).await.map_err(error)?;
-        read.current().await?;
-        return Ok("selectedPayment");
-    }
     let candidate = selected_source_candidate(client, params, o).await.map_err(error)?.ok_or_else(held)?;
     let vacant = candidate.vacant_registration(client, o, g.spend_id).await.map_err(error)?;
     let now = s.close.now_daa;
@@ -493,6 +520,9 @@ async fn selected_step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'stat
 
 pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     crate::keys::require_key_file_mode(&args.grant)?;
+    if args.series {
+        return Box::pin(standing::run(ctx, args)).await;
+    }
     let g: Grant = signing_journal::read(Path::new(&args.grant), 32 << 10)?.ok_or_else(held)?;
     let node = wallet::connect(ctx).await?;
     let start = tokio::time::Instant::now();
@@ -559,6 +589,8 @@ mod tests {
         use clap::Parser;
         let args = ["misaka", "palw", "source-payment", "--grant", "grant", "--journal", "directory"];
         assert!(crate::Cli::try_parse_from(args).is_ok());
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--series"])).is_ok());
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--series", "--submit"])).is_err());
         assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--submit"])).is_err());
         assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--payer-key-file", "file"])).is_err());
         assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--submit", "--payer-key-file", "file"])).is_ok());

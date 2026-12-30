@@ -67,7 +67,15 @@ impl Relay {
             let (funding, gross) = plan.check_payer_registration_cost(client, params, o, *cap, None).await?;
             let s = o.status.as_ref().map_err(|_| std::io::ErrorKind::WouldBlock)?;
             let Charge::Unpaid { duty, response } = s.charge else { return Err(std::io::ErrorKind::WouldBlock.into()) };
-            Some(json!({"grossFee":gross.to_string(),"unsignedGrant":{
+            #[cfg(unix)]
+            let series = if params.is_paid_devnet() {
+                crate::paid_submission::source_payment::series_template(o, c, &plan, funding, *cap)
+            } else {
+                None
+            };
+            #[cfg(not(unix))]
+            let series = Option::<Value>::None;
+            Some(json!({"grossFee":gross.to_string(),"unsignedSeries":series,"unsignedGrant":{
                 "genesis":o.genesis,"assignment":s.assignment,"request":o.query.request,"result":o.query.result,"unit":o.query.unit,
                 "duty":duty,"response":response,"debit":c.debit,"feeInput":point,"registrationInput":funding,
                 "externalFee":fee,"maxRegistrationFee":cap,"maxMetadataFee":terms.max_metadata_fee,
