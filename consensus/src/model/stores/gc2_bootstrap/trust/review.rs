@@ -444,6 +444,39 @@ impl Guard {
         Ok(record)
     }
 
+    // A stopped original reader can encounter the same interrupted save
+    // before the corrected factory is installed. Resolve only the approved
+    // notice, even if the payment reader or full export is not mounted yet.
+    // This path cannot review a remedy, let alone switch the issuer.
+    pub(super) fn retained_notice_pin(&self, params: &Params, id: Hash64) -> io::Result<(&'static str, u64)> {
+        if !params.is_paid_devnet()
+            || params
+                .isolated_gc2_profile()
+                .is_none_or(|profile| profile.public_activation_id().is_some() || profile.id() != self.manifest.roots.policy)
+        {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.notice_pin_from(id, APPROVED)
+    }
+
+    fn notice_pin_from<'a>(&self, id: Hash64, rows: &'a [Approved<'a>]) -> io::Result<(&'a str, u64)> {
+        if !self.custody_stopped() || !self.reviews_live_distribution() {
+            return Err(super::unavailable("only the published stopped predecessor may reacquire a notice"));
+        }
+        let input = self.review.as_ref().ok_or_else(|| super::unavailable("missing independent review for notice recovery"))?;
+        let approved = lookup(rows, self.release, &input.sha256, false)?;
+        let name = format!("notice-{id}");
+        let cause = approved.causes.iter().find(|item| item.name == name).ok_or_else(|| invalid("unapproved notice original"))?;
+        self.manifest.check_pins(self.release, self.operator)?;
+        let distributed = self.stopped_distribution()?;
+        if distributed.digest()? != approved.corrected.digest
+            || approved.predecessor(&self.evidence, &self.source, input.operator_digest, input)? != self.manifest
+        {
+            return Err(super::unavailable("notice recovery requires the approved distribution and stopped owner"));
+        }
+        Ok((cause.original.sha256, cause.original.bytes))
+    }
+
     // Reopen the exact stopped owner and approved distribution before any
     // cold evidence maintenance or read of the unpublished predecessor.
     fn checked_cold_approval(&self) -> io::Result<&'static Approved<'static>> {
@@ -1970,6 +2003,92 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_online_stopped_reader_opens_only_the_approved_notice_before_the_paid_export_arrives() {
+        use sha2::{Digest, Sha256};
+        let temporary = kaspa_database::utils::get_kaspa_tempdir();
+        let base = temporary.path().canonicalize().unwrap();
+        let evidence = base.join("evidence");
+        fs::create_dir(&evidence).unwrap();
+        let mut guard = local(&evidence);
+        guard.seal(true).unwrap();
+        guard.publish_companion().unwrap();
+        let h = Hash64::from_u64_word;
+        let (id, branch) = (h(30), h(31));
+        let name = format!("notice-{id}");
+        let target = ManifestV1 { generation: 2, previous: guard.operator, verifier: 2, ..guard.manifest };
+        let notice = borsh::to_vec(&(
+            guard.manifest,
+            id,
+            branch,
+            None::<(Hash64, u32, u32)>,
+            guard.manifest.roots.liabilities,
+            h(32),
+            b"G2FAULT3-original".as_slice(),
+        ))
+        .unwrap();
+        let original = base.join(&name);
+        fs::write(&original, &notice).unwrap();
+        let digest = sha256_reader(notice.as_slice()).unwrap();
+        let causes = [Cause { name: &name, original: Original { sha256: &digest, bytes: notice.len() as u64 } }];
+        let facts = record::Facts {
+            old: guard.operator,
+            corrected: target.digest().unwrap(),
+            verifier: target.verifier,
+            profile: target.roots.policy,
+            anchor: target.block,
+            state: target.roots.state,
+            certified: target.roots.authorization_index,
+            liabilities: target.roots.liabilities,
+            paid: h(33),
+            causes: vec![name.clone()],
+        };
+        let raw = borsh::to_vec(&facts).unwrap();
+        let hash = sha256_reader(raw.as_slice()).unwrap();
+        let rows = [Approved {
+            corrected: Release { digest: facts.corrected, verifier: facts.verifier, ..guard.release },
+            decoder: Some(record::fixture),
+            record: Original { sha256: &hash, bytes: raw.len() as u64 },
+            profile: facts.profile,
+            anchor: facts.anchor,
+            state: facts.state,
+            certified: facts.certified,
+            liabilities: facts.liabilities,
+            paid: facts.paid,
+            causes: &causes,
+            ..approval_fixture(guard.release)
+        }];
+        guard.source = base.join("origin");
+        let input = Request {
+            network: guard.manifest.network.to_string(),
+            record: base.join("record"),
+            sha256: hash.clone(),
+            manifest: guard.source.clone(),
+            generation: base.join("absent"),
+            generation_sha256: rows[0].generation_sha256.to_owned(),
+            paid: facts.paid,
+            operator_digest: facts.corrected,
+            adopt: None,
+        };
+        fs::write(&guard.source, borsh::to_vec(&target).unwrap()).unwrap();
+        fs::write(&input.record, &raw).unwrap();
+        guard.review = Some(input.clone());
+        assert!(guard.notice_pin_from(id, &rows).is_err());
+        guard.mark_stopped().unwrap();
+        assert!(guard.notice_pin_from(id, &[]).is_err());
+        assert!(guard.notice_pin_from(h(35), &rows).is_err());
+        let pin = guard.notice_pin_from(id, &rows).unwrap();
+        assert_eq!(pin, (digest.as_str(), notice.len() as u64));
+        assert!(guard.pinned_notice_branch(id, &original, pin).is_err());
+        let intent = evidence.join(format!("pending-v1-{name}"));
+        fs::write(&intent, Sha256::new().chain_update(name.as_bytes()).chain_update([0]).chain_update(&notice).finalize()).unwrap();
+        assert_eq!(guard.pinned_notice_branch(id, &original, pin).unwrap(), branch);
+        fs::write(&input.record, b"replaced").unwrap();
+        assert!(guard.notice_pin_from(id, &rows).is_err());
+        assert!(guard.permit().is_err() && intent.exists() && !evidence.join(name).exists() && !input.generation.exists());
     }
 
     #[test]

@@ -64,22 +64,22 @@ impl Interrupted {
     // Once we know the old observation, only its own DAA may select the
     // original size and frame contract. Never use an unpinned remote
     // branch to trigger a historical read.
-    pub(super) fn read_limits(
+    pub(super) fn read_limits<'a>(
         &self,
         guard: &Guard,
         id: Hash64,
-        approval: Option<(&str, u64)>,
+        approval: impl FnOnce() -> io::Result<(&'a str, u64)>,
         historical: impl FnOnce(Hash64) -> io::Result<(u32, u32)>,
         frame: impl FnOnce() -> io::Result<(u32, u32)>,
     ) -> io::Result<(u32, u32)> {
         if let Some(branch) = self.local_branch {
             return historical(branch);
         }
-        // Keep the existing one-pass path when there is a single filter.
-        // Never bypass an explicit checkpoint mismatch or invalid bounds.
-        let pin = match (frame(), approval) {
-            (Err(e), Some(pin)) if e.kind() == io::ErrorKind::Unsupported => pin,
-            (result, _) => return result,
+        // Only if one frame contract cannot be selected, reopen the approved
+        // record. Never bypass a checkpoint mismatch or invalid bounds.
+        let pin = match frame() {
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => approval()?,
+            result => return result,
         };
         let inbox = guard.inbox.as_ref().ok_or_else(|| unavailable("missing independent notice original"))?;
         inbox.check_mount()?;
@@ -381,25 +381,25 @@ mod tests {
             Ok((20000, 400))
         };
         fs::write(&stage, borsh::to_vec(&(guard.manifest, id, branch)).unwrap()).unwrap();
-        assert_eq!(read().read_limits(&guard, id, None, history, || panic!()).unwrap(), (20000, 400));
-        assert!(read().read_limits(&guard, id, None, |_| Err(unavailable("stale branch")), || panic!()).is_err());
+        assert_eq!(read().read_limits(&guard, id, || panic!(), history, || panic!()).unwrap(), (20000, 400));
+        assert!(read().read_limits(&guard, id, || panic!(), |_| Err(unavailable("stale branch")), || panic!()).is_err());
         fs::remove_file(&stage).unwrap();
         let body = [PREFIX.as_slice(), &[9; 16384]].concat();
         let bytes =
             borsh::to_vec(&(guard.manifest, id, branch, None::<Location>, guard.manifest.roots.liabilities, paid, body.as_slice()))
                 .unwrap();
         let hash = sha256_reader(bytes.as_slice()).unwrap();
-        let approval = Some((hash.as_str(), bytes.len() as u64));
+        let approval = || Ok((hash.as_str(), bytes.len() as u64));
         fs::write(&remote, &bytes).unwrap();
         let pin = Sha256::new().chain_update(name.as_bytes()).chain_update([0]).chain_update(&bytes).finalize();
         assert!(read().read_limits(&guard, id, approval, |_| panic!(), absent).is_err());
         fs::write(&intent, [1; 32]).unwrap();
         assert!(read().read_limits(&guard, id, approval, |_| panic!(), absent).is_err());
         fs::write(&intent, &pin).unwrap();
-        assert!(read().read_limits(&guard, id, None, |_| panic!(), absent).is_err());
-        assert!(read().read_limits(&guard, id, approval, |_| panic!(), || Err(invalid("checkpoint differs"))).is_err());
-        assert_eq!(read().read_limits(&guard, id, approval, |_| panic!(), || Ok((3, 4))).unwrap(), (3, 4));
-        assert!(read().read_limits(&guard, id, Some(("wrong", bytes.len() as u64)), |_| panic!(), absent).is_err());
+        assert!(read().read_limits(&guard, id, || Err(unavailable("no pin")), |_| panic!(), absent).is_err());
+        assert!(read().read_limits(&guard, id, || panic!(), |_| panic!(), || Err(invalid("checkpoint differs"))).is_err());
+        assert_eq!(read().read_limits(&guard, id, || panic!(), |_| panic!(), || Ok((3, 4))).unwrap(), (3, 4));
+        assert!(read().read_limits(&guard, id, || Ok(("wrong", bytes.len() as u64)), |_| panic!(), absent).is_err());
         let mut changed = bytes.clone();
         *changed.last_mut().unwrap() ^= 1;
         fs::write(&remote, &changed).unwrap();
@@ -413,7 +413,7 @@ mod tests {
                 &guard,
                 id,
                 limits,
-                approval,
+                Some(approval().unwrap()),
                 |_| panic!(),
                 |at, location, reference, content| {
                     assert_eq!((at, location, reference, content), (branch, None, paid, body.as_slice()));

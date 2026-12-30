@@ -223,11 +223,20 @@ impl Inbox {
             // A mount is never an authority on the local observation.
             // Before reading its claimed branch from the selected history,
             // require a byte-exact opening of the original local intent.
-            let approval = approved.zip(approved_bytes);
+            let mut approval = approved.zip(approved_bytes);
             let (maximum, frame) = source.read_limits(
                 guard,
                 id,
-                approval,
+                || {
+                    if let Some(pin) = approval {
+                        return Ok(pin);
+                    }
+                    // The stopped online reader has no factory pin. Carry
+                    // its independently opened pin into the full read too.
+                    let pin = guard.retained_notice_pin(params, id)?;
+                    approval = Some(pin);
+                    Ok(pin)
+                },
                 |branch| original::limits(guard, params, native, branch),
                 || {
                     let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
