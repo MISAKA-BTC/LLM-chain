@@ -586,36 +586,55 @@ pub(super) struct Settlements {
     later: BTreeSet<(Hash64, Hash64)>,
     signed: BTreeSet<(Hash64, Hash64)>,
     roots: BTreeMap<Hash64, Hash64>,
+    receipts: BTreeMap<Hash64, v2::Payment>,
+    transactions: BTreeSet<Hash64>,
+    fees: BTreeSet<(Hash64, u32)>,
 }
 
 impl Settlements {
     // One accepting block can settle several requests with different
     // protected openings. A signed prefix may precede or follow the last
     // reviewed unpaid cut, but must lie strictly between lock and payout.
-    fn record(&mut self, through: Hash64, locked: Hash64, receipt: v2::Payment) -> io::Result<()> {
-        self.observe(receipt.prefix)?;
+    fn record(&mut self, through: Hash64, request: Hash64, locked: Hash64, receipt: v2::Payment) -> io::Result<()> {
+        self.observe(request, receipt)?;
         self.later.insert((through, receipt.block));
         self.signed.insert((locked, receipt.prefix.block));
         self.signed.insert((receipt.prefix.block, receipt.block));
         Ok(())
     }
 
-    fn observe(&mut self, prefix: v2::Prefix) -> io::Result<()> {
+    // Different approved cuts often contain the same request. Count the
+    // exact selected receipt once, but keep every unpaid-cut constraint
+    // in record(). Distinct payments can share a block or a fee parent,
+    // never a transaction or the same output of that parent.
+    fn observe(&mut self, request: Hash64, receipt: v2::Payment) -> io::Result<()> {
+        if let Some(original) = self.receipts.get(&request) {
+            return if *original == receipt { Ok(()) } else { Err(invalid("recovery request has two payment receipts")) };
+        }
+        if [receipt.tx, receipt.fee_tx].contains(&Hash64::default())
+            || !self.transactions.insert(receipt.tx)
+            || !self.fees.insert((receipt.fee_tx, receipt.fee_index))
+        {
+            return Err(invalid("recovery payments share a transaction or fee input"));
+        }
+        let prefix = receipt.prefix;
         if [prefix.block, prefix.root].contains(&Hash64::default())
             || *self.roots.entry(prefix.block).or_insert(prefix.root) != prefix.root
         {
             return Err(invalid("recovery receipts disagree on the signed protected state"));
         }
+        self.receipts.insert(request, receipt);
         Ok(())
     }
 
     fn check_paid(&mut self, rows: &[v2::LockRow], mut read: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>) -> io::Result<()> {
         for row in rows {
             let Some(receipt) = row.paid else { continue };
-            if read(row.request.id()?)?.as_ref() != Some(row) {
+            let id = row.request.id()?;
+            if read(id)?.as_ref() != Some(row) {
                 return Err(super::super::unavailable("selected history lost or replaced a previously approved payout"));
             }
-            self.observe(receipt.prefix)?;
+            self.observe(id, receipt)?;
         }
         Ok(())
     }
@@ -669,7 +688,7 @@ impl Inherited<'_> {
             |block| selected.is_none_or(|blocks| blocks.contains(&block)),
             lock,
             payout,
-            |locked, receipt| later.record(through, locked, receipt),
+            |id, locked, receipt| later.record(through, id, locked, receipt),
         )
     }
 }
@@ -693,7 +712,7 @@ fn check_required_locks(
     selected: impl Fn(Hash64) -> bool,
     mut lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
     mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
-    mut settled: impl FnMut(Hash64, v2::Payment) -> io::Result<()>,
+    mut settled: impl FnMut(Hash64, Hash64, v2::Payment) -> io::Result<()>,
 ) -> io::Result<()> {
     for prior in rows.locks.iter().filter(|row| selected(row.block)) {
         if lock(prior.request.id()?)?.as_ref() != Some(prior) {
@@ -701,11 +720,12 @@ fn check_required_locks(
         }
     }
     for prior in rows.payouts.iter().filter(|row| row.paid.is_none() && selected(row.block)) {
-        let current = payout(prior.request.id()?)?
+        let id = prior.request.id()?;
+        let current = payout(id)?
             .filter(|row| preserved(prior, row))
             .ok_or_else(|| invalid("selected recovery prefix lost or changed a pending payout"))?;
         if let Some(receipt) = current.paid {
-            settled(prior.block, receipt)?;
+            settled(id, prior.block, receipt)?;
         }
     }
     Ok(())

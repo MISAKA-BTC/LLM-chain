@@ -236,8 +236,14 @@ impl Archive {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         tip: Hash64,
         accepted: impl Fn(Hash64, Hash64) -> io::Result<bool>,
+        settlements: &mut payments::Settlements,
     ) -> io::Result<()> {
-        self.payments.get().ok_or_else(|| trust::unavailable("missing verified recovery payments"))?.check(state, tip, accepted)
+        self.payments.get().ok_or_else(|| trust::unavailable("missing verified recovery payments"))?.check(
+            state,
+            tip,
+            accepted,
+            settlements,
+        )
     }
 }
 

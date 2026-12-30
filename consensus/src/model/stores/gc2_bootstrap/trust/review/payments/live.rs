@@ -31,17 +31,30 @@ impl Live<'_> {
         state: &PalwChainStateV2,
         tip: Hash64,
         accepted: impl Fn(Hash64, Hash64) -> io::Result<bool>,
+        settlements: &mut Settlements,
     ) -> io::Result<()> {
-        self.verify(|block| accepted(block, tip), |id| state.external_lock(id), |id| state.external_payout_lock(id))?
-            .confirm(tip, accepted)
+        self.collect(|block| accepted(block, tip), |id| state.external_lock(id), |id| state.external_payout_lock(id), settlements)
     }
 
+    #[cfg(test)]
     fn verify(
+        &self,
+        selected: impl FnMut(Hash64) -> io::Result<bool>,
+        lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
+        payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
+    ) -> io::Result<Settlements> {
+        let mut later = Settlements::default();
+        self.collect(selected, lock, payout, &mut later)?;
+        Ok(later)
+    }
+
+    fn collect(
         &self,
         mut selected: impl FnMut(Hash64) -> io::Result<bool>,
         lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
         mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
-    ) -> io::Result<Settlements> {
+        later: &mut Settlements,
+    ) -> io::Result<()> {
         if let Some(block) = self.last_paid
             && !selected(block)?
         {
@@ -56,16 +69,14 @@ impl Live<'_> {
             Some(_) => selected_prefix(self.suffix, 0, selected)?,
         };
         let through = self.suffix[..count].last().map_or(self.mandatory, |edge| edge.block);
-        let mut later = Settlements::default();
         later.check_paid(self.rows.payouts, &mut payout)?;
         check_required_locks(
             self.rows,
             |block| self.index.get(&block).is_none_or(|&i| i < count),
             lock,
             payout,
-            |locked, receipt| later.record(through, locked, receipt),
-        )?;
-        Ok(later)
+            |id, locked, receipt| later.record(through, id, locked, receipt),
+        )
     }
 }
 
@@ -253,4 +264,83 @@ fn one_accepting_block_does_not_merge_distinct_signed_payout_prefixes() {
         if (a, b) == (two.block, other.prefix.block) { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(true) }
     });
     assert_eq!(held.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}
+
+#[cfg(test)]
+#[test]
+fn overlapping_writer_archives_keep_one_receipt_and_every_unpaid_cut() {
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let paid = v2::LockRow { paid: Some(receipt), ..lock };
+    let collect = |through, prior, observed, ledger: &mut Settlements| {
+        let archive = Live {
+            rows: External { locks: &[], payouts: &[prior] },
+            last_paid: None,
+            mandatory: through,
+            suffix: &[],
+            index: BTreeMap::new(),
+        };
+        archive.collect(|_| panic!(), |_| panic!(), |_| Ok(Some(observed)), ledger)
+    };
+    let history = || {
+        let mut ledger = Settlements::default();
+        collect(h(40), lock, paid, &mut ledger).unwrap();
+        collect(h(41), lock, paid, &mut ledger).unwrap();
+        collect(h(42), paid, paid, &mut ledger).unwrap();
+        collect(h(43), paid, paid, &mut ledger).unwrap();
+        assert_eq!(ledger.receipts.len(), 1);
+        ledger
+    };
+    history().confirm(h(43), |_, _| Ok(true)).unwrap();
+    for through in [h(40), h(41)] {
+        assert!(history().confirm(h(43), |a, b| Ok((a, b) != (through, receipt.block))).is_err());
+    }
+    let replacement = v2::LockRow { paid: Some(v2::Payment { tx: h(44), fee_tx: h(45), ..receipt }), ..lock };
+    assert!(collect(h(46), lock, replacement, &mut history()).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn writer_refuses_a_reused_payment_transaction_or_fee_output_across_recovery_generations() {
+    let h = Hash64::from_u64_word;
+    let (one, receipt) = payout_fixture();
+    let paid = v2::LockRow { paid: Some(receipt), ..one };
+    let two = v2::LockRow {
+        request: v2::Request { nonce: 2, source: h(44), ..one.request },
+        source_tx: h(32),
+        fee_tx: h(33),
+        intent_tx: h(34),
+        ..one
+    };
+    let independent = v2::Payment { tx: h(35), fee_index: receipt.fee_index + 1, ..receipt };
+    for (payment, valid) in [
+        (independent, true),
+        (v2::Payment { tx: receipt.tx, ..independent }, false),
+        (v2::Payment { fee_index: receipt.fee_index, ..independent }, false),
+        (v2::Payment { prefix: v2::Prefix { root: h(42), ..receipt.prefix }, ..independent }, false),
+    ] {
+        let other = v2::LockRow { paid: Some(payment), ..two };
+        for second in [two, other] {
+            for reverse in [false, true] {
+                let mut ledger = Settlements::default();
+                let mut inspect = |prior| {
+                    let archive = Live {
+                        rows: External { locks: &[], payouts: &[prior] },
+                        last_paid: None,
+                        mandatory: h(40),
+                        suffix: &[],
+                        index: BTreeMap::new(),
+                    };
+                    archive.collect(
+                        |_| panic!(),
+                        |_| panic!(),
+                        |id| Ok(Some(if id == one.request.id()? { paid } else { other })),
+                        &mut ledger,
+                    )
+                };
+                let cuts = if reverse { [second, paid] } else { [paid, second] };
+                assert_eq!(cuts.into_iter().try_for_each(&mut inspect).is_ok(), valid);
+            }
+        }
+    }
 }

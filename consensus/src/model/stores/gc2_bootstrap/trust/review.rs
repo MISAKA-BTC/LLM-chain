@@ -543,10 +543,14 @@ pub(super) fn check_selected_writer(
         return Err(invalid("published recovery payments belong to another selected state"));
     }
     owner.check_writer_state(state, params, owner.manifest)?;
+    // Keep one receipt inventory for the entire selected publication,
+    // just as during a cold review. An overlap can repeat a payment, but
+    // a different archive cannot spend its fee input or reuse its tx.
+    let mut settlements = payments::Settlements::default();
     for archive in owner.history.iter().chain(owner.archived.iter()) {
-        archive.check_live_payments(state, tip, &accepted)?;
+        archive.check_live_payments(state, tip, &accepted, &mut settlements)?;
     }
-    Ok(())
+    settlements.confirm(tip, accepted)
 }
 
 fn check_live_prefix(
