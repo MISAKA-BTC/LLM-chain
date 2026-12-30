@@ -102,6 +102,7 @@ impl VirtualStateProcessor {
             })
         };
         material::check_tip(self, state, selected)?;
+        self.check_gc2_retired_court_coins_v3(state, virtual_state.map(|v| &v.utxo_diff), selected)?;
         // Restore the selected point, not a later virtual spend. The same
         // check runs before pruning import, cold reopen and recovery install.
         kaspa_consensus_core::palw_positive_assignment_funds_v2::SelectedFundingV2::check_restored_custody_v2(

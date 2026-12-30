@@ -1,0 +1,48 @@
+//! Restore only. The selected journal can survive the accepting UTXO
+//! edge. Reopen only outpoints actually named in that journal or the
+//! matching paid ruling. An absent coin is not evidence of payment.
+use super::*;
+use crate::tx::TransactionOutpoint;
+
+pub(super) fn visit(
+    journal: &Journal,
+    adverse: Option<Qf1RefutationReceipt>,
+    mut retired: impl FnMut(TransactionOutpoint) -> io::Result<()>,
+) -> io::Result<()> {
+    journal.book.check_delivery_carriers(&journal.accepted)?;
+    for event in &journal.accepted {
+        if matches!(&event.record, Record::First(..)) {
+            // Only output zero is removed by the native admission.
+            // Ordinary fee change may legitimately survive.
+            retired(TransactionOutpoint::new(event.tx, 0))?;
+        }
+        if let Some(receipt) = adverse.filter(|r| r.filing.transaction == event.tx) {
+            // A one-part First discloses the dedicated input. A Next
+            // discloses its own ordinary input, never the earlier First.
+            let (input, _) = receipt.filing.funding.ok_or_else(invalid)?;
+            if receipt.decision != event.at.block || ruling::funding(event, input)? != receipt.filing {
+                return Err(invalid());
+            }
+            retired(input)?;
+        }
+    }
+    Ok(())
+}
+
+impl State {
+    /// Visit all known retired points of the selected GC2CRT03 books,
+    /// including released generations. Ledger validation handles the
+    /// signed entries and source uniqueness before this custody read.
+    pub fn visit_gc2_court_retired_v3(&self, mut retired: impl FnMut(TransactionOutpoint) -> io::Result<()>) -> io::Result<()> {
+        let Some(route) = &self.kernel_route else { return Ok(()) };
+        for (claim, raw) in rows(route, DOCKET) {
+            let journal = decode(raw)?;
+            let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
+            if row.claim != claim || journal.book.times.claim != claim {
+                return Err(invalid());
+            }
+            visit(&journal, row.adverse.map(|(_, r)| r), &mut retired)?;
+        }
+        Ok(())
+    }
+}

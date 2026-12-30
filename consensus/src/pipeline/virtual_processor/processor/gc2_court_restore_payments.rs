@@ -7,8 +7,46 @@ use crate::{model::stores::headers::HeaderStoreReader, processes::palw_state_wal
 use kaspa_consensus_core::palw_state_v2::{
     CourtPaymentAuditV3, CourtPointV3, PalwBlockContextV2, PalwDeltaEntryV2, PalwStateDeltaV2, PalwStateParamsV2,
 };
+use kaspa_consensus_core::{
+    palw_state_v2::PalwChainStateV2,
+    tx::{TransactionOutpoint, UtxoEntry},
+    utxo::utxo_diff::UtxoDiff,
+};
 use kaspa_database::prelude::StoreError;
 use std::io;
+
+fn check_retired(
+    point: TransactionOutpoint,
+    diff: Option<&UtxoDiff>,
+    selected: impl FnOnce(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
+) -> io::Result<()> {
+    // Reverse the installed virtual diff through the same reader as
+    // other custody checks. A virtual removal cannot hide a selected
+    // coin, and a virtual addition cannot restore a retired output.
+    if selected(&point)?.is_some() || diff.is_some_and(|d| d.add.contains_key(&point)) {
+        return Err(invalid("retired Court funding reappeared in selected or virtual UTXOs"));
+    }
+    Ok(())
+}
+
+impl VirtualStateProcessor {
+    pub(in super::super) fn check_gc2_retired_court_coins_v3(
+        &self,
+        state: &PalwChainStateV2,
+        diff: Option<&UtxoDiff>,
+        selected: impl Fn(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
+    ) -> io::Result<()> {
+        if state.gc2_protocol_manifest()?.is_none() {
+            return Ok(());
+        }
+        state.visit_gc2_court_retired_v3(|point| {
+            if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            check_retired(point, diff, &selected)
+        })
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Anchor {
@@ -212,6 +250,28 @@ impl Cursor<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retired_first_deposit_is_absent_on_both_sides_of_virtual_acceptance() {
+        use super::super::super::bmr1_restore::selected_entry;
+        use kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk;
+        let h = Hash64::from_u64_word;
+        let output = TransactionOutpoint::new(h(5), 0);
+        let change = TransactionOutpoint::new(h(5), 1);
+        let coin = UtxoEntry::new(25, p2pkh_mldsa87_spk(&h(3).as_bytes()), 14, false);
+        let restore = |diff: Option<&UtxoDiff>, current| check_retired(output, diff, |point| selected_entry(point, diff, |_| current));
+        restore(None, Ok(None)).unwrap();
+        assert!(restore(None, Ok(Some(coin.clone()))).is_err());
+        assert_eq!(restore(None, Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let mut diff = UtxoDiff::default();
+        diff.add.insert(change, coin.clone());
+        restore(Some(&diff), Ok(None)).unwrap();
+        diff.remove.insert(output, coin.clone());
+        assert!(restore(Some(&diff), Ok(None)).is_err());
+        let reverse = diff.to_reversed();
+        assert!(restore(Some(&reverse), Ok(Some(coin.clone()))).is_err());
+        assert!(restore(Some(&reverse), Ok(None)).is_err());
+    }
+
     #[test]
     fn payment_rewind_keeps_tip_and_checks_each_intermediate_parent_commitment() {
         use kaspa_consensus_core::palw_state_v2::{PalwBlockWorkV3, PalwChainStateV2, apply_palw_transition_v3};

@@ -10,6 +10,7 @@ mod legs;
 mod missed;
 mod pinned;
 mod receipts;
+mod retired;
 mod segments;
 mod unpublished;
 

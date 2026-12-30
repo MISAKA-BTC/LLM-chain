@@ -119,7 +119,7 @@ fn first(j: &Journal) -> io::Result<Option<(&Carrier, Case)>> {
     Ok(None)
 }
 
-fn funding(event: &Carrier, input: TransactionOutpoint) -> io::Result<Qf1FilingSource> {
+pub(super) fn funding(event: &Carrier, input: TransactionOutpoint) -> io::Result<Qf1FilingSource> {
     let source = court::accepted::source(input)?;
     match &event.record {
         Record::First(s, ..) if s.source == source && s.payer == event.actor && event.locked.is_some_and(|v| v.0 == source) => (),

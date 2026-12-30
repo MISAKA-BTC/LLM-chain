@@ -474,6 +474,54 @@ mod tests {
     }
 
     #[test]
+    fn retired_first_uses_only_output_zero_and_an_actually_disclosed_input() {
+        use crate::{palw_tb1::qf1_terminal_carrier::Qf1FilingSource, tx::TransactionOutpoint};
+        let h = Hash64::from_u64_word;
+        let (mut book, part, mut records) = reserved_filing();
+        let first = &mut records[2];
+        let input = TransactionOutpoint::new(h(112), 4);
+        let fee = TransactionOutpoint::new(h(113), 2);
+        let source = court::accepted::source(input).unwrap();
+        let Record::First(start, ..) = &mut first.record else { unreachable!() };
+        book.spent.remove(&start.source);
+        book.spent.insert(source);
+        book.entries.get_mut(&part.case).unwrap().start.source = source;
+        start.source = source;
+        first.locked = Some((source, start.quote.total().unwrap()));
+        let deposit = TransactionOutpoint::new(first.tx, 0);
+        let mut next = continuation(first, &part);
+        next.ordinary = court::accepted::source(fee).unwrap();
+        let filing = |event: &Carrier, outpoint| Qf1RefutationReceipt {
+            case: event.at.block,
+            decision: event.at.block,
+            verdict_marker: [1; 64],
+            filing: Qf1FilingSource { transaction: event.tx, funding: Some((outpoint, event.actor)) },
+        };
+        let first_paid = filing(first, input);
+        let confused = filing(first, fee);
+        let next_paid = filing(&next, fee);
+        let mut j = journal(&book, &money::derive(&book).unwrap(), &records);
+        let inspect = |j: &Journal, receipt| {
+            let mut points = vec![];
+            retired::visit(j, receipt, |p| {
+                points.push(p);
+                Ok(())
+            })?;
+            Ok::<_, io::Error>(points)
+        };
+        assert_eq!(inspect(&j, None).unwrap(), vec![deposit]);
+        assert_eq!(inspect(&j, Some(first_paid)).unwrap(), vec![deposit, input]);
+        assert!(inspect(&j, Some(confused)).is_err());
+        assert_eq!(inspect(&j, Some(next_paid)).unwrap(), vec![deposit]);
+        assert_eq!(retired::visit(&j, None, |_| Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        j.book.append(part).unwrap();
+        j.accepted.push(next);
+        assert_eq!(inspect(&j, Some(next_paid)).unwrap(), vec![deposit, fee]);
+        j.accepted.remove(2);
+        assert!(inspect(&j, None).is_err());
+    }
+
+    #[test]
     fn missing_next_holds_the_delivery_and_lock_refund_until_the_exact_carrier_reopens() {
         let h = Hash64::from_u64_word;
         let (mut book, part, records) = reserved_filing();
