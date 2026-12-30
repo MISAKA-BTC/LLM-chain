@@ -775,7 +775,7 @@ struct Closed<'a> {
 fn locked_input(
     tx: &Transaction,
     n: usize,
-    foreign: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
+    state: &PalwChainStateV2,
     mut purpose: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<Purpose>,
 ) -> Option<Purpose> {
     let mut seen = std::collections::HashSet::new();
@@ -783,9 +783,12 @@ fn locked_input(
         return None;
     }
     let first = purpose(&tx.inputs.first()?.previous_outpoint)?;
+    if crate::palw_positive_assignment_funds_v2::foreign_funding_locks_v2(state, tx.inputs.iter().map(|i| i.previous_outpoint)) {
+        return None;
+    }
     for (i, input) in tx.inputs.iter().enumerate() {
         let p = input.previous_outpoint;
-        if !seen.insert(p) || foreign.contains(&p) || (i != 0 && purpose(&p).is_some()) {
+        if !seen.insert(p) || (i != 0 && purpose(&p).is_some()) {
             return None;
         }
     }
@@ -1251,17 +1254,9 @@ fn classify_lock(
     }
 }
 
-fn foreign_locks(state: &PalwChainStateV2, tx: &Transaction) -> std::collections::HashSet<crate::tx::TransactionOutpoint> {
-    tx.inputs
-        .iter()
-        .map(|input| input.previous_outpoint)
-        .filter(|p| crate::palw_positive_assignment_funds_v2::foreign_funding_lock_v2(state, *p))
-        .collect()
-}
-
 fn selected_input(state: &PalwChainStateV2, tx: &Transaction, n: usize) -> Option<Purpose> {
     let locks = crate::palw_positive_assignment_funds_v2::SelectedFundingV2::read(state).ok()?;
-    locked_input(tx, n, &foreign_locks(state, tx), |point| classify_lock(&locks, point))
+    locked_input(tx, n, state, |point| classify_lock(&locks, point))
 }
 
 impl Closed<'_> {
@@ -1289,7 +1284,7 @@ impl Closed<'_> {
         }
         let proposed = if let Some(action) = candidate {
             let tx = action.tx;
-            let kind = locked_input(tx, action.entries.len(), &foreign_locks(state, tx), &classify)?;
+            let kind = locked_input(tx, action.entries.len(), state, &classify)?;
             let point = tx.inputs.first()?.previous_outpoint;
             let index = self.accounts.iter().position(|v| v.purpose == kind && native_assignment_outpoint_v2(v.current) == point)?;
             if action.origin.carrier_transaction.0 != tx.id().as_bytes() {
@@ -1386,15 +1381,19 @@ mod tests {
         let (_, mut tx, entries, _) = fixture(&[2; PUBKEY_BYTES]);
         let source = tx.inputs[0].previous_outpoint;
         let other = tx.inputs[1].previous_outpoint;
-        let mut foreign = std::collections::HashSet::new();
+        let mut foreign = PalwChainStateV2::genesis();
         let paid = |p: &crate::tx::TransactionOutpoint| (*p == source).then_some(Purpose::ProverJoin);
         assert_eq!(locked_input(&tx, entries.len(), &foreign, paid), Some(Purpose::ProverJoin));
         assert!(locked_input(&tx, 1, &foreign, paid).is_none());
         assert!(locked_input(&tx, 2, &foreign, |_| Some(Purpose::CaseC)).is_none());
         for point in [other, source] {
-            foreign.insert(point);
+            use crate::palw_funded_escrow_v1::PalwFundedEscrowRowV1;
+            let h = Hash64::from_u64_word;
+            let escrow = PalwFundedEscrowRowV1::fresh_v1(h(1), h(2), point, 170, h(3), h(4), 10, 100, true).unwrap();
+            foreign.funded_escrows.insert(escrow.contract_id, escrow);
             assert!(locked_input(&tx, 2, &foreign, paid).is_none());
-            foreign.clear();
+            foreign.funded_escrows.remove(&h(1));
+            assert_eq!(locked_input(&tx, 2, &foreign, paid), Some(Purpose::ProverJoin));
         }
         tx.inputs.swap(0, 1);
         tx.finalize();

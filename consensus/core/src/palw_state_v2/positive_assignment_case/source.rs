@@ -1322,9 +1322,7 @@ impl TransitionBuilder<'_> {
         )?;
         let material = source_material(origin)?;
         payment.funding.last_settlement = Some(material);
-        if let Some(point) = payment.funding.current_outpoint {
-            self.require_assignment_output_unlocked_v2(point)?;
-        }
+        self.state.check_assignment_debit_points_v2(action.transaction(), payment.funding.current_outpoint)?;
         let journal = self.prepare_assigned_case_journal_v2(
             backing,
             misaka_palw_positive_contract::journal::CaseJournalEventKind::NativeTransaction,

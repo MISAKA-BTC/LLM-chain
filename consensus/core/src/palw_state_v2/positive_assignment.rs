@@ -308,16 +308,71 @@ fn check_join_inputs(
     original: NativeOutpoint,
     current: Option<NativeOutpoint>,
 ) -> Result<(), PalwStateV2Error> {
-    let first = native_bond(original).0;
-    let last = current.map(|p| native_bond(p).0);
-    if tx.inputs.iter().any(|i| i.previous_outpoint == first || Some(i.previous_outpoint) == last) {
+    if touches_assignment_cursor(tx.inputs.iter().map(|i| i.previous_outpoint), original, current) {
         return Err(refusal("join spends another Assignment account"));
     }
     Ok(())
 }
 
+fn touches_assignment_cursor(
+    mut points: impl Iterator<Item = TransactionOutpoint>,
+    original: NativeOutpoint,
+    current: Option<NativeOutpoint>,
+) -> bool {
+    let first = native_bond(original).0;
+    let last = current.map(|p| native_bond(p).0);
+    points.any(|p| p == first || Some(p) == last)
+}
+
 fn native_bond(outpoint: NativeOutpoint) -> PalwBondKeyV2 {
     PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_bytes(outpoint.transaction.0), outpoint.index))
+}
+
+impl PalwChainStateV2 {
+    // Input zero has a separate exact cursor, value and script check.
+    // No other lock may finance fees, change, or the next reservation.
+    // Use the executed prefix, including debits earlier in this block.
+    pub(super) fn check_assignment_debit_points_v2(
+        &self,
+        tx: &crate::tx::Transaction,
+        next: Option<NativeOutpoint>,
+    ) -> Result<(), PalwStateV2Error> {
+        let (_, suffix) = tx.inputs.split_first().ok_or_else(|| refusal("missing Assignment debit"))?;
+        self.require_free_assignment_points_v2(suffix.iter().map(|i| i.previous_outpoint).chain(next.map(|p| native_bond(p).0)))
+    }
+
+    // Check the fee inputs and continuation together. Do not build an
+    // additional selected funding map or rescan the journal for each input.
+    fn require_free_assignment_points_v2(
+        &self,
+        points: impl Iterator<Item = TransactionOutpoint> + Clone,
+    ) -> Result<(), PalwStateV2Error> {
+        if points.clone().next().is_none() {
+            return Ok(());
+        }
+        if crate::palw_positive_assignment_funds_v2::foreign_funding_locks_v2(self, points.clone()) {
+            return Err(refusal("funding collides with another native lock"));
+        }
+        let route = self.kernel_route.as_ref().ok_or_else(|| refusal("missing kernel route"))?;
+        for ((table, key), bytes) in route.aux.range((KERNEL_AUX_TABLE, Vec::new())..) {
+            if *table != KERNEL_AUX_TABLE {
+                break;
+            }
+            if !matches!(key.get(4), Some(7 | 13 | 18)) {
+                continue;
+            }
+            let (original, current) = match NativeRowValue::decode(key, bytes).map_err(refusal)?.body {
+                NativeRowBody::AssignmentFunding(row) => (row.original_outpoint, row.current_outpoint),
+                NativeRowBody::Funding(row) => (row.original_outpoint, row.current_outpoint),
+                NativeRowBody::AssignmentProverFunding(row) => (row.original_outpoint, row.current_outpoint),
+                _ => continue,
+            };
+            if touches_assignment_cursor(points.clone(), original, current) {
+                return Err(refusal("funding point belongs to another Positive purpose account"));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct AssignmentInstallV2<'a> {
@@ -483,31 +538,10 @@ impl TransitionBuilder<'_> {
         Ok(())
     }
 
-    /// All purpose accounts share one ordinary native UTXO namespace. An
-    /// output cannot simultaneously back a bond, legacy escrow, A or C.
     pub(super) fn require_assignment_output_unlocked_v2(&self, point: NativeOutpoint) -> Result<(), PalwStateV2Error> {
-        let native = native_bond(point).0;
-        if crate::palw_positive_assignment_funds_v2::foreign_funding_lock_v2(&self.state, native) {
-            return Err(refusal("funding collides with another native lock"));
-        }
-        let route = self.state.kernel_route.as_ref().ok_or_else(|| refusal("missing kernel route"))?;
-        for ((table, key), bytes) in &route.aux {
-            if *table != KERNEL_AUX_TABLE || !matches!(key.get(4), Some(7 | 13 | 18)) {
-                continue;
-            }
-            let value = NativeRowValue::decode(key, bytes).map_err(refusal)?;
-            let collision = match value.body {
-                NativeRowBody::AssignmentFunding(row) => row.original_outpoint == point || row.current_outpoint == Some(point),
-                NativeRowBody::Funding(row) => row.original_outpoint == point || row.current_outpoint == Some(point),
-                NativeRowBody::AssignmentProverFunding(row) => row.original_outpoint == point || row.current_outpoint == Some(point),
-                _ => false,
-            };
-            if collision {
-                return Err(refusal("funding output belongs to another Positive purpose account"));
-            }
-        }
-        Ok(())
+        self.state.require_free_assignment_points_v2(std::iter::once(native_bond(point).0))
     }
+
     /// The canonical Assignment row holds a slot until the native retention
     /// owner removes the released contract. A terminal status or clock alone
     /// cannot make room while funded roles or recovery material still exist.

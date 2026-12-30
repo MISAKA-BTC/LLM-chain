@@ -374,6 +374,7 @@ impl AssignmentControlBoundaryV2 {
         let next = tail
             .continuation
             .map(|index| misaka_palw_positive_contract::rows::NativeOutpoint { transaction: self.origin.carrier_transaction, index });
+        prefix.check_assignment_debit_points_v2(tx, next)?;
         if after.current_outpoint != next || after.remaining().map_err(|_| mismatch())? != tail.continued || tail.gross_fee != self.fee
         {
             return Err(mismatch());

@@ -452,8 +452,12 @@ fn escrow_overlaps(state: &crate::palw_state_v2::PalwChainStateV2, owns: impl Fn
     state.funded_escrows_v1().values().any(|row| row.settled_by.is_none() && owns(&row.funding_outpoint))
 }
 
-pub(crate) fn foreign_funding_lock_v2(state: &crate::palw_state_v2::PalwChainStateV2, point: TransactionOutpoint) -> bool {
-    state.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some() || escrow_overlaps(state, |p| *p == point)
+pub(crate) fn foreign_funding_locks_v2(
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    points: impl Iterator<Item = TransactionOutpoint> + Clone,
+) -> bool {
+    points.clone().any(|point| state.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some())
+        || escrow_overlaps(state, |p| points.clone().any(|point| *p == point))
 }
 
 impl SelectedFundingV2 {

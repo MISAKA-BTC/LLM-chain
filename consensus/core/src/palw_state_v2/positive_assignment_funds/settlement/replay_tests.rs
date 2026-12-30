@@ -65,6 +65,45 @@ fn later_poster_debit_preserves_every_earned_and_returned_tranche() {
 }
 
 #[test]
+fn fee_suffix_and_successor_cannot_reuse_either_end_of_a_rotated_cursor() {
+    let (_, mut f, mut tx, _) = journal_fixture();
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(PalwKernelRouteStateV1::new(
+        palw_kernel_route_policy_v1(Hash64::from_u64_word(7), Hash64::from_u64_word(8)),
+        None,
+        misaka_palw_kernel::rows::LedgerScalarsV1::default(),
+    ));
+    let original = f.original_outpoint;
+    let mut receipt = f.reservation;
+    receipt.origin.carrier_transaction = NativeHash64([87; 64]);
+    receipt.origin.accepted_tx_ordinal += 1;
+    let current = NativeOutpoint { transaction: receipt.origin.carrier_transaction, index: 1 };
+    f.current_outpoint = Some(current);
+    f.last_settlement = Some(receipt);
+    f.fee.remaining -= f.earned_service_due;
+    f.fee.paid += f.earned_service_due;
+    f.earned_service_due = 0;
+    apply_delta_entry(&mut state, &write(None, NativeRowBody::AssignmentFunding(f)), false).unwrap();
+    tx.inputs[0].previous_outpoint = native_assignment_outpoint_v2(current);
+    tx.finalize();
+    state.check_assignment_debit_points_v2(&tx, None).unwrap();
+    let external = tx.inputs[1].previous_outpoint;
+    let (_, _, _, case, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+    let other = case.current_outpoint.unwrap();
+    apply_delta_entry(&mut state, &write(None, NativeRowBody::Funding(case)), false).unwrap();
+    for locked in [original, current, other] {
+        assert!(state.check_assignment_debit_points_v2(&tx, Some(locked)).is_err());
+        let mut extra = tx.inputs[1].clone();
+        extra.previous_outpoint = native_assignment_outpoint_v2(locked);
+        tx.inputs.push(extra);
+        tx.finalize();
+        assert!(state.check_assignment_debit_points_v2(&tx, None).is_err());
+        tx.inputs.pop();
+        assert_eq!(tx.inputs[1].previous_outpoint, external);
+    }
+}
+
+#[test]
 fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     let (mut a, f, mut tx, limits) = journal_fixture();
     let mut parent = PalwChainStateV2::genesis();

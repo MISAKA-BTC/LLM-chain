@@ -94,6 +94,7 @@ impl AssignmentCaseBoundaryV2 {
             return Err(mismatch());
         }
         let tail = spend.finish(populated.iter().map(|e| e.amount), &f.consent.refund_payload.0, 0, 0).map_err(|_| mismatch())?;
+        prefix.check_assignment_debit_points_v2(tx, m.continuation)?;
         if tail.external_fee != self.fee
             || m.continuation != tail.continuation.map(|index| NativeOutpoint { transaction: self.origin.carrier_transaction, index })
         {

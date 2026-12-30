@@ -204,9 +204,11 @@ mod tests {
         tx.inputs[1].previous_outpoint = a;
         tx.finalize();
         assert!(selected_input(&state, &tx, 2).is_none());
+        assert!(state.check_assignment_debit_points_v2(&tx, None).is_err());
         tx.inputs.swap(0, 1);
         tx.finalize();
         assert!(selected_input(&state, &tx, 2).is_none());
+        assert!(state.check_assignment_debit_points_v2(&tx, None).is_err());
     }
 
     #[test]

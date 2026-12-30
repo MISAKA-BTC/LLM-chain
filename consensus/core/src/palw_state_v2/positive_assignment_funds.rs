@@ -354,9 +354,7 @@ impl TransitionBuilder<'_> {
         )
         .map_err(refused)?;
         let new = plan.accepted_funding_row_v2(&frame, &payload).map_err(refused)?;
-        if let Some(point) = new.current_outpoint {
-            self.require_assignment_output_unlocked_v2(point)?;
-        }
+        self.state.check_assignment_debit_points_v2(tx, new.current_outpoint)?;
         let successor = self.bind_poster_successor_v2(ctx, action, &rooted.assignment, plan)?;
         let checkpoint = self.try_checkpoint()?;
         let result = (|| {
