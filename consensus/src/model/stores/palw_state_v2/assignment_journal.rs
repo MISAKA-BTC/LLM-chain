@@ -301,6 +301,11 @@ impl DbPalwStateV2Store {
             }
             let mut metadata_prior = None;
             let mut metadata_head = None;
+            // Keep borrowed images in the existing bounded walk. A receipt
+            // may not replace both sides of a CAS after an in-batch Open or
+            // Join, even if its own worker and head are self-consistent.
+            let mut prior_assignment = None;
+            let mut prior_head = None;
             let mut matched_frame = false;
             let mut matched_head = false;
             let mut matched_assignment = false;
@@ -321,6 +326,12 @@ impl DbPalwStateV2Store {
                 }
                 if key == &NativeRowKey::AssignmentJournalHead(header.assignment).encode() {
                     let Some(bytes) = new else { return Err(corrupt("head deleted")) };
+                    if receipt.is_some() {
+                        if prior_head.is_some() && prior_head != old.as_deref() {
+                            return Err(corrupt("discontinuous in-batch metadata head"));
+                        }
+                        prior_head = Some(bytes.as_slice());
+                    }
                     let NativeRowBody::AssignmentJournalHead(next) = decode(key, bytes)? else { return Err(corrupt("head kind")) };
                     if next.next_ordinal != header.ordinal + 1 {
                         continue;
@@ -378,9 +389,16 @@ impl DbPalwStateV2Store {
                     }
                     matched_head = true;
                 }
-                if key == &NativeRowKey::Assignment(header.assignment).encode()
-                    && let Some(bytes) = new
-                {
+                if key == &NativeRowKey::Assignment(header.assignment).encode() {
+                    let Some(bytes) = new else {
+                        if receipt.is_some() {
+                            return Err(corrupt("metadata Assignment deleted"));
+                        }
+                        continue;
+                    };
+                    if receipt.is_some() && prior_assignment.is_some() && prior_assignment != old.as_deref() {
+                        return Err(corrupt("discontinuous in-batch metadata Assignment"));
+                    }
                     let NativeRowBody::Assignment(a) = decode(key, bytes)? else { return Err(corrupt("assignment kind")) };
                     if a.last_event == header.origin {
                         if let Some((boundary, r)) = receipt {
@@ -389,6 +407,9 @@ impl DbPalwStateV2Store {
                                 return Err(corrupt("metadata mutation outside its executed interval"));
                             }
                             if admission.is_some() {
+                                if prior_assignment.is_none() {
+                                    return Err(corrupt("missing in-batch admission Assignment"));
+                                }
                                 let Some(PalwDeltaEntryV2::KernelRouteRow { table, key, new: Some(raw), .. }) =
                                     start.checked_sub(1).and_then(|n| delta.entries.get(n))
                                 else {
@@ -416,6 +437,7 @@ impl DbPalwStateV2Store {
                         }
                         matched_assignment = true;
                     }
+                    prior_assignment = Some(bytes.as_slice());
                 }
             }
             if receipt.is_some() && (metadata_prior.is_none() || metadata_prior != metadata_head) {

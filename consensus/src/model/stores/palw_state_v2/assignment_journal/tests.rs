@@ -242,7 +242,14 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
     let head = open.append_to(None, 500).unwrap();
     let first = encode_assignment_journal_record_v2(open.header, &payload, 4096).unwrap();
     let worker = principal(&a.worker_key);
-    let attempt = |store: &mut DbPalwStateV2Store, provider, change: bool, reverse: bool, image: AssignmentControlBoundaryV2| {
+    #[derive(Clone, Copy)]
+    enum Change {
+        None,
+        NewWorker,
+        BothWorkers,
+        BothHeads,
+    }
+    let attempt = |store: &mut DbPalwStateV2Store, provider, change: Change, reverse: bool, image: AssignmentControlBoundaryV2| {
         let boundary = image.canonical_bytes().unwrap();
         let receipt = AssignmentMetadataReceiptV2 {
             version: 2,
@@ -267,8 +274,16 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
         assert_eq!(raw.len(), ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 + ASSIGNMENT_METADATA_CONTROL_BYTES_V2);
         let mut updated = a.clone();
         updated.last_event = at;
-        if change {
+        let mut prior = a.clone();
+        let mut parent = head;
+        if matches!(change, Change::NewWorker | Change::BothWorkers) {
             updated.worker_key[0] ^= 1;
+        }
+        if matches!(change, Change::BothWorkers) {
+            prior.worker_key = updated.worker_key;
+        }
+        if matches!(change, Change::BothHeads) {
+            parent.retention_until_daa += 1;
         }
         let replace = |old, new| {
             let (key, bytes) = row(new);
@@ -278,11 +293,11 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
         delta.entries[1] = entry(NativeRowBody::AssignmentJournalFrame(open));
         delta.entries[2] = entry(NativeRowBody::AssignmentJournalHead(head));
         delta.entries.extend([
-            replace(NativeRowBody::Assignment(a.clone()), NativeRowBody::Assignment(updated)),
+            replace(NativeRowBody::Assignment(prior), NativeRowBody::Assignment(updated)),
             entry(NativeRowBody::AssignmentJournalFrame(frame)),
             replace(
-                NativeRowBody::AssignmentJournalHead(head),
-                NativeRowBody::AssignmentJournalHead(frame.append_to(Some(&head), 500).unwrap()),
+                NativeRowBody::AssignmentJournalHead(parent),
+                NativeRowBody::AssignmentJournalHead(frame.append_to(Some(&parent), parent.retention_until_daa).unwrap()),
             ),
         ]);
         let mut records = [first.as_slice(), raw.as_slice()];
@@ -300,11 +315,14 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
         assert!(batch.size_in_bytes() > before);
         true
     };
-    assert!(!attempt(&mut store, PrincipalId(d(61)), false, false, boundary));
-    assert!(!attempt(&mut store, worker, false, true, boundary));
+    assert!(!attempt(&mut store, PrincipalId(d(61)), Change::None, false, boundary));
+    assert!(!attempt(&mut store, worker, Change::None, true, boundary));
     let mut replaced = a.worker_key;
     replaced[0] ^= 1;
-    assert!(!attempt(&mut store, principal(&replaced), true, false, boundary));
+    for change in [Change::NewWorker, Change::BothWorkers] {
+        assert!(!attempt(&mut store, principal(&replaced), change, false, boundary));
+    }
+    assert!(!attempt(&mut store, worker, Change::BothHeads, false, boundary));
     for changed in [
         AssignmentControlBoundaryV2 { populated_inputs: d(99), ..boundary },
         AssignmentControlBoundaryV2 { input_count: 2, ..boundary },
@@ -314,9 +332,9 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
         AssignmentControlBoundaryV2 { before_delta_end: 2, ..boundary },
         AssignmentControlBoundaryV2 { before_delta_end: 4, ..boundary },
     ] {
-        assert!(!attempt(&mut store, worker, false, false, changed));
+        assert!(!attempt(&mut store, worker, Change::None, false, changed));
     }
-    assert!(attempt(&mut store, worker, false, false, boundary));
+    assert!(attempt(&mut store, worker, Change::None, false, boundary));
 }
 
 #[test]
