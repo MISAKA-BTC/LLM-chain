@@ -203,6 +203,26 @@ fn check_cutoff(custody: u64, margin: u64, refund_at: u64, refund_before: u64) -
     Ok(())
 }
 
+// A price breakdown with the right grand total can still swap surplus
+// for capital. Check the literal C legs independently, including while
+// reopening an earlier receipt after further partial payments.
+fn check_legs(s: &Selected, f: &FundingRow) -> io::Result<()> {
+    let basis = s.basis.as_ref().ok_or_else(held)?;
+    if s.schedule.as_bytes() != f.basis.schedule.0
+        || f.initial_locked != basis.original_locked
+        || f.surplus.remaining != basis.surplus
+        || f.surplus.remaining != f.surplus.initial
+        || f.capital.remaining != s.close.retained_capital
+        || f.capital.remaining != f.capital.initial
+        || s.paid.checked_add(s.fee_remaining) != Some(f.fee.initial)
+        || f.fee.burned != 0
+        || f.fee.refunded != 0
+    {
+        return Err(held());
+    }
+    Ok(())
+}
+
 impl CaseRelayArchive<'_> {
     fn current(&self, s: &Selected, limits: AssignmentBodyLimitsV2, max: u32) -> io::Result<&Transaction> {
         let f = self.funding;
@@ -307,14 +327,13 @@ impl PaymentCandidate {
             || s.recipient != kaspa_hashes::blake2b_512_address_payload(&a.worker_key)
             || s.original != native_assignment_outpoint_v2(f.original_outpoint)
             || s.current != f.current_outpoint.map(native_assignment_outpoint_v2)
-            || s.schedule.as_bytes() != f.basis.schedule.0
             || !matches!(s.charge, Charge::Unpaid { .. })
         {
             return Err(held());
         }
-        if self.input_amount != s.basis.ok_or_else(held)?.current_locked
-            || f.initial_locked != s.basis.ok_or_else(held)?.original_locked
-        {
+        check_legs(s, f)?;
+        let basis = s.basis.as_ref().ok_or_else(held)?;
+        if self.input_amount != basis.current_locked {
             return Err(held());
         }
         let (open, _) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(a, archive.open_frame, archive.open_record)
@@ -323,6 +342,26 @@ impl PaymentCandidate {
         let AssignmentFundingRelayProfileV2::RequiresRelayV2 { policy, .. } = &open.material.funding_relay else {
             return Err(held());
         };
+        // Reconstruct the original op8/op9 service bounds, not a schedule
+        // selected at today's tip. The maximum includes retired provers.
+        let m = &open.material;
+        let attempts = u64::from(m.positive_policy.max_attempts);
+        let record = misaka_palw_positive_contract::record::wire_size(m.job.exact_decode_tokens).map_err(|_| held())?;
+        let retained = a.source_consent.budget.retained_bytes.max(m.positive_policy.max_case_journal_bytes);
+        let relay_bytes = misaka_palw_positive_contract::assignment::funding_relay_policy::case_relay_bound_retained_bytes_v2(
+            policy.max_account_continuations,
+        )
+        .map_err(|_| held())?;
+        if basis.tariff != m.native_preimages.case_fees
+            || m.source.digest != f.basis.source_catalog
+            || basis.catalog.units != m.source.units
+            || basis.catalog.opening_bytes != m.source.opening_bytes
+            || f.basis.mandatory_relations.checked_mul(attempts) != Some(basis.max_relations)
+            || record.checked_mul(attempts) != Some(basis.max_record_bytes)
+            || retained.checked_add(relay_bytes) != Some(basis.retained_bytes)
+        {
+            return Err(held());
+        }
         let previous = archive.bound_authorization;
         let custody = archive.bound_custody;
         relay.check_case_predecessor_v2(a, archive.case, f, previous, custody).map_err(|_| held())?;

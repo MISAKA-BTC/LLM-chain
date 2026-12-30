@@ -5,6 +5,14 @@ use super::*;
 use kaspa_consensus_core::{palw_positive_assignment_funds_v2::case_funding_coin_matches_v2, palw_positive_rows_v2::PositiveRowsV2};
 use misaka_palw_positive_contract::{native::NativeRowKey, rows::NativeRowBody};
 
+mod posted;
+
+struct Prior {
+    auth: Authorization,
+    custody: Custody,
+    funds: FundingRow,
+    receipt: posted::Original,
+}
 // Do not price an old carrier at the current mempool minimum. Reconstruct
 // its exact fee partition and compare it to the retained charge material.
 pub(super) fn spent_fee(
@@ -80,7 +88,8 @@ fn pending(
     settlement: &Position,
     (spend, locked): (&Transaction, &UtxoEntry),
     terms_id: Hash64,
-) -> io::Result<Box<(Authorization, Custody)>> {
+    delivery: &Delivery,
+) -> io::Result<Box<Prior>> {
     let s = report.status.as_ref().map_err(|_| held())?;
     let rows = PositiveRowsV2::new(&before.state);
     let read = |key| rows.read(key).map_err(|_| held())?.map(|row| row.body).ok_or_else(held);
@@ -98,12 +107,12 @@ fn pending(
     let NativeRowBody::Funding(current) = read(NativeRowKey::Funding(used.case))? else { return Err(held()) };
     let debit = spend.inputs.first().ok_or_else(held)?;
     let (payer, _) = all_unlock(&debit.signature_script)?;
+    check_legs(s, &current)?;
     let at = auth.origin;
     let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     if t.id().0 != terms_id.as_bytes()
         || a.assignment.bundle.terms.network.0 != network.as_bytes()
         || s.recipient != blake2b_512_address_payload(&a.assignment.worker_key)
-        || s.schedule.as_bytes() != current.basis.schedule.0
         || s.original != native_assignment_outpoint_v2(current.original_outpoint)
         || t.assignment.0.0 != s.assignment.as_bytes()
         || used.case.0.0 != s.case.as_bytes()
@@ -121,13 +130,15 @@ fn pending(
     check_registered_at(at.accepted_daa, settlement.accepted_daa, t.register_before_daa, t.funding_admission_before_daa)?;
     check_case_relay_continuation_account_v2(&t, &a.assignment, &current, at).map_err(|_| held())?;
     poster::selected_pair(params, &auth, &custody, payer, before.parent_daa)?;
-    Ok(Box::new((auth, custody)))
+    let receipt = posted::original(&before.state, report, delivery, &a.assignment)?;
+    Ok(Box::new(Prior { auth, custody, funds: current, receipt }))
 }
 
 pub(in crate::positive_source::candidate::relay) async fn reopen(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
     report: &Observation,
+    (delivery, payment_carrier): (&Delivery, Hash64),
     settlement: &Position,
     (spend, locked): (&Transaction, &UtxoEntry),
     saved: &Transaction,
@@ -140,9 +151,10 @@ pub(in crate::positive_source::candidate::relay) async fn reopen(
         if header.daa_score != settlement.accepted_daa || header.blue_score != settlement.accepted_blue_score {
             return Err(held());
         }
-        pending(params, &before, report, settlement, (spend, locked), terms_id)?
+        pending(params, &before, report, settlement, (spend, locked), terms_id, delivery)?
     };
-    let (auth, custody) = &*pair;
+    Box::pin(posted::confirm(client, params, report, payment_carrier, &pair)).await?;
+    let Prior { auth, custody, .. } = &*pair;
     let at = auth.origin;
     let position = Position {
         accepting_block: Hash64::from_bytes(at.accepting_block.0),

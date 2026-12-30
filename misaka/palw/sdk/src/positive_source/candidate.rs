@@ -275,6 +275,7 @@ async fn accepted_with_inputs<T>(
 }
 
 struct Delivery {
+    duty_carrier: Hash64,
     scope: SourceScopeV2,
     carrier: Hash64,
     ordered_carrier_index: Option<u32>,
@@ -298,7 +299,7 @@ async fn selected_delivery(client: &(impl RpcApi + ?Sized), params: &Params, rep
     // The receipt identifies its actual signed op3. A different request
     // covering the same unit can observe this debt but cannot replace it.
     let duty_position = Position::source(duty)?;
-    let (_, _, (original, scope)) = accepted_carrier(client, params, report, s, &duty_position, |_, tx| {
+    let (duty_carrier, _, (original, scope)) = accepted_carrier(client, params, report, s, &duty_position, |_, tx| {
         PositiveSourcePaymentV2::source_scope_for_unit_v2(s.case, tx, report.query.unit, b.catalog.units).ok_or_else(held)
     })
     .await?;
@@ -328,7 +329,7 @@ async fn selected_delivery(client: &(impl RpcApi + ?Sized), params: &Params, rep
     if selected_source_accounting(client, report.genesis, report.query).await? != *report {
         return Err(held());
     }
-    Ok(Delivery { scope, carrier, ordered_carrier_index, payload })
+    Ok(Delivery { duty_carrier, scope, carrier, ordered_carrier_index, payload })
 }
 
 /// Resolve the local unit's kind and source from the duty actually cited by
@@ -373,7 +374,7 @@ pub async fn selected_scoped_source_candidate(
     if amount == 0 || amount > s.unpaid || amount > s.fee_remaining {
         return Err(held());
     }
-    let Delivery { scope, carrier, ordered_carrier_index, payload } = selected_delivery(client, params, report).await?;
+    let Delivery { scope, carrier, ordered_carrier_index, payload, .. } = selected_delivery(client, params, report).await?;
     let candidate = PaymentCandidate {
         carrier,
         ordered_carrier_index,
