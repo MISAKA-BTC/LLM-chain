@@ -2511,3 +2511,28 @@ M01〜04・S12・C03・R27は静的確認。moe3_orderのaccepted_for_marketが�
 ### ①への引継ぎ
 
 `ea5bcf5ed5` からRust 16ファイル +770/−53、新規回帰7件。新規残高台帳・DB・署名形式・wire変更なし。累積構文検査はLLMarket Rust 927、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先LLMarket `6172117cb8`、Studio `44faee8`。Studio作業枝は `867deae` のまま。AGENTS.mdの既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。①は型検査・ビルド・対象回帰・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds216)、R19独立監査、R63資源実測、R66性能を担当。公開操作・資金操作・配備・pushなし。
+
+<a id="handoff217"></a>
+## 第217回　役務料、失敗時の原本、復旧時の受理位置とTB1初代履歴
+
+[99行](t13-implementation-finish92.md)は静的な実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。TB1の追加条件は元の99行に加算しない。[①への手順](t13-recovery-closure-drill.md#funds217)は全46行とTB1追加6群に適用。
+
+### R01系9件
+
+`e9baf5ffde`。元の料金表でAと追加Jを計量する。単価の複製と個別の票比較を削除。measured_feesを使い登録時点で受付額と将来の保管分の必要額を算出し、票自体のdigestや自己申告額に依存せず同じ固定幅DATAを生成する。check_selectedでは実受理の原本と全項目を比較する。未確認の保管は未決のまま。回帰 `admission_is_priced_before_any_confirmation_and_cannot_spend_the_retention_budget` と拡張 `retention_reopens_exact_typed_receipt_and_pays_only_unsettled_units`。登録時と終端の上限、未取得、実測欠落、金額と支払行の同時差替えを区別。
+
+`5fdf0b0400`。Jの次の分割支出時に、check_replayed_join_service_v2から元の支払位置を開き、同じ受取人への別口の支出を飛び越えて数値ordinalの二分探索で一つ前の当該口の支払を特定。実際の原資、R2の前任、役務区分、金額と一回消費を正逆の差分とarchiveで照合。拡張 `personal_service_replays_one_atomic_debit_with_the_selected_r2_and_literal_worker_output`。履歴欠落や既払額の差替えを拒否。
+
+新規受付時に必須検査の実workを渡すwriter、署名済み追加目録・前任・交代順、専用搬送と原本取得、閉鎖予約、実支払から全額精算・両IBDの接続が残る。旧Openのmax_replay_workは予約上限。新版の必須実績に流用しない。旧版の未割当operationは拒否を維持。
+
+### R06系5件とR05・R17
+
+`d546608825`。CourtPaymentAuditV3が失敗確定・初回ロック時点のPublish、First、Nextの署名済み履歴を保持し、check_cut_childで当時の子状態と照合。回帰 `a_publish_only_cut_preserves_provider_approvals_before_a_later_first_at_the_same_clock`。後続の同時刻のFirstは当時の入金に含めない。保管の全期間履行・失権を示す認証原本が不足する間は対価を留保する。
+
+`1d440eb561`。既払原本から支払確定の実ブロックとDAA、当時の実支払行を再取得。履歴を取得できなければexternalPaymentsAtAcceptancePointで保留。回帰 `recovered_acceptance_requires_the_exact_paid_row_and_daa_at_a_reviewed_endpoint`、`one_intermediate_opening_checks_a_settlement_and_another_requests_signed_prefix`。独立承認、既払原本、再計算器、発効表と全writerの復帰は未確認。未採択の解除条件は追加しない。
+
+### TB1直接起動と統合
+
+`7d233694de` で統合枝 `348a9547dc` を取り込んだ。cycle.rsとpublication/initial.rsの競合は旧初代復旧に対応する統合版の準備下限・直接起動検査を採用して解消。`65b951554a` で専用枝の旧Job照合を直接起動にも接続。初代の開始取引・元のROLE・4席の順序と鍵・当初の期限・networkを受付時点で確認する。交代後に旧任期の新規Jobを認めない。拡張 `four_registrations_then_one_direct_start_round_trips_every_delta`、互換 `retained_initial_job_keeps_its_recovery_keys_and_service_window_after_handover`。自然当選、同任期の連続Final、実際の委員会交代は別途実証が必要。
+
+統合枝由来を除くRust変更は19ファイル +697/−206、新規回帰4件。追加台帳、DB・wire・署名形式の変更なし。統合後の累積構文検査はLLMarket Rust 1,016、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studioは `867deae`、統合先 `44faee8`。AGENTS.mdの未コミット内容を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予算の予約額に満たずプレビューのみ。型検査、ビルド、回帰実行、実動とR19独立監査、R63資源実測、R66性能は①。公開発効・資金操作・配備・pushなし。
