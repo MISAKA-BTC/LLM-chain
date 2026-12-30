@@ -276,6 +276,22 @@ fn family_capacity(public: Option<ForkActivation>, supplier: Option<ForkActivati
     Err("TFO2 coexistence needs full prefix and funding input capacity before AUTH_LIMITS_V1")
 }
 
+// Concrete op12 release probes, all inputs ML-DSA-87. Ordinary validation
+// and Full capture each check the locked input and a separate fee input.
+const PAYMENT_INPUT_CHECKS: u64 = 2 * 2;
+// Quote::close with three original roles, one Open input, no joins and
+// a surviving A lock. Check the old R pair, the registration pair and its
+// Full input, then one successor pair shared by the raw payment owner.
+// The last control (Expire or signed Cancel) is priced separately.
+const CONTINUING_POSTER_CHECKS: u64 = PAYMENT_INPUT_CHECKS + 3 + 1 + 2 + (2 + 1) + 2;
+const TWO_INPUT_CANCEL_CHECKS: u64 = CONTINUING_POSTER_CHECKS + 2 + 2; // signatures and archived inputs
+// Quote::case without relay or joins. Authenticate Result, consent and
+// three roles once. Open has one input and BindResult is read in both
+// journals. Witness, one ExactFrame and Finish each have one Full input.
+// The opening is shared, but the packet is checked in the payment preview,
+// rehearsal and application. This lower bound excludes all P votes.
+const CASE_PAYMENT_FLOOR: u64 = PAYMENT_INPUT_CHECKS + (2 + 3) + (1 + 2) + 3 + 1 + 3;
+
 // Object 176 is selected only by the joint Assignment and Positive
 // fences. They have no sunset. An earlier cut can therefore have open
 // rights at the new boundary, and a later cut can create them afterwards.
@@ -286,19 +302,11 @@ fn assignment_capacity(court: ForkActivation, assignment: ForkActivation, relay:
         return Ok(());
     }
     let fits = |checks| Scheme::MlDsa87.cost().times(checks).is_ok_and(|usage| usage.fits(TX_MAX));
-    // One ordinary spending input. Unused Expire needs two walks of
-    // three roles, Open and Expire inputs. A continuing R adds two
-    // package + Full checks per walk and one binding of both signatures.
-    let unused = 1 + 2 * (3 + 1 + 1);
-    if relay != ForkActivation::never() && !fits(unused + 2 * (2 + 1) + 2) {
-        return Err("Assignment op12 continuing R exceeds AUTH_LIMITS_V1 even for unused Expire without joins");
+    if relay != ForkActivation::never() && !fits(TWO_INPUT_CANCEL_CHECKS) {
+        return Err("Assignment op12 continuing R exceeds AUTH_LIMITS_V1 after a two-input Cancel");
     }
-    // Cooperative unused returns can fit. A consumed Case must re-open
-    // both signed bundles (pin and owner), the Open roles, payer and
-    // both miner checks in UTXO qualification and selected application.
-    // This excludes later events and Full inputs.
-    if !fits(1 + 2 * (2 + 2 + 3 + 1 + 2)) {
-        return Err("Assignment op12 Case settlement exceeds AUTH_LIMITS_V1 even before archived inputs");
+    if !fits(CASE_PAYMENT_FLOOR) {
+        return Err("Assignment op12 Case settlement with Witness, ExactFrame and Finish exceeds AUTH_LIMITS_V1 before P votes");
     }
     // Larger ceilings would still need exact variable-length replay
     // and P vote pricing above the current rejection floors.
@@ -410,9 +418,30 @@ mod tests {
             assert!(assignment_capacity(first, start, off).unwrap_err().contains("Case settlement"));
             assert!(assignment_capacity(first, start, later).unwrap_err().contains("continuing R"));
         }
-        // Existing, cooperative, unused close under the original table
-        // has no Case reconstruction and no registered successor.
-        assert!(super::super::Scheme::MlDsa87.cost().times(1 + 2 * (3 + 2 + 2)).unwrap().fits(super::super::TX_MAX));
+    }
+
+    #[test]
+    fn assignment_release_distinguishes_shared_close_from_extra_inputs_and_case_replay() {
+        use super::super::{BLOCK_MAX, Scheme, TX_MAX};
+        let ml = Scheme::MlDsa87.cost();
+        // Without R, Cancel reopens three roles, Open and Cancel inputs
+        // and the two cancellation signatures exactly once.
+        let cooperative = ml.times(PAYMENT_INPUT_CHECKS + 3 + 1 + 1 + 2).unwrap();
+        assert_eq!(cooperative.checks, 11);
+        assert!(cooperative.fits(TX_MAX));
+        let expired = ml.times(CONTINUING_POSTER_CHECKS + 1).unwrap();
+        let cancelled = expired.add_checked(ml.times(2).unwrap()).unwrap();
+        assert_eq!(expired.checks, 16);
+        assert_eq!(cancelled.checks, 18);
+        assert!(expired.fits(TX_MAX) && cancelled.fits(TX_MAX));
+        let extra_input = ml.times(TWO_INPUT_CANCEL_CHECKS).unwrap();
+        assert_eq!(extra_input, cancelled.add_checked(ml).unwrap());
+        for probe in [extra_input, ml.times(CASE_PAYMENT_FLOOR).unwrap()] {
+            assert_eq!(probe.checks, 19);
+            assert_eq!(probe.auth_bytes, 137_161);
+            assert!(probe.checks <= TX_MAX.checks && probe.units <= TX_MAX.units);
+            assert!(probe.auth_bytes > TX_MAX.auth_bytes && !probe.fits(TX_MAX) && probe.fits(BLOCK_MAX));
+        }
     }
 
     #[test]
