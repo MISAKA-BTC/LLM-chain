@@ -206,6 +206,10 @@ impl Approved<'_> {
 
     fn predecessor(&self, evidence: &Path, source: &Path, operator: Hash64, input: &Request) -> io::Result<ManifestV1> {
         self.check_request(input)?;
+        sources::with_cold_inputs(evidence, source, input, || self.read_predecessor(evidence, source, operator, input))
+    }
+
+    fn read_predecessor(&self, evidence: &Path, source: &Path, operator: Hash64, input: &Request) -> io::Result<ManifestV1> {
         let prior = read(&evidence.join(companion::OWNER))?;
         let target = read(source)?;
         prior.check_pins(self.old, self.old.digest)?;
@@ -2094,6 +2098,14 @@ mod tests {
         let owner = q.evidence.join(companion::OWNER);
         fs::write(&owner, &bytes).unwrap();
         assert_eq!(predecessor(pin).unwrap(), q.manifest);
+        // Even before the paid export is mounted, the corrected reader
+        // must reject a second path aliasing the same distribution.
+        let distinct = external.path().join("distribution");
+        fs::hard_link(&input.manifest, &distinct).unwrap();
+        assert!(approved.predecessor(&q.evidence, &distinct, pin, &input).is_err());
+        fs::remove_file(&distinct).unwrap();
+        fs::copy(&input.manifest, &distinct).unwrap();
+        assert_eq!(approved.predecessor(&q.evidence, &distinct, pin, &input).unwrap(), q.manifest);
         assert!(predecessor(q.operator).is_err());
         fs::write(&owner, borsh::to_vec(&next).unwrap()).unwrap();
         assert!(predecessor(pin).is_err());
