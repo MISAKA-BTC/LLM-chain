@@ -85,14 +85,16 @@ impl ServiceBalance {
             }
             result.held = 0;
             result.judgment = release.adjudicator.map(|to| (to, release.fees.adjudication));
-            // Returned shares are already in the original refund. An
-            // unsigned service outcome cannot remove a positive hold.
+            // Generic books can apportion a failed share. Native Publish,
+            // First and Next grant no individual forfeiture authority.
+            // Reject even a zero-valued forfeiture before projecting
+            // a refund, independently of equal total or payee.
             for (recipient, share) in shares {
                 use court::settlement::StorageAllocation;
                 let amount = match share {
                     StorageAllocation::Zero => 0,
                     StorageAllocation::Reserved(amount) => amount,
-                    StorageAllocation::Returned(_) => continue,
+                    StorageAllocation::Returned(_) => return Err(invalid()),
                 };
                 result.storage.insert(recipient, amount);
             }

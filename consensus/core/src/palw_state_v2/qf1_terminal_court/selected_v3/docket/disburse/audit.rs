@@ -189,17 +189,35 @@ impl CourtPaymentAuditV3 {
         })
     }
 
+    #[cfg(test)]
     fn credits(&mut self, claim: Hash64, before: &Accounts, after: &Accounts) -> io::Result<()> {
+        assert!(self.legs.is_none());
+        self.credits_at(claim, before, after, 0)
+    }
+
+    fn credits_at(&mut self, claim: Hash64, before: &Accounts, after: &Accounts, clock: u64) -> io::Result<()> {
         visit(before, after, invalid, |id, to, n, purpose| {
             let source = self.sources.get_mut(&id).filter(|s| s.claim == claim).ok_or_else(invalid)?;
             let segment = self.recipients.get_mut(&to).ok_or_else(invalid)?;
-            segment.remaining = segment.remaining.checked_sub(n).ok_or_else(invalid)?;
+            let remaining = segment.remaining.checked_sub(n).ok_or_else(invalid)?;
             if let Some(legs) = &mut self.legs {
+                // Use the actual part position in this selected balance.
+                // A judgment or refund uses the writer's terminal position,
+                // never the position of the later coinbase drain.
+                let at = match purpose {
+                    ServicePurpose::Delivery(i) => after.get(&id).and_then(|b| b.delivery.get(i as usize)).ok_or_else(invalid)?.0,
+                    ServicePurpose::Judgment | ServicePurpose::Refund => terminal_position(self.current_block, clock),
+                };
+                if at.ms != clock {
+                    return Err(invalid());
+                }
                 legs.observe(
                     upload::ServiceCredit { source: id, recipient: to, amount: n, block: self.current_block, purpose },
+                    at,
                     segment,
                 )?;
             }
+            segment.remaining = remaining;
             if let Some(cut) = &mut source.miss {
                 cut.credit_on(self.current_block, self.edge, segment.drained, n)?;
             }
@@ -301,7 +319,7 @@ impl CourtPaymentAuditV3 {
                     }
                     self.receipts.rewind(block, previous.as_ref().map(|j| &j.book), &next.book, &next.balances)?;
                     let balances = previous.map(|j| j.balances).unwrap_or_default();
-                    self.credits(claim, &balances, &next.balances)?;
+                    self.credits_at(claim, &balances, &next.balances, next.book.times.clock)?;
                 }
                 Entry::Payout { key, old: Some(p), new: None } => {
                     let (transaction, _) = payout.ok_or_else(invalid)?;

@@ -35,7 +35,7 @@ impl ServiceIds {
         Ok(Self { deposit, terminal })
     }
 
-    pub(super) fn credit_id(&self, c: ServiceCredit, at: Position) -> io::Result<Hash64> {
+    pub(crate) fn credit_id(&self, c: ServiceCredit, at: Position) -> io::Result<Hash64> {
         let (base, role, index) = match c.purpose {
             ServicePurpose::Delivery(i) => (self.deposit, 0u8, i),
             ServicePurpose::Judgment => (self.terminal.ok_or_else(invalid)?, 1, 0),

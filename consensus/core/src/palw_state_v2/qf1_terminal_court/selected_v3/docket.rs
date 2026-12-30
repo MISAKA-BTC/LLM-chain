@@ -97,8 +97,12 @@ impl Selected {
     }
 }
 
+fn terminal_position(block: Hash64, ms: u64) -> Position {
+    Position { block, ms, group: u32::MAX, order: u32::MAX }
+}
+
 fn judgment_position(at: Position) -> Position {
-    Position { group: u32::MAX, order: u32::MAX, ..at }
+    terminal_position(at.block, at.ms)
 }
 
 impl Journal {
@@ -280,7 +284,7 @@ impl Journal {
         Ok(())
     }
     fn finish(&mut self, now: Observed) -> io::Result<()> {
-        let cut = Position { block: now.block, group: u32::MAX, order: u32::MAX, ms: now.ms };
+        let cut = terminal_position(now.block, now.ms);
         // Pending provider shares remain exclusively bound and cannot be
         // paid out on missing evidence. This is the gross reserve before
         // any proved non-performance, not a successful delivery receipt.

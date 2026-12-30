@@ -143,6 +143,33 @@ impl Receipts {
 mod tests {
     use super::*;
     #[test]
+    fn a_failed_provider_set_cannot_redirect_a_native_hold_even_if_the_share_rounds_to_zero() {
+        use court::settlement::Provider;
+        let h = Hash64::from_u64_word;
+        let (mut first, part) = upload::test_filing_prefix();
+        let e = first.entries.get_mut(&part.case).unwrap();
+        let q = &mut e.start.quote;
+        q.providers = vec![Provider { recipient: h(31), bytes: q.storage - 1 }, Provider { recipient: h(32), bytes: 1 }];
+        let at = terminal_position(h(91), part.accepted.ms + 1);
+        let release = |failed| {
+            let mut book = first.clone();
+            book.sweep(at, &BTreeMap::from([(part.case, failed)])).unwrap();
+            book
+        };
+        let current = release(BTreeSet::new());
+        let balance = ServiceBalance::derive(&current, part.case).unwrap();
+        assert_eq!(balance.storage, BTreeMap::from([(h(31), 5), (h(32), 0)]));
+        for (provider, extra) in [(h(31), 5), (h(32), 0)] {
+            let changed = release(BTreeSet::from([provider]));
+            let r = changed.checked_release(part.case).unwrap();
+            // The arithmetic alone is consistent. Neither outcome is
+            // an authenticated storage record in the native profile.
+            assert_eq!(r.fees.refund, balance.refund.unwrap().1 + extra);
+            assert!(money::derive(&changed).is_err());
+        }
+    }
+
+    #[test]
     fn selected_refund_reopens_unused_storage_but_never_consumes_a_signed_provider_hold() {
         use court::{accepted::Announcement, settlement::Provider};
         let h = Hash64::from_u64_word;
@@ -153,10 +180,12 @@ mod tests {
         s.quote.storage = 2048;
         s.booked.remaining[7] = 2048;
         e.remaining += 5;
+        // The payer refund and the delivery use the same destinations
+        // as two provider accounts. Neither pays that provider's hold.
         s.quote.providers = vec![
-            Provider { recipient: h(31), bytes: 1024 },
-            Provider { recipient: h(32), bytes: 1023 },
-            Provider { recipient: h(33), bytes: 1 },
+            Provider { recipient: s.refund, bytes: 1024 },
+            Provider { recipient: e.parts[0].fee_recipient, bytes: 1023 },
+            Provider { recipient: h(51), bytes: 1 },
         ];
         let providers: Vec<_> = s.quote.providers.iter().map(|p| p.recipient).collect();
         let approvals = providers.iter().map(|&actor| upload::Approval { actor, signature: vec![1] }).collect();
@@ -207,7 +236,7 @@ mod tests {
         end.sweep(at, &[(part.case, BTreeSet::new())].into()).unwrap();
         let before = money::derive(&first).unwrap();
         let after = money::derive(&end).unwrap();
-        assert_eq!(after[&source].storage, BTreeMap::from([(h(31), 3), (h(32), 2), (h(33), 0)]));
+        assert_eq!(after[&source].storage, BTreeMap::from([(refund, 3), (to, 2), (h(51), 0)]));
         assert_eq!(after[&source].refund, Some((refund, 15))); // 5 each for unused delivery, judgment and storage
         let setup = |rows: &[Carrier]| -> io::Result<CourtPaymentAuditV3> {
             let mut audit = CourtPaymentAuditV3::default();
@@ -228,12 +257,12 @@ mod tests {
         assert_eq!(audit.receipts.reserves.len(), 2);
         audit.current_block = at.block;
         audit.receipts.rewind(at.block, Some(&first), &end, &after).unwrap();
-        audit.credits(claim, &before, &after).unwrap();
+        audit.credits_at(claim, &before, &after, end.times.clock).unwrap();
         let output = crate::api::CourtDrainV3 { block: h(89), transaction: h(90), index: Some(2), value: 5 };
         audit.drain_selected(palw_panel_payout_key_v1(&to), to, 5, Some(output));
         audit.current_block = start;
         audit.receipts.rewind(start, None, &first, &before).unwrap();
-        audit.credits(claim, &Accounts::new(), &before).unwrap();
+        audit.credits_at(claim, &Accounts::new(), &before, first.times.clock).unwrap();
         assert_eq!(audit.finish_claim(claim).unwrap(), (1, 5, 15));
     }
 
