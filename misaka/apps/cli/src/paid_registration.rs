@@ -400,6 +400,18 @@ impl RegistrationIntent {
     }
 
     pub fn slot(&self) -> u64 { self.0.slot }
+    /// Preliminary capacity check only. The native slot still reserves the
+    /// complete quote, including bond and liability, against the actual parent.
+    pub fn quoted_reward(&self) -> Result<u64, Box<dyn std::error::Error>> {
+        let amount = match &self.0.quote {
+            Quote::Encoded(path) => borsh::from_slice::<Moe2PreDrawQuote>(&read(path, 4096)?)?.limits.max_reward,
+            Quote::Limits { limits, .. } => limits.max_reward,
+        };
+        if amount == 0 { return Err("empty paid reward quote".into()); }
+        Ok(amount)
+    }
+
+    pub fn accepted_model_decision(&self) -> Hash64 { self.0.accepted }
     pub fn deadline(&self) -> u64 { self.0.deadline_exclusive }
     /// Check profile-specific public inputs even while the assignment is pending.
     pub fn check_quote_authority(&self, p2: bool) -> Result<(), Box<dyn std::error::Error>> {

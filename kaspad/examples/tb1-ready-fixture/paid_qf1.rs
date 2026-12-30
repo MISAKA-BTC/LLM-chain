@@ -4,6 +4,8 @@ pub(super) use hex64::{Funding, accepted_body, randomness};
 use hex64::{check_moe3_funding_source, fund, hex, read, seed};
 #[path = "model_capital.rs"]
 pub(super) mod model_capital;
+#[path = "paid_ancestry.rs"]
+mod paid_ancestry;
 
 use kaspa_consensus_core::{
     Hash64,
@@ -622,6 +624,7 @@ pub(super) fn inspect(params: &Params, state: &PalwChainStateV2, args: &[String]
 /// Read the receipt at its carrying block for comparison across the public fleet.
 pub(super) fn inspect_public_final(
     params: &Params, state: &PalwChainStateV2, committed: Hash64, args: &[String], profile_sha256: Option<&str>,
+    ordinary_devnet_final: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
         coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
@@ -685,6 +688,12 @@ pub(super) fn inspect_public_final(
     if let Some(digest) = profile_sha256 {
         report["profileSha256"] = serde_json::json!(digest);
     }
+    if ordinary_devnet_final {
+        if !params.is_paid_devnet() || profile_sha256.is_some() {
+            return Err("ordinary isolated Final requires paid Devnet".into());
+        }
+        report["ordinaryPaidFinal"] = serde_json::json!(true);
+    }
     match witness {
         [] => (),
         [original_file, close_file, approval_files @ ..] if approval_files.len() <= 1 => {
@@ -720,9 +729,23 @@ pub(super) fn inspect_public_final(
             let (exec_publication, panel_close, panel_publication) = state.tb1_certificate_pair_for_duty(close.hash(), &draw)
                 .ok_or("Final G14 duty has no matching EXEC and PANEL certificate pair")?;
             report["tb1"] = serde_json::json!({"execCertificate":exec_publication,"panelClose":panel_close,"panelCertificate":panel_publication});
-            // Only the isolated outage drill requests a generation descriptor. Bind
-            // its recovery to the exact preparation used by this paid EXEC.
-            if params.is_paid_devnet() && params.palw_tb1_generation.is_some_and(|r| r.restart.is_some()) {
+            if ordinary_devnet_final {
+                let ready = ExecCloseCarrier::preparation_from_block(&close, params.max_block_mass as usize)
+                    .map_err(|_| "missing selected EXEC preparation")?;
+                let epoch = state.tb1_common_prepared_epoch(ready)?.ok_or("missing selected common epoch")?;
+                let joint = state.tb1_common_joint_ready(epoch.assignment)?.ok_or("missing selected Joint Ready")?;
+                let authority = state.tb1_cohort_authority(epoch.assignment)?.ok_or("unbound paid cohort")?;
+                if !joint.matches_common(&epoch) || joint.block != ready || epoch.authority_id != Some(authority) {
+                    return Err("paid EXEC does not use the selected Joint Ready and authority".into());
+                }
+                let ancestry = paid_ancestry::selected(params, state, &epoch)?;
+                let predecessor = ancestry.first().map(|edge| edge.predecessor);
+                report["cohort"] = serde_json::json!({"assignment":epoch.assignment,"authority":authority,
+                    "generation":epoch.epoch_number,"jointReady":ready,"predecessor":predecessor,"ancestry":ancestry});
+            }
+            // A restart policy is also present during ordinary operation. Only
+            // an outage audit certifies an actual emergency start for this EXEC.
+            if !ordinary_devnet_final && params.is_paid_devnet() && params.palw_tb1_generation.is_some_and(|r| r.restart.is_some()) {
                 use kaspa_consensus_core::palw_tb1::{
                     common_role::handover::{authorization::Statement, restart::ledger},
                     exec_close_carrier::ExecCloseCarrier, rebootstrap::RecoveryPurpose,

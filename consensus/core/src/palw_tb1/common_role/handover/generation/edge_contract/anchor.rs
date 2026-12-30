@@ -74,9 +74,19 @@ pub fn selected(params: &Params, state: &PalwChainStateV2, assignment: Hash64) -
     let source = common_round_ref(decision.predecessor, RecoveryPurpose::Role);
     let result = state.tb1_common_role_assignment(source)?.ok_or_else(invalid)?;
     let freeze = state.tb1_common_role_freeze(source)?.ok_or_else(invalid)?;
-    let origin = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
-    if origin.terms.genesis != rules.genesis
-        || origin.terms.valid_from_daa < rules.activation_daa
+    let valid_from = if let Some(start) = state.tb1_common_direct_start()? {
+        let config = crate::palw_tb1::direct::Config::selected(params)?;
+        start.validate(config, params)?;
+        if config.resolve(params)? != start.seats || params.palw_fast_final600_at(start.daa).is_none_or(|p| p.network != start.network) {
+            return Err(invalid());
+        }
+        start.service_from_daa
+    } else {
+        let origin = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
+        if params.palw_tb1_direct.is_some() || origin.terms.genesis != rules.genesis { return Err(invalid()); }
+        origin.terms.valid_from_daa
+    };
+    if valid_from < rules.activation_daa
         || decision.rules != rules.id()
         || decision.restart_enabled() != rules.restart.is_some()
         || decision.predecessor == assignment
@@ -1030,7 +1040,7 @@ pub fn from_selected(
     // booking. A live G1 still owns its signed cuts, never a synthetic CHO.
     Ok(match read_selected(params, native, tip, assignment, false)? {
         Some(holder::Evidence::Successor(projection)) => Some(projection),
-        Some(holder::Evidence::Initial(..)) | None => None,
+        Some(holder::Evidence::Initial(..) | holder::Evidence::Direct(..)) | None => None,
     })
 }
 
@@ -1049,6 +1059,21 @@ fn read_selected(
         }
         let round = common_round_ref(assignment, RecoveryPurpose::Role);
         let decision = state.tb1_generation_decision(assignment)?;
+        if let Some(first) = state.tb1_common_direct_start()? {
+            if params.palw_tb1_direct.is_none() { return Err(invalid()); }
+            if first.assignment == assignment {
+                if decision.is_some() || first.service_from_daa < rules.activation_daa { return Err(invalid()); }
+                live_initial = initial::live_source(
+                    rules.activation_daa, first.service_from_daa, first.service_until_exclusive,
+                    state.last_point().ok_or_else(invalid)?.daa_score, state.tb1_current_common_handover()?.is_some(), first.block,
+                )?;
+                if require_live && live_initial.is_none() { return Err(io::ErrorKind::WouldBlock.into()); }
+                snapshot = Some(None);
+                return Ok(());
+            }
+        } else if params.palw_tb1_direct.is_some() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         // G1 predates successor decisions. Retained legacy successors may
         // also lack a decision, but need a receipt and pre-Fence reservation.
         if decision.is_none()
@@ -1083,6 +1108,9 @@ fn read_selected(
     })?;
     if stable(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
     if let Some(source) = live_initial {
+        if params.palw_tb1_direct.is_some() {
+            return initial::verify_direct(params, native, tip, assignment, source, epoch).map(Some);
+        }
         let (receipt, keys) = initial::verify_live(params, native, tip, assignment, source, epoch)?;
         return Ok(Some(holder::Evidence::Initial(receipt, keys)));
     }

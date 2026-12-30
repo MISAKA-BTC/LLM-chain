@@ -17,6 +17,9 @@ OWNERS=(6,7)
 def derive(native,source,raw,*,first_window=False,single_final=False):
     need(source['candidate']==native['build']['sourceCommit']==provider.COMMIT,
          'private rule mismatch: different paid worker build')
+    ordered = first_window and not single_final
+    need((source.get('selectedSeries') is True) if ordered else 'selectedSeries' not in source,
+         'different initial or subsequent Job contract')
     return _calculate(native,source,raw,first_window=first_window,single_final=single_final)
 
 

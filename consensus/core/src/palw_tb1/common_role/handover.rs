@@ -11,6 +11,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
 pub mod authorization;
+pub mod conditional;
 pub mod generation;
 pub mod restart;
 

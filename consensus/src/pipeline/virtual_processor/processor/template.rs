@@ -85,6 +85,13 @@ fn base_recovery_stamp<E>(
 }
 
 impl VirtualStateProcessor {
+    pub(super) fn check_prefix_template(&self, daa: u64) -> Result<(), RuleError> {
+        if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile() {
+            profile.check_local_prefix_candidate(daa, false)?;
+        }
+        Ok(())
+    }
+
     fn template_declared_algo(&self, daa: u64) -> u8 {
         kaspa_consensus_core::pow_layer0::required_algo_id_for_mode(
             self.palw_required_algo_id,
@@ -328,6 +335,7 @@ impl VirtualStateProcessor {
     pub fn heartbeat_adapt_block_template(&self, mut template: BlockTemplate) -> Result<(BlockTemplate, u64), RuleError> {
         use kaspa_consensus_core::palw_heartbeat_v1 as hb;
         let virtual_state = self.virtual_stores.read().state.get().unwrap();
+        self.check_prefix_template(virtual_state.daa_score.max(template.block.header.daa_score))?;
         // **Refuse when the lane is not open, rather than hand back a block every peer rejects.**
         //
         // This is a public API. The daemon gates the miner on the same fence, but a caller that
@@ -537,6 +545,7 @@ impl VirtualStateProcessor {
         // Capture owned state, then warm WITHOUT a virtual/PALW store guard.
         let pruning = self.template_parent_pruning_guard_v1();
         let warm_virtual = self.virtual_stores.read().state.get().unwrap();
+        self.check_prefix_template(warm_virtual.daa_score)?;
         let prepared = self.prepare_template_parent_v1(&warm_virtual).map_err(template_parent_fault_v1)?;
         drop(pruning);
         check_budget(&[])?;
@@ -1782,6 +1791,7 @@ impl VirtualStateProcessor {
         // forwarded into the `BlockTemplate` so the mining manager can reconcile the mempool.
         dropped_attestation_shards: Vec<kaspa_consensus_core::block::AttestationTemplateDrop>,
     ) -> Result<BlockTemplate, RuleError> {
+        self.check_prefix_template(virtual_state.daa_score)?;
         // Audited callers have dropped their virtual UTXO guard and already
         // own the matching bond/claim snapshot. Alternate POVs remain legal.
         let pruning = self.template_parent_pruning_guard_v1();
@@ -1843,6 +1853,7 @@ impl VirtualStateProcessor {
         dropped_attestation_shards: Vec<kaspa_consensus_core::block::AttestationTemplateDrop>,
         exec_tx: bool,
     ) -> Result<BlockTemplate, RuleError> {
+        self.check_prefix_template(virtual_state.daa_score)?;
         // [`calc_block_parents`] can use deep blocks below the pruning point for this calculation, so we
         // need to hold the pruning lock.
         let _prune_guard = self.pruning_lock.blocking_read();

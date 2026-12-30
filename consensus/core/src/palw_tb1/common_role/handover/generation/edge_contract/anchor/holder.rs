@@ -1,12 +1,12 @@
-//! Holder-side observation of an already selected epoch. G1 has an accepted
-//! recovery and four funded key openings. Only a successor can carry the
-//! replayed edge booking. Neither observation grants signing authority.
+//! Holder-side observation of a direct start, a key-bound recovery or
+//! a successor with a replayed edge booking. No observation grants signing authority.
 use super::{ConsensusApi, Hash64, Params, Projection, initial::AcceptedInitial, invalid, stable};
 use crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch;
 use std::io;
 
 pub(super) enum Evidence {
     Initial(AcceptedInitial, [Hash64; 4]),
+    Direct(Edge, [Hash64; 4]),
     Successor(Projection),
 }
 
@@ -16,8 +16,7 @@ pub struct Edge {
     pub assignment: Hash64,
     pub generation: u64,
     pub authority: Hash64,
-    /// Approved successor profile. G1 retains its own recovery ruleset
-    /// and original signed first schedule in initial().0.selected.
+    /// Approved successor profile, distinct from the original G1 contract.
     pub successor_rules: Hash64,
     pub reservation: Hash64,
     pub transaction_id: Hash64,
@@ -39,6 +38,12 @@ pub struct Edge {
 impl Evidence {
     fn edge(&self, rules: Hash64, import_epoch: u64, publication: u64) -> io::Result<Edge> {
         Ok(match self {
+            Self::Direct(edge, _) => {
+                if (edge.successor_rules, edge.import_epoch, edge.publication) != (rules, import_epoch, publication) {
+                    return Err(invalid());
+                }
+                *edge
+            }
             Self::Initial(r, _) => {
                 let s = r.selected;
                 Edge {
@@ -108,18 +113,18 @@ impl Selected {
     pub fn initial(&self) -> Option<(&AcceptedInitial, &[Hash64; 4])> {
         match &self.evidence {
             Evidence::Initial(receipt, keys) => Some((receipt, keys)),
-            Evidence::Successor(_) => None,
+            Evidence::Direct(..) | Evidence::Successor(_) => None,
         }
     }
 
     pub fn successor(&self) -> Option<&Projection> {
         match &self.evidence {
-            Evidence::Initial(..) => None,
+            Evidence::Initial(..) | Evidence::Direct(..) => None,
             Evidence::Successor(p) => Some(p),
         }
     }
 
-    /// G1 retains its signed first schedule. Only a replayed successor
+    /// A direct G1 uses independent paid cycles. Only a replayed successor
     /// supplies a booking to the round worker. Validate before separating
     /// these variants so a missing current G1 can never select older cuts.
     pub fn checked_schedule(self, native: &dyn ConsensusApi, epoch: &CommonVssEpoch, tip: Hash64, import: u64)
@@ -130,21 +135,28 @@ impl Selected {
         }
         self.check_view(native, epoch)?;
         Ok(match self.evidence {
-            Evidence::Initial(..) => None,
+            Evidence::Initial(..) | Evidence::Direct(..) => None,
             Evidence::Successor(projection) => Some(projection),
         })
     }
 
-    /// Recheck immediately before acting on a retained observation. G1's
-    /// activated_at is the last owner key, not the recovery carrier.
+    /// Direct activation is the start carrier, after all four registrations.
+    /// A recovery activates on the last subsequent owner key.
     pub fn check_view(&self, native: &dyn ConsensusApi, epoch: &CommonVssEpoch) -> io::Result<()> {
         let e = &self.edge;
         check_view(native, e.tip, e.import_epoch, e.publication)?;
         let (authority_block, keys) = match &self.evidence {
+            Evidence::Direct(_, registrations) => {
+                if !direct_activation(e.source, epoch.activated_at, registrations, &epoch.key_blocks) {
+                    return Err(invalid());
+                }
+                (e.source, None)
+            }
             Evidence::Initial(_, keys) => (e.source, Some(keys)),
             Evidence::Successor(p) => (p.receipt().selected.certificate_block, None),
         };
-        if epoch.assignment != e.assignment
+        if epoch.direct_initial() != matches!(&self.evidence, Evidence::Direct(..))
+            || epoch.assignment != e.assignment
             || epoch.epoch_number != e.generation
             || epoch.authority_id != Some(e.authority)
             || epoch.authority_block() != Some(authority_block)
@@ -157,7 +169,8 @@ impl Selected {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             let selected = CommonVssEpoch::from_state(state)?.ok_or(io::ErrorKind::WouldBlock)?;
-            if selected.assignment != epoch.assignment
+            if selected.direct_initial() != epoch.direct_initial()
+                || selected.assignment != epoch.assignment
                 || selected.epoch_number != epoch.epoch_number
                 || selected.activated_at != epoch.activated_at
                 || selected.key_blocks != epoch.key_blocks
@@ -175,6 +188,11 @@ impl Selected {
         check_view(native, e.tip, e.import_epoch, e.publication)?;
         current
     }
+}
+
+fn direct_activation(source: Hash64, activated: Hash64, registrations: &[Hash64; 4], actual: &[Hash64; 4]) -> bool {
+    activated == source && source != Hash64::default() && registrations == actual
+        && actual.iter().enumerate().all(|(i, key)| *key != source && *key != Hash64::default() && !actual[..i].contains(key))
 }
 
 fn activation_matches(source: Hash64, activated: Hash64, initial: Option<&[Hash64; 4]>, actual: &[Hash64; 4]) -> bool {
@@ -229,6 +247,19 @@ mod tests {
         assert!(!activation_matches(h(1), h(5), Some(&keys), &swapped));
         assert!(activation_matches(h(6), h(6), None, &keys));
         assert!(!activation_matches(h(6), h(5), None, &keys));
+    }
+
+    #[test]
+    fn direct_start_never_activates_on_a_registration_or_a_reordered_roster() {
+        let h = |n| Hash64::from_bytes([n; 64]);
+        let keys = [h(1), h(2), h(3), h(4)];
+        assert!(direct_activation(h(5), h(5), &keys, &keys));
+        assert!(!direct_activation(h(5), h(4), &keys, &keys));
+        assert!(!direct_activation(h(4), h(4), &keys, &keys));
+        let reordered = [h(2), h(1), h(3), h(4)];
+        assert!(!direct_activation(h(5), h(5), &keys, &reordered));
+        let duplicate = [h(1), h(1), h(3), h(4)];
+        assert!(!direct_activation(h(5), h(5), &duplicate, &duplicate));
     }
 
     #[test]

@@ -259,7 +259,8 @@ impl JobSource {
         Record { root, template: self.id, ordinal }.verify(&intent, &payload)?;
         let packet =
             JobPacket { action: trial_action(self.id, ordinal)?, template: self.id, ordinal, offer: trial.offer.clone(), payload };
-        Ok(ready(native, params, tip, epoch, &packet)?.then_some(packet))
+        let ready = selected_offer_ready(native, params, tip, epoch, &packet.offer, OfferProof::Signed(&packet, Some(self)))?;
+        Ok(ready.is_some().then_some(packet))
     }
 }
 

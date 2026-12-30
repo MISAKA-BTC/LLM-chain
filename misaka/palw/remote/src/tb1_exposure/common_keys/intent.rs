@@ -64,14 +64,21 @@ fn worker_bundle(statement: &Statement, workers: &[ml_dsa_87::MLDSA87KeyPair], c
     Ok(out)
 }
 
-/// With separate custody, the holder never opens the owner's seed. If the
-/// operator is a third key it signs here, otherwise the owner finishes below.
-pub fn resident_bundle(statement: &Statement, custody: &Path, operator: Option<&Path>) -> Result<Vec<u8>, Box<dyn Error>> {
+/// Load the original duty, EXEC, PANEL and ROLE keys in their canonical order.
+/// No key generation or replacement is permitted on the signing path.
+pub fn existing_worker_pairs(custody: &Path) -> Result<Vec<ml_dsa_87::MLDSA87KeyPair>, Box<dyn Error>> {
     existing_common_role_keys(custody)?;
     let mut workers = Vec::with_capacity(4);
     for file in COMMON_KEY_FILES {
         workers.push(ml_dsa_87::generate_key_pair(read_key(&custody.join("common-87-keys").join(file))?));
     }
+    Ok(workers)
+}
+
+/// With separate custody, the holder never opens the owner's seed. If the
+/// operator is a third key it signs here, otherwise the owner finishes below.
+pub fn resident_bundle(statement: &Statement, custody: &Path, operator: Option<&Path>) -> Result<Vec<u8>, Box<dyn Error>> {
+    let workers = existing_worker_pairs(custody)?;
     let key = operator.map(read_operator_seed).transpose()?.map(ml_dsa_87::generate_key_pair);
     if key.as_ref().is_some_and(|k| palw_operator_id_v2(k.verification_key.as_slice()) != statement.participant.operator) {
         return Err("wrong resident operator seed".into());

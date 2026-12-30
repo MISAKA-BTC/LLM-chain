@@ -35,3 +35,109 @@
 監視側の `ea74610f41` から最終文書、鍵の保管先、送金記録の検査を移した。対象はコマンド実行前の `--launch`。各オプション名と値は別々の引数にする。4席の所持証明は、それぞれ別の保管先の `common-87-keys/common-signing-87.seed` と同じ役務鍵で委任する。検査対象は署名を組み合わせた役務方針、署名後の運転方針、準備した費用と保管計画。送金する場合はローカルRPC、対応する見積、確認フラグ、独立した署名記録が必要。パスの文字列を比較するため、同じ実体を異なる名前で渡さない。
 
 有償隔離網は `--network devnet-1` と数値ループバックRPCを使い、全指令で同じ固定プロファイルと追加契約を明示する。ただし既存鍵を確認する `mining prepare-tb1-keys --existing-only` はCLIの有償設定読込対象外なのでプロファイルを付けない。公開用引数へ隔離設定を渡さない。検査では設定ファイルを開かない。公開Genesisの承認、ファイル内容、鍵の実在、台帳上の予約、資金の独立性、起動可否は別に確認する。RC7親に限定する `54998dea29` の記述子や `t12_expired` での再受付は適用しない。
+
+### 選択受理後の初回鍵登録
+
+RFC-0006の可視化1枠は選択子Cを指す。op 243が返すのはCの直親Pの処理後状態。Pが復旧収録点なら、裸のPや次候補の予想値だけで鍵登録を進めない。CLIは現在の選択子Cを固定し、Cのヘッダーと状態コミット、Pの識別子と予約の受付DAA・Blue、証明書、席ごとの登録済み履歴を照合する。未登録席数をNとし、CのBlue + N が初回交換境界未満、CのDAAが役務終了未満であることを要求する。選択子を登録候補として数えない。以後の実候補は自身の1席だけを差し引く。所有者と役務鍵を同居させる場合と別送する場合で同じ検査を使う。
+
+監視側の追加差分は `54998dea29..79f2dee4f5` まで照合した。RC7に限定したReady原本、分割ページ、旧履歴の復元形式、T12向け発効条件は新規Genesisに導入しない。選択履歴の再確認はT13の既存op 243と署名直前のsink照合を使う。
+
+### 初回常駐役務を使う場合の入口と測定
+
+[RFC-0006](../rfc/0006-tb1-randomness-and-release.md#resident-service) と
+[RFC-0014](../rfc/0014-exec-schedule-and-capacity.md#resident-latency) の新規G1を対象とする。
+復旧原本で既に指定した公開枠を上書きしない。従来の隔離比較用ドライバー
+`testnet12_tb1_paired_trial.py` は引き続き起点＋136／＋144 DAAを検査する。
+新規契約の採択・発効、選択枝での有償設定とMinimalの一致、先行予約が必要であり、
+この変更はどの網でも発効点を設定しない。
+
+1. 鍵4席を選択受理した初代に対し、4台で同じ選択先端を固定する。
+   `getPalwFenceSchedule` の view は `minimal-resident-lease-source-v2`、key は
+   `<tip>/initial`。権限・役務の原資・容量方針・最後の鍵収録点・初回復旧・世代と
+   取込前後の同一性を照合する。後継切替済み、役務失効、GC2停止、V3未発効では使用しない。
+2. 4応答の viewJson を復号し、独立に照合した復旧収録ブロックを
+   `scripts/verify/t13_lease_source.py --initial-recovery-block BLOCK --views V0 V1 V2 V3 --policies P0 P1 P2 P3 --out DIR`
+   に渡す。各席の出力を既存CLIの `palw resident-authority prepare --kind native-lease` で検査する。
+   4つの派生契約本体・資金拘束と容量予約の識別子の一致を確認する。これは署名前の照合に限る。
+   署名権限・実際の拘束・登録には通常の有限委任、全席同意、選択台帳での受理が必要。
+3. 現行の開始通番は署名済み下限と選択時計の通番＋4の大きい方。
+   600秒周期の通番先頭まで最短設定で30分超〜40分の合意時間がある。
+   開始20分前から両用途を非公開で準備する。これは復旧からの実時間やJob受付時刻を示さない。
+   役務workerは各用途で未試行の直接搬送を優先し、応答不明でも永続記録を消費済みと扱う。
+   交差照合、異議、公開条件、再試行数、通信費上限は変えない。
+4. 受理候補の時計から `intake_sequence_for` が決める一組を使う。開始30秒前はその組の受付範囲外。
+   両Readyの選択受理と空き、資源が揃ったときだけ支払元の拘束を読み、同じ選択状態で照合する。
+   対象を観測して別の組を探したり、既に受理したJobの割当を動かしたりしない。
+
+常駐版では `scripts/ops/t13_resident_latency.py` の同じ観測者を復旧前から使う。
+cold、leaseVersion 3、collectInitialPrefix true、requests 空配列で先端を採取し、
+通番決定後に collectInitialPrefix を外し、initialRecoveryBlock と observeCycles を指定して
+`--continue-prefix` で前半を読み込む。出力は前半を含むので二重連結しない。
+署名後の要求一覧に未受付も含め、同一起動・同一契約・同一枝のJob、Claim、Finalを照合する。
+recoveryToLease、leaseToReady、readyToJob、recoveryToFinal と job 起点の final を別々に読む。
+後から得た先祖に観測時刻を補わない。再編で外れたFinalは集計から外す。
+これは1台での先端観測であり、4台一致、受賞、成熟、決済、公開再現の判定は各々の別証跡を要する。
+
+### 初代EXEC・PANELの4台照合
+
+同じ会期の4台で上の前半を含む観測を保存し、各台の最後のサンプルを同じ選択先端に揃える。
+署名した実Jobのoffer IDを指定する。各計画のpinは各台のpeerと取込世代を使う。
+同じ会期・Genesis・合意条件・計測条件で、時計の起点と取込世代は台ごとに独立して扱う。
+
+```sh
+python3 -B scripts/ops/t13_initial_four.py "$OFFER" \
+  --observer plan0.json peer0.jsonl --observer plan1.json peer1.jsonl \
+  --observer plan2.json peer2.jsonl --observer plan3.json peer3.jsonl
+```
+
+4台が同じ復旧以降の選択枝・親の状態・UTXO commitment・先端の処理後root、同じ契約と4鍵、
+共同Ready、単一Job、支払済みOriginal、凍結した候補集合、EXECとPANELの各受付を返したかを照合する。
+certificateOffsetsMsは周期開始を基準とする合意時計のミリ秒で、許容範囲は順に0〜30,000、240,000〜270,000。
+壁時計の経過は各台のsecondsで読む。未観測の先祖の時刻は補完しない。
+fourPeerAgreementは保存したRPC応答の一致、nativeFinalObservedはその時点の同一Final行の有無に限る。
+最初の適格な辺での実搬送、独立した実行主体、完全再実行、無人運転、自然受賞、決済は各原本で別に検証する。
+
+### 初回V3の署名前検査
+
+隔離用の `verify-paid-devnet --initial-lease-preview P2絶対パス P2のSHA256 Minimal絶対パス MinimalのSHA256` では、元のP2 manifestと、外側のTX・市場設定から取り出したMinimal記述子そのものを指定する。署名・ノード起動・DB書込みはない。新規Genesisと元P2の契約ID、発効順序、時計・容量の記述、採択親の形式を照合する。元の単一モデル契約を変更しない。
+
+新規の全採択モデル向けに `admittedClassesPolicyId` を導出する。提案時に他の条件を変えた場合は再計算し、固定した最終記述子で `usesAdmittedClasses` を確認する。Jobには実際の採択モデルを指定する。1件分の保護枠だけで不足する場合は `reviewShortfallBeforePreparationBytes` が正になる。ゼロでも進行中の準備と残債の分を含め、通常のworkerで再検査する。
+
+この出力ではTX・市場の外包、選択親の実root、4台のDB監査、発効、役務同意を確認できない。全体の起動検査と選択枝での再照合を要する。旧固定日程の隔離driverや手書きのDB markerは使用しない。
+
+### 初代P2の監査と再固定
+
+新規の隔離Genesisで前身4台を停止した後、同じblock・DAA・Blue、前身のidentityとscheduleを指定したMSKGC203の提案を使う。
+`--print-paid-devnet-genesis` で元のP2指定と `--gc2-bootstrap-sources FILE SHA256` を渡す。Minimalはまだ指定しない。
+4台のDB、署名記録、必要な原本の通常監査がすべて成功した場合に限り、監査した7つのrootを反映した `initialP2Candidate` を返す。
+`inputProfileId` は入力、`profileId` は候補。選択点、前身規則、EXEC annexや発効点は変更しない。
+`manifestHex` を新規ファイル用に復号し、出力の `sha256` と照合する。新しいpinで再度同じ監査を行い、
+`matchesPinnedBootstrap` が真、両IDが同じ、起動時にも実原本の再検査が成功することが必要。
+この出力自体では発効、起動権限、Minimalの実親確認は得られない。既存のDBや原本は書き換えない。
+
+最初のBorshファイルを用意する前は、同じ検査コマンドで `--gc2-isolated-profile` に代えて
+`--initial-p2-terms ABSOLUTE_JSON SHA256` を使える。入力は32 KiB以内、IsolatedGc2Manifestと同名の各フィールドを持つJSON。
+`confirmation_work_le` は下位から順に64バイトの配列。必須の初期値と形式は
+[往復回帰](../../consensus/core/src/config/gc2_isolated.rs)を参照。回帰例の数値は実運転の承認値に使用しない。
+提案は採択親の指定と照合するためにのみ使い、4台で確定するrootを推定値で置換しない。
+JSON提案のままの起動や、Minimal・世代設定との一括採択は受け付けない。
+
+### MSKGC203の前身から実親までの隔離準備
+
+新規の隔離有償Genesisで先の再監査が一致した場合に限り、専用バイナリの
+`--stage-paid-p2-prefix NETWORK MANIFEST SHA256 RELEASE_PROFILE` と
+`--gc2-isolated-profile FILE SHA256`、`--gc2-bootstrap-sources FILE SHA256` を使用する。
+各台に既存の正規化した親ディレクトリと未作成の絶対パスを割り当てる。
+通常の隔離引数のうち `--devnet --archival --nodnsseed --disable-upnp --nologfiles --outpeers=0`、
+`--appdir=...` と明示したループバックのlisten、rpclisten等に限定する。設定ファイル、KASPAD環境上書き、
+外部WAL、取込、役務・署名・実時間EXEC、任意の起動済み世代の再開を許さない。
+
+原本の4DB監査を同一プロセスで再検査する。Hは元のannexのactivation_daa。通常のブロック検査で
+実DAAがH未満の履歴だけを受理する。trusted経路・pruning取込を閉じ、H以上の提案とヘッダはローカルで保留する。
+次の仮想DAAがHを越える場合も最後の実親を失効させない。Hは引数や壁時計で指定しない。
+この処理は自動採掘やDB複製を行わない。前身の完全ブロック再生と通常PoWによる後続ブロック生成を別途必要とする。
+
+4台で元P2の発効後かつH未満の同じ実親と処理後root、Blue・DAA、規則識別子を照合して全台停止する。
+元のP2と一致する完全なMinimal、TX、市場、採択親を指定し、通常の `--paid-devnet-node` で開始する。
+既存のmarker・管理DBと実親の照合に失敗した場合、手作業で補正しない。準備中の失敗はそのまま保全する。
+専用起動・4台での境界通過・再起動の実測は未確認。

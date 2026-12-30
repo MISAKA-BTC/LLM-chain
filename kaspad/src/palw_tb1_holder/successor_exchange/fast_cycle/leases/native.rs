@@ -123,6 +123,10 @@ impl LeaseSource {
                 epoch.assignment,self.terms.maximum_successor_generations)? else{return Ok(())};
             if epoch.authority_id.is_none(){return Err(bad("lease source requires native key certification"));}
             let source=if generation==0 {self.terms.initial_source_anchor}else{epoch.activated_at};
+            if epoch.direct_initial() && (self.terms.version != CycleLeaseV1::RESIDENT
+                || generation != 0 || source != epoch.activated_at) {
+                return Err(bad("direct TB1 holder grant does not name its selected start"));
+            }
             let Some(seat)=epoch.keys.iter().position(|key|key_id(key)==self.terms.worker) else{return Ok(())};
             if self.already_selected(epoch.assignment, epoch.epoch_number, source, seat, |id| {
                 Ok(state.fast_cycle_lease(id)?.map(|row| row.lease))

@@ -1282,7 +1282,7 @@ pub(in crate::palw_state_v2) fn public_court_update(extras: &PalwTransitionExtra
         | Qf1TerminalUpdate::SuccessFinal(_) | Qf1TerminalUpdate::ExecCertificate(_) | Qf1TerminalUpdate::ExecClose(..)
         | Qf1TerminalUpdate::CommonAuthority { .. } | Qf1TerminalUpdate::CommonOpening(..)
         | Qf1TerminalUpdate::CommonDecision(_) | Qf1TerminalUpdate::CommonConflict(_)
-        | Qf1TerminalUpdate::Preparation(_) | Qf1TerminalUpdate::CommonRecovery(..)
+        | Qf1TerminalUpdate::Preparation(_) | Qf1TerminalUpdate::CommonRecovery(..) | Qf1TerminalUpdate::DirectService(_)
         | Qf1TerminalUpdate::RoleIntent(_) | Qf1TerminalUpdate::CommonDutyKeys(_) | Qf1TerminalUpdate::CommonRoleFreeze(_) | Qf1TerminalUpdate::SelectedRoleFreeze(_)
         | Qf1TerminalUpdate::MinimalOperatorRegistration(_)
         | Qf1TerminalUpdate::MinimalReview(_)

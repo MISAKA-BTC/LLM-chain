@@ -1156,6 +1156,11 @@ impl ConsensusFactory for Factory {
                 "active generation metadata", &cause.to_string())
         };
         self.management_store.read().require_history(&config, None).map_err(|e| failure(&mut progress, e))?;
+        if config.params.isolated_gc2_profile().is_some_and(|p| p.isolated_prefix_end().is_some()) {
+            self.management_store.read().readable_metadata()
+                .and_then(|meta| meta.check_prefix_inventory(&config, self.wal_dir.as_deref()))
+                .map_err(|e| failure(&mut progress, e))?;
+        }
         let recovery = self.recovery_import(&mut progress)?;
         progress.stage(Stage::Opening);
         let selected = match &recovery {
@@ -1282,6 +1287,12 @@ impl ConsensusFactory for Factory {
     fn new_staging_consensus(&self) -> ConsensusCreationResult<(ConsensusInstance, DynConsensusCtl)> {
         let _opening = self.generations.begin_open()?;
         assert!(!self.notification_root.is_closed());
+
+        if self.config.params.isolated_gc2_profile().is_some_and(|p| p.isolated_prefix_end().is_some()) {
+            return Err(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
+                "isolated P2 predecessor", "staging consensus is unavailable while replaying an archival prefix",
+            ));
+        }
 
         // G14 storage (IBD lane): the losing generation goes BEFORE new space is reserved or used. A staging DB whose
         // cancel could not remove its directory (or any other non-active entry) would otherwise sit beside the new one

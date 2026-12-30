@@ -184,7 +184,10 @@ where
     if !available(false).await? { return Ok(None); }
     let result = template.await;
     if !available(true).await? { return Ok(None); }
-    let (request, expected) = result?;
+    let (request, expected) = match result {
+        Err(e) if e.code == crate::exit::NOT_READY => return Ok(None),
+        other => other?,
+    };
     if expected != claim {
         return Err(error("subsidy template belongs to another claim"));
     }
@@ -422,6 +425,34 @@ pub(super) async fn follow_tip(
         }
         Err(e) => return Err(error(e)),
     }
+    // The paid state carried by this tip commits its parent. Derive the
+    // exact Work from the signed Original and this worker's disclosure, not
+    // the global anchor count. Check before consuming either request grant.
+    let immediate = if !state.moe3_requires_immediate_export(claim).map_err(error)? {
+        None
+    } else {
+        use kaspa_consensus_core::{
+            palw_attempt_v2::palw_network_domain_v2_for,
+            palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
+            palw_tb1::qf1_work_carrier::{resolve_moe3_award_work, work_disclosure},
+        };
+        let chain = palw_network_domain_v2_for(node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash));
+        let close_body = qf1_source_body(node, state, close).await?;
+        let original_source = Moe2AwardSource::from_transactions(body.transactions.iter()).map_err(|e| error(e.reason()))?;
+        let disclosure = match &native {
+            // An interrupted submission retains its exact disclosure, even
+            // if the worker no longer has the local tokenizer after restart.
+            Some(txs) => work_disclosure(txs).map_err(error)?.to_vec(),
+            None => auth.award_disclosure().map_err(error)?,
+        };
+        let work = resolve_moe3_award_work(&chain.as_bytes(), state, original_source, &close_body, &body, &disclosure)
+            .map_err(|why| error(format!("invalid MOE3 source disclosure: {why:?}")))?;
+        let subject = work.certification_subject();
+        if !subject.moe3_export_ready(state, &node.params, head.daa_score).map_err(error)? {
+            return Ok(false);
+        }
+        Some(subject)
+    };
     if !has_source_subsidy(&node.params, state, &tip, job).map_err(error)? {
         if let Some(authority) = &auth.source_authority {
             let parent = head.hash;
@@ -433,7 +464,12 @@ pub(super) async fn follow_tip(
                 }
             };
             let template = async {
-                let (request, _, expected) = checked_source_template(node, parent, original).await?;
+                let (request, candidate, expected) = checked_source_template(node, parent, original).await?;
+                if let Some(subject) = immediate
+                    && !subject.moe3_export_ready(state, &node.params, candidate.block.header.daa_score).map_err(error)?
+                {
+                    return Err(CliError::new(crate::exit::NOT_READY, "MOE3 export awaits candidate maturity"));
+                }
                 Ok((request, expected))
             };
             let result = review_and_offer(authority, node.params.genesis.hash, job.reservation, parent, claim, available, template).await?;
@@ -597,6 +633,23 @@ mod source_grant_tests {
         assert_eq!(first, request);
         assert_eq!(offer(&authority, genesis, job, next, &req(next, job)).unwrap(), Offer::Exhausted);
         offer(&authority, genesis, other, next, &req(next, other)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn immature_export_consumes_neither_source_grant_even_if_the_producer_is_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let grant = SourceAuthority {
+            directory: dir.path().to_owned(), expected_producer_peer: None,
+            session_max_requests: Some(1), max_requests: 1,
+        };
+        let [genesis, reservation, parent, claim] = [1, 2, 3, 4].map(Hash64::from_u64_word);
+        let available = |_| std::future::ready(Ok(true));
+        let held = async { Err(CliError::new(crate::exit::NOT_READY, "awaiting maturity")) };
+        assert_eq!(review_and_offer(&grant, genesis, reservation, parent, claim, available, held).await.unwrap(), None);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        let mature = async { Ok((serde_json::json!({"parent":parent,"claim":claim}), claim)) };
+        assert_eq!(review_and_offer(&grant, genesis, reservation, parent, claim, available, mature).await.unwrap(),
+                   Some(Offer::Published));
     }
 
     #[tokio::test]

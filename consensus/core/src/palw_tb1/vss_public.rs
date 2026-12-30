@@ -724,6 +724,9 @@ fn common_phase(
     max_span: u64,
     last_cut: usize,
 ) -> io::Result<(PublicTranscript, [Hash64; 4])> {
+    if !epoch.permits_scheduled_purpose(purpose) {
+        return Err(io::Error::other("direct service has no scheduled paid VSS transcript"));
+    }
     let scores = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
     let window = VssPublicWindow {
         exchange_end: Hash64::default(),

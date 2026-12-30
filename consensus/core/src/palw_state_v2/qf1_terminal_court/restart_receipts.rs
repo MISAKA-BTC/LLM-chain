@@ -230,6 +230,13 @@ fn predecessor(
             return Err(invalid());
         }
         (old.epoch_number, old.plan, old.seats, Some(s.role_round))
+    } else if let Some(first) = super::direct::selected(route)? {
+        if first.assignment != s.parent_assignment || first.genesis != s.genesis
+            || first.authority != s.parent_authority || first.reservations != cap.id() {
+            return Err(invalid());
+        }
+        cap.check_plan_intervals(&first.plan, first.evidence_until_exclusive)?;
+        (1, first.plan, first.seats, None)
     } else {
         let first: crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt =
             route.aux_row(TABLE, COMMON_RECOVERY_KEY).ok_or_else(invalid)?;

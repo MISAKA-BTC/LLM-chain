@@ -141,11 +141,11 @@ impl PalwChainStateV2 {
     }
 }
 
-// A V4 Ready can predate handover. For EXEC the unique Job is required
+// G1 Ready can predate service and V4 Ready can predate handover. For EXEC the unique Job is required
 // even when only previewing freeze or inspecting a retained publication.
 // Later rotation does not revoke a Job admitted during the original term.
 // PANEL and review use independent_panel / check_scope and their Original.
-fn successor_exec_job(
+fn resident_exec_job(
     state: &PalwChainStateV2, cycle: &CycleVssStateV1, purpose: u8, bound: Option<&FastRoundFreezeReceiptV1>,
 ) -> io::Result<()> {
     use crate::palw_fast_final600::cycle::CycleLeaseV1;
@@ -154,14 +154,15 @@ fn successor_exec_job(
         return Ok(());
     }
     let lease = state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(|| invalid("EXEC freeze lost lease"))?;
-    if lease.lease.version != CycleLeaseV1::CERTIFIED_SUCCESSOR {
+    if !lease.lease.initial_resident() && lease.lease.version != CycleLeaseV1::CERTIFIED_SUCCESSOR {
         return Ok(());
     }
-    let mismatch = || invalid("certified successor EXEC requires its one admitted Job");
+    let mismatch = || invalid("initial or certified EXEC requires its one admitted Job");
     let queue = state.fast_cycle_queue(cycle.plan.lease, cycle.plan.cycle_sequence)?.ok_or_else(mismatch)?;
     let [id] = queue.inner_offer_ids.as_slice() else { return Err(mismatch()) };
     let job = state.fast_cycle_offer(*id)?.ok_or_else(mismatch)?;
-    if job.offer.cycle_sequence != cycle.plan.cycle_sequence || !state.fast_job_window_at_acceptance(&lease, &job)? {
+    if job.offer.lease != cycle.plan.lease || job.offer.cycle_sequence != cycle.plan.cycle_sequence
+        || !state.fast_job_window_at_acceptance(&lease, &job)? {
         return Err(mismatch());
     }
     let Some(freeze) = bound else {
@@ -179,6 +180,38 @@ fn successor_exec_job(
 }
 
 #[test]
+fn initial_ready_after_a_failed_pair_never_releases_without_its_selected_consumers() {
+    use crate::palw_fast_final600::cycle::CycleLeaseV1;
+    use crate::palw_state_v2::fast_cycle::tests::lease_fixture_with_epoch;
+    let (state, lease) = super::independent_tests::joint_ready_with(|keys| {
+        lease_fixture_with_epoch(keys, CycleLeaseV1::RESIDENT, 1, |_| {})
+    });
+    let duty = state.fast_cycle_lease(lease).unwrap().unwrap();
+    assert!(duty.lease.initial_resident());
+    let cycle = state.fast_vss_cycle(cycle_id(lease, 103)).unwrap().unwrap();
+    let ready = cycle.ready().unwrap();
+    assert_ne!(ready.rounds[0].round, ready.rounds[1].round);
+    let start = cycle.profile.cycle_start(103).unwrap();
+    assert_eq!(release_window(&state, &cycle, 0).unwrap().0, start);
+    assert_eq!(release_window(&state, &cycle, 1).unwrap().0, start + 240_000);
+    // No selected recovery in this post-lease fixture, no paid Job or Original.
+    assert!(!state.fast_job_authority_active(&duty.lease).unwrap());
+    assert!(resident_exec_job(&state, &cycle, 0, None).is_err());
+    // Even a claimed PANEL close inside the time window cannot replace
+    // the selected paid Original and the frozen candidate set.
+    let panel = FastRoundFreezeReceiptV1 {
+        cycle: cycle.id(), purpose: 1, round: ready.rounds[1].round, close: ready.accepted,
+        selected_parent: ready.accepted.block, preparation: ready.id(), qual_root: lease,
+        freeze: lease, consumer_root: lease, policy_root: lease,
+    };
+    assert!(selected_window(&state, &cycle, &panel, &duty.lease).is_err());
+    for round in &ready.rounds {
+        assert!(scope(&state, round.round, true).is_err());
+        assert!(state.fast_vss_releases(round.round).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn certified_successor_can_prepare_both_rounds_without_opening_job_or_exec_freeze() {
     use crate::palw_fast_final600::cycle::CycleLeaseV1;
     use crate::palw_state_v2::fast_cycle::tests::lease_fixture;
@@ -190,7 +223,7 @@ fn certified_successor_can_prepare_both_rounds_without_opening_job_or_exec_freez
     assert_ne!(ready.rounds[0].round, ready.rounds[1].round);
     assert!(!state.fast_job_authority_active(&duty.lease).unwrap());
     assert!(!state.fast_job_window(&duty, 103, ConsensusTimeMs(at.clock_ms), at.blue_score + 1, at.daa_score).unwrap());
-    assert!(successor_exec_job(&state, &cycle, 0, None).is_err());
+    assert!(resident_exec_job(&state, &cycle, 0, None).is_err());
     assert!(state.fast_vss_freeze(ready.rounds[0].round).unwrap().is_none());
 }
 
@@ -212,7 +245,7 @@ pub fn verify_freeze_scope(
         return Err(invalid("review scope requires its native candidate-bound freeze transition"));
     }
     let ready = cycle.ready().ok_or_else(|| invalid("freeze lacks complete accepted joint Ready"))?;
-    successor_exec_job(state, &cycle, purpose, None)?;
+    resident_exec_job(state, &cycle, purpose, None)?;
     let clock = super::super::fast_jobs::inclusion_clock(params, native, state, &cycle.profile)?;
     let lease = state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(|| invalid("freeze lost signed lease"))?;
     let start = cycle.profile.cycle_start(cycle.plan.cycle_sequence).map_err(invalid)?;
@@ -340,7 +373,7 @@ fn scope(state: &PalwChainStateV2, round: Hash64, live: bool) -> io::Result<(Cyc
     let freeze = state.fast_vss_freeze(round)?.ok_or_else(|| invalid("cycle publication lacks accepted freeze"))?;
     let row = state.fast_vss_cycle(freeze.cycle)?.ok_or_else(|| invalid("publication lost cycle"))?;
     let ready = row.ready().ok_or_else(|| invalid("publication lost complete Ready"))?;
-    successor_exec_job(state, &row, freeze.purpose, Some(&freeze))?;
+    resident_exec_job(state, &row, freeze.purpose, Some(&freeze))?;
     let qualified = ready.rounds[freeze.purpose as usize];
     if qualified.round != round || qualified.qual_root != freeze.qual_root || row.reclaimed_at.is_some() {
         return Err(invalid("publication differs from original native qualification"));
@@ -408,8 +441,17 @@ pub fn publication_window(
         return Err(invalid("publication window differs from native freeze"));
     }
     let lease = state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(|| invalid("publication window lost lease"))?;
-    successor_exec_job(state, cycle, freeze.purpose, Some(freeze))?;
-    let service = lease.lease.original_service_until_exclusive_daa;
+    resident_exec_job(state, cycle, freeze.purpose, Some(freeze))?;
+    selected_window(state, cycle, freeze, &lease.lease)
+}
+
+// The signer and native admission have each checked the selected freeze
+// and consumer. Do not walk the accepted queue a second time.
+fn selected_window(
+    state: &PalwChainStateV2, cycle: &CycleVssStateV1, freeze: &FastRoundFreezeReceiptV1,
+    lease: &crate::palw_fast_final600::cycle::CycleLeaseV1,
+) -> io::Result<PublicationWindowV1> {
+    let service = lease.original_service_until_exclusive_daa;
     if cycle.plan.listing_pair().is_some() && !supply::pending(state,freeze.round)? {
         return Ok(PublicationWindowV1{short_through:0,release_from:0,release_through:0,certificate_from:0,through:0,deadline_daa:0,deadline_ms:None});
     }
@@ -424,7 +466,7 @@ pub fn publication_window(
     }
     let (from, through) = release_window(state, cycle, freeze.purpose)?;
     let through = if cycle.plan.listing_pair().is_some() {
-        supply::raw_through(state,&cycle.profile,through,lease.lease.coverage_until_ms.min(cycle.expiry_ms(state)?))?
+        supply::raw_through(state,&cycle.profile,through,lease.coverage_until_ms.min(cycle.expiry_ms(state)?))?
     }else{through};
     let mut window = PublicationWindowV1 {
         short_through: through, release_from: from, release_through: through, certificate_from: from, through,
@@ -464,8 +506,16 @@ pub fn verify_publication(
         }
         supply::candidate_clock(state,&cycle.profile,raw_clock)?
     }else{raw_clock};
-    let (from, through) = release_window(state, &cycle, freeze.purpose)?;
+    // Use the same selected event and signed window as the holder/outbox.
+    // Legacy market and review packets keep their original clock transforms.
+    let initial = cycle.plan.version == CyclePlanV1::INDEPENDENT && lease.lease.initial_resident();
+    let initial_window = if initial { Some(selected_window(state, &cycle, &freeze, &lease.lease)?) } else { None };
+    let (from, through) = match initial_window {
+        Some(window) => (window.release_from, window.through),
+        None => release_window(state, &cycle, freeze.purpose)?,
+    };
     if params.palw_fast_final600_at(point.daa_score) != Some(cycle.profile)
+        || initial_window.is_some_and(|window| window.expired(point.daa_score, clock))
         || clock.0 > through
         || point.blue_score <= parent.blue_score
         || point.blue_score <= freeze.close.blue_score
@@ -475,7 +525,7 @@ pub fn verify_publication(
     {
         return Err(invalid("cycle publication exceeds accepted branch, finite window or completed round"));
     }
-    if cycle.plan.version == CyclePlanV1::INDEPENDENT && freeze.purpose == 1 {
+    if !initial && cycle.plan.version == CyclePlanV1::INDEPENDENT && freeze.purpose == 1 {
         let original = review::independent_panel(state, &cycle, &freeze)?;
         if point.daa_score >= original.original_deadline_daa || clock.0 >= original.original_deadline_ms {
             return Err(invalid("reserved PANEL exceeds Original deadline"));
@@ -658,7 +708,7 @@ pub(super) fn validate(state: &PalwChainStateV2, signatures: bool) -> io::Result
         }
         let cycle = state.fast_vss_cycle(freeze.cycle)?.ok_or_else(|| invalid("freeze has no original cycle"))?;
         let ready = cycle.ready().ok_or_else(|| invalid("freeze has no original Ready"))?;
-        successor_exec_job(state, &cycle, freeze.purpose, Some(&freeze))?;
+        resident_exec_job(state, &cycle, freeze.purpose, Some(&freeze))?;
         let q = ready.rounds[freeze.purpose as usize];
         let elapsed=state.selected_rate_clock_ms()?.ok_or_else(|| invalid("publication clock missing"))?;
         let now = if cycle.plan.listing_pair().is_some(){
@@ -921,7 +971,7 @@ pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -
             let row: FastRoundFreezeReceiptV1 = borsh::from_slice(raw).map_err(|_| INVALID)?;
             if original.lease.version == crate::palw_fast_final600::cycle::CycleLeaseV1::CERTIFIED_SUCCESSOR {
                 let cycle = state.fast_vss_cycle(row.cycle).map_err(|_| INVALID)?.ok_or(INVALID)?;
-                successor_exec_job(state, &cycle, row.purpose, Some(&row)).map_err(|_| INVALID)?;
+                resident_exec_job(state, &cycle, row.purpose, Some(&row)).map_err(|_| INVALID)?;
             }
             if row.selected_parent != parent.block || row.close != PhaseCutV1::at(delta.point, ConsensusTimeMs(expected_clock)) {
                 return Err(INVALID);

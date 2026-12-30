@@ -13,7 +13,15 @@ and bind the signed requests at report time. The run and observed cycle set
 must be unchanged. Include admission failures. A snapshot cannot discover
 an unsubmitted request. One plan per cohort. See test_t13_resident_latency.py.
 
-Acceptance times are first sightings of selected blocks. Backfilled ancestors
+For cold V3, begin before G1 start with collectInitialPrefix=true, requests=[]
+and no cycles. Once the lease ID is known, pass --continue-prefix PREFIX.jsonl
+with a new plan (same run, boot, pin and cohort) naming exactly one of
+directStartBlock and initialRecoveryBlock, and the cycles. The new output includes the prefix. Bind requests at report
+time. An unobserved parent never supplies an elapsed time.
+
+Acceptance times are first sightings of selected blocks. firstReceiptSampleNs
+identifies the later RPC sample that first contained the corresponding receipt.
+Sample stamps refer to the selected head read, not RPC completion. Backfilled ancestors
 have no invented times. This is RPC observation, not a replay audit. Never infer
 expiry, settlement, an award or four-peer agreement from a latency threshold.
 """
@@ -44,6 +52,15 @@ INTERVALS = {"startup": ("start", "ready"), "admission": ("request", "job"),
              "exec": ("job", "exec"), "panel": ("original", "panel"), "final": ("job", "final")}
 
 
+G1_ORIGINS = {"initialRecoveryBlock": "recovery", "directStartBlock": "directStart"}
+
+
+def initial_origin(doc):
+    fields = [k for k in G1_ORIGINS if k in doc]
+    require(len(fields) <= 1, "mixed direct start and recovery")
+    return (fields[0], hash64(doc[fields[0]])) if fields else None
+
+
 def subjects(plan):
     pin = plan["pin"]
     hash64(pin["genesis"])
@@ -57,6 +74,13 @@ def subjects(plan):
             and plan["clock"] in ("public", "accelerated"), "unknown comparison cohort")
     require(type(plan.get("leaseVersion")) is int and plan["leaseVersion"] in LEAD_MS,
             "an explicit lease version is required")
+    if "collectInitialPrefix" in plan:
+        require(plan["collectInitialPrefix"] is True and plan["leaseVersion"] == 3 and plan["startup"] == "cold"
+                and plan["requests"] == [] and not plan.get("observeCycles")
+                and initial_origin(plan) is None, "invalid initial prefix scope")
+        return set()
+    if initial_origin(plan) is not None:
+        require(plan["leaseVersion"] == 3 and plan["startup"] == "cold", "not a cold G1 resident run")
     ids, offers = set(), set()
     keys = {(hash64(row["lease"]), unsigned(row["sequence"])) for row in plan.get("observeCycles", [])}
     require((plan["requests"] or keys) and len(plan["requests"]) <= 4096, "missing request ledger or observation scope")
@@ -111,6 +135,8 @@ def capture(rpc, plan, path):
     require(identity(rpc) == pin and rpc.call("getBlockDagInfo")["sink"] == tip, "observer moved during read")
     frame = dict(run=plan["run"], clockDomain=plan["clockDomain"], pin=pin, monotonicNs=stamp,
                  cohort={k: plan[k] for k in COHORT}, edges=edges[::-1], cycles=cycles, claims=claims, metrics=metrics)
+    if plan.get("collectInitialPrefix"):
+        frame["initialPrefix"] = True
     decode(frame, keys)
     return frame
 
@@ -160,6 +186,12 @@ def contract(cycle, expected):
     version = lease.get("leaseVersion")
     require(type(version) is int and version == expected and version in LEAD_MS,
             "unknown or mixed native lease versions")
+    origin_ref = initial_origin(cycle)
+    if origin_ref is not None:
+        field, anchor = origin_ref
+        require(version == 3 and amount(lease["roleEpoch"]) == 1, "wrong initial resident version or role")
+        if field == "directStartBlock":
+            require(lease.get("sourceAnchor") == anchor, "lease is not bound to the direct start")
     sequence = amount(cycle["sequence"])
     origin, period = amount(lease["originMs"]), amount(lease["cycleMs"])
     start = amount(cycle["cycleStartMs"])
@@ -214,7 +246,7 @@ def decode(frame, keys):
     return cycles, claims, next(iter(roots), None)
 
 
-def receipts(r, cycles, claims, path):
+def receipts(r, cycles, claims, path, initial=None):
     """Resolve only this selected owner, slot, Original and G14 randomness."""
     out = {}
 
@@ -231,6 +263,17 @@ def receipts(r, cycles, claims, path):
     cycle = cycles[r["lease"], r["sequence"]]
     if cycle is None:
         return out
+    if initial is not None:
+        lease = cycle["lease"]
+        require(initial_origin(cycle) == initial and amount(lease["roleEpoch"]) == 1,
+                "different initial recovery, direct start or role")
+        field, anchor = initial
+        mark(G1_ORIGINS[field], anchor)
+        mark("leaseAccepted", lease["acceptedBlock"])
+        require(path[out["leaseAccepted"]][0]["daa"] == amount(lease["acceptedDaa"]),
+                "wrong lease acceptance DAA")
+        if cycle["ready"] is not None:
+            mark("jointReady", cycle["ready"]["accepted"])
     offers = [o for o in cycle["offers"] if o["id"] == r["offer"]]
     if not offers:
         return out
@@ -321,18 +364,34 @@ def elapsed(start, end):
     return (end - start) / 1e9
 
 
-def result(r, evidence, path, height, end):
+G1_STAGES = (*G1_ORIGINS.values(), "leaseAccepted", "jointReady")
+
+
+def initial_intervals(initial):
+    stage = G1_ORIGINS[initial[0]]
+    return {stage+"ToLease": (stage, "leaseAccepted"),
+            "leaseToReady": ("leaseAccepted", "jointReady"),
+            "readyToJob": ("jointReady", "job"),
+            stage+"ToFinal": (stage, "final")}
+
+
+def result(r, evidence, path, height, end, intervals=INTERVALS):
     times = dict(start=r["startNs"], request=r["requestedNs"], ready=r.get("readyNs"))
     require(all(t is None or t <= end for t in times.values()), "request timestamp after observation")
-    blocks = {k: evidence[k] for k in ("job", "exec", "original", "panel", "approval", "final", "unexecuted")
+    blocks = {k: evidence[k] for k in (*G1_STAGES, "job", "exec", "original", "panel", "approval", "final", "unexecuted")
               if k in evidence}
     indices = [height[b] for b in blocks.values()]
     require(indices == sorted(indices), "selected receipt order reversed")
+    if "leaseAccepted" in blocks:
+        origins = [blocks[k] for k in G1_ORIGINS.values() if k in blocks]
+        require(len(origins) == 1 and height[origins[0]] < height[blocks["leaseAccepted"]]
+                and ("jointReady" not in blocks or height[blocks["leaseAccepted"]] < height[blocks["jointReady"]]),
+                "initial obligations need distinct selected positions")
     times.update({k: path[b][1] for k, b in blocks.items()})
     if times.get("job") is not None and times["ready"] is not None:
         require(times["job"] >= times["ready"], "admission before readiness")
     seconds, progress = {}, {}
-    for name, (a, b) in INTERVALS.items():
+    for name, (a, b) in intervals.items():
         seconds[name] = elapsed(times.get(a), times.get(b))
         if a in blocks and b in blocks:
             first, last = blocks[a], blocks[b]
@@ -375,11 +434,31 @@ def resource_summary(samples):
     return summary
 
 
+def prefix_sample(plan, frame, previous):
+    require(initial_origin(plan) is not None and frame["initialPrefix"] is True
+            and frame["pin"] == plan["pin"] and frame["run"] == plan["run"]
+            and frame["cohort"] == {k: plan[k] for k in COHORT}
+            and frame["clockDomain"] == plan["clockDomain"]
+            and unsigned(frame["monotonicNs"]) > previous
+            and frame["cycles"] == [] and frame["claims"] == {}, "invalid initial prefix")
+    return frame["monotonicNs"]
+
+
 def report(plan, frames):
+    return replay(plan, frames)[0]
+
+
+def replay(plan, frames):
+    """Retain the selected path and last validated frame for cross-peer checks."""
     keys = subjects(plan)
     path, removed, withdrawals, last = {}, [], [], {}
     require(plan["requests"], "no request ledger")
     previous = -1
+    active = False
+    observed_receipts = {r["id"]: {} for r in plan["requests"]}
+    largest_gap = None
+    initial = initial_origin(plan)
+    intervals = {**INTERVALS, **initial_intervals(initial)} if initial else INTERVALS
     samples, roots, retries = [], {}, 0
     for frame in frames:
         samples.append(frame["metrics"])
@@ -389,6 +468,14 @@ def report(plan, frames):
                 and frame["pin"] == plan["pin"] and frame["run"] == plan["run"]
                 and frame["clockDomain"] == plan["clockDomain"] and now > previous,
                 "mixed run, observer, boot or nonmonotonic sample")
+        if previous >= 0:
+            largest_gap = max(largest_gap or 0, now - previous)
+        if "initialPrefix" in frame:
+            require(not active, "prefix after cycle capture")
+            previous = prefix_sample(plan, frame, previous)
+            extend(path, frame, removed)
+            continue
+        active = True
         previous = now
         extend(path, frame, removed)
         cycles, claims, root = decode(frame, keys)
@@ -397,26 +484,31 @@ def report(plan, frames):
         seen_claims = set()
         for r in plan["requests"]:
             ident = r["id"]
-            row = receipts(r, cycles, claims, path)
+            row = receipts(r, cycles, claims, path, initial)
             if "claim" in row:
                 require(row["claim"] not in seen_claims, "same Claim counted twice")
                 seen_claims.add(row["claim"])
             old = last.get(ident, {})
-            for k in ("job", "exec", "original", "panel", "approval", "final", "unexecuted"):
+            for k in (*G1_STAGES, "job", "exec", "original", "panel", "approval", "final", "unexecuted"):
                 if k in old and old[k] != row.get(k):
                     require(old[k] not in path, "receipt vanished on unchanged history")
                     withdrawals.append(dict(request=ident, stage=k, block=old[k], atNs=now))
+                    observed_receipts[ident].pop(k)
+                if k in row:
+                    observed_receipts[ident].setdefault(k, now)
             for anchor, key in (("job", "reservation"), ("job", "acceptedClockMs"), ("job", "intakeCutMs"),
                                 ("exec", "execRound"),
                                 ("original", "claim"), ("panel", "panelRound")):
                 if anchor in old and old[anchor] in path:
                     require(old[key] == row.get(key), "receipt identity changed without rollback")
             last[ident] = row
-    require(samples, "no selected observation")
+    require(active, "no selected observation")
     height = {b: i for i, b in enumerate(path)}
-    rows = [result(r, last[r["id"]], path, height, previous) for r in plan["requests"]]
+    rows = [result(r, last[r["id"]], path, height, previous, intervals) for r in plan["requests"]]
+    for row in rows:
+        row["firstReceiptSampleNs"] = observed_receipts[row["request"]]
     metrics = {}
-    for name in INTERVALS:
+    for name in intervals:
         values = [r["seconds"][name] for r in rows if r["seconds"][name] is not None]
         metrics[name] = dict(stats(values), missing=len(rows)-len(values))
         if name in TARGET:
@@ -427,8 +519,9 @@ def report(plan, frames):
                                             for s in ("unaccepted", "incomplete", "expired", "final")},
                 reasons=dict(Counter(r["reason"] for r in rows if r["reason"])), seconds=metrics, rows=rows,
                 resources=resource_summary(samples), samples=len(samples), through=next(reversed(path)),
-                removed=removed, withdrawals=withdrawals, retries=retries, populationSource="request_ledger",
-                fourPeerAgreement=None, naturalAward=None, rewardMaturity=None, settlement=None)
+                removed=removed, withdrawals=withdrawals, retries=retries, maximumSampleGapNs=largest_gap,
+                populationSource="request_ledger",
+                fourPeerAgreement=None, naturalAward=None, rewardMaturity=None, settlement=None), path, frame
 
 
 def compare(baseline, candidate):
@@ -457,7 +550,9 @@ def main():
     parser.add_argument("--baseline", type=Path, nargs=2, metavar=("PLAN", "SAMPLES"))
     parser.add_argument("--count", type=int, default=1)
     parser.add_argument("--interval", type=float, default=0.5)
+    parser.add_argument("--continue-prefix", type=Path, help="include earlier cold G1 selected-tip samples")
     args = parser.parse_args()
+    require(not args.continue_prefix or args.port, "prefix is only for live capture")
     plan = json.loads(args.plan.read_bytes(), object_pairs_hook=unique)
     if args.samples:
         outcome = load(plan, args.samples)
@@ -469,6 +564,16 @@ def main():
     require(not args.baseline, "baseline is only for reporting")
     require(0 < args.port < 65536 and 0 < args.count <= 100000 and 0 < args.interval <= 60, "invalid capture bounds")
     path = {}
+    if args.continue_prefix:
+        subjects(plan)
+        previous = -1
+        with args.continue_prefix.open() as stream:
+            for line in stream:
+                frame = json.loads(line, object_pairs_hook=unique)
+                previous = prefix_sample(plan, frame, previous)
+                extend(path, frame, [])
+                print(json.dumps(frame, allow_nan=False), flush=True)
+        require(path and previous < time.monotonic_ns(), "empty or future prefix")
     with closing(WsRpc(port=args.port)) as rpc:
         for i in range(args.count):
             if i:

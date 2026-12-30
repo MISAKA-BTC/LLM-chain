@@ -20,6 +20,9 @@ pub struct CommonVssEpoch {
     /// Accepted key-bound initial authorization or authenticated predecessor edge, checked on load.
     pub authority_id: Option<Hash64>,
     authority_block: Option<Hash64>,
+    // In a direct first term the plan describes the original role and
+    // retention. It cannot be consumed as a fixed paid EXEC/PANEL pair.
+    direct_initial: bool,
     event_service: bool,
     paid_cuts: Option<[Hash64; 2]>,
 }
@@ -27,6 +30,14 @@ pub struct CommonVssEpoch {
 impl CommonVssEpoch {
     /// Selected key certification, distinct from the later handover block.
     pub fn authority_block(&self) -> Option<Hash64> { self.authority_block }
+
+    pub fn direct_initial(&self) -> bool { self.direct_initial }
+
+    /// The fixed ROLE exchange remains necessary for succession. Paid
+    /// purposes of a direct start belong only to independent cycle leases.
+    pub fn permits_scheduled_purpose(&self, purpose: RecoveryPurpose) -> bool {
+        !self.direct_initial || purpose == RecoveryPurpose::Role
+    }
 
     /// The original assignment selects the publication gate across restarts and reorgs.
     pub fn requires_short_freeze(&self, params: &crate::config::params::Params) -> io::Result<bool> {
@@ -41,6 +52,9 @@ impl CommonVssEpoch {
     /// Re-evaluate the signed schedule at PREPARED and close. Existing assignments
     /// retain the acceptance rules selected by their original policy digest.
     pub fn check_paid_window(&self, params: &crate::config::params::Params, blue: u64, daa: u64) -> io::Result<()> {
+        if self.direct_initial {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "direct service requires an independent paid cycle"));
+        }
         let Some(policy) = params.palw_tb1_stage_capacity_policy() else { return Ok(()) };
         if !policy.original_window || Some(policy.id()) != self.capacity_policy {
             return Ok(());
@@ -83,7 +97,7 @@ impl CommonVssEpoch {
                 return Err(io::Error::other("selected TB1 handover round mismatch"));
             }
             let epoch =
-                Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt))?;
+                Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt), None)?;
             return epoch.map(Some).ok_or_else(|| io::Error::other("selected TB1 handover lost its bound custody"));
         }
         Self::initial(state)
@@ -94,15 +108,21 @@ impl CommonVssEpoch {
             if receipt.round() != round {
                 return Err(io::Error::other("common handover index mismatch"));
             }
-            return Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt));
+            return Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt), None);
         }
         Ok(Self::initial(state)?.filter(|e| e.round_ref(RecoveryPurpose::Role) == round))
     }
 
     fn initial(state: &PalwChainStateV2) -> io::Result<Option<Self>> {
+        if let Some(start) = state.tb1_common_direct_start()? {
+            // A selected start consumes the same generation-one right. A
+            // missing key after that point is never an unstarted committee.
+            let epoch = Self::load(state, 1, start.assignment, start.plan.clone(), &start.seats, None, Some(&start))?;
+            return epoch.map(Some).ok_or_else(|| io::Error::other("missing direct TB1 duty or registration"));
+        }
         let Some(receipt) = state.tb1_common_initial_recovery()? else { return Ok(None) };
         let assignment = receipt.terms.assignment();
-        Self::load(state, receipt.terms.generation, assignment, receipt.terms.plan, &receipt.terms.seats, None)
+        Self::load(state, receipt.terms.generation, assignment, receipt.terms.plan, &receipt.terms.seats, None, None)
     }
 
     fn load(
@@ -112,6 +132,7 @@ impl CommonVssEpoch {
         plan: RecoveryPlan,
         seats: &[CommonRoleSeat; 4],
         opening: Option<&crate::palw_tb1::common_role::handover::Handover>,
+        direct: Option<&crate::palw_tb1::direct::StartReceipt>,
     ) -> io::Result<Option<Self>> {
         let Some(duty) = state.tb1_common_service_duty(assignment).map_err(io::Error::other)? else { return Ok(None) };
         let mut keys = [[0; 2592]; 4];
@@ -132,6 +153,11 @@ impl CommonVssEpoch {
             let (block, blue) = state
                 .tb1_common_key_point(assignment, index as u8)?
                 .ok_or_else(|| io::Error::other("missing common TB1 key acceptance point"))?;
+            if let Some(start) = direct
+                && (block == Hash64::default() || block == start.block || blue >= start.blue)
+            {
+                return Err(io::Error::other("direct TB1 key must precede the selected start"));
+            }
             if latest.is_none_or(|(previous, _)| blue > previous) {
                 latest = Some((blue, block));
             }
@@ -141,18 +167,30 @@ impl CommonVssEpoch {
             channels[index] = binding.channels;
         }
         let (_, activated_at) = latest.ok_or_else(|| io::Error::other("empty common TB1 roster"))?;
-        let capacity_policy = match state.tb1_stage_reservation(assignment)? {
+        let reserved = state.tb1_stage_reservation(assignment)?;
+        let capacity_policy = match &reserved {
             Some(row) if row.assignment == assignment => Some(row.policy),
             Some(_) => return Err(io::Error::other("common duty capacity reservation names another assignment")),
             None => None,
         };
         let authority_id = state.tb1_cohort_authority(assignment)?;
-        let authority_block = match authority_id {
-            None => None,
-            Some(id) => Some(Self::verify_authority(state, opening, assignment, capacity_policy, &commitments, id)?),
+        let authority_block = if let Some(start) = direct {
+            use crate::palw_tb1::publication::initial;
+            initial::check_direct(state, start, &commitments, reserved.as_ref())?;
+            if duty.service_until_exclusive != start.service_until_exclusive
+                || duty.evidence_until_exclusive != start.evidence_until_exclusive
+                || duty.exposure_sompi == 0 || duty.exposure_sompi != start.exposure_sompi
+                || authority_id != Some(start.authority)
+            {
+                return Err(io::Error::other("direct TB1 duty differs from the selected start"));
+            }
+            Some(start.block)
+        } else {
+            authority_id.map(|id| Self::verify_authority(state, opening, assignment, capacity_policy, &commitments, id)).transpose()?
         };
         let event_service = state.tb1_event_service(assignment)?;
         let mut epoch = Self {
+            direct_initial: direct.is_some(),
             paid_cuts: None,
             event_service,
             epoch_number,
@@ -164,7 +202,7 @@ impl CommonVssEpoch {
             key_blocks,
             authority_id,
             authority_block,
-            activated_at: opening.map_or(activated_at, |h| h.block),
+            activated_at: direct.map_or_else(|| opening.map_or(activated_at, |h| h.block), |start| start.block),
         };
         if opening.is_some() && let Some(ready) = state.tb1_common_joint_ready(assignment)?
             && !ready.matches_common(&epoch) {
@@ -184,7 +222,7 @@ impl CommonVssEpoch {
     // handover journals keep their original assignment-wide identities.
     pub(in crate::palw_tb1) fn bind_paid_cuts(&mut self,ready:&JointReadyReceipt)->io::Result<()> {
         let rounds=ready.rounds.each_ref().map(|r|r.round);
-        if self.paid_cuts.is_some() || rounds[0]==rounds[1] || rounds.iter().any(|id|
+        if self.direct_initial || self.paid_cuts.is_some() || rounds[0]==rounds[1] || rounds.iter().any(|id|
             *id==Hash64::default() || RecoveryPurpose::ORDERED.iter().any(|p|*id==self.round_ref(*p)))
             || !ready.matches_rounds(self.assignment,|p|rounds[p.ordinal() as usize]) {
             return Err(io::Error::new(io::ErrorKind::InvalidData,"invalid edge VSS bindings"));
@@ -216,8 +254,8 @@ impl CommonVssEpoch {
             common_role::handover::authorization::Statement,
         };
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "TB1 cohort authorization differs from the selected role or keys");
-        let initial = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
         let Some(handover) = opening else {
+            let initial = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
             if initial.terms.assignment() != assignment
                 || state.tb1_initial_successor_keys(assignment)?.as_ref() != Some(keys)
                 || approval_id(KEY_BOUND_DOMAIN, &borsh::to_vec(&(&initial.terms, keys))?) != id
@@ -228,13 +266,22 @@ impl CommonVssEpoch {
         };
         // The native predecessor edge already authenticates the prefix of the lineage.
         // Rebuild just this edge; replay cost must not grow linearly with the chain of generations.
+        let (genesis, first, number, end) = if let Some(start) = state.tb1_common_direct_start()? {
+            if state.tb1_common_initial_recovery()?.is_some() || state.tb1_initial_recovery()?.is_some() {
+                return Err(invalid());
+            }
+            (start.genesis, start.assignment, 1, start.plan.rounds[2].deadline_exclusive_daa)
+        } else {
+            let initial = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
+            (initial.terms.genesis, initial.terms.assignment(), initial.terms.generation, initial.terms.plan.rounds[2].deadline_exclusive_daa)
+        };
         let (previous, generation, deadline) = if let Some(p) = state.tb1_common_handover(handover.source_round)? {
             (p.assignment, p.epoch_number, p.plan.rounds[2].deadline_exclusive_daa)
         } else {
-            (initial.terms.assignment(), initial.terms.generation, initial.terms.plan.rounds[2].deadline_exclusive_daa)
+            (first, number, end)
         };
         let statement = Statement::from_predecessor(
-            initial.terms.genesis,
+            genesis,
             capacity_policy.ok_or_else(invalid)?,
             state,
             &handover.opening,
@@ -314,6 +361,9 @@ pub fn resolve_common_ready_cut(
     max_span: u64,
     epoch: &CommonVssEpoch,
 ) -> io::Result<SuccessorReadyCut> {
+    if !epoch.permits_scheduled_purpose(purpose) {
+        return Err(io::Error::other("direct TB1 cannot use a fixed paid cut"));
+    }
     read_epoch_cut(native, tip, cut, purpose, max_span, PublicRoster::Common(epoch))
 }
 
@@ -606,7 +656,7 @@ impl JointReadyReceipt {
     }
 
     pub fn matches_common(&self, epoch: &CommonVssEpoch) -> bool {
-        self.matches_rounds(epoch.assignment, |p| epoch.paid_round(p))
+        !epoch.direct_initial && self.matches_rounds(epoch.assignment, |p| epoch.paid_round(p))
     }
 
     fn matches_rounds(&self, plan: Hash64, round: impl Fn(RecoveryPurpose) -> Hash64) -> bool {
@@ -693,6 +743,10 @@ pub fn common_joint_ready_for_header(
     parent: Hash64,
     header: &crate::header::Header,
 ) -> io::Result<Option<JointReadyReceipt>> {
+    if epoch.direct_initial {
+        // Normal lease preparation and Ready are in fast_vss.
+        return Ok(None);
+    }
     joint_epoch_ready(native, &epoch.plan, epoch.assignment, PublicRoster::Common(epoch), parent, header)
 }
 
@@ -779,6 +833,7 @@ mod common_ready_tests {
         let branch = History { selected: (1..=10).map(h).collect() };
         let policy = h(80);
         let mut epoch = CommonVssEpoch {
+            direct_initial: false,
             event_service: false,
             paid_cuts: None,
             epoch_number: 2,
@@ -821,6 +876,17 @@ mod common_ready_tests {
         assert!(freeze.cohort_is_stable(&branch, &epoch, h(9), Some(policy)).is_err());
         assert!(!freeze.cohort_is_stable(&branch, &epoch, h(2), None).unwrap());
         assert!(freeze.cohort_is_stable(&branch, &epoch, h(9), None).unwrap());
+
+        // Stable registrations and an accepted direct start certify a
+        // roster, never a fixed paid pair from the retained ROLE plan.
+        epoch.epoch_number = 1;
+        epoch.authority_block = Some(epoch.activated_at);
+        epoch.direct_initial = true;
+        assert!(epoch.permits_scheduled_purpose(RecoveryPurpose::Role));
+        assert!(epoch.check_paid_window(&crate::config::params::DEVNET_PARAMS, 6, 5).is_err());
+        for purpose in [RecoveryPurpose::Exec, RecoveryPurpose::Panel] {
+            assert!(resolve_common_ready_cut(&branch, h(10), h(9), purpose, 8, &epoch).is_err());
+        }
     }
 
     fn signed_common_ready(row: &Tb1Ready<'_>, key: &ml_dsa_87::MLDSA87SigningKey) -> Vec<u8> {

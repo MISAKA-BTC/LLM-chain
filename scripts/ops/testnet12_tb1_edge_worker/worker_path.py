@@ -1,5 +1,5 @@
 """Prepare normal Individual paid-series inputs in memory. No secret, subprocess or RPC access."""
-from .scope import layout, SETUP_PAYERS, PAIR
+from .scope import layout, SETUP_PAYERS, PAIR, FIRST
 from hashlib import blake2b, sha256, sha3_512
 from ipaddress import ip_address
 import json
@@ -235,12 +235,37 @@ def ordinary_windows(close_daa,clock,post):
     return last,end,funded
 
 
-def ordinary_roles(plan,source,predecessor,committee,cut,proposal,aux,native,clock,post):
+def ordered_selector(plan,source,authority,accepted):
+    # Only G2 fits the original second EXEC, PANEL and supplier deadlines.
+    require(plan.get('observation') == FIRST and source.get('selectedSeries') is True
+            and digest64(authority) and digest64(accepted)
+            and len(plan['jobs']) == len(source['jobs']) == 2 and plan['maximumRequestsTotal'] == 3,
+            'missing ordered initial pair, approval or predecessor')
+    return dict(eligible_after=authority,accepted=accepted,max_hops=1)
+
+
+def miner_command(prefix,miner,ordered):
+    manifest = miner['manifest']
+    argv=prefix+['mine-paid-series','--manifest',manifest['path'],'--outbox',miner['outbox']]
+    if ordered:
+        argv += ['--manifest-sha256',manifest['sha256'],'--after-selected-final']
+    return argv
+
+
+def ordinary_roles(plan,source,predecessor,committee,cut,proposal,aux,native,clock,post,*,model=None):
     # The G2+ start packet has only seats/rounds. Service clocks are on the prior certificate.
     current=committee['currentGeneration']
     from .first_window import enabled, initial
     first=enabled(plan)
     ass=selectors(committee,cut,proposal,aux)
+    if plan.get('observation') == FIRST:
+        require(model is not None and model['selectedBlock'] == cut['sink']
+                and model['model']['model'] == plan['model']['classId']
+                and model['model']['effectiveAdmissionYes'] is True and model['model']['miningAuthorized'] is True,
+                'ordered Jobs require an effective YES on this selection')
+        ass=(ass[0],ordered_selector(plan,source,current['authority'],model['model']['effectiveAdmissionBlock']))
+    else:
+        require('selectedSeries' not in source,'ordered inputs outside the initial pair')
     meta=native['tb1Generation']
     if first:
         require(predecessor is None and digest64(initial(native,committee,proposal,cut)),
@@ -291,7 +316,7 @@ def assemble(*,root,candidate,native,topology,plan,requirements,source,confirmed
     folder=root/'miner-worker-preparation'
     genesis=candidate['genesis']
     prefix=arg_prefix(candidate,native,topology,0)
-    expected_roles=ordinary_roles(plan,source,predecessor,committee,cut,proposal,aux,native,clock,post)
+    expected_roles=ordinary_roles(plan,source,predecessor,committee,cut,proposal,aux,native,clock,post,model=model)
     require(encode(requirements['roles'])==encode(expected_roles),'wrong or stale approved Job roles')
     selections=[r['selector'] for r in expected_roles]
     count=layout(plan).jobs
@@ -410,7 +435,7 @@ def assemble(*,root,candidate,native,topology,plan,requirements,source,confirmed
     put(series,dict(genesis=genesis,assignments=jobs))
     worker=dict(node=0,command='mine-paid-series',modelIds=[model_id]*count,
                 manifest=dict(path=str(series),sha256=sha256(files[series]).hexdigest()),outbox=str(folder/'outbox'))
-    argv=prefix+['mine-paid-series','--manifest',str(series),'--outbox',worker['outbox']]
+    argv=miner_command(prefix,worker,plan.get('observation') == FIRST)
     put(folder/'miner-worker.json',worker)
     put(folder/'launch-argv.json',argv)
     put(folder/'selected-job-funding.json',cfg)
@@ -438,6 +463,16 @@ def followers(prepared,inspection,launch_base,candidate,native,topology,producer
     require(integer(final_node,'Final node')<8, 'wrong Final node')
     source=dict(directory=absolute(launch_base['sourceDirectory']),max_requests=3,
                 expected_producer_peer=producer_peer,session_max_requests=3)
+    ordered = launch_base.get('clock') == {'mode':'wall'}
+    if ordered:
+        jobs=series['assignments']
+        require(len(jobs)==2 and digest64(jobs[0]['assignment']) and all(j['shared_exec'] is False for j in jobs),
+                'expected ordered individual pair')
+        _,accepted,hops = launch.eligible_after(jobs[1]['assignment'])
+        require(hops == 1 and all(data(j['request'])['accepted'] == accepted for j in jobs),
+                'wrong admission or handover scope for original windows')
+    require(argv == miner_command(arg_prefix(candidate,native,topology,0),miner,ordered),
+            'wrong miner ordering or manifest pin')
     workers,commands=[miner],[argv]
     for slot,(job,row) in enumerate(zip(series['assignments'],inspection['jobs'],strict=True)):
         reg=data(job['request'])
@@ -461,9 +496,14 @@ def followers(prepared,inspection,launch_base,candidate,native,topology,producer
             selector=launch.job_selector(job['assignment'])
             worker=dict(command='follow-paid-claim',node=node,assignment=selector,outputPacket=str(output),
                         watchUntilDaa=deadline,request=dict(path=str(request),sha256=sha256(files[request]).hexdigest()))
+            command=arg_prefix(candidate,native,topology,node)+['follow-paid-claim','--assignment',selector,
+                '--request',str(request),'--output-packet',str(output),'--watch-until-daa',str(deadline)]
+            if ordered and slot == 1:
+                worker['seriesManifestSha256']=miner['manifest']['sha256']
+                command += ['--series-manifest',miner['manifest']['path'],'--series-sha256',miner['manifest']['sha256'],
+                            '--series-outbox',miner['outbox']]
             workers.append(worker)
-            commands.append(arg_prefix(candidate,native,topology,node)+['follow-paid-claim','--assignment',selector,
-                '--request',str(request),'--output-packet',str(output),'--watch-until-daa',str(deadline)])
+            commands.append(command)
         for a in agents:
             auth=data(a['args'][-1])
             require(auth['assignment']==job['assignment'] and auth['bond']==a['bond']

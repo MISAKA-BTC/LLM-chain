@@ -240,11 +240,21 @@ mod tests {
         use crate::palw_fast_final600::cycle::CycleLeaseV1;
         use crate::palw_state_v2::fast_jobs::ClaimCapacityHold;
         let keys = std::array::from_fn(|i| [71 + i as u8; 2592]);
-        let (_, state, lease, _) = super::super::tests::lease_fixture(keys, CycleLeaseV1::INDEPENDENT);
-        let available = available_retained_stock(&state, lease).unwrap();
         let (fault, failure, _) = crate::palw_state_v2::minimal_review::protected_court_row_sizes().unwrap();
+        // Hold the review axis exactly at two Jobs so only retained bytes can run out.
+        let (_, state, lease, _) = super::super::tests::lease_fixture_with_profile(keys, CycleLeaseV1::INDEPENDENT, |profile| {
+            profile.review.as_mut().unwrap().max_retained_bytes = 2 * (fault + failure);
+        });
+        let available = available_retained_stock(&state, lease).unwrap();
         let row = Protection { fault, failure, fault_used: false, failure_used: false, released: false };
         let one = (9 + PROTECTED.len() + 128 + borsh::object_length(&row).unwrap()) as u64 + row.remaining().unwrap();
+        let exact = available.checked_sub(2 * one).unwrap();
+        check_review_batch_stock(&state, lease, exact, 0, 2).unwrap();
+        for (bytes, review) in [(1, 0), (0, 1), (1, 1)] {
+            let err = check_review_batch_stock(&state, lease, exact + bytes, review, 2).unwrap_err();
+            assert_eq!(err.get_ref().and_then(|e| e.downcast_ref::<ClaimCapacityHold>()),
+                Some(&ClaimCapacityHold::Lease { lease, retained: bytes, review }));
+        }
         let bytes = available.checked_sub(one).unwrap();
         check_review_court_stock(&state, lease, bytes, 0).unwrap();
         let short = check_review_batch_stock(&state, lease, bytes, 0, 2).unwrap_err();

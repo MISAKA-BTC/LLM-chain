@@ -31,6 +31,19 @@ class Material(unittest.TestCase):
         self.decode = self.enterContext(patch.object(inputs.subprocess,'check_output',side_effect=self.decoder))
         self.fault = None
 
+    def test_inspector_matches_the_node_before_setup(self):
+        from testnet12_tb1_edge_worker import paired_candidate as native
+        expected = f"inspect-paid-job native {native.VERSION} {native.COMMIT}\n".encode()
+        for reply in (expected, expected[:-3], b"old build", expected + b"extra"):
+            result = inputs.subprocess.CompletedProcess([], 0, reply, b"")
+            with patch.object(inputs.subprocess, "run", return_value=result) as run:
+                if reply == expected:
+                    inputs.verify_inspector(self.assets, self.records, native.COMMIT)
+                else:
+                    with self.assertRaises(ValueError):
+                        inputs.verify_inspector(self.assets, self.records, native.COMMIT)
+                self.assertEqual(run.call_args.args[0], [self.assets.inspector, "--version"])
+
     def decoder(self,cmd,**kw):
         self.assertEqual(kw['cwd'],self.dest)
         self.assertEqual(kw['env'],inputs.local.environment(self.dest))

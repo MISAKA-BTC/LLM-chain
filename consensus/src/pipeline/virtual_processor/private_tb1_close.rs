@@ -1424,6 +1424,26 @@ impl VirtualStateProcessor {
         state: &PalwChainStateV2,
         mut lookup: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<kaspa_consensus_core::tx::UtxoEntry>,
     ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::palw_tb1::direct;
+        let rules = &self.native_redemption_params_v33;
+        if let Some(tx) = candidate.transactions.iter().find(|t| t.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && direct::is_control(&t.payload)) {
+            if rules.palw_tb1_direct.is_none() || rules.palw_fast_final600_at(candidate.header.daa_score).is_none()
+                || candidate.transactions.iter().filter(|t| t.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).count()!=1 {
+                return Ok(None);
+            }
+            let reviewed = direct::verify(rules,state,self.palw_network_domain_v2(),parent,candidate.hash(),
+                candidate.header.blue_score,candidate.header.daa_score,tx,|point|{
+                    if candidate.transactions.iter().any(|other|other.id()!=tx.id()
+                        && other.inputs.iter().any(|input|input.previous_outpoint==*point)) {None} else {lookup(point)}
+                },|anchor|self.tb1_recovery_anchor_at_parent(parent,anchor).map(|(_,stable)|stable));
+            return Ok(private_tb1_evidence_result(reviewed)?.map(|r| Qf1TerminalUpdate::DirectService(Box::new(r))));
+        }
+        if rules.palw_tb1_direct.is_some() && candidate.transactions.iter().any(|t|
+            t.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && matches!(t.payload.first_chunk::<8>(),
+            Some(b"TB1RCV01"|b"TB1RCV02"|b"TB1RCV03"))) {
+            return Ok(None);
+        }
         // active_at checks every required native policy. Each issuer below then
         // authenticates the exact original lease/profile and selected parent.
         let minimal_profile_available = self.native_redemption_params_v33

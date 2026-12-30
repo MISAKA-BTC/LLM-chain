@@ -1611,6 +1611,7 @@ impl Params {
             palw_public_court_predecessor: _,
             palw_first_lead_t12: _,
             palw_t12_model_authority: _,
+            palw_tb1_direct: _,
             palw_tb1_generation: _,
             palw_mad2_first: _,
             palw_mad2_first_predecessor: _,
@@ -2660,6 +2661,10 @@ impl Params {
         if let Some(fence) = self.palw_first_lead_t12 {
             h.write(b"palw_first_lead_t12_v1");
             h.write(fence.id().as_byte_slice());
+        }
+        if let Some(config) = self.palw_tb1_direct.as_deref() {
+            h.write(b"palw_tb1_direct_genesis_v1");
+            h.write(config.id().as_byte_slice());
         }
         if let Some(rules) = self.palw_tb1_generation {
             h.write(b"palw_tb1_generation_v1");
@@ -3878,6 +3883,7 @@ impl Params {
             palw_public_court_predecessor: _,
             palw_first_lead_t12,
             palw_t12_model_authority,
+            palw_tb1_direct: _,
             palw_tb1_generation,
             palw_mad2_first,
             palw_mad2_first_predecessor: _,
@@ -5691,6 +5697,7 @@ impl Params {
             palw_public_court_predecessor: _,
             palw_first_lead_t12: _,
             palw_t12_model_authority: _,
+            palw_tb1_direct: _,
             palw_tb1_generation: _,
             palw_mad2_first: _,
             palw_mad2_first_predecessor: _,
@@ -6386,6 +6393,10 @@ impl Params {
         if let Some(fence) = self.palw_first_lead_t12 {
             h.write(b"palw_first_lead_t12_v1");
             h.write(fence.id().as_byte_slice());
+        }
+        if let Some(config) = self.palw_tb1_direct.as_deref() {
+            h.write(b"palw_tb1_direct_genesis_v1");
+            h.write(config.id().as_byte_slice());
         }
         if let Some(rules) = self.palw_tb1_generation {
             h.write(b"palw_tb1_generation_v1");

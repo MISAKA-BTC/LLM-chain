@@ -88,8 +88,10 @@ impl Fees {
 }
 
 fn names(epoch: &CommonVssEpoch, seat: usize, ballot: Option<Hash64>) -> Vec<String> {
-    let mut names = vec!["role-freeze.packet".into(), "epoch-start.packet".into(), "joint-ready.packet".into()];
+    let mut names = vec!["role-freeze.packet".into(), "epoch-start.packet".into()];
+    if !epoch.direct_initial() { names.push("joint-ready.packet".into()); }
     for purpose in RecoveryPurpose::ORDERED {
+        if !epoch.permits_scheduled_purpose(purpose) { continue; }
         let round = epoch.round_ref(purpose);
         for dealer in 0..4 {
             names.push(format!("ready-packet-{round}-{dealer}-{seat}"));

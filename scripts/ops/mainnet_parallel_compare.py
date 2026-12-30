@@ -66,7 +66,10 @@ def header(doc, serial, t12=None):
     else:
         require((source == (T12_BASE if t12 else BASE)) == serial, 'baseline or candidate commit')
     digest(doc['binary_sha256'])
-    setup = doc['setup']
+    return validate_setup(doc['setup'])
+
+
+def validate_setup(setup):
     for k, expected in PLAN.items():
         require(type(setup[k]) is type(expected) and setup[k] == expected, k)
     for k in ('hardware_sha256', 'limits_sha256', 'profile_sha256', 'instrumentation_sha256'):
@@ -197,8 +200,14 @@ def evaluate(base, candidate, t12=None):
         require(base['binary_sha256'] != candidate['binary_sha256'], 'same binary for both sources')
     if t12:
         require(all(setup['parallelism'][k] > 1 for k in ('signatures', 'db', 'p2p')), 'missing parallel control')
+    return compare_runs(base, candidate, serial=t12 != 'delta', extended=bool(t12))
+
+
+def compare_runs(base, candidate, *, serial, extended):
+    """Compare validated, identically configured documents after protocol-specific pin checks."""
+    setup = base['setup']
     seen = set()
-    tables = [index(base, t12 != 'delta', seen), index(candidate, False, seen)]
+    tables = [index(base, serial, seen), index(candidate, False, seen)]
     failures, unstable, report = [], [], []
     controls, expected, inputs = {}, {}, {}
     for case in CASES:
@@ -215,7 +224,7 @@ def evaluate(base, candidate, t12=None):
             for side, row in enumerate((before, after)):
                 try:
                     work, rejected, misses = workload(row, case[1])
-                    resources, state = measurements(row, setup, t12)
+                    resources, state = measurements(row, setup, extended)
                 except (KeyError, TypeError, ValueError) as exc:
                     raise ValueError(f'{key} side={side} {exc}') from exc
                 if side == 0:
@@ -240,7 +249,7 @@ def evaluate(base, candidate, t12=None):
                     unstable.append([*case, metric])
                 elif b*100 > a*(100+tolerance):
                     failures.append([*case, metric])
-            elif ((metric == 'control_wait_us' and (b > a or (t12 != 'delta' and b == a)))
+            elif ((metric == 'control_wait_us' and (b > a or (serial and b == a)))
                   or (metric in ('p95_us', 'p99_us') and b > a)
                   or (metric == 'palw_per_s' and b < a)):
                 failures.append([*case, metric])

@@ -129,8 +129,13 @@ impl CycleLeaseV1 {
         matches!(version, Self::RESIDENT | Self::CERTIFIED_SUCCESSOR)
     }
     pub const fn resident(&self) -> bool { Self::resident_version(self.version) }
-    /// G1 has no predecessor certificate. The new consent covers its own
-    /// independent pair, not the named recovery plan's original releases.
+    /// The preparation span is two cycles, with two further cycles for
+    /// authorization. Never replace the signed lower bound by a moving tip.
+    pub const fn preparation_floor(source_sequence: u64) -> Option<u64> {
+        source_sequence.checked_add(PREPARED_CYCLES_AHEAD + 2)
+    }
+
+    /// The consent covers a new independent pair within the first term.
     pub const fn initial_resident(&self) -> bool {
         self.version == Self::RESIDENT && self.role_epoch == 1
     }
@@ -323,6 +328,9 @@ pub(crate) fn check_selected_duty(
     } else {
         let epoch = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(state)?
             .ok_or_else(|| invalid("cycle lease lacks authorized ROLE epoch"))?;
+        if epoch.direct_initial() && (!lease.initial_resident() || lease.source_anchor != epoch.activated_at) {
+            return Err(invalid("direct TB1 duty requires resident consent from its own selected start"));
+        }
         // Standalone consent verification has no network, so it can only
         // verify the message. Native preflight and admission always pass Params.
         if lease.initial_resident() && let Some(params) = params {

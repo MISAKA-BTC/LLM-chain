@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Bind four decoded lease-source views to public seat policies, offline.
 
+For resident G1 pin either --direct-start-block or --initial-recovery-block
+to the independently selected origin and supply four TIP/initial observations.
+Never infer a contract upgrade from a policy file or a later selected tip.
 Feed each seat-N.json to 'palw resident-authority prepare --kind native-lease
 --terms ...'. Rust checks the profile ID, finite limits and derived native body.
 Compare all four prepared leases before proceeding. Files alone cannot establish
@@ -69,7 +72,9 @@ def four(ids):
         digest(item)
 
 
-def common_view(views):
+def common_view(views, initial=None, *, direct=None):
+    require(initial is None or direct is None, "ambiguous G1 origin")
+    require(len(views) == 4, "expected four views")
     # Only a successful RPC observation passes the server's before/after
     # import checks. importEpoch is a local counter, not an active flag.
     reference = None
@@ -92,7 +97,10 @@ def common_view(views):
     require(v["nativeMinimalActivation"] == v["configuredMinimalActivation"], "activation mismatch")
     decimal(v["selectedBlue"])
     state = v["state"]
-    fields(state, "currentRole ownerKeyIds profileId profile source inclusionClockMs")
+    extra = "" if initial is None else " initialRecoveryBlock leaseVersion"
+    if direct is not None:
+        extra = " directStartBlock leaseVersion jobIntakeAuthorized"
+    fields(state, "currentRole ownerKeyIds profileId profile source inclusionClockMs" + extra)
     digest(state["profileId"])
     role, profile, s = state["currentRole"], state["profile"], state["source"]
     fields(role, """epoch assignment authority capacityPolicy activatedAt keyAcceptanceBlocks
@@ -102,16 +110,34 @@ def common_view(views):
     if role["capacityPolicy"] is not None:
         digest(role["capacityPolicy"])
     four(role["keyAcceptanceBlocks"])
+    if initial is not None:
+        digest(initial)
+        require(state["initialRecoveryBlock"] == initial and uint(state["leaseVersion"]) == 3
+                and role["epoch"] == "1" and role["capacityPolicy"] is not None
+                and role["activatedAt"] in role["keyAcceptanceBlocks"]
+                and initial not in role["keyAcceptanceBlocks"] and initial != v["selectedBlock"],
+                "wrong initial recovery, capacity, version or key history")
+    if direct is not None:
+        digest(direct)
+        blocks = role["keyAcceptanceBlocks"]
+        require(state["directStartBlock"] == direct == role["activatedAt"]
+                and state["jobIntakeAuthorized"] is False and uint(state["leaseVersion"]) == 3
+                and role["epoch"] == "1" and role["capacityPolicy"] is not None
+                and len(set(blocks)) == 4 and direct not in blocks and v["selectedBlock"] not in blocks,
+                "wrong direct start, capacity, version or registration history")
     for keys in (state["ownerKeyIds"], role["operationalKeyIds"], role["operationalKeyCommitments"]):
         four(keys)
         require(len(set(keys)) == 4, "repeated seat key")
     fields(s, """source_anchor source_daa_score source_cycle_sequence role_assignment role_epoch
         operational_keys original_service_until_exclusive_daa original_evidence_until_exclusive_daa""")
     daa = uint(s["source_daa_score"])
-    require(s["source_anchor"] == v["selectedBlock"] and daa == decimal(v["selectedDaa"])
+    tip_daa = decimal(v["selectedDaa"])
+    historical = direct is not None and direct != v["selectedBlock"]
+    require(s["source_anchor"] == (direct if direct is not None else v["selectedBlock"])
+            and (daa <= tip_daa if historical else daa == tip_daa)
             and s["role_assignment"] == role["assignment"] and uint(s["role_epoch"]) == decimal(role["epoch"])
             and s["operational_keys"] == role["operationalKeyCommitments"], "source differs from selected ROLE")
-    require(daa < uint(s["original_service_until_exclusive_daa"])
+    require(tip_daa < uint(s["original_service_until_exclusive_daa"])
             < uint(s["original_evidence_until_exclusive_daa"]) < MAX, "invalid original duty window")
     fields(profile, """network activation_daa origin_ms capacity_commitment carrier_policy job_class
         max_payload_bytes court economics meter retarget max_jobs_per_cycle review""")
@@ -125,16 +151,19 @@ def common_view(views):
     stamp = decimal(v["acceptedTimestampMs"])
     absolute = decimal(v["rateClockAbsoluteMs"])
     clock = decimal(state["inclusionClockMs"])
+    # For direct starts the server reopens the original selected source.
+    # A later snapshot's monotonic prefix contains that earlier clock.
     require(stamp >= origin and origin + decimal(v["rateClockElapsedMs"]) == absolute
-            and clock == max(stamp, absolute)
+            and (origin <= clock <= absolute if historical else clock == max(stamp, absolute))
             and (clock - origin) // 600_000 == uint(s["source_cycle_sequence"]), "source clock mismatch")
     return v
 
 
-def preview(v, p, seat):
+def preview(v, p, seat, *, initial=None, direct=None):
+    require(initial is None or direct is None, "ambiguous G1 origin")
     st = v["state"]
     role, s = st["currentRole"], st["source"]
-    bindings = dict(version=2, genesis=v["genesis"], consensus_params=v["consensusParamsId"],
+    bindings = dict(version=2 if initial is None and direct is None else 3, genesis=v["genesis"], consensus_params=v["consensusParamsId"],
                     consensus_schedule=v["consensusScheduleId"], profile=st["profileId"],
                     owner=st["ownerKeyIds"][seat], worker=role["operationalKeyIds"][seat],
                     initial_assignment=role["assignment"], initial_authority=role["authority"],
@@ -159,14 +188,34 @@ def preview(v, p, seat):
             < p["maximum_evidence_until_daa"] < MAX
             and s["original_evidence_until_exclusive_daa"] <= p["maximum_evidence_until_daa"],
             f"seat {seat} authority does not cover original duty")
+    if initial is not None or direct is not None:
+        if direct is not None:
+            require(st.get("directStartBlock") == direct == s["source_anchor"]
+                    and st.get("jobIntakeAuthorized") is False and "initialRecoveryBlock" not in st
+                    and decimal(v["selectedDaa"]) < p["expires_daa"], "wrong or expired direct source")
+        else:
+            require(st.get("initialRecoveryBlock") == initial and "directStartBlock" not in st,
+                    "wrong initial recovery")
+        # Mirrors lease_window and PreparationPhasesV1::CANDIDATE. Use the
+        # selected clock, never the old TB1 release offsets or a wall clock.
+        require(st["leaseVersion"] == 3
+                and p["phases"] == dict(lead_ms=1_200_000, exchange_end_ms=180_000,
+                    complaints_end_ms=360_000, reveals_end_ms=540_000,
+                    consistent_end_ms=720_000, ready_end_ms=900_000), "unadopted preparation phases")
+        first = max(p["first_sequence"], s["source_cycle_sequence"] + 4)
+        end = min(first + p["cycles_per_lease"], p["end_sequence_exclusive"])
+        require(first < end and end-first <= 1120 and first+p["cycles_per_lease"] <= MAX,
+                "no complete resident sequence")
+        last_ms = st["profile"]["origin_ms"] + (end-1)*600_000
+        require(last_ms + 21_600_000 <= p["coverage_until_ms"], "last cycle outside signed coverage")
     return dict(profile=st["profile"], source=s, policy=p)
 
 
-def generate(views, policies, out):
+def generate(views, policies, out, *, initial=None, direct=None):
     require(len(views) == len(policies) == 4, "expected four views and four policies")
     seen = set()
-    view = common_view([load(path, seen) for path in views])
-    docs = [preview(view, load(path, seen), i) for i, path in enumerate(policies)]
+    view = common_view([load(path, seen) for path in views], initial, direct=direct)
+    docs = [preview(view, load(path, seen), i, initial=initial, direct=direct) for i, path in enumerate(policies)]
     # Seat-specific exchange and authorization ceilings need not be identical.
     for k in ("first_sequence", "end_sequence_exclusive", "cycles_per_lease", "per_seat_exposure_sompi",
               "resources", "phases", "coverage_until_ms"):
@@ -183,9 +232,12 @@ def main(argv=None):
     parser.add_argument("--views", nargs=4, type=Path, required=True, help="decoded view_json files")
     parser.add_argument("--policies", nargs=4, type=Path, required=True, help="unsigned policies in seat order")
     parser.add_argument("--out", type=Path, required=True, help="new directory for unsigned previews")
+    origin = parser.add_mutually_exclusive_group()
+    origin.add_argument("--direct-start-block", help="pinned selected direct start for four resident V3 views")
+    origin.add_argument("--initial-recovery-block", help="pinned G1 recovery for four TIP/initial resident V3 views")
     args = parser.parse_args(argv)
     try:
-        generate(args.views, args.policies, args.out)
+        generate(args.views, args.policies, args.out, initial=args.initial_recovery_block, direct=args.direct_start_block)
     except (ValueError, OSError, RecursionError) as exc:
         parser.error(str(exc))
 

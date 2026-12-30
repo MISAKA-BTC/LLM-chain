@@ -111,11 +111,17 @@ impl Params {
                 (input.tb1, Some(input.first_exec_v4_daa))
             }
         };
+        if self.palw_tb1_direct.is_some() && exec.is_some() {
+            return Err("direct Genesis cannot install the fixed first EXEC calendar".into());
+        }
         if !rules.valid(self) {
             return Err("isolated TB1 generation differs from its exact predecessor or capacity contract".into());
         }
         let mut next = self.clone();
         next.palw_tb1_generation = Some(rules);
+        if let Some(config) = next.palw_tb1_direct.as_deref() {
+            config.successor_terms(&next).map_err(|e|e.to_string())?;
+        }
         if let Some(at) = exec {
             use crate::palw_bond_budget_v1::first_lead::Testnet12Fence;
             let fence = Testnet12Fence::isolated(&next).filter(|f| f.activation_daa == at)
@@ -130,6 +136,13 @@ impl Params {
 }
 
 impl Rules {
+    /// Pre-Genesis descriptor. Only the three identities produced by
+    /// Genesis and its pinned predecessors are omitted. The registered
+    /// assignment binds the full rule ID after predecessor validation.
+    pub fn direct_descriptor(&self) -> Hash64 {
+        Self {genesis:Hash64::default(),prior_params:Hash::default(),prior_schedule:Hash::default(),..*self}.id()
+    }
+
     pub fn id(&self) -> Hash64 {
         let base = self.calendar_id();
         self.restart.map_or(base, |w| w.rules_id(base))
@@ -184,6 +197,16 @@ impl Rules {
         let public_edges = params.uses_genesis_contract() && rule.edge_commitments.is_some();
         let matches = rule.id() == terms.next_schedule;
         if !matches && !public_edges { return Ok(None); }
+        if let Some(first) = state.tb1_common_direct_start()? {
+            let config = crate::palw_tb1::direct::Config::selected(params)?;
+            first.validate(config, params)?;
+            if !matches || first.daa < rule.activation_daa || params.uses_genesis_contract()
+                || !rule.candidate_intent || !rule.receipt_calendar || rule.restart.is_none()
+                || rule.edge_commitments.is_none() || !rule.ordered() {
+                return Err(io::Error::other("unapproved direct ROLE origin or generation windows"));
+            }
+            return Ok(Some(rule));
+        }
         let origin = state.tb1_common_initial_recovery()?.ok_or_else(|| io::Error::other("missing generation origin"))?;
         if origin.terms.valid_from_daa < rule.activation_daa { return Ok(None); }
         if !matches { return Err(io::Error::other("public successor changed its approved ROLE schedule")); }
@@ -242,11 +265,20 @@ impl Rules {
         prior.is_paid_devnet()
             && prior.genesis.hash != crate::config::genesis::PALW_T12_GENESIS.hash
             && prior.palw_mad2_first.is_none()
-            && prior.isolated_gc2_profile().is_none()
-            && prior.palw_fast_final600.is_none()
+            && if let Some(config) = prior.palw_tb1_direct.as_deref() {
+                prior.isolated_gc2_profile().is_some_and(|profile|profile.minimal_activation().is_some())
+                    && prior.resident_service_v3_active_at(self.activation_daa)
+                    && prior.palw_fast_final600_at(self.activation_daa).is_some_and(|p| p.uses_admitted_classes())
+                    && self.direct_descriptor()==config.rounds[2].freeze_policy
+                    && self.bounded_role_controls && self.protected_key_intake && self.shared_job_capacity
+            } else {
+                prior.isolated_gc2_profile().is_none() && prior.palw_fast_final600.is_none()
+            }
             && prior.palw_common_recovery_cut().is_some_and(|cut| cut < self.activation_daa)
             && prior.palw_common_admission_active_at(self.activation_daa)
-            && crate::palw_tb1::common_rebootstrap::authorized_ruleset(prior).is_some()
+            && (crate::palw_tb1::common_rebootstrap::authorized_ruleset(prior).is_some()
+                || (crate::palw_tb1::direct::Config::selected(prior).is_ok_and(|c| self.activation_daa < c.start_until_exclusive)
+                    && self.check_public_windows().is_ok() && self.edge_commitments.is_some()))
             && prior.palw_tb1_stage_capacity_policy().is_some_and(|p| p.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id())
     }
 
@@ -264,6 +296,7 @@ impl Rules {
                     && params.palw_public_gc2.is_none()
                     && params.palw_public_court.is_none()
                     && params.t12_pq_rules.is_none()
+                    && params.palw_tb1_direct.is_none()
                     && rules.isolated_predecessor(params)
                     && rules.ordered()
             })
@@ -506,6 +539,21 @@ mod tests {
     fn id(i: u64) -> Hash64 {
         Hash64::from_u64_word(i)
     }
+    #[test]
+    fn direct_descriptor_binds_every_window_before_the_genesis_is_known() {
+        let original = rules();
+        let changed = Rules { genesis: id(777), ..original };
+        assert_eq!(original.direct_descriptor(), changed.direct_descriptor());
+        assert_ne!(original.id(), changed.id());
+        for altered in [
+            Rules { candidate_intent: true, ..original },
+            Rules { activation_daa: original.activation_daa + 1, ..original },
+            Rules { shared_job_capacity: true, ..original },
+        ] {
+            assert_ne!(original.direct_descriptor(), altered.direct_descriptor());
+        }
+    }
+
     fn rules() -> Rules {
         Rules {
             prior_params: Hash::default(),

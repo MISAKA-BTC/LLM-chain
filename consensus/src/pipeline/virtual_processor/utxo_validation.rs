@@ -3431,6 +3431,11 @@ impl VirtualStateProcessor {
             return Ok(None);
         }
         let missing = |_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
+        if self.native_redemption_params_v33.palw_tb1_direct.is_some()
+            && candidate.transactions.iter().any(|tx|tx.subnetwork_id==kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+                && kaspa_consensus_core::palw_tb1::direct::is_control(&tx.payload)) {
+            return self.resolve_initial_tb1_recovery(&candidate,selected_parent,state,|point|funding_view.get(point));
+        }
         if self.native_redemption_params_v33.palw_fast_final600_at(header.daa_score).is_some()
             && candidate.transactions.iter().any(|tx|
                 kaspa_consensus_core::palw_tb1::candidate_carriage::minimal_transition_tag(tx).is_some()) {

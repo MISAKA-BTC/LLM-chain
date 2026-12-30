@@ -1,5 +1,47 @@
 # 実装計画と進捗
 
+## 2026-12-30　新規Genesisの直接起動と独立ラウンド
+
+[採択34354ca3b4の直接起動候補と試験入口](docs/maintenance/t12-devnet-succession-progress.md#direct19)。初代登録の台帳復元、常駐権限、同一任期での選択Final後の受付を分けて検査する。
+
+## 2026-12-30　初代の同一任期での連続Finalを照合
+
+採択元 `34354ca3b4` の[直接起動の判定](docs/devnet/verification-46.md)を5試験に接続した。準備側の `d353d86802` は旧G1-316の互換検査に限定する。新方式で見るのは開始原本、別々の2組の凍結と公開、初回Finalより後の第2Jobの選択受理と同じ8台のFinal。通常の6交代は別に照合する。新規Genesisの合意設定、開始取引、通常workerと観測原本の生成、同一会期の実走は未完了。
+
+## 2026-12-30　5試験の回帰原本と旧G1-316の無署名検査
+
+[回帰原本の共用](docs/devnet/suite-regression.md)・[旧契約の起動前検査と時間試算](docs/maintenance/t12-devnet-succession-progress.md#ordered-preflight)。同じ候補の回帰を複数の行で照合し、実機必須の信号を分ける。旧初回復旧のG1→G2用入力、引継ぎと台帳生成は合成回帰で確認。新規Genesisの初代直接起動、同じ任期の2回の独立Job、通常6交代とは区別する。
+
+## 2026-12-30　5試験の終了処理と市場の観測
+
+通常経路の後続Job修正は `21fd5351f6`。型検査と対象回帰の[記録](docs/maintenance/t12-devnet-succession-progress.md#clock-observation)。8台の共通原本から市場の経過時間と欠落を集計し、終了後の再監査でも照合する。連続Final記録の例外時も46行と追加6群を閉じる。実機で未観測の行は合格にしない。
+
+## 2026-12-30　初回Final後の通常予算と追従先
+
+[通常配賦と世代の照合](docs/maintenance/t12-devnet-succession-progress.md#ordered-budget)。初回の選択済みFinalを確認後、Minerが通常配賦と見積を照合し、2件目の委員会と権限を保存する。再実行・Final・受賞の各workerは同じ承認済み系列の保存先と選択枝を照合する。PANEL署名時は既存の権限ファイルを保持する。回帰と8台の無人運転を別に判定する。
+
+## 2026-12-30　初回の独立記録と8台の共通観測
+
+[対象行と実測方法](docs/devnet/verification-46.md)・[進捗と時間制約](docs/maintenance/t12-devnet-succession-progress.md#eight-observers)。通常時計の起動監督から各台の読取を並行し、同一会期の原本を5試験で共有する。初回4台のFinal、連続2件の8台再照合、実費と手動介入の監査を区別する。加速診断の時計を実時間に換算しない。
+
+## 2026-12-30　5統合試験での並行観測
+
+[担当行と実測入力](docs/devnet/verification-46.md)・[実装と残件](docs/maintenance/t12-devnet-succession-progress.md)。全46行と追加6群の計画を維持。集計器は同一会期内の原本を共有する。通常の各workerから5つの実測入力の全項目を供給する接続と、実機での同時運転は未確認。
+
+## 2026-12-30　隔離Devnetの12時間判定と初代のFinal
+
+[試験記録と次の実装](docs/maintenance/t12-devnet-succession-progress.md#devnet-12h)。新規会期はC05の無人実時間12時間とD05の市場12合意時間を並行観測。全46行とTB1追加6群、全6有償モデルの条件は維持する。加速診断 g1-07 は8台同一Finalまで到達し、自然当選後の受賞取引で成熟待ちのため停止。次は通常の原資要求前・収録時の成熟判定、通常配賦で適格になる後続JobとそのFinalを固定候補で検査する。公開操作は保留。
+
+## 2026-12-30　Testnet12の保全とTB1隔離候補
+
+[実装、未接続箇所、判定と証跡](docs/maintenance/t12-devnet-succession-progress.md)。基点 8fb7ba0493。公開4台はRC7を読取確認。新版の受付・配備・発効は保留。
+
+Rust固定版 `43ff14d38a` の対象回帰197件成功、2件未実施。通常workerの初回Final監視と46行・追加6群の検査を接続し、Python回帰244件成功。実動会期は未開始。次は選択履歴の全順位と本人登録、役務移管、前任認証と復旧の可逆差分を接続する。
+
+### 48844e28a2 からの追加候補
+
+[台帳と起動監督の対応表](docs/maintenance/t12-devnet-succession-progress.md)。選択履歴、登録と3/4認証の保存、担保移管、復元検査、6有償モデルの費目と時間の上限を対象にする。承認範囲の文書差分でcheck03は開始前に停止。`9c268ea5bf` に固定し直し型検査・テストビルド、Rust回帰214件とPython回帰252件が成功。Rustの2件は未実施。チェックアウト外の `../evidence/t12-devnet-succession/` にresume04、check04、node04、python04.logと公開監視の記録を保存。新版の通常受付はまだ有効化しない。公開4台の同一有償ClaimのFinalは未確認。
+
 ## 2026-12-29　T13 統合92　新規Genesis
 
 [実装指示](docs/maintenance/t13-remaining-implementation-goal.md)・[元99行](docs/maintenance/t13-remaining-implementation-rows.md)・[作業台帳](docs/maintenance/t13-implementation-finish92.md)・[①への受渡し](docs/maintenance/t13-implementation-finish92-handoff.md)。LLMarket `dd1427441d` とStudio `4ea180a` に②の確定分を合流。旧枝は保存し、両方の `codex/t13-implementation-finish92` で作業する。最優先はCourtと資料供給の原資、実支出と再編。全行のコードと回帰、復元と網間同値を照合するまで完了としない。実動と全46項目の会期判定は①が管理する。
@@ -1043,6 +1085,20 @@ Codex②の専用ブランチ `codex/t13-complete-gc2`。基点 `79663c7f69`、�
 ## P0　G14完全再実行・Final成立で公開（2026-12-25）
 
 公開Testnet12で、最初の有償Claimを生成者以外の正規選出1席が完全再実行して承認し、公開4台で同一Claimの正規Finalが一致した時点で公開完了とする。 最終工程は[公開Testnet12の完了条件](docs/maintenance/testnet12-final-sessions.md#first-public-final)のS6。受賞・成熟・決済・後継Job・ほかのモデルの実証は公開後に追跡する。
+
+## 2026-12-30　TB1委員交代の設計採択
+
+T13の基点 `6f285d48b3` に18文書を移植した。従来の事前申請案は別の参照先で保存した。[Testnet12担当への追加Goal](docs/maintenance/t12-tb1-devnet-first.md)を[46行の試験計画](docs/devnet/verification-46.md)に接続した。公開網・実装・実動の変更なし。
+
+T13取込後の文書テスト16件、46行台帳の単体試験7件とRFC・ADR各20本の構成検査に合格した。旧46行の判定文は一致し、現行設計の参照不備は0件。全体の厳格なリンク検査は不合格で、基点と同じ不備一覧だった。
+
+GPT APIによる合成例の review は入力SHA256 `e883c9649a4b8af978561a669773b2ee4db639c74c275a5ca7fa37a16783809f` の照合後に予約込みの利用枠不足で送信前停止。回答・採用なし。今回の照合は手元で実施した。
+
+基準は [main c16560f725](https://github.com/MISAKA-BTC/LLM-chain/commit/c16560f725180271266efb8cb8cb5ac14db5f1f5)。[旧T12で後継鍵が1席のみ受理された記録](https://github.com/MISAKA-BTC/LLM-chain/blob/0752597b9fa5042ee1b696a330cea437931f0cca/docs/maintenance/testnet12-role-36506.md)と、[同じ後継の再提示](docs/rfc/0006-tb1-randomness-and-release.md#expired-handover)を区別し、[4点の判断理由](docs/adr/0006-threshold-randomness-and-custody.md#tb1-succession)と[仕様・実装入口・試験の対応](docs/devnet/palw-testnet-spec-audit.md#tb1-succession)を更新した。
+
+新版では候補・順位の導出、欠員と条件付き認証、独立復旧、資産と履歴の復元の順に通常経路を照合する。署名形式、網別の数値と境界、競合枝の安全性と容量の検証は発効前の残件。今回の範囲は文書のみ。実装・実台帳・実ノードの合格や網の有効化を含まない。
+
+取込元 `0752597b9f` での文書検査は `docs/maintenance/` の索引再生成で差分なし、`test_doc_tools.py` 16件成功、`check_design_docs.py` でRFC・ADR各20本、`check_docs.py --strict --check-inventory` で追跡Markdown 611件、検出した参照不備0件。旧T12の事故固有の契約条件は基準版と一致した。外部APIによる独立評価は未実施。
 
 ## 12月22日　TB1期限の再発防止（隔離試験と未採択案）
 
@@ -9592,3 +9648,150 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - 監視側は `54998dea29` までを対象に再照合した。`ea74610f41` の最終文書・保管先・記録の受渡し検査を `7aa48facde` に反映。RC7親の記述子、T12専用のReady登録と再受付、旧鍵・公開発効値を持ち込まない。担当者の実機・資金・署名の確認は未了。
 - 固定したRust候補 `67018556cce4c85933df6ed66e004599a5fe6635`。ノード・CLI・ライブラリの型検査 node2 合格。unit1 はCargoの未対応オプションで開始前に停止、指定を外したunit2でコンパイル成功。reg1 で core 663、wallet 1、CLI 3、remote 12、SDK 7 の合計686件合格。7件は個別プロファイルか計測用ビルドを要するため既定の除外を維持。Studio `9f81758` はRust・TypeScript型検査とUI回帰351件合格。
 - cli1 のmacOS arm64有償Devnet機能付きmisaka（test profile、SHA256 `dd22337e9fb7121493c4070061019a617c979f1ea60f85f94ae61ce680afa8b5`）で埋込版一致。Rust変更のない `7aa48facde` の運用スクリプトで基本41行、4席の模擬T13用94行と隔離用94行を同じ実CLIで検査。PythonのT13運用回帰133件合格。reg1/verification.json は全46行、単体で部分確認5、実台帳前提不足41、実動合格0。前会期と合算しない。次は専用原本と5入力を固定して同一選択親での残枠、予約競合、再編、復元を実機確認する。公開設定・署名・支出・配備なし。
+
+## 統合100　週次Genesisでの8台再起動と初回有償試験
+
+- `424df46536a1dd30bc9eb7117d53b39edb1637f5` を候補として固定。証跡は `../evidence/integrated-devnet90/week100/`。空き確保はロック・使用状況・内容とmtimeを照合した中間ライブラリの可逆圧縮1,194件。実空き26,650,247,168 Bから33,107,238,912 B。build100 で隔離版4本、EVM有効、test profile、単一ジョブ、33分8秒、全件の埋込IDとSHA256を照合。公開用の成果物には使用しない。
+- `eight-424df46536`。MSKPDW04の新規隔離GenesisでHeartbeatと8台一致、生成停止後と再起動後の台帳・資金・保存先一致を照合。ノードと監督の終了0。同一先端の1ノードに直列8件と同時8件の市場観測RPCを送り、結果一致。選択DAAは0。A01・B14部分、19前提不足、25未実施。署名復旧や長期試験の合格には用いない。
+- 次の新規会期は未使用のMSKPDW09、8台、SmolLM2-1.7Bの初代1 Job、原資要求最大3回、準備3,000秒・全体7,200秒、5,554,025 sompiの既存上限。固定したネイティブ版の3つの識別値をPythonの照合先に反映。全46行を再作成。選択親、実空き、受理、抽選イベント、受賞、成熟、決済、後続Jobを分け、専用時計や一度のFinalを無人運転の合格としない。原期限・署名・保管条件と公開保留を維持。
+- GPT API tests の合成入力 `916e1cd50891d839a17319a0566658a55169a1f8b18c2282bf5d82f7ee6f35e0` は入力200、出力3,880（推論986を含む）、完了。要求と抽選の分離、実空きの連続記録を採用。合成データの結果を運転証拠に使わない。
+- w1a は初回有償の事前回帰541件、176入力、実空き30,825,435,136 Bを照合後に開始。MSKPDW09の生成規則に初回EXEC（DAA142）を組み込む検査で停止し、A01失敗、残り45行は前提不足。初回鍵と会期の再使用は禁止。保持したマニフェスト・世代日程・経済設定の読取専用再生で、修正前の同一Rustテスト実行物は旧MSKPDV09成功、週次版は同じエラーを再現した。
+- 初回EXECの配賦照合を修正。公開T12では旧配賦のみ、隔離網は前任パラメータで固定した配賦の発効点・全フィールドと承認済みカードに一致する場合のみ通す。検査は `first_exec_requires_the_complete_genesis_allocation_and_original_boundary`、両マニフェストの `isolated_generation_roundtrip`、新規会期で原本の組立・起動・選択受付まで。原期限・価格・役務数・抽選・資金条件の変更なし。
+
+## 統合101　初回EXECの週次配賦照合と独立会期
+
+- `d943401646645c68e9d9d1c198971c4cc170b88f` の選択回帰321件合格、2件既定除外。そのうち個別設定が必要な `isolated_generation_roundtrip` は別途旧版と新規週次の原本でそれぞれ成功。設定、初回EXEC、再読込後のパラメータ・日程IDと役務規則IDを照合。`../evidence/integrated-devnet90/week100/core-fix/` に46行を記録。
+- `../evidence/integrated-devnet90/week101/`。build101 で4本の再作成に32分25秒、全件の埋込版とSHA256を照合。失敗した会期の設定を読取専用で再演し、初回EXEC 142と上場登録を確認（replay-w1a.json）。DB・鍵・承認・支出は再使用しない。123件の不使用中間物を可逆圧縮、空き28,469,846,016 Bから29,867,089,920 B。
+- eight-d943401646 は8台で新規MSKPDW04の初期状態・Heartbeat・再起動と原資の一致、1台への同時8件と直列8件の読取結果一致を確認。A01・B14部分、19前提不足、25未実施。前会期の結果と合算しない。
+- 次の w1b は新しいMSKPDW09で設計上の原期限・全量予約を維持。初代専用の同じ費用・時間・原資要求回数上限、監視条件と全46行を採用。新規候補に対応させた運転コードのTB1回帰541件成功。公開操作を含めない。
+- w1b は新規週次の初回EXECと上場検査を通過し、旧T12用の外部Job検査器がMSKPDW09を拒否。有償プロセス起動前に停止、A01失敗、45前提不足。旧資料は保存する。旧実行物の参照を廃止し、`34334fef2d` の `misaka/apps/cli/examples/inspect-paid-job.rs` を固定済みd943401646の合意・tokenizerライブラリでリンク。検査器SHA256は `ff12225cfab96225c7f664ff2a7402a0f22ef468e0c95cc92ba06e13ef7cf8d9`。全入力・コマンドをweek101/inspector1/build.jsonに保存。新旧原本でBlue・Green両方の入力形状、容量、トークン、担保時計などの全項目を照合し、別pinと改変した上場原本は双方とも拒否。
+- 次の独立会期w1cからは実行物検査と同様に、Job検査器のSHA256、版、ネイティブコミットを初回・後続の運転権限を開く前に検査。TB1回帰543件合格。全46行を再作成し、w1a、w1bの鍵・承認・支出・結果を流用しない。試験固有の初代1 Job上限と公開停止条件は維持。
+
+## 統合102　初回復旧の選択子と署名対象の照合
+
+- week101/paid-w1c は検査器更新後の新規会期。原資分割と復旧受理が4台で一致。選択子Blue 292、DAA 145の直親が復旧収録点。登録0席で所有者署名前に拒否、4台とも正常停止。`../evidence/integrated-devnet90/week101/paid-w1c/closed.json` はA01失敗、45前提不足。
+- [採用範囲](docs/maintenance/t13-recovery-calendar.md)とRFC-0006に従い、CLIの鍵所持確認・所有者登録からremoteの署名、calendarの判定へ選択子を渡す。実候補、親だけの状態、可視化済みの状態を分ける。署名記録、費用、合意受付、復元形式は維持。4席の受理と再起動後の登録、共同Ready以降は新規会期で観測。旧会期の原本・鍵・判定を流用しない。
+- GPT API review は合成時計例のみ。入力SHA256 `0fe7da8c5de5aa2bf3ab7cd540584555bbf4dc8dbb9ec389cd68ec1a82f1276b`、入力170、出力1957（推論452を含む）、完了。親だけでの拒否、境界・飛越・残席数の検査を採用。実装・実行判定は手元で行う。
+- week102/pin の固定版で監視付きunitを実行、ログはweek102/unit。選択回帰はweek102/regression。型・回帰確認後に同じ版のノード・CLI・検査器を一括作成する。公開操作なし。
+
+### 固定版と初回復旧の実時間比較
+
+- `44d0ecf7a59cfe0c35cab9282de0f93712b51918` のテスト用ビルド成功。選択回帰690件成功、7件既定除外。追加の親単独拒否・選択子の両時計・予約時点の3件を含む。`week102/build102` は終了コード0、4本の埋込版一致、SHA256はbinaries.json。Job検査器も同じ版でSHA256 `e68f94b5ad5e01e79ed8fb87973e214e2b3191cd37198ca64915ad3bf927e0a2`。TB1の運転前回帰543件、時刻の回帰4件成功。
+- `week102/eight-44d0ecf7a5` の8台は初期原資・選択先端、各DB再起動後の状態が一致。短窓のHeartbeat後はDAA 0。2部分、19前提不足、25未実施。別会期の復旧・Finalと合算しない。
+- P0は初回の独立回への接続。監視側 `79f2dee4f5..7b9831e2fe` のReady専用ページ・再送承認はT12固有。T13では署名済みの比較用旧日程と、新規の常駐契約を区別する。旧日程の全46行はweek102/paid-w1d、実時間は `scripts/ops/t13_recovery_latency.py` で開始前から観測。復旧、4鍵、共同Ready、EXEC、Original、PANEL、G14、Finalの原本が読めた時刻を単調時計で挟み、同一の復旧・任期・Claimで再検査する。未観測値は空欄。非公開加速時計の実測を公開日程に外挿しない。
+- 準備の比較ではCommonVssEpochの初代選択、署名済み有限lease、用途別未公開VSS、同時容量と原資、両Ready、fast_job_windowの順で確認。後継待ち、登録済みJobの再抽選、予測値による発効を認めない。旧日程を短縮して比較結果を作らない。
+
+### 2026-12-29　初回役務・未公開VSS・復旧からFinalの計測
+
+- 基点 `d877a54e37`。[初回受付と計測の手順](docs/maintenance/t13-recovery-calendar.md)。同時進行中の比較会期 `week102/paid-w1d` のソース・バイナリ・署名原本は固定し、別checkoutで準備した。
+- G1復旧、選択された4鍵、役務委任と担保・容量、初回V3 lease、先行するEXEC/PANELの両Ready、通常Job受付、凍結、EXEC、Original、PANEL、G14、Finalの順。旧日程を維持する契約と発効済みの新規経路は別会期で全46行を作る。新しい初回観測は署名や審査を代行しない。
+- 通常のholderでは未試行の直接搬送を同じ巡回順で優先。回線ごとに記録済みの試行番号を再利用しない。支払候補の全Bond照合を空き確認後に移し、選択状態をまたいでキャッシュしない。受理時の一括予約、容量上限、署名、公開窓と旧契約に変更なし。
+- 初代の復旧ブロックを現在の選択履歴および契約の割当に結びつける。観測した先端時刻と原本を確認できた最初の標本時刻を別に記録。取り消された枝を取り除き、観測していない時刻は補間しない。
+- 合成例のCLI検査 `scripts/drills/tb1_independent_lease.py` は 44d0ecf7a5 の既存CLIで29件成功。MDC週次化のfixture変更は market.mdc の基準だけで release.minimal は同じ。Pythonのlease source 12件、両計測20件、単独の搬送順序3件成功。Rust本体とRPCの回帰は候補固定後に実行する。新規V3での4台照合、実原資拘束、共同Ready、同一ClaimのFinal・実時間は未確認。
+- GPT API `implement` xhigh `214c04154576a17dffcd41e8fd4fbaadef6897a154cd8c7ac2630aaabcca4fb5` 完了、入力152・出力17,789（推論12,042内数）。合成した搬送の例から初回優先と巡回維持を採用。遠隔準備済みとは仮定しない。別会話 `review` high `d010ceec22586757626e68eecea417d5118cfb53ef705b57c6ba43565aff1207` 完了、入力175・出力2,640（推論485内数）。合成した時系列の指摘から観測と識別の区別、標本間隔、同一位置の検査を追加。どちらもGPT-6.3 Astra。回答の自動実行や独立監査の代用はしていない。
+
+### 2026-12-29　week102/paid-w1d とモデル提案の再開条件
+
+- バイナリ `44d0ecf7a5`、運転版 `d877a54e37`、旧日程の隔離8台。新規Genesis、手数料元69、初回復旧の選択子Blue292・DAA145、鍵4席、費用委任を含む24件、分割175件、再起動後Blue308・DAA153の一致を照合。復旧原本から4席完了原本の初出まで単調時計で25,944〜26,451 ms。実測の基準はファイルの可視化時刻。共同Ready・Job・Finalの時間は欠測。
+- Blue442・DAA220、コンテナ結合後のモデル提案前検査で停止。8台の終了値0、監視とドライバーの終了を確認。レビュー `7095e506948fd686611b7747da431cf0334e221082ef3763a466e5fea18887bf` の178ファイルを再照合。全46行の結果 `week102/paid-w1d/result.json`、監査 `closed.json` はA01合格、A02失敗、A13/B01部分、27前提不足、15未実施。署名済み資料、台帳、DBは再使用しない。停止中の別targetのテスト生成物を個別照合・可逆圧縮、空き約24.86→26.13GB。
+- SDKの paid_model_input_at は採掘認可・市場開設前に Ok(None) を返す。未採択の初回提案・投票だけ、選択親とモデル、カーネル、既存決議なし、停止なし、4つの不足が正確に一致する場合を許容する。読取不能や他の不足が混在すれば止める。資本割当では実際のYESブロックと提案IDに結び付いた matched を要求する。停止時の読取原本で提案前検査を再実行、TB1のPython回帰546件成功。新会期で提案・投票・資本割当とG1を通す必要がある。
+- 常駐役務候補 `dbc36692065722786131c4776f39cff1deb66873` の対象テストビルドは `week103/test.py`、設定・対象・ログ・資源・終了値は `week103/unit`、既存 `cargo-devnet01/debug/deps` を使用。終了後は生成された kaspad_lib と kaspa_rpc_service で直接搬送、再起動、選択履歴、RPCの検査を実施。
+
+### 2026-12-29　初回役務のイベント駆動公開（公開前P0、未発効）
+
+- [RFC-0006](docs/rfc/0006-tb1-randomness-and-release.md#g1-event-release)と[RFC-0014](docs/rfc/0014-exec-schedule-and-capacity.md#g1-event-capacity)を適用。初代の役務確定から独立回を始める。署名済み固定日程と旧資料は元の条件で再生し、日程をずらすだけで早期公開を認めない。
+- 復旧・4鍵・容量予約 → resident_observation と cycle の選択役務照合 → 通常holderの同意・受理 → fast_vss の両用途の準備 → fast_jobs の最初の適格な通番で資源確保 → 受理済みの唯一のJob・凍結・短期証明・EXEC → 支払済みOriginalと候補確定・独立PANEL → G14完全再実行・Final。新規Jobは現任とサービス期間を再確認する。交代後も受理済みJobの受付時の条件と原期限を使う。発効前、署名不足、選択履歴や容量不足では進めない。
+- 初回の同意と選択状態の読取を並行し、支払予約と役務の書込を直列化する。署名と受理の両方で両用途の保管量を検査する。既存市場分は合算済み。回帰の対象は1バイト不足、片側Readyの失効、次回の両Ready、Job・Originalなしの公開拒否、任期境界と旧契約の維持。既存候補 dbc3669206 ではholder 184、RPC 48件が成功。下記候補で再検査する。
+- 一括テスト候補は本記録を含む固定HEAD。candidate99の同じCargoキャッシュとweek103/test.py（SHA256 91ad8e121e145ce7df56a06e15dd3557c6bc354afef33e4aeb8b68d87d726dab）を使用。week103/event/settings.jsonに対象commit、機能、環境と出力先、同階層にビルドログ・資源・終了値を保存。終了後はテスト実行ファイルのハッシュを記録し、core、holder、RPCの順に実行する。
+- 実動は別会期の全46行で、発効設定、鍵付き初回承認と署名済み有限委任、実原資、4席の通信・保管・収録枠を事前照合する。t13_lease_source.py --initial-recovery-block と t13_resident_latency.py の初回観測を用い、復旧から同一Claimの4台Finalを測定する。旧会期のDAA差や単体試験で実測を代用しない。
+
+### 2026-12-29　T13統合引継ぎ・新規Genesis・week104
+
+- 基点は `evidence/integrated-devnet90`。week103/event の監視親だけが終了したため既存Cargoを継続し、resume-watch.pyで資源監視とNOTE_EXITSTATUSを引継ぎ。52550、52548とも0、4081.67秒。固定ae40e06ac59a3fb2e4846692ace575f2860c4a80、probeとlock一致。kaspad_libはfull commit一致、core/RPCのテストには同じ文字列がなく、実行ファイルはCargo出力とSHA256で特定。regression/に列挙・ログ・終了値、week104/predecessor.sha256に8ファイルの保全記録。
+- 前任候補はfast_vss 11/11、fast_jobs 46/48、fast_cycle 19/27、publication 9/9、cycle 2/2、first_exec 38/38、holder 184/184、RPC 48/48。新規初代、準備1バイト、Job・Originalなしを列挙。2群が101。追加のnatural_target 2/5、101。3007313825で試験用の同一slot再使用を解消、V4の受付境界と未定義版を分離、署名前のCourt保護枠と準備枠を実サイズから指定。合意検査は維持。
+- 指定の34e28f10ec・6281688691を順に0720a73c06・ae739d3603で統合、Studio bc896e5に早送り。追加は引継ぎ160の固定組096ad28b56・9a7836a2a2をa19fdb2f31・a76666620dで統合、Studio 85cf2c849425f9e0ec59b0326565254b29256e8a。各復元枝は直前の統合treeと同一。復元時の選択UTXO、Assignment初回履歴、Case・Final認可量、停止理由と払い戻し原本、Studioの古い応答破棄は型検査と回帰対象。
+- week104/coverage.log は現行20 RFC・ADRの分担表と実装台帳の参照、旧99行の集合一致を確認。第160回の実装確認77、Assignment全口精算9・GC2実費6・認可上限2・独立復帰2が未完または未照合、R19・63外部条件待ち、R66検証のみ。a52f996a23の同一Genesis・同一版・同一会期の幅比較は合成19件成功、実測なし。GPT-6.3 Astra tests high は合成の予約境界例 bc74dc3a210b8ca3c6c890e7c0d3cff5060e0e2a94f8452376a46e7e743b13fa、共通枠の予約拒否で送信前終了1、入力・出力0、採用なし。子担当は原本調査と幅比較、予算不足で再送なし。
+- G1は[初回の署名前検査](docs/maintenance/t13-recovery-calendar.md)から実選択親、署名済み4組、選択済み復旧点、独立準備、受理Job・EXEC、支払済みOriginal・PANEL、G14、同一Claimの4台Finalへ進む。旧固定日程のdriverは対象外。T13-MARKET-1は元のannex付きP2の選択親が必要。起動時のMinimal必須条件と既存のP2 marker、旧隔離世代規則の併用不可を解消するまで未実証。4台の一致と全46行の新規台帳を実走前に確認する。
+- 本記録を含む固定候補でweek104/batch.pyを使用。check・studio・wasmの順に直列検査し、各settings.json、probe.log（本体）、cargo.log、resources.jsonl、exitを照合。共用cargo-devnet01、12GiB停止。ソースと型の確認後に同版テストを生成し、先の8群とnatural_target・Minimal・影響回帰を再実行。公開操作・既存網移行なし。
+
+### 2026-12-29　week104・第161回の固定と検査
+
+- check（08199a80af）終了101。Courtの申立・公開で復元台帳と契約の組を受け、選択済み契約と照合し公開窓は借用。d4de779907のcheck2は101、studio2（85cf2c8）とwasmは0。Studio既定の1.98は事前照合で止め、全て1.93.0で実行。
+- 第161回のbea209eece・84193b6da2を49073cc967・8d696f74deで統合、後者のtreeは同一。coverage161.logで元台帳を再照合。復旧実行のmoduleとGuard生成、dealer試験とRPC読取を修正。9bee240699のcheck3は101、復旧の停止保持試験だけがテスト補助関数の参照を欠いていた。今回その参照元を明記。別担当の条件付きUTXO計画は未採用、既払・原本・権限は変更しない。
+- この修正を含む固定版のcheck4、wasm4、studio4、unitに設定・ログ・監視・終了値を保存。テスト生成では前任版の68分のうちcore単体に約38分を要したため、開発回帰専用でconsensus/coreとconsensusの最適化を0に指定。署名、EVM、検証内容、overflow検査は維持する。実動と性能判定は別途通常の候補で行う。終了後Cargo出力とSHA256を突合し、G1、自然当選、Court、復旧・支払、RPCの対象回帰へ。
+
+### 2026-12-29　week104・統合候補の回帰
+
+- ca96a3ba7f64a4e7e5093205c6a50e1f2df9b15e。check4（通常・隔離ノード・CLI・SDK・RPC・Wallet・consensusの該当テストを含む）、wasm4、studio4、unit終了0。unitは18分20秒。5本はunit/regression/*.sha256、実行時版をunit/preservedに保全。kaspad_libとkaspa_consensusは40桁一致、残りはCargo出力とSHA256で特定。8群367件と自然当選5件に失敗なし。unit/regression全体で744成功2失敗。unit/moreで694成功5失敗1無視。無視は専用Genesisとreleaseの固定入力を要するisolated_generation_roundtrip。
+- 同じ候補の失敗7件。Minimal境界の支出なしcarrier、停止後の未公開reader、履歴Courtの裁定、板の開設時手数料、Assignment原予約の受理順2件、Final原本の一回再読。署名・上限・原期限は変えず試験の親状態と入力を修正。G1では選択された鍵・復旧・予約と8署名を再照合する試験を拡張。台帳を手動構成した単体試験であり、通常workerの実動や新規Genesisの合格には含めない。
+- 本記録込みのテスト修正版はunit2に同じ設定で一括生成。Git probe、ログ、exit、5ファイルのSHA256を確認し同じ回帰を再実行。空き17GiB、監視中は12GiB下限を維持。
+
+### 2026-12-29　week104・第165回までの照合
+
+- 0489320834cfbe439cc35a99e203fb34753fdab4 の unit2 はビルド終了0。probe、cargo.log、settings.jsonとregression/*.sha256の5本を照合、kaspad_libとkaspa_consensusで40桁を確認。他3本は埋込を確認できず。regressionとmoreの35群で1,444成功、失敗なし。通常対象外1件は week100/fixed-{week,legacy}.log で以前固定したGenesisと世代設定を照合し、隔離用パラメータの組立だけを各1回実行。unit2/pinned.py、week.log、legacy.logともに両入力成功。Devnet運転実績への加算なし。
+- 第162〜165回は734c6177c0を2425ee753c28f3302b71a8afeb238fb1b6611dc8に統合。merge-treeと一致、復元枝d876f77fa4は祖先。Studioは28ab79e76ca75e2cd1d3ecda16a9d48ffd24bdefにFF。coverage165.logで20 RFC・ADRと99 IDを照合。実装確認77、要修正19、検証のみ1、外部入力待ち2を維持。新方式の発効なし。前回のRust結果は今回の変更分に適用しない。
+- week104/ops165.logはOSのPythonが古くzip strict非対応。all165.logは追加依存不足と誤った試験入力。uv offlineのcryptography 51.0.1で実行、事前のwriter初期設定を送金から分離し混入を拒む負例を追加。all165b.logで確認台帳・復旧・市場・再投資等310件成功。署名や実送金の権限は変更なし。
+- Studio npm ciはoffline、ignore-scripts。Chromeなしで355成功1対象外、Chromeで支払履歴を欠くworker試験に失敗。確認済みの履歴と当該明細を組にした修正後はstudio165d.logで356成功、失敗・スキップなし。ts165dで型検査終了0。全て合成例、公開操作なし。
+
+### 2026-12-29　week104・第166回と初代P2
+
+- unit2の5本はzstdで保全し展開後SHA256を照合。e88b14807bは4台の監査で読み取った同じ点の原本から、同じ前身規則・同じannexのP2候補を生成する。今回、厳格なJSON入力からも同じ監査を経て候補化する。起動時は従来のバイナリpin・全原本の再検査が必須。試験はconfig::gc2_isolated、palw_gc2::profile。4台の実DBでは未試験。
+- 39e5ce9d4cと仕様枝6261f0c428をe495a5d625・fd1ab115ea、Studio 1013f81をf5b558aに統合。仮マージのtreeと一致。既存v7を維持し、v8に限り原Job・Finalの登録先に直接付与。発効・配備なし。coverage166.logは20 RFC・ADR、元99 ID一致、要修正19行据置。全46項目の実動と別に、all166.logのPython 330件成功。Studioの約定済み旧Bond試験で終端欠落を検出、bc00fcf76f8f2a0e4b3c966ef50ddcf05ed34258で欠落拒否と正常入力を分離し、studio166c.logは357件全成功、ts166c終了0。
+- Agent Graphは合成例のみ。implement xhigh、b628f51d415bcae9464db69fe82fb2262d56f61e7adcf9c57bcf625606a6cc81、プレビュー一致、入力146・出力25,560（推論13,483内数）終了0、week104/stage.*。前任専用の明示モードや実ヘッダ永続化・提案の停止境界を調査対象に採用。SQLiteや独自署名のサンプルは採用・実行しない。最後の実親が発効前でも次候補のvirtual DAAは発効点を越えうる。実ヘッダ・IBD・復旧・起動を網羅するまで前任単独起動は閉じたまま。初代EXEC・PANEL実動は未確認。
+- この記録込みの固定ソース、Studio bc00fcf、共通キャッシュ。前回と同じcheck5、wasm5、studio5、unit3を直列実行。各settings.json、probe・終了値・cargo.log・resources.jsonlを照合。実空き14GiB強、12GiB下限の監視を継続。成功後はunit3の5本と追加の初代・v8・Court回帰を照合。CLI等の独立した実行バイナリと性能測定は別途。
+- 112ecc4dde55adef53d9f7fafb13f6fd06cce3df。wasm5・studio5とも終了0、check5はWallet Final受取先の単体試験の借用エラー5件（同じ無型クロージャで受取先・Claim・Final時点を変更）、終了101。unit3は未起動。呼出し毎に参照が完結するように引数型を明記し、検証関数と期待値を維持。再固定版はcheck6・unit3で再確認。StudioとWASMの本体差分なし。
+
+### 2026-12-29　week104・第168回とGC2 Original
+
+- 件数訂正。4プロセス回帰の子の表示が混在したため、week104/count.pyで35群それぞれの親の開始数、一意の試験名、最終行、終了値を再照合（parent-results.json）。unitは1,435成功7失敗1通常対象外。unit2は1,442成功0失敗1通常対象外。前掲の子を含む集計は使用しない。
+- dcacca6ca241e4ae073885d873c48420b5d18400はcheck6、unit3とも終了0。probeと実行5本のSHA256、kaspad_lib・kaspa_consensusの埋込40桁を確認、全5本をunit3/preservedに圧縮保全し展開SHA256照合。親35群で1,459成功1失敗1通常対象外。対象外の世代設定は別途week/legacyの固定入力で各成功。追加103件は5件が固定fixture未指定、既定のheld5565のmanifestをSHA256照合して再実行、全件成功（extra-pinned.log）。P2の監査入力・再固定単体を含む。全て実動試験外。
+- Walletの原Job再読でGC2 Originalが拒否された。旧行の長さだけを許す検査を42d523621eで修正。保持行のwire 3だけ138バイトのEXEC annexを許容、旧2種のwireと共に成熟・失権の有無ごとに固定長を検査。公開行・追加EXEC予約の外でRFC-0011の6行5,658バイトを維持。第167〜168回のe44d6bd660を9b9e6c4431、Studio fbdfcbeをeb246305554a1800f81b1ecd60da968e4fc011ebへ統合。両tree一致。coverage168.logで20 RFC・ADR、99行、要修正19据置。Studio 357成功、型検査0。
+- この記録込み固定版はcheck7・wasm7・studio7・unit4に設定・実測・終了値を保存。12GiB下限を監視。上記回帰にOriginal、SCHEDULE、Assignment、panel、認可再検査を追加し、全46行を要する隔離実動と別に判定する。
+
+### 2026-12-30　week104・第170回の統合と初代4席回帰
+
+- 3d8a396c7ecccec42ceba528778afafa50e1c8dc のcheck7・wasm7・studio7・unit4は終了0。5本のSHA256と対象2本の埋込版一致。親35群1,469成功2失敗1通常対象外、世代設定は別途week・legacy各成功。追加は211成功2失敗。Wallet原本の公開索引・稼働中Court予約が不足、直接creditだけの部分台帳を完全復元扱い、OP12の版違いが資金照合より先に拒否、GC2各版の原本を同じ枠に重ねていた。
+- 78aade150bで回帰を分離。完全な親を復元後に保存差分から売買へ、部分台帳の単独復元は拒否。発行済Wallet全体のcold復元は別途。合成の初代復旧を4プロセスで独立に読み、8署名を照合して旧release前に初回版3の2目的を分けて供給・復元する試験を追加。実Jobや有償Originalによる通常解放、4ノード合意、46項目実動は未判定。
+- 第170回a29585b049を2be6f90471に統合し仮マージtreeと一致。coverage170.logで20 RFC・ADR、99行一致、実装確認77・要修正19・検証のみ1・外部待ち2。all170.logでPython 330件成功。Studio 44faee8ea885948c6163b248708f345e0018f45d はstudio170.logの357件成功・ts170終了0。
+- unit4の5本は展開SHA256照合保全。今回生成のunit/preservedの退避5本のみ参照と非使用を確認し同じ可逆圧縮へ移行（expanded.sha256、archive-space.log）。実空き13,791,852→15,252,424 KiB、共有target・先行版・DB変更なし。前回一時増分最大1,020MiB。固定版はweek104/batch.pyでcheck8・wasm8・studio8・unit5を直列実行し、各settings.json、probe、cargo.log、resources.jsonlとexitを確認。12GiB下限を監視。成功後に同じ実行物で上記回帰、追加分と世代別入力を照合する。
+- cf362bd9c59725a8e8966e31d0ef39eb938ad09c はcheck8・wasm8が101、studio8は0、unit5未起動。A口支出計画の外部手数料が資源計測の全フィールド列挙から欠落。crate内で参照可能にし、計測3経路に同時登録。accepted_poster_debit_requires_the_original_lock_and_populated_fee_inputsでinline 8 Bが1回だけ記録され、手数料合計とも一致することを確認する。支出条件・wireに変更なし。第171回6d4d11d5edのWallet回帰併存とEXEC検査費引継ぎを0100232fb2へ統合、tree一致。coverage171.logは99行と残件数不変。check9・wasm9・studio9・unit5で再固定。全件成功まで隔離候補には使用しない。
+
+### 2026-12-30　week104・第171回の回帰と4台の初代観測
+
+- e35c92399f4c5ab16f7227aa334433f831bc700a、Studio 44faee8ea885948c6163b248708f345e0018f45d。check9、wasm9、studio9、unit5は終了0。unit5の5本はSHA256と該当2本の埋込版を確認、preservedに展開SHA256照合済みの退避。親35群1,485成功・失敗0・通常対象外1、対象外は専用入力week・legacy各1成功。追加extra-pinnedは216件成功。unit4の4失敗は全件解消。diff-testsで残る追加試験と認可検査を抽出しcore 4件、consensus 24件成功。Pythonはall171.logで330件成功。
+- 同じpin・flagsでCLI paid-devnetとSDKを追加したclient5のCargoは終了0、終了後のラッパーで起動前の13GiB条件を再適用し停止。最低12.5845GiB、下限12GiBを維持。clients-reg.pyでHEAD・tree・lock・toolchain・8本のSHA256と埋込対象3本を再確認（verified.json）。CLI 4件、SDK 27件成功で第169〜171回差分から抽出した34試験の未収録0。別途CLI lib 69件・CLI 342件・SDK 87件・holder 189件成功。実資材とscratchを要する旧Smolの1件は除外。対象・同一試験の再実行を合計しない。
+- client5とunit5で今回生成した実行物9本だけ、非使用・単一リンク、Cargo排他下で透過圧縮。パス、モード、更新時刻を保ち、圧縮前後のSHA256、署名、--list起動を確認した。transparent.logの割当量差は1,117,777,920 B。前任の実行物、共有依存、DB、モデル、既存の署名記録、実走の証跡を変更していない。実空き約13.63GiB。ノード8台・連続試験用の余裕は未確保。
+- unit5/g1-seats/result.jsonは合成復旧の4プロセスを3回起動し、各自2鍵による8署名を各席が検査。旧日程の160より前のDAA120で同意。各回EXEC/PANELの識別子と復元結果は全席一致、用途別・実行別に6個の異なる識別子。合成の選択親・凍結・時計に限る。Job・有償Originalなしでは実際の解放が拒否される回帰も成功。初回有償の実証には使用しない。
+- 7ad3256235の[4台照合](docs/maintenance/t13-recovery-calendar.md#初代execpanelの4台照合)はPythonのみ。全台の選択先端、復旧からの辺、4席・支払済みOriginalと候補、異なる2証明書を照合し、再編により外れたFinalを数えない。all171g1.logで335件成功。Agent Graphの別会話review high、合成入力59490c1b75be3646c627b30af4d3e1c5720f6c1aea94fe546d6946ed14f4be49は共通予約枠不足で未送信、入力・出力とも0、採用なし（four.*）。独立監査とは別。4台の実データ、最初の適格な辺、全46項目、公開再現は未達。
+
+### 2026-12-30　week104・隔離P2前身の書込境界
+
+- preflight46/verification.json はe35c92399f、観測7ad3256235の未開始計画。46行と実装入口を照合し、readyとclose成功、completeは0件合格で拒否。次の実会期はその候補で新規に全46行を作る。
+- 新規MSKGC203の前身を作れないため[初代の隔離準備](docs/maintenance/t13-recovery-calendar.md#mskgc203の前身から実親までの隔離準備)を追加。通常起動は従来のcheck_isolated_exec_annex_bindingを維持。隔離の専用指定は実4DBの監査後だけ、既存・staging・復旧世代と外部WALを拒む。生のannexが指すHで通常ヘッダと生成を停止し、trustedとpruning取込を拒否。P2の識別子、合意の発効条件、既存markerとMinimalの実親再検査を維持。実動のブロック再生・生成・停止・4台照合は未確認。
+- この固定版でcheck10・wasm10・studio10・unit6を直列実行。week104に各probe、設定、計測、ログ、終了値を保存。実空き13.6GiB、12GiB下限監視。coreのisolated_prefix、factoryのinitial_prefix、private_integration::initial_prefix、既存のmarker・世代と対象回帰、埋込とSHA256を照合。ノード用の実行ファイルは別途。
+
+## 2026-12-30　P0 初回Finalと連続採掘の先行確認
+- [統合記録](docs/maintenance/t12-devnet-succession-progress.md)の12月30日P0を優先。公開RC7は保全停止。新世代用取込は別枝 codex/t12-succession-p1-integration に保存し、通常Minerの初回と後続Jobの確認を先に行う。
+- 登録前に選択台帳で確定した初代Assignmentと後継の元権限、2 Job、8台、SmolLM2、通常時計、準備3,000秒込み7,200秒、全46行と6群を固定。旧会期の鍵、残高、承認、時間を持ち込まない。独立受賞、支払、再投資、長期、全体CIは別判定。
+- mine-paid-series で初回の署名済みOriginalと選択Finalを確認後に次の新規登録を許可。2件それぞれの原本と4台の同一Claim Final、両者の選択順と再編後の一致を観測。既署名の復元は旧契約を維持。自動実動に先立ち、専用リポジトリ外 ../evidence/t12-devnet-succession/ の resume05 に版と再開点を記録し、check05 → node05 の順でCLIとFinal readerを検証する。
+
+- P0の初回回帰は984fec7e19。読取ツールの版照合と間接原本の固定後に resume06 の固定候補で再検証し、通常の隔離用6実行物を build06 へ記録する。実動用は既定の tb1-paired-test.toml の最適化を維持し、回帰用の最適化変更を持ち込まない。
+
+- 12月30日 P0 のネイティブ固定版033b443cf2は check06、node06、build06 と6本の版照合を完了。旧試験の固定版を変更せず、新しい検査入口 testnet12_tb1_short_candidate.py を追加。短期の入力検査結果 short-check06.json と対象回帰 python06b.log、python06-opsb.log を保存。[100倍時計による診断、実時間と合意日の判定、実動の再開点](docs/maintenance/t12-devnet-succession-progress.md#p0固定候補と100倍速の適用範囲2026-12-30)を参照。実走、全体CI合格、公開切替は未確認。
+
+### 2026-12-30　P0 初代の加速診断と配賦条件
+
+- ネイティブ版033b443cf2、独立検査と隔離workerの版・Job検査ツールを paired_candidate に一本化。旧版の会期・署名・起動権は持ち込まない。実行入口 testnet12_tb1_initial_diagnostic.py は prepare で新規の全46行・追加6群・8台・SmolLM2・原本一覧を作り、start で固定した起動前検査と照合する。証跡は ../evidence/t12-devnet-succession/g1-07/ 以降。停止確認と再開条件は同じ会期の台帳へ記録する。
+- 初代に限定した有償1件の加速診断。既存の短期2件枠内、追加Jobの権限なし、報酬要求合計最大3件、専用手数料見積5,554,025 sompi、準備最大3,000秒・停止余力45秒を含む総時間7,200秒、実空き12 GiB下限。初回復旧、4席、8台再起動、前回停止の提案・投票、配賦、Joint Ready、EXEC、Original、PANEL、G14、Finalと自然受賞を観測。実時間・長期・2件連続・公開の合格には加算しない。
+- 初回専用枠は1回だけ。今回の通常配賦予定はDAA 1452、G2のEXECは[613,620)。2件連続の本実装は初回選択Final後に通常配賦と適格な委員会が同時に揃う最初の世代を選択台帳で検査する。非隣接の引継ぎ辺、再編、原期限と二重署名防止の照合を維持。初代用の権限で追加Jobは出さない。
+
+### 2026-12-30　通常配賦後の後続Job
+
+- 初代の専用枠を再使用せず、通常の mine-paid-series --after-selected-final が2件の同一採択、親の元権限、最大1～64辺、初回Originalと選択Final、通常配賦・Joint Ready・現在の受付窓を照合。eligible_after、accepted、max_hops の明示時に使用。従来の successor_of は直後継に限定。署名済みは元の契約と出力を維持し、選択枝から外れた場合も別の世代へ割り当て直さない。
+- assignment/eligible.rs、miner_series/selected_final.rs、各保有者と復元処理、paid_ancestry.rs、tb1_selected_series.py を照合。選択された後継の履歴を同じ4台で検査。追加した候補は運転中の g1-07 とは別worktree。合格の加算なし。Python対象274件成功。../evidence/t12-devnet-succession/resume08 に固定版・検査・再開手順。型検査・回帰と8台の実走は別判定。
+
+## 2026-12-30　新規GenesisからのTB1直接起動（設計採択・未発効）
+
+基点 `f66ca4e632`。[初代の開始と同一任期の独立回](docs/rfc/0006-tb1-randomness-and-release.md#genesis-service)、[日程・容量の事前検査](docs/rfc/0014-exec-schedule-and-capacity.md#genesis-service)、[受入条件](docs/rfc/0020-devnet-release-and-migration.md#genesis-service)を採択した。次の実装ではGenesis設定、開始取引と選択台帳、通常Holder・worker、再編・両IBD、RPC、起動前検査を同じ版に結ぶ。旧日程の換算結果を新版の実測や起動許可にしない。任期の比較候補は未確定で、公開T12の規則・発効点は変更しない。
+
+合成例によるGPT API review（入力SHA256 `b2da15a9a18eb9f9d1e1ce3683aa3a25a58000bda4eaa319c64a659a82566892`）は共通予算の予約枠不足で送信前停止。入出力0、採用なし。手元の照合で直接起動と失効復旧の排他、選択起点、独立Jobの並行性を明記した。

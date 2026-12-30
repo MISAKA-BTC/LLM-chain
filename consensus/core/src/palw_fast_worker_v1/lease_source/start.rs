@@ -18,9 +18,7 @@ pub fn certified_start_floor(source: &CycleLeaseSourceFactsV1, leases: &[CycleLe
     {
         return Err(invalid("invalid certified source or oversized lease index"));
     }
-    let mut first = source
-        .source_cycle_sequence
-        .checked_add(PREPARED_CYCLES_AHEAD + 2)
+    let mut first = CycleLeaseV1::preparation_floor(source.source_cycle_sequence)
         .ok_or_else(|| invalid("certified preparation lead overflows"))?;
     for (index, prior) in leases.iter().enumerate() {
         if prior.first_sequence >= prior.end_sequence_exclusive

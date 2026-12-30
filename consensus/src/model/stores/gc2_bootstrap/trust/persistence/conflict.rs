@@ -599,7 +599,23 @@ mod tests {
         assert!(g.finish_distribution(&name, approved).is_err());
         assert!(!save.intent.exists() && !save.original.exists());
         drop(save.begin(&g, false).unwrap());
-        assert!(g.finish_distribution(&name, None).is_err());
+        // Publication now installs the local reader before the companion
+        // lock opens. Only a cold, unpublished reader needs the explicit pin.
+        assert!(g.published.load(Ordering::Acquire));
+        let outside = get_kaspa_tempdir();
+        let input = Input {
+            manifest: outside.path().join("channel"),
+            operator_digest: g.operator,
+            evidence: g.evidence.clone(),
+            recovery_review: None,
+            recovery_history: Vec::new(),
+            notice_archive: None,
+        };
+        let (prior, release) = (g.manifest, g.release);
+        drop(g);
+        let g = open_guard(&input, prior, release, None, true, None, Vec::new()).unwrap();
+        assert!(g.is_held() && !g.published.load(Ordering::Acquire));
+        assert_eq!(g.finish_distribution(&name, None).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert!(g.finish_distribution(&name, Some(("wrong", pair.len() as u64))).is_err());
         assert!(g.finish_distribution(&name, Some((&pin, 1))).is_err());
         let alias = g.evidence.join("alias");

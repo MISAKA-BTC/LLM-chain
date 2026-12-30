@@ -16,6 +16,8 @@ use std::{
     path::Path,
 };
 
+#[path = "tb1-ready-fixture/isolated_final.rs"]
+mod isolated_final;
 #[path = "tb1-ready-fixture/legacy_duty.rs"]
 mod legacy_duty;
 #[path = "tb1-ready-fixture/public_profile.rs"]
@@ -57,6 +59,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     };
     let mut rest = rest;
     let mut profile_sha256 = None;
+    let mut ordinary_devnet_final = false;
     let params = if matches!(command, "--read-t12-handover" | "--t12-common-role-control" | "--t12-fund-short-freeze" | "--t12-fund-common-ready" | "--t12-fund-common-vss" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-market" | "--read-t12-service" | "--read-t12-queue" | "--read-t12-sell-payout" | "--read-t12-position" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-review-mad2-enrollment" | "--t12-assign-model-capital" | "--t12-common-release-request" | "--t12-successor-custody") {
         if profile == "devnet-1" {
             let [manifest, digest, economics, remaining @ ..] = rest else {
@@ -65,12 +68,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             rest = remaining;
             let mut private = kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(profile, manifest.as_ref(), digest)?.assemble(economics.as_ref())?;
             if command == "--read-t12-hex64-final" {
-                if let [flag, rules, pin, tail @ ..] = rest {
-                    if flag == "--tb1-generation-rules" {
-                        private.install_isolated_tb1_generation_file(std::path::Path::new(rules), pin)?;
-                        rest = tail;
-                    }
-                }
+                ordinary_devnet_final = isolated_final::install(&mut private, &mut rest)?;
             }
             private
         } else {
@@ -371,7 +369,7 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         return paid_qf1::inspect(&params, &state, rest);
     }
     if command == "--read-t12-hex64-final" {
-        return paid_qf1::inspect_public_final(&params, &state, committed, rest, profile_sha256.as_deref());
+        return paid_qf1::inspect_public_final(&params, &state, committed, rest, profile_sha256.as_deref(), ordinary_devnet_final);
     }
     if command == "--execute-t12-hex64" {
         let [selected_root, request] = rest else { return Err("expected selected header commitment and execution request".into()) };
@@ -692,6 +690,10 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().skip(1).eq([std::ffi::OsString::from("--version")]) {
+        println!("tb1-ready-fixture {}", kaspa_utils::git::version_with_commit());
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("--t12-prepare-common-keys") {
         let args: Vec<_> = std::env::args_os().skip(2).collect();
         let [custody] = args.as_slice() else { return Err("expected CUSTODY_DIRECTORY".into()) };

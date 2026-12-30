@@ -826,6 +826,9 @@ enum MiningCmd {
         #[arg(long)]
         approval_out: std::path::PathBuf,
     },
+    /// Check or prepare one new-Genesis registration or the single initial start. Never sends.
+    #[cfg(unix)]
+    Tb1Direct(paid_submission::direct::Args),
     /// Sign a pre-draw operator request with the existing duty and channel seeds.
     #[cfg(unix)]
     ProveTb1RoleIntent {
@@ -1230,6 +1233,9 @@ enum MiningCmd {
         /// Match the exact reviewed manifest before interpreting any paths or authorizations.
         #[arg(long, value_name="SHA256")]
         manifest_sha256: Option<String>,
+        /// Admit the second Job only after the first retained Original has a selected Final.
+        #[arg(long, requires = "manifest_sha256")]
+        after_selected_final: bool,
         /// Existing local directory for signed packets and restart journals.
         #[arg(long)]
         outbox: std::path::PathBuf,
@@ -4392,7 +4398,7 @@ async fn run_cli() -> std::process::ExitCode {
                 | MiningCmd::PrepareMad2ModelQuorum { .. } | MiningCmd::SubmitPaidHex64 { .. }
                 | MiningCmd::PrepareTb1Recovery { .. } | MiningCmd::AuthorizeTb1Recovery { .. } | MiningCmd::ReviewTb1Recovery { .. } | MiningCmd::FundTb1Recovery { .. }
                 | MiningCmd::FundTb1EpochStart { .. } | MiningCmd::FundTb1Handover { .. } | MiningCmd::FundTb1RoleFreeze { .. }
-                | MiningCmd::ProveTb1RoleIntent { .. } | MiningCmd::FundTb1RoleIntent { .. } | MiningCmd::ReviewTb1RoleIntent { .. }
+                | MiningCmd::Tb1Direct(_) | MiningCmd::ProveTb1RoleIntent { .. } | MiningCmd::FundTb1RoleIntent { .. } | MiningCmd::ReviewTb1RoleIntent { .. }
                 | MiningCmd::Tb1RoleIntentStatus { .. } | MiningCmd::ReviewTb1Enrollment { .. } | MiningCmd::ApproveTb1Enrollment { .. }
                 | MiningCmd::FundTb1Release { .. } | MiningCmd::FundTb1JointReady { .. } | MiningCmd::FundTb1PanelClose { .. }
                 | MiningCmd::FundTb1Ready { .. } | MiningCmd::FundTb1Vss { .. } | MiningCmd::ReviewTb1PanelIntake { .. }
@@ -4696,6 +4702,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::role_intent::enrollment(&mandate, &duty_policy, Some((approved, &role, &seed, &approval_out)))
         }),
         #[cfg(unix)]
+        Command::Mining(MiningCmd::Tb1Direct(args)) => Box::pin(paid_submission::direct::run(ctx, args)),
+        #[cfg(unix)]
         Command::Mining(MiningCmd::ProveTb1RoleIntent { pinned_block, round, terms, bond, operator_seed, custody, output_request }) => Box::pin(async move {
             paid_submission::role_intent::prove(ctx, pinned_block, round, &terms, &bond, &operator_seed, &custody, &output_request).await
         }),
@@ -4829,8 +4837,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::panel_directions::sign(ctx, &authority).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::MinePaidSeries { manifest, manifest_sha256, outbox, inspect_authority, inspect_rewards, expected_reward_peer, compare_reward_peer, service_recipient, service_successor, quote, checkpoint }) => Box::pin(async move {
-            paid_submission::miner_series::run(ctx, &manifest, manifest_sha256.as_deref(), &outbox, inspect_authority, inspect_rewards, expected_reward_peer.as_deref(), &compare_reward_peer, service_recipient, &service_successor, quote, checkpoint).await
+        Command::Mining(MiningCmd::MinePaidSeries { manifest, manifest_sha256, after_selected_final, outbox, inspect_authority, inspect_rewards, expected_reward_peer, compare_reward_peer, service_recipient, service_successor, quote, checkpoint }) => Box::pin(async move {
+            paid_submission::miner_series::run(ctx, &manifest, manifest_sha256.as_deref(), after_selected_final, &outbox, inspect_authority, inspect_rewards, expected_reward_peer.as_deref(), &compare_reward_peer, service_recipient, &service_successor, quote, checkpoint).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::MinePaidAssignment { assignment, request, mine_request, registration_output, original_output, panel_signers }) => Box::pin(async move {

@@ -1,5 +1,5 @@
 """In-memory handoff for the isolated edge profile. No signing or process launch."""
-from .scope import layout, SETUP_PAYERS, ONE
+from .scope import layout, SETUP_PAYERS, ONE, FIRST
 from copy import deepcopy
 import fcntl
 from hashlib import sha256
@@ -31,18 +31,24 @@ def worker_ports(argv, ports):
     return dict(zip(names, ports, strict=True))
 
 
-def launch_identity(base, native, profile, origin):
+def launch_identity(base, native, profile, origin, *, ordered=False):
     """Complete the private launch before hashing the approval, never at worker start."""
+    require(type(ordered) is bool, 'invalid launch mode')
+    if ordered:
+        require(origin is None and base['clock'] == {'mode':'wall'}, 'ordered launch requires ordinary clock')
+        clock = dict(mode='wall')
+    else:
+        require(type(origin) is int and origin > 0 and base['clock']['mode'] == 'accelerated'
+                and same(base['clock'].get('originMs',origin), origin), 'conflicting launch identity')
+        clock = dict(base['clock'],originMs=origin)
     require(profile[0] == native['network'] == 'devnet-1'
             and native['genesis'] == base['genesis']
             and native['build']['sourceCommit'] == base['sourceCommit']
             and native['manifestSha256'] == profile[2]
-            and type(origin) is int and origin > 0 and base['clock']['mode'] == 'accelerated'
             and base['workers'] == [], 'unbound isolated launch')
     pins = {k: native[k] for k in ('manifestSha256', 'consensusParamsId', 'consensusScheduleId')}
-    require(all(base.get(k, v) == v for k, v in pins.items())
-            and same(base['clock'].get('originMs', origin), origin), 'conflicting launch identity')
-    return dict(base, **pins, clock=dict(base['clock'], originMs=origin))
+    require(all(base.get(k, v) == v for k, v in pins.items()), 'conflicting launch identity')
+    return dict(base, **pins, clock=clock)
 
 
 def _checkpoint(p, report, pin):
@@ -93,6 +99,21 @@ def _check_source(static, manifest, raw, launch, p):
     c, n, plan = static['candidate'], static['native'], static['plan']
     source = static['source']
     genesis = c['genesis']
+    ordered = plan.get('observation') == FIRST
+    if ordered:
+        from .job_plan import derive
+        from .ordered_preflight import estimate
+        from testnet12_tb1_trial_progress import read
+        require(launch['clock'] == {'mode':'wall'} and type(manifest) is bytes
+                and manifest.startswith((b'MSKPDV09',b'MSKPDW09'))
+                and source.get('selectedSeries') is True and raw == w.encode(plan),
+                'ordered pair requires the original ordinary launch')
+        estimate(n)
+        expected = derive(n,source,read(Path(static['root'])/'economics.json',private=True),first_window=True)
+        require(same(list(expected),[plan,static['clock'],static['post']]),'ordered contract differs')
+    else:
+        require('selectedSeries' not in source and launch['clock']['mode'] == 'accelerated',
+                'wrong plan, source or private launch')
     require(type(raw) is bytes and same(parse(raw), plan) and sha256(raw).hexdigest() == c['approvedPlanSha256']
             and type(manifest) is bytes and manifest.startswith((b'MSKPDV02', b'MSKPDV09', b'MSKPDW02', b'MSKPDW09'))
             and sha256(manifest).hexdigest() == n['manifestSha256'] == c['profile'][2]
@@ -103,7 +124,7 @@ def _check_source(static, manifest, raw, launch, p):
                                       consensusParamsId=c['params'], consensusScheduleId=c['schedule'])
             and plan['consensusParams'] == c['params'] and plan['consensusSchedule'] == c['schedule']
             and provider.COMMIT == c['sourceCommit'] == launch['sourceCommit']
-            and n['build']['privateIntegrationClock'] is True and launch['clock']['mode'] == 'accelerated'
+            and n['build']['privateIntegrationClock'] is True
             and not launch.get('workers') and launch['sourceProducer'] == 0
             and launch['nodeBinary'] == c['nodeBinary'] and launch['workerBinary'] == c['cliBinary']
             and launch['tb1Generation'] == c['tb1Generation']
@@ -113,8 +134,8 @@ def _check_source(static, manifest, raw, launch, p):
     if 'firstExecV4Daa' in n['tb1Generation']:
         # Reject incomplete manifests before the model and TB1 drive consumes
         # the original setup window. This never replaces native launch.prepare.
-        origin = w.launch.read(Path(static['root'])/'connected.json')['originMs']
-        require(same(launch, launch_identity(launch, n, c['profile'], origin)),
+        origin = None if ordered else w.launch.read(Path(static['root'])/'connected.json')['originMs']
+        require(same(launch, launch_identity(launch, n, c['profile'], origin, ordered=ordered)),
                 'incomplete initial worker manifest')
         flags, metadata = w.launch.generation_pin(launch['tb1Generation'], genesis)
         w.launch.check_generation_metadata(n, metadata)
@@ -139,7 +160,8 @@ def _check_source(static, manifest, raw, launch, p):
     for i in range(8):
         w.arg_prefix(c, n, static['topology'], i)
     root = Path(static['root'])
-    for name in [launch['sourceDirectory'], launch['clock']['command'], *(j['job'] for j in source['jobs'])]:
+    commands = [] if ordered else [launch['clock']['command']]
+    for name in [launch['sourceDirectory'], *commands, *(j['job'] for j in source['jobs'])]:
         require(Path(w.absolute(name)).is_relative_to(root), 'cross-session worker input')
     require(len(static['nonces']) == len(set(static['nonces'])) == layout(plan).jobs
             and all(type(x) is bytes and len(x) == 32 for x in static['nonces'])

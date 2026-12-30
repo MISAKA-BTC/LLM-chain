@@ -90,32 +90,60 @@ class Coverage(unittest.TestCase):
     def timing(self, row, **changes):
         sample = dict(session="test", profile="test", case=row["id"], accelerated=False,
                       clock="monotonic" if row["id"] == "C05" else "RateClock",
-                      startMs=100, endMs=604800100, dayOneMs=86400100, continuous=True, unattended=True)
+                      startMs=100, endMs=43200100, cycles=360, continuous=True, unattended=True)
         sample.update(changes)
         path = self.path.with_name(row["id"] + ".json")
         path.write_text(json.dumps(sample))
         row["timing"] = path.name
         row["evidence"] = [dict(path=path.name, sha256=matrix.evidence_digest(path.resolve().parent, path.name))]
 
-    def test_independent_seven_day_clocks(self):
+    def test_independent_twelve_hour_clocks(self):
         self.data["profile"] = "test"
         for row in self.rows:
             if row["id"] not in ("C05", "D05"):
                 continue
             row.update(status="PASS", result="synthetic", plan="boundary")
-            for change in [dict(session="prior"), dict(clock="DAA"), dict(endMs=604800099),
+            for change in [dict(session="prior"), dict(clock="DAA"), dict(endMs=43200099),
                            dict(accelerated=True), dict(startMs=False), dict(profile="other")]:
                 self.timing(row, **change)
                 with self.assertRaises(ValueError):
                     self.audit()
-            if row["id"] == "C05":
-                for change in [dict(continuous=False), dict(unattended=False), dict(dayOneMs=86400099),
-                               dict(dayOneMs=604800100)]:
-                    self.timing(row, **change)
-                    with self.assertRaises(ValueError):
-                        self.audit()
+            invalid = ([dict(continuous=False), dict(unattended=False)] if row["id"] == "C05" else
+                       [dict(cycles=n) for n in (None, True, 359, 361, 360.0)])
+            for change in invalid:
+                self.timing(row, **change)
+                with self.assertRaises(ValueError):
+                    self.audit()
+            if row["id"] == "D05":
+                self.timing(row, endMs=43200101, cycles=361)
+                with self.assertRaises(ValueError):
+                    self.audit()
+                self.timing(row, endMs=43320000, cycles=361)
+                self.audit()
             self.timing(row)
             self.audit()
+
+    def test_old_plans_are_read_only_and_keep_original_clocks(self):
+        self.data.update(profile="test", schema=matrix.LEGACY_SCHEMA)
+        for row in self.rows:
+            row.update(plan="old")
+            if row["id"] in matrix.LEGACY_CRITERIA:
+                row.update(criterion=matrix.LEGACY_CRITERIA[row["id"]])
+        self.audit()
+        with self.assertRaisesRegex(ValueError, "historical"):
+            self.audit(ready=True)
+        for row in self.rows:
+            if row["id"] in matrix.LEGACY_CRITERIA:
+                row.update(status="PASS", result="synthetic")
+                self.timing(row)
+                with self.assertRaisesRegex(ValueError, "604800000"):
+                    self.audit()
+                if row["id"] == "C05":
+                    self.timing(row, endMs=604800100)
+                    with self.assertRaisesRegex(ValueError, "24-hour"):
+                        self.audit()
+                self.timing(row, endMs=604800100, dayOneMs=86400100, cycles=5040)
+                self.audit()
 
     def test_digest_and_path(self):
         report = self.path.with_name("report")

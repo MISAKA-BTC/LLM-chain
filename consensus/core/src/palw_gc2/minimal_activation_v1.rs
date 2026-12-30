@@ -248,6 +248,30 @@ impl IsolatedMinimalActivationV1 {
         Self::from_json(&bytes).map_err(|e| e.to_string())
     }
 
+    /// Read-only planning for the initial lease. Recompute the class commitment
+    /// over the exact proposed terms. Never replace the caller's signed class.
+    pub fn initial_lease_preview(&self, manifest: &IsolatedGc2Manifest) -> io::Result<serde_json::Value> {
+        self.validate_for_profile(manifest)?;
+        let (fault, failure, _) = crate::palw_state_v2::minimal_review::protected_court_row_sizes()?;
+        let protected = fault.checked_add(failure).ok_or_else(|| invalid("Court reservation overflow"))?;
+        let limit = self.profile.review.ok_or_else(|| invalid("missing review policy"))?.max_retained_bytes;
+        Ok(serde_json::json!({
+            "baseProfileId": self.base_profile_id,
+            "activationId": self.id()?,
+            "activationDaa": self.activation_daa,
+            "adoptionAnchor": self.adoption_anchor,
+            "minimalProfileId": self.profile.id(),
+            "jobClass": self.profile.job_class,
+            "admittedClassesPolicyId": self.profile.admitted_classes_policy_id(),
+            "usesAdmittedClasses": self.profile.uses_admitted_classes(),
+            "reviewLimitBytes": limit,
+            "protectedCourtBytesPerJob": protected,
+            "reviewShortfallBeforePreparationBytes": protected.saturating_sub(limit),
+            "selectedParentChecked": false,
+            "activationChecked": false,
+        }))
+    }
+
     pub fn view(&self) -> io::Result<serde_json::Value> {
         let mut view = serde_json::json!({
             "version": self.version, "activationId": self.id()?, "network": self.network,

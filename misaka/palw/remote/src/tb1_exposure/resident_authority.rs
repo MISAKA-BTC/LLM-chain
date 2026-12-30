@@ -457,7 +457,7 @@ impl CycleLeasePolicyTermsV1 {
     }
 
     fn lease_window(&self, sequence: u64, certified_floor: Option<u64>) -> io::Result<Option<(u64, u64)>> {
-        let earliest = sequence.checked_add(kaspa_consensus_core::palw_fast_final600::PREPARED_CYCLES_AHEAD + 2)
+        let earliest = CycleLeaseV1::preparation_floor(sequence)
             .ok_or_else(|| bad("lease sequence overflow"))?;
         let floor = match (self.version, certified_floor) {
             (CycleLeaseV1::CERTIFIED_SUCCESSOR, Some(n)) if n >= earliest && n != u64::MAX => n,

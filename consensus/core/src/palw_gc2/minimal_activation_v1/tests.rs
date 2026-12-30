@@ -295,3 +295,27 @@ fn listing_v7_rejects_legacy_wrapper_missing_annex_and_rebound_book() {
     assert!(file.check_listing_version().is_err());
     assert!(parse_policy(&serde_json::to_vec(&file.release).unwrap()).is_err());
 }
+
+#[test]
+fn initial_lease_preview_binds_p2_and_reports_class_and_review_without_installing() {
+    let (base, mut value) = fixture();
+    let (fault, failure, _) = crate::palw_state_v2::minimal_review::protected_court_row_sizes().unwrap();
+    let expected = fault + failure;
+    value.profile.review.as_mut().unwrap().max_retained_bytes = expected - 1;
+    let original = value;
+    let preview = value.initial_lease_preview(base.manifest()).unwrap();
+    assert_eq!(value, original);
+    assert_eq!(preview["usesAdmittedClasses"], false);
+    assert_eq!(preview["selectedParentChecked"], false);
+    assert_eq!(preview["activationChecked"], false);
+    assert_eq!(preview["reviewShortfallBeforePreparationBytes"], 1);
+    value.profile.job_class = serde_json::from_value(preview["admittedClassesPolicyId"].clone()).unwrap();
+    assert_eq!(value.initial_lease_preview(base.manifest()).unwrap()["usesAdmittedClasses"], true);
+    value.profile.review.as_mut().unwrap().max_retained_bytes = expected;
+    let changed = value.initial_lease_preview(base.manifest()).unwrap();
+    assert_eq!(changed["usesAdmittedClasses"], false);
+    assert_eq!(changed["reviewShortfallBeforePreparationBytes"], 0);
+    assert_ne!(changed["admittedClassesPolicyId"], preview["admittedClassesPolicyId"]);
+    value.base_profile_id = Hash64::from_u64_word(999);
+    assert!(value.initial_lease_preview(base.manifest()).is_err());
+}

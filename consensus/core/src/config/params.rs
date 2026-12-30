@@ -2689,6 +2689,8 @@ pub struct Params {
     pub isolated_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
     /// Validated public T12 capability, supplied only through explicit adoption.
     pub palw_public_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
+    /// Only an explicitly committed, new Genesis can select a direct first term.
+    pub palw_tb1_direct: Option<Box<crate::palw_tb1::direct::Config>>,
     pub palw_tb1_generation: Option<crate::palw_tb1::common_role::handover::generation::Rules>,
     pub palw_first_lead_t12: Option<crate::palw_bond_budget_v1::first_lead::Testnet12Fence>,
     pub palw_t12_model_authority: Option<crate::palw_tb1::mad2_profile::t12::Fence>,
@@ -6237,6 +6239,7 @@ impl Params {
     }
 
     pub fn palw_tb1_bootstrap_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
+        if self.palw_tb1_direct.is_some() { return None; }
         self.initial_tb1_plan_at(daa_score)
     }
 
@@ -6249,7 +6252,7 @@ impl Params {
     }
 
     // MAD2 enrollment stays bound to the original roster across TB1 recovery.
-    fn initial_tb1_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
+    pub(crate) fn initial_tb1_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
         #[cfg(feature = "private-integration-config")]
         if let Some(manifest) = self.paid_devnet_manifest() {
             return Some(manifest.predecessor_id());
@@ -7575,6 +7578,7 @@ impl Params {
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             palw_tx_profile: overrides.palw_tx_profile.or(self.palw_tx_profile),
             palw_tb1_generation: None,
+            palw_tb1_direct: self.palw_tb1_direct.clone(),
             palw_first_lead_t12: None,
             palw_t12_model_authority: None,
             palw_mad2_first: self.palw_mad2_first,
@@ -8890,6 +8894,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_exec_schedule: None,
     palw_tx_profile: None,
     palw_tb1_generation: None,
+    palw_tb1_direct: None,
     palw_first_lead_t12: None,
     palw_t12_model_authority: None,
     palw_mad2_first: None,
@@ -9322,6 +9327,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_exec_schedule: None,
     palw_tx_profile: None,
     palw_tb1_generation: None,
+    palw_tb1_direct: None,
     palw_first_lead_t12: None,
     palw_t12_model_authority: None,
     palw_mad2_first: None,
@@ -9736,6 +9742,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_exec_schedule: None,
     palw_tx_profile: None,
     palw_tb1_generation: None,
+    palw_tb1_direct: None,
     palw_first_lead_t12: None,
     palw_t12_model_authority: None,
     palw_mad2_first: None,
@@ -15552,6 +15559,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_exec_schedule: None,
     palw_tx_profile: None,
     palw_tb1_generation: None,
+    palw_tb1_direct: None,
     palw_first_lead_t12: None,
     palw_t12_model_authority: None,
     palw_mad2_first: None,

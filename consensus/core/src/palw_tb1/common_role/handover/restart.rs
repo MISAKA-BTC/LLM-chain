@@ -2,6 +2,7 @@
 //! Native verification, capacity checks and atomic consumption remain mandatory.
 
 pub mod ledger;
+pub mod succession;
 pub use ledger::RestartWindows;
 
 /// Never infer funding of the other seats from the one submitting the carrier.

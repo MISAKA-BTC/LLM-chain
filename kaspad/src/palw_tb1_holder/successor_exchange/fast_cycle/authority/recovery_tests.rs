@@ -390,3 +390,25 @@ fn superseded_dial_checks_the_original_binding_without_allocating_after_restart(
     assert_eq!(authority.rounds.len(), 1);
     assert!(authority.actions.is_empty());
 }
+
+#[test]
+fn first_delivery_priority_does_not_refill_after_reopening_an_ambiguous_dial() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (params, duty) = provision(root);
+    let lease = Hash64::from_u64_word(8);
+    let mut w = reopen(root, &params);
+    w.authority.round(root, 5, lease, None, &duty).unwrap();
+    let route = b"unanswered dealer route";
+    assert!(w.authority.private_route_unattempted(route).unwrap());
+    assert!(w.authority.actions.is_empty());
+    w.authority.private_attempt(root, 5, route).unwrap();
+    drop(w);
+    let mut w = reopen(root, &params);
+    assert!(!w.authority.private_route_unattempted(route).unwrap());
+    assert!(!w.authority.private_route_available(route).unwrap());
+    assert!(w.authority.private_route_unattempted(b"different route").unwrap());
+    assert!(w.authority.private_attempt(root, 5, b"different route").is_err());
+    assert_eq!(w.authority.private_bytes, 65536);
+    assert_eq!(w.authority.actions.len(), 1);
+}

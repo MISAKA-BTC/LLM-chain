@@ -5,6 +5,7 @@ use std::{fs::OpenOptions, io::{self, Read}, os::unix::fs::{MetadataExt, OpenOpt
 use kaspa_consensus_core::{
     Hash64,
     config::params::Params,
+    palw_tb1::common_rebootstrap::calendar::OwnerView,
     palw_attempt_v2::palw_network_domain_v2_for,
     palw_state_v2::PalwChainStateV2,
     palw_tb1::common_keys::{BODY_LEN, CHANNEL_DOMAINS, CHANNEL_ROW, BindingConsent, CommonDutyKeyBinding, channel_commitment},
@@ -70,7 +71,7 @@ pub fn sign_common_role_keys_with_proposal(
     let owner = selected_owner(state, assignment, seat, owner_seed)?;
     let proofs = prepare_common_role_key_proofs_with_proposal(params, state, assignment, seat, custody, terms, proposal, source)?;
     // The same durable journal locked this seat to its original body and consent.
-    authorize_proofs(params, state, assignment, seat, &owner, None, &proofs, terms, proposal, source, |_| Ok(()))
+    authorize_proofs(params, OwnerView::Local(state), assignment, seat, &owner, None, &proofs, terms, proposal, source, |_| Ok(()))
 }
 
 // This envelope is exchanged between the duty host and its Bond owner off chain.
@@ -179,7 +180,7 @@ pub fn authorize_common_role_key_proofs_with_proposal(
     owner_seed: &Path, owner_journal: &Path, proofs: &[u8], terms: Option<Hash64>, proposal: Option<&DefaultScheduleProposal>, source: Option<&PalwChainStateV2>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let owner = selected_owner(state, assignment, seat, owner_seed)?;
-    authorize_proofs(params, state, assignment, seat, &owner, Some(owner_journal), proofs, terms, proposal, source, |_| Ok(()))
+    authorize_proofs(params, OwnerView::Local(state), assignment, seat, &owner, Some(owner_journal), proofs, terms, proposal, source, |_| Ok(()))
 }
 
 /// Only the original KEY02 contract. The Holder rechecks its finite mandate
@@ -191,7 +192,7 @@ pub fn authorize_checked_key02(
     before_sign: impl FnOnce(&CommonDutyKeyBinding) -> io::Result<()>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let owner = selected_owner(state, assignment, seat, owner_seed)?;
-    authorize_proofs(params, state, assignment, seat, &owner, Some(owner_journal), proofs, None, None, None, before_sign)
+    authorize_proofs(params, OwnerView::Local(state), assignment, seat, &owner, Some(owner_journal), proofs, None, None, None, before_sign)
 }
 
 /// Keep the last-moment recheck on both public contracts. A schedule
@@ -206,7 +207,7 @@ pub fn authorize_checked_public(
         return authorize_checked_key02(params, state, assignment, seat, owner_seed, owner_journal, proofs, before_sign);
     };
     let owner = selected_owner(state, assignment, seat, owner_seed)?;
-    authorize_proofs(params, state, assignment, seat, &owner, Some(owner_journal), proofs,
+    authorize_proofs(params, OwnerView::Local(state), assignment, seat, &owner, Some(owner_journal), proofs,
         Some(terms), Some(proposal), Some(source), before_sign)
 }
 
@@ -222,12 +223,37 @@ pub fn matches_key02_request(proofs: &[u8], packet: &[u8]) -> bool {
         .and_then(|p| p.get(4627..)) == Some(channels)
 }
 
+/// Both local custody and detached possession proofs use the selected
+/// child's clocks while the signing terms come from its committed parent.
+pub fn sign_carried_role_keys(
+    params: &Params, view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    child: &kaspa_consensus_core::header::Header, assignment: Hash64, seat: u8,
+    owner_seed: &Path, directory: &Path, detached: Option<&[u8]>, terms: Option<Hash64>,
+    proposal: Option<&DefaultScheduleProposal>, source: Option<&PalwChainStateV2>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let selected = OwnerView::Carried(view, child);
+    selected.check(params, assignment, seat)?;
+    let owner = selected_owner(&view.state, assignment, seat, owner_seed)?;
+    let generated;
+    let (proofs, journal) = match detached {
+        Some(bytes) => (bytes, Some(directory)),
+        None => {
+            generated = prepare_common_role_key_proofs_with_proposal(
+                params, &view.state, assignment, seat, directory, terms, proposal, source,
+            )?;
+            (generated.as_slice(), None)
+        }
+    };
+    authorize_proofs(params, selected, assignment, seat, &owner, journal, proofs, terms, proposal, source, |_| Ok(()))
+}
+
 fn authorize_proofs(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
+    params: &Params, selected: OwnerView<'_>, assignment: Hash64, seat: u8,
     owner: &ml_dsa_87::MLDSA87KeyPair, owner_journal: Option<&Path>, proofs: &[u8], terms: Option<Hash64>,
     proposal: Option<&DefaultScheduleProposal>, source: Option<&PalwChainStateV2>,
     before_sign: impl FnOnce(&CommonDutyKeyBinding) -> io::Result<()>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
+    let state = selected.state();
     let daa = state.last_point().ok_or("missing selected state")?.daa_score;
     if !params.palw_tb1_common_roles_active_at(daa) {
         return Err("common ROLE duties are inactive".into());
@@ -240,7 +266,7 @@ fn authorize_proofs(
     }
     let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     binding.check_selection(state, network, daa)?;
-    kaspa_consensus_core::palw_tb1::common_rebootstrap::calendar::binding_window(params, state, assignment, seat, None)?;
+    selected.check(params, assignment, seat)?;
     let message = consent.message(body);
     if let Some(journal) = owner_journal {
         retain_once(journal, &format!("common-role-keys-{assignment}-{seat}"), &message)?;

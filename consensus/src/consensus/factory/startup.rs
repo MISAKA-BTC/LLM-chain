@@ -8,6 +8,25 @@ fn unavailable(error: impl std::fmt::Display) -> StoreError {
     StoreError::LocalResourceUnavailable(error.to_string())
 }
 
+impl MultiConsensusMetadata {
+    fn unused_prefix_generation(&self) -> bool {
+        self.version == LATEST_DB_VERSION && self.max_key_used == 0
+            && self.current_consensus_key.is_none() && self.staging_consensus_key.is_none()
+            && !self.recovery_owns_generation()
+    }
+
+    pub(super) fn check_prefix_inventory(&self, config: &Config, wal_dir: Option<&Path>) -> StoreResult<()> {
+        if config.params.isolated_gc2_profile().is_some_and(|p| p.isolated_prefix_end().is_some())
+            && (!config.params.is_paid_devnet() || !config.is_archival || wal_dir.is_some()
+                || !self.unused_prefix_generation()
+                || crate::model::stores::gc2_bootstrap::recovery::using_pinned_generation(&config.params))
+        {
+            return Err(unavailable("isolated P2 prefix requires a fresh local archive without recovery"));
+        }
+        Ok(())
+    }
+}
+
 impl MultiConsensusManagementStore {
     /// A missing row is not a retirement certificate. A crash during ordinary
     /// cleanup can leave a row without a directory, never the reverse. GC2
@@ -46,6 +65,7 @@ impl MultiConsensusManagementStore {
         let _generation = self.generation_guard();
         let sequence = self.db.latest_sequence_number();
         let metadata = self.readable_metadata()?;
+        metadata.check_prefix_inventory(config, wal_dir)?;
         self.validate_inventory_for_open(&metadata, metadata.version == LATEST_DB_VERSION)?;
         let inspect = || -> StoreResult<Option<mainnet_history::HistoryWrite>> {
             self.check_registered_directories(root)?;
@@ -111,4 +131,23 @@ pub(super) fn check_genesis(db: &Arc<DB>, config: &Config) -> StoreResult<()> {
         return Err(StoreError::DataInconsistency("active generation genesis mismatch".into()));
     }
     Ok(())
+}
+
+#[test]
+fn initial_prefix_refuses_prior_generation_and_recovery_intents_before_open() {
+    let fresh = MultiConsensusMetadata::default;
+    assert!(fresh().unused_prefix_generation());
+    for prior in [
+        MultiConsensusMetadata { version: LATEST_DB_VERSION - 1, ..fresh() },
+        MultiConsensusMetadata { current_consensus_key: Some(1), ..fresh() },
+        MultiConsensusMetadata { staging_consensus_key: Some(1), ..fresh() },
+        MultiConsensusMetadata { max_key_used: 1, ..fresh() },
+    ] {
+        assert!(!prior.unused_prefix_generation());
+    }
+    for key in [gc2_recovery::PENDING, gc2_recovery::CHECKING, gc2_recovery::VERIFIED, gc2_recovery::RETIRING, gc2_recovery::DISCARD] {
+        let mut prior = fresh();
+        prior.props.insert(key.to_vec(), vec![]);
+        assert!(!prior.unused_prefix_generation());
+    }
 }

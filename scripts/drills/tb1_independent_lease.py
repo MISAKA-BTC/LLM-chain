@@ -12,7 +12,7 @@ from protected_claim_observation import require
 
 # Fixed vectors for the existing synthetic profile. Changes require a new
 # review of the typed FastFinalProfileV1 and the resulting native lease.
-FIXTURE_SHA = "f39ff9413b1a0c682dc15b7ef46902024a5b6758a5d5713da86be09b3b3a746d"
+FIXTURE_SHA = "fe1e7a651fb95abb9bb36f82ee60850d815c5f47c55c38877f8e27d039c8030d"
 PROFILE_ID = (
     "f26d25abaacdeacf967aa61019c8816b6cbce909760b4e1f4a1cdb1300d9ed89"
     "c9ef1fe98841716f08ffac8f664abbba2fd35e63f27a160b79d02b7f78a3acc4"
@@ -87,6 +87,29 @@ def exercise(cli, folder):
     require(legacy["version"] == 1 and checks["legacy"] != checks["seat-0"], "lease versions alias")
     for field in ("funding_intent", "capacity_reservation"):
         require(legacy[field] != lease[field], "shared reservation " + field)
+    # G1 uses exactly the same selected preparation clock as the resident
+    # holder. Changing only the observed DAA must not move the cycle window.
+    initial = []
+    for i in range(4):
+        terms = dict(policy, version=3, owner=identity(40+i), worker=identity(50+i))
+        run(f"initial-policy-{i}", terms, kind="cycle-lease")
+        candidate = dict(profile=profile, policy=terms, source=source)
+        initial.append(run(f"initial-{i}", candidate))
+    require(len({checks[f"initial-policy-{i}"] for i in range(4)}) == 4, "G1 seat policies alias")
+    require(len({checks[f"initial-{i}"] for i in range(4)}) == 1 and all(row == initial[0] for row in initial),
+            "G1 seats derive different terms")
+    first = initial[0]
+    require((first["version"], first["role_epoch"], first["first_sequence"], first["end_sequence_exclusive"])
+            == (3, 1, 102, 104), "wrong initial resident calendar")
+    for field in ("funding_intent", "capacity_reservation"):
+        require(first[field] not in (legacy[field], lease[field]), "G1 aliases prior " + field)
+    same = run("initial-daa", dict(candidate, source=dict(source, source_daa_score=150)))
+    require(same == first, "DAA alone moved selected cycle")
+    later = run("initial-clock", dict(candidate, source=dict(source, source_cycle_sequence=99)))
+    require((later["first_sequence"], later["end_sequence_exclusive"]) == (103, 104), "missed first eligible sequence")
+    run("initial-late", dict(candidate, source=dict(source, source_cycle_sequence=100)),
+        "leaves its finite sequence allowance")
+    run("initial-v2", dict(candidate, derived_lease=lease), "changes its deterministically derived native body")
     run("wrong-source", dict(preview, source=dict(source, source_anchor=identity(9))),
         "changes the explicitly signed initial source")
     run("swapped-version", dict(preview, derived_lease=legacy), "changes its deterministically derived native body")

@@ -35,12 +35,14 @@ use kaspad_lib::{
 };
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 const USAGE: &str = "misaka-rfc12-private-node (requires --features private-integration-config)
-Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node NETWORK MANIFEST SHA256 RELEASE_PROFILE
+Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node|--stage-paid-p2-prefix NETWORK MANIFEST SHA256 RELEASE_PROFILE
+  --stage-paid-p2-prefix creates a fresh loopback archive strictly before the audited P2 annex.
   --paid-exec-realtime enables current-round-only production on an isolated GC2 EXEC annex with a TX profile.
   --tb1-first-listing JSON previews a private MSKPDV09 opening in inspection mode only.
   --paid-native-pq FILE SHA256 activates native AccountPolicy only on fresh paid genesis. Cannot combine with --paid-falcon.
   --paid-falcon FILE SHA256 pins the PQ account and Falcon schedule from first startup on a fresh paid genesis.
   --isolated-delivery-receiver ABSOLUTE_JSON SHA256 pins the paid P2 local receipt service (Unix archival only).
+  --initial-p2-terms ABSOLUTE_JSON SHA256 inspects a proposal with --gc2-bootstrap-sources in print mode only.
   --gc2-isolated-profile FILE SHA256 retains its independently audited P2 capability.
   --common-role-release-v2 ABSOLUTE_JSON SHA256 installs a genesis-bound ROLE release fence.
   --minimal-gc2-activation ABSOLUTE_JSON SHA256 adds the first explicit native schedule and MinimalGC2 profile.
@@ -234,19 +236,36 @@ fn private_fd_budget(args: &Args) -> Result<i32, String> {
 }
 
 fn run(raw: Vec<String>) -> Result<(), String> {
+    if let [_, mode, file, pin] = raw.as_slice() && mode == "--print-direct-role-descriptor" {
+        use kaspa_consensus_core::{config::gc2_input, palw_tb1::common_role::handover::generation::Rules};
+        let raw = gc2_input::read_pinned_bytes(Path::new(file), pin, 4096)?;
+        let rules: Rules = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        if rules.genesis != Default::default() || rules.prior_schedule != Default::default()
+            || rules.prior_params != Default::default() {
+            return Err("pre-Genesis descriptor requires empty Genesis and predecessor fields".into());
+        }
+        println!("{}", serde_json::json!({"generationDescriptor":rules.direct_descriptor(),
+            "sourceCommit":kaspad_lib::revision::hash_str(),"activationApproved":false}));
+        return Ok(());
+    }
     if matches!(raw.as_slice(), [_, option] if option == "--version") {
         println!("misaka-rfc12-private-node {}", kaspa_utils::git::version_with_commit());
         return Ok(());
     }
-    if raw.get(1).is_some_and(|arg| matches!(arg.as_str(), "--print-paid-devnet-genesis" | "--paid-devnet-node")) {
+    if raw.get(1).is_some_and(|arg| matches!(arg.as_str(), "--print-paid-devnet-genesis" | "--paid-devnet-node" | "--stage-paid-p2-prefix")) {
         let [program, mode, network, path, digest, economics, options @ ..] = raw.as_slice() else {
             return Err("expected --print-paid-devnet-genesis NETWORK MANIFEST SHA256 RELEASE_PROFILE".into());
         };
+        // Prefix construction must take the live four-DB audit path, never
+        // the inspection/export path. It cannot consume a Minimal policy.
+        let prefix = mode == "--stage-paid-p2-prefix";
+        let mode = if prefix { "--paid-devnet-node" } else { mode.as_str() };
         let manifest = kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(network, Path::new(path), digest)?;
         let mut summary = manifest.summary().map_err(|e| e.to_string())?;
         let mut params = manifest.assemble(Path::new(economics))?;
         let mut options = options.to_vec();
         let mut isolated = None;
+        let mut preparing_p2 = false;
         let mut falcon_input = None;
         let mut native_pq_input = None;
         let mut capacity_input: Option<(std::path::PathBuf, String)> = None;
@@ -316,6 +335,17 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 audit_sources=Some((options[index+1].clone().into(),options[index+2].clone()));
                 options.drain(index..index+3);continue;
             }
+            if options[index] == "--initial-p2-terms" {
+                if mode != "--print-paid-devnet-genesis" || isolated.is_some() || options.len() < index + 3 {
+                    return Err("initial P2 terms require one inspection-only proposal and no installed profile".into());
+                }
+                isolated = Some(kaspa_consensus_core::config::gc2_isolated::inspect_initial_terms(
+                    Path::new(&options[index + 1]), &options[index + 2],
+                )?);
+                preparing_p2 = true;
+                options.drain(index..index + 3);
+                continue;
+            }
             if options[index] != "--gc2-isolated-profile" { index += 1; continue; }
             if isolated.is_some() || options.len() < index + 3 {
                 return Err("expected one --gc2-isolated-profile FILE SHA256".into());
@@ -331,6 +361,21 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         }
         if let Some((path, pin)) = falcon_input {
             summary["falconTrial"] = params.install_paid_falcon(Path::new(&path), &pin)?;
+        }
+        if prefix {
+            kaspad_lib::private_integration::initial_prefix::check_options(&options)?;
+            if minimal_input.is_some() || isolated.is_none() || audit_sources.is_none() {
+                return Err("prefix requires an audited initial P2 and no Minimal policy".into());
+            }
+            #[cfg(unix)]
+            if receiver_input.is_some() {
+                return Err("delivery receiver unavailable on a prefix".into());
+            }
+        }
+        if preparing_p2 && (audit_sources.is_none() || minimal_input.is_some() || capacity_input.is_some()
+            || generation_input.is_some() || role_release_input.is_some() || !options.is_empty())
+        {
+            return Err("initial P2 inspection requires four native sources and no later policy".into());
         }
         if audit_sources.is_some() && isolated.is_none(){return Err("four-DB source inventory requires a pinned GC2 profile".into())}
         if capacity_input.is_some() && isolated.is_none() { return Err("prospective capacity requires its pinned base P2 profile".into()); }
@@ -356,7 +401,29 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             if let Some((path,pin))=audit_sources.as_ref().filter(|_| inspect_initial) {
                 let profile=kaspa_consensus_core::palw_gc2::profile::Gc2Profile::adopt(&params,manifest).map_err(|e|format!("{e:?}"))?;
                 let findings=gc2_bootstrap::audit(&params,profile,path,pin,mode=="--paid-devnet-node")?;
+                if mode == "--print-paid-devnet-genesis" && manifest.exec_annex.is_some() && minimal_input.is_none() {
+                    let observations: Vec<_> = findings.iter().map(|r| r.observed_checkpoint()).collect();
+                    let candidate = manifest.initial_annex_candidate(&observations)
+                        .map_err(|e| format!("initial P2 checkpoint differs from the pinned point or schedule: {e:?}"))?;
+                    let proposed = kaspa_consensus_core::palw_gc2::profile::Gc2Profile::adopt(&params, candidate)
+                        .map_err(|e| format!("invalid isolated P2 candidate: {e:?}"))?;
+                    let bytes = candidate.to_bytes().map_err(|e| e.to_string())?;
+                    summary["initialP2Candidate"] = serde_json::json!({
+                        "inputProfileId": profile.id().to_string(),
+                        "profileId": proposed.id().to_string(),
+                        "matchesPinnedBootstrap": candidate == manifest,
+                        "manifestHex": faster_hex::hex_string(&bytes),
+                        "sha256": kaspa_consensus_core::config::gc2_input::sha256_reader(&bytes[..]).map_err(|e| e.to_string())?,
+                        "activationAuthorized": false,
+                    });
+                }
                 summary["fourDbBootstrapInventory"]=serde_json::to_value(&findings).map_err(|e|e.to_string())?;
+            }
+            if preparing_p2 {
+                // Never install a JSON proposal, even for the remainder of inspection.
+                summary["build"] = serde_json::json!({ "sourceCommit": kaspad_lib::revision::hash_str() });
+                println!("{summary}");
+                return Ok(());
             }
             params.install_isolated_gc2_profile(manifest)?;
             if let Some((path, pin)) = &capacity_input {
@@ -406,6 +473,18 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             params.install_isolated_tb1_generation_file(&path, &pin)?;
             let rules = params.palw_tb1_generation.ok_or("missing installed TB1 rules")?;
             summary["tb1Generation"] = serde_json::json!({"rules": rules, "id": rules.id(), "inputSha256": pin});
+            if let Some(config) = params.palw_tb1_direct.as_deref() {
+                let seats = config.resolve(&params).map_err(|e| e.to_string())?;
+                let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                    params.net.to_string().as_bytes(), Some(params.genesis.hash));
+                let assignment = config.selected_assignment(&params, network, &seats).map_err(|e| e.to_string())?;
+                let role = config.successor_terms(&params).map_err(|e| e.to_string())?;
+                let direct = &mut summary["tb1DirectService"];
+                direct["generationDescriptor"] = rules.direct_descriptor().to_string().into();
+                direct["assignment"] = assignment.to_string().into();
+                direct["rolePolicy"] = role.policy_root().to_string().into();
+                direct["roleTermsHex"] = faster_hex::hex_string(&borsh::to_vec(&role).map_err(|e|e.to_string())?).into();
+            }
             if let Some(fence) = params.palw_first_lead_t12 {
                 summary["tb1Generation"]["firstExecV4Daa"] = fence.activation_daa.into();
             }
@@ -445,7 +524,12 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             kaspad_lib::gc2_bootstrap::export_after_audit(&params,path,pin)?;
         }
         if mode == "--paid-devnet-node" {
-            params.check_isolated_exec_annex_binding()?;
+            if prefix {
+                let end = kaspad_lib::private_integration::initial_prefix::require_audited_prefix(&params)?;
+                eprintln!("isolated P2 archive accepts ordinary blocks only below DAA {end}");
+            } else {
+                params.check_isolated_exec_annex_binding()?;
+            }
             let realtime = options.iter().position(|arg| arg == "--paid-exec-realtime");
             if let Some(i) = realtime {
                 options[i] = "--palw-exec-realtime".into();

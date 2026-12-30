@@ -31,7 +31,7 @@ def check(ok, why):
 def check_deferred_listing(native):
     check(native['network'] == 'devnet-1' and native['shortCourtProfile'] is False
           and same(native.get('deferredListing'), dict(model=SMOL, artifact=INVENTORY)),
-          'first listing requires fresh MSKPDV09, not a pre-opened genesis market')
+          'first listing requires an unopened MSKPDW09 or legacy MSKPDV09 market')
 
 
 def number(value, low=0):

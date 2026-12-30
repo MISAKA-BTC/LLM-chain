@@ -110,6 +110,17 @@ fn preview(version: u16, certified_start_floor: Option<u64>) -> InitialLeasePrev
 }
 
 #[test]
+fn resident_pair_uses_the_source_cycle_and_never_reopens_the_signed_horizon() {
+    let terms = preview(CycleLeaseV1::RESIDENT, None).policy;
+    assert_eq!(terms.lease_window(0, None).unwrap(), Some((8, 12)));
+    assert_eq!(terms.lease_window(5, None).unwrap(), Some((9, 13)));
+    assert_eq!(terms.lease_window(15, None).unwrap(), Some((19, 20)));
+    assert_eq!(terms.lease_window(16, None).unwrap(), None);
+    assert!(terms.lease_window(5, Some(9)).is_err());
+    assert!(terms.lease_window(u64::MAX - 3, None).is_err());
+}
+
+#[test]
 fn certified_floor_moves_the_grant_without_ever_widening_the_policy() {
     let mut p = preview(CycleLeaseV1::CERTIFIED_SUCCESSOR, Some(6));
     let signed = borsh::to_vec(&p.policy).unwrap();

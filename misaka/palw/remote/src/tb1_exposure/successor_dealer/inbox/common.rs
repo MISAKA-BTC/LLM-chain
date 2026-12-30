@@ -63,7 +63,9 @@ fn finish_publication(root: &File, dir: &Path, marker: &Path, assignment: &[u8; 
     File::open(dir)?.sync_all()
 }
 
-/// Provision all three purpose-specific polynomials atomically once at assignment.
+/// Provision each scheduled purpose atomically once at assignment. A
+/// direct start provisions only ROLE here. Its independent pairs own
+/// separate per-cycle custody and are never read from this directory.
 /// An incomplete existing directory or an incorrect storage key is an error.
 pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 32], blue: u64, short_policy: Option<Hash64>) -> io::Result<()> {
     if seat >= 4 {
@@ -72,8 +74,9 @@ pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 
     let dir = directory(root, epoch);
     let marker = dir.with_extension("provisioned");
     let root_fd = lock_directory(root, true)?;
+    let scheduled = || RecoveryPurpose::ORDERED.into_iter().filter(|&purpose| epoch.permits_scheduled_purpose(purpose));
     let check = || -> io::Result<()> {
-        for purpose in RecoveryPurpose::ORDERED {
+        for purpose in scheduled() {
             read_input::<4>(&dir, epoch.round_ref(purpose), "coeff", seat, seat, seat, storage)?;
         }
         finish_publication(&root_fd, &dir, &marker, &epoch.assignment.as_bytes())
@@ -89,12 +92,12 @@ pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
-    if epoch.plan.rounds.iter().any(|round| blue >= round.vss_and_freeze_blue[0]) {
+    if scheduled().any(|p| blue >= epoch.plan.rounds[p.ordinal() as usize].vss_and_freeze_blue[0]) {
         return Err(invalid("cannot provision common custody after the first exchange cutoff"));
     }
     let tmp = tempfile::tempdir_in(root)?;
     std::fs::set_permissions(tmp.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    for purpose in RecoveryPurpose::ORDERED {
+    for purpose in scheduled() {
         let bytes = fresh_dealer_coefficients()?;
         let record = entry(tmp.path(), epoch.round_ref(purpose), b"coeff", seat, seat, seat);
         save(&record, storage, &bytes, decode_fields::<4>(&bytes)?)?;

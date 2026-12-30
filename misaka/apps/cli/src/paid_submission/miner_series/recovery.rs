@@ -19,7 +19,7 @@ pub(super) fn recover(
             }
             id
         }
-        Assignment::Successor { .. } => match selector.recorded_identity(genesis, &registration)? {
+        Assignment::Successor { .. } | Assignment::Eligible { .. } => match selector.recorded_identity(genesis, &registration)? {
             Some((id, authority)) => {
                 if let Some(pin) = &pin { super::check_assignment_pin(pin, id, Some(authority))?; }
                 id

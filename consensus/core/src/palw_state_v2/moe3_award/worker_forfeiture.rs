@@ -654,6 +654,8 @@ pub(super) mod tests{
     #[test]
     fn worker_forfeiture_consumes_authenticated_source_once_after_current_court_and_replays(){
         use crate::palw_state_v2::{PalwStateParamsV2,PalwStateDeltaV2,PalwDeltaEntryV2,PalwTransitionExtrasV1,apply_delta_v2,revert_delta_v2};
+        use crate::palw_state_v2::qf1_terminal_court::{fold_terminal_court, key as court_key, Qf1TerminalUpdate};
+        use crate::palw_tb1::qf1_terminal_carrier::{Qf1TerminalRelation, Qf1TerminalRuling};
         let h=Hash64::from_u64_word;
         let (mut parent,claim,_,award,funding,entry,genesis)=restorable_gc2_maturity_fixture();
         let route=parent.kernel_route.as_ref().unwrap();
@@ -665,21 +667,38 @@ pub(super) mod tests{
         assert!(borsh::to_vec(&u128::MAX).unwrap().len()+owner_bytes<=MAX_DEFERRED_AWARD_CUSTODY_BYTES);
         let source_bytes=route.aux.get(&(TABLE,row(b'r',claim.as_byte_slice()))).unwrap().clone();
         let params=PalwStateParamsV2::new(100,10,10,20,500,1000,h(1),4,1000,100,1000,0).unwrap().with_fp_quanta(8,64).unwrap();
+        // This Original predates clocked immediate rulings. Its first adverse
+        // receipt consumes a selected pending verdict and its filing.
+        let point=PalwBlockContextV2{block:h(61),daa_score:100,blue_score:31,subsidy:0};
+        let refuted=Qf1RefutationReceipt{case:h(35),decision:point.block,verdict_marker:[37;64],
+            filing:Qf1FilingSource{transaction:h(38),funding:None}};
+        let ruling=Qf1TerminalRuling{original:claim,case:refuted.case,verdict:refuted.verdict_marker,
+            deadline:parent.qf1_hard_end(claim).unwrap(),refuted:true};
+        let status_key=court_key(b'O',claim.as_byte_slice());
+        let route=parent.kernel_route.as_mut().unwrap();
+        for (key,bytes) in [
+            (court_key(b'V',&ruling.verdict),borsh::to_vec(&ruling).unwrap()),
+            (court_key(b'K',&ruling.verdict),borsh::to_vec(&refuted.filing).unwrap()),
+            (court_key(b'X',&ruling.verdict),vec![Qf1TerminalRelation::Stop.code()]),
+            (status_key.clone(),borsh::to_vec(&(1u32,false)).unwrap()),
+        ] { assert!(route.aux.insert((TABLE,key),bytes).is_none()); }
         // Initialize this hand-built historical parent through the same
         // derived-census owner used by restored states before the transition.
         super::super::super::palw_claim_local_execution_cohort_census_v15::rebuild_v15(&mut parent,&params).unwrap();
-        let extras=PalwTransitionExtrasV1::default();
-        let point=PalwBlockContextV2{block:h(61),daa_score:100,blue_score:31,subsidy:0};
+        let extras=PalwTransitionExtrasV1{
+            private_moe2_registration:true,
+            kernel_route:Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1{
+                network_domain:h(19),ruleset_digest:h(20),..Default::default()
+            }),..Default::default()
+        };
         let mut builder=TransitionBuilder::new(&parent,&params,false,false,false,false,&extras);
         builder.entries.push(PalwDeltaEntryV2::LastPoint{old:parent.last_point().copied(),new:Some(point)});
         builder.state.set_last_point_for_tests(Some(point));
-        let refuted=Qf1RefutationReceipt{case:h(35),decision:point.block,verdict_marker:[37;64],
-            filing:Qf1FilingSource{transaction:h(38),funding:None}};
-        let refutation_key=super::super::super::qf1_terminal_court::key(b'F',claim.as_byte_slice());
-        builder.write_kernel_row_encoded_v1(TABLE,&refutation_key,Some(&refuted)).unwrap();
-        let status_key=super::super::super::qf1_terminal_court::key(b'O',claim.as_byte_slice());
-        builder.write_kernel_row_encoded_v1(TABLE,&status_key,Some(&(0u32,true))).unwrap();
+        let refutation_key=court_key(b'F',claim.as_byte_slice());
+        fold_terminal_court(&mut builder,Some(h(60)),&point,
+            Qf1TerminalUpdate::Verdict{block:point.block,marker:ruling.verdict}).unwrap();
         assert!(parent.qf1_first_refutation(claim).is_none());
+        assert_eq!(builder.state.qf1_first_refutation(claim),Some(refuted));
         let pending=builder.state.moe3_gc2_award_observation(claim).unwrap().unwrap();
         assert_eq!(pending["status"],"courtRefuted");
         assert!(pending["workerBurnedSompi"].is_null());

@@ -71,6 +71,7 @@ class Trial(unittest.TestCase):
         self.enterContext(patch.object(trial.startup,'nodes',self.nodes))
         self.confirm = self.enterContext(patch.object(trial.startup,'confirm',side_effect=self.reserve))
         self.assets = object()
+        self.inspect_check = self.enterContext(patch.object(trial.inputs,'verify_inspector'))
         self.assets_check = self.enterContext(patch.object(trial.inputs,'verify',return_value={}))
         self.prepared = self.enterContext(patch.object(trial.inputs,'prepare',return_value=canonical(self.source)))
         self.rechecked = self.enterContext(patch.object(trial.inputs,'recheck',
@@ -247,6 +248,13 @@ class Trial(unittest.TestCase):
         source['candidate']=self.commit
         with self.assertRaises(ValueError):
             jp.paired_preview(native,source,raw)
+
+    def test_wrong_inspector_before_genesis(self):
+        self.inspect_check.side_effect = ValueError("wrong inspector")
+        with self.assertRaisesRegex(ValueError, "wrong inspector"):
+            self.invoke()
+        self.assertFalse(self.root.exists())
+        self.assertFalse(self.events)
 
     def test_missing_provider_before_genesis(self):
         del self.authority.approve_pair

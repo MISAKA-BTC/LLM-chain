@@ -136,7 +136,7 @@ impl Params {
         }
         let profile = self.palw_t12_model_governance?;
         let plan = if self.is_paid_devnet() {
-            self.palw_tb1_bootstrap_plan_at(daa)?
+            self.initial_tb1_plan_at(daa)?
         } else {
             Self::palw_t12_public_tb1_plan_id_v1()
         };

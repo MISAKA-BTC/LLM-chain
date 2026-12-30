@@ -439,11 +439,21 @@ impl Authority {
         }
         self.reserve(root, daa, Self::packet_action(round, name, message)?)
     }
+    fn private_action_id(route: &[u8], attempt: u8) -> io::Result<Hash64> {
+        Ok(digest(&borsh::to_vec(&(b"cycle-private-attempt".as_slice(), route, attempt))?))
+    }
+
+    // Scheduling hint only. Durable debits (including ambiguous writes) lose
+    // priority after restart. Full gap and binding checks remain mandatory.
+    pub(super) fn private_route_unattempted(&self, route: &[u8]) -> io::Result<bool> {
+        Ok(!self.actions.contains_key(&Self::private_action_id(route, 0)?))
+    }
+
     fn next_private_action(&self, route: &[u8]) -> io::Result<Option<Action>> {
         let binding = digest(route);
         let mut next = None;
         for attempt in 0..self.terms.maximum_private_attempts_per_route {
-            let id = digest(&borsh::to_vec(&(b"cycle-private-attempt".as_slice(), route, attempt))?);
+            let id = Self::private_action_id(route, attempt)?;
             let action = Action { id, binding, signed_bytes: 0, private_bytes: 65536 };
             match self.actions.get(&id) {
                 Some(old) if next.is_some() || old != &action => {

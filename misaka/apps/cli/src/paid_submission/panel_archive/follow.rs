@@ -383,7 +383,7 @@ fn provider_assignment(
     if let Some(binding) = bound {
         let selected = match selector {
             Assignment::Exact(id) => Some(id),
-            Assignment::Successor { .. } => {
+            Assignment::Successor { .. } | Assignment::Eligible { .. } => {
                 let prior = selector.retained_successor(state, genesis, packet)?
                     .ok_or_else(|| error("bound PANEL worker lost its successor authorization"))?;
                 if prior.assignment != binding.assignment { return Err(error("PANEL successor differs from signed binding")); }

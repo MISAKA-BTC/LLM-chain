@@ -48,6 +48,13 @@ active、previous又はstagingの有限世代で保存する。完全検査後�
 
 snapshotにgenesis、network、合意設定digest、binary/schema、選択tip、DAA、PALW root、file checksum、pin集合を記録する。複製を作る前に実空きと共有blockを評価し、無制限な全台帳コピーを作らない。
 
+<a id="tb1-succession"></a>
+### TB1の順位と一回消費の復元（設計採択・未発効）
+
+[新版の移行](0006-tb1-randomness-and-release.md#independent-recovery)ごとに、通常・復旧それぞれの候補集合、鍵と同意、freeze、ROLE公開証明と全順位、判定規則、各席の登録窓と選択受理位置、欠員根拠、予備の消費位置、確定席順、条件付き認証、各開始権の期限、復旧中・完了・未成功終端の区別、元予約と移管・解放を認証可能な形で保持する。候補の欠落と登録なしを区別できる履歴を要する。
+
+restart、reorg、Pruned・Archival IBDで同じ親と規則版から順位・登録・繰上げ・消費を再検査する。予約と開始を同じ可逆差分で適用・取消しする。署名意図・支払原本・share曝露の非巻戻し記録は別に照合し、snapshotから未署名を推定しない。枝が変わり同じ移行に違う4席が導かれた場合は、相反と安定性を解決できるまで関係する新規署名・公開を停止する。保存上限を超える場合は新規受付を止め、旧債務・係争・履歴再生に必要な資料を残す。
+
 ## 6. 圧縮とGC
 
 キー・値・canonical意味を変えない圧縮を許す。再open後の値、delta undo/redo、rootで同値を確認する。journalを毎block全件複製せず、必要な差分・世代・参照を保持する。

@@ -456,3 +456,7 @@ GC2PLAN6のCloseは有償の準備、同じ登録slotのOriginal・G14の受理�
 Fの確定、遅延支払権の保全、5%枠からの元payerへの一回精算、未使用分の不発行、Courtと後続Workを先行させる発行条件は [RFC-0016の固定料金精算](0016-position-market-and-rewards.md#最小検証gc2版2の固定役務料金と5枠の精算) に従う。虚偽署名の回収は元責任lotからの別契約であり、専用feeのlockだけからSlash又は強制支払権を導かない。
 
 通常の照会は固定したselected blockに対し、operator preflight、候補freeze、役務fee quoteと未払一覧を返す。`palw minimal-operator` はoperator本人とBond owner、`palw sign-review-job` はJob owner・報酬Bond owner・payerを明示した鍵で署名し、署名前の元親・native所有者・候補snapshotを再照合する。署名済み通常carrierを排他的な新規ファイルへ保存し、明示 `--submit` の場合だけ送信する。保存・送信と実native受理を区別して表示する。`palw review-fee` と `palw pending-review-fees` は読み取り専用であり、実支払権又は署名を生成しない。無人payerは別の本人署名済み有限支払policyがある場合だけ、同じquote・普通署名・outbox・実receiptを使う。
+
+## T13の条件付きUTXOとの接続（2026-12-29 設計採択・未発効）
+
+[共通精算規則](0012-bonds-budgets-and-slashing.md#t13-conditional-utxo)を適用する。認証、後発反証、失権、成熟の判定は元の受付契約を使う。Finalだけで未成熟出力を消費できない。認証の撤回と支出の巻戻しは同じ選択履歴で検査する。

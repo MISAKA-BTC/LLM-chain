@@ -149,3 +149,87 @@ class IsolatedEdgeTest(TestCase):
             isolated.compare(dict(before, consensusParamsId="08"*32), rules, after)
         with self.assertRaises(ValueError):
             isolated.descriptor(before, "03"*32, fixture.trial, 141, edge=edge)
+
+
+class SuccessionTest(TestCase):
+    def setUp(self):
+        fixture = IsolatedRuleTest()
+        fixture.setUp()
+        self.trial = fixture.trial
+        self.before = dict(fixture.summary, commonRoleReleaseV2=dict(
+            descriptor=dict(activation_daa=140, genesis=fixture.summary["genesis"]), inputSha256="33"*32))
+        self.start = dict(normal_until_offset=4, from_offset=8, until_offset=10)
+        self.controls = {name:True for name, _ in isolated.CONTROLS}
+        self.plan = dict(calendars=["11"*64, "22"*64], open=[[1,3,2],[4,6,5]],
+                         close=[[17,19,18],[12,14,13]], service=[[17,31,33],[19,30,39],[12,25,25]],
+                         exposure_sompi=123456, max_candidates=4, max_edges=18,
+                         resources=[1,2,3,4,5,6], opportunities=[7,8,9])
+
+    def test_matches_rust_id_after_edge_controls_and_restart(self):
+        import struct
+        words = [v for n in (269, 285, 288) for v in (n,n+3,2,1,*([0]*8))]
+        edge = dict(edge_commitments=["01"*64,"02"*64,"03"*64],
+                    follow_plan=struct.pack("<8s37Q",b"TB1FPL01",7,*words).hex())
+        rules = isolated.descriptor(self.before, "03"*32, self.trial, 141, restart=self.start, edge=edge,
+                                    controls=self.controls, succession=self.plan)
+        expected = ("b2d679c5723895c799cf328e4d4cd282cc3a44d7307152488b0f1d43b55258a1"
+                    "dd3da7c0755943fe1ce14cdf0b1c444e7f67fa4fe327f8bca63a5b35d0383b87")
+        self.assertEqual(isolated.isolated_id(rules), expected)
+        self.assertEqual(isolated.gen.rule_id(rules), expected)
+        self.assertEqual(len(isolated.tb.succession_bytes(self.plan)), 384)
+        generation = dict(rules=rules, id=expected, firstExecV4Daa=142)
+        generation.update(inputSha256=sha256(isolated.generation_bytes(generation)).hexdigest())
+        after = dict(self.before, tb1Generation=generation, consensusParamsId="06"*32, consensusScheduleId="07"*32)
+        self.assertEqual(isolated.reproduce(self.before, "03"*32, self.trial, after), rules)
+        old = rules.copy()
+        del old["succession"]
+        self.assertEqual(isolated.isolated_id(old),
+            "3fba11e4079d8750b5b29241b4859d531dc08ecd5fd219ad4514c80a7b866ce8"
+            "8cd32fd40da223d5eea636137796f97ef96abb8902e4846b5bac109731128da3")
+
+    def test_unfunded_or_public_is_not_a_succession_profile(self):
+        from test_testnet12_tb1_generation import rules
+        complete = dict(rules(), receipt_calendar=True, restart=self.start, candidate_intent=True,
+                        bounded_role_controls=True, succession=self.plan)
+        expected = isolated.gen.rule_id(complete)
+        self.assertEqual(isolated.isolated_id(complete), expected)
+        self.assertNotEqual(expected, isolated.isolated_id(dict(complete, succession=dict(self.plan, max_edges=19))))
+        for key in ("receipt_calendar", "restart", "candidate_intent", "bounded_role_controls"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                isolated.isolated_id({k:v for k,v in complete.items() if k != key})
+        for change in (dict(genesis=isolated.tb.GENESIS), dict(activation_daa=2**64-1), dict(succession=None)):
+            with self.assertRaises(ValueError):
+                isolated.gen.rule_id(dict(complete, **change))
+        for wrong in (None, 141, 142, True):
+            role = None if wrong is None else dict(descriptor=dict(activation_daa=wrong,genesis=self.before["genesis"]))
+            with self.assertRaises(ValueError):
+                isolated.descriptor(dict(self.before,commonRoleReleaseV2=role), "03"*32, self.trial, 141,
+                                    restart=self.start, controls=self.controls, succession=self.plan)
+
+    def test_exact_schedule_types_sizes_span_and_order(self):
+        from copy import deepcopy
+        check = isolated.tb.succession_bytes
+        for patch in (dict(max_candidates=3),dict(max_candidates=2**32),dict(max_edges=17),
+                      dict(max_edges=2**32),dict(exposure_sompi=0),dict(exposure_sompi=2**64),
+                      dict(resources=[1,2,3,4,5]),dict(opportunities=[1,2,True]),
+                      dict(calendars=["01"*64]*2),dict(calendars=["00"*64,"02"*64]),
+                      dict(extra=1),dict(open=[[1,1,2],[4,6,5]]),dict(service=[[17,31,33],[19,30,39]])):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                check(dict(self.plan,**patch))
+        for name, rows in (("close",2),("service",3)):
+            for i in range(rows):
+                for j in range(3):
+                    altered = deepcopy(self.plan)
+                    row = altered[name][i]
+                    if name == "close":
+                        row[j] -= 1
+                    else:
+                        row[j] = [self.plan["close"][int(i==2)][0]-1, row[0], row[1]-1][j]
+                    with self.subTest(name=name,i=i,j=j), self.assertRaises(ValueError):
+                        check(altered)
+        for name in ("resources", "opportunities"):
+            for i in range(len(self.plan[name])):
+                changed = deepcopy(self.plan)
+                changed[name][i] = 0
+                with self.assertRaises(ValueError):
+                    check(changed)

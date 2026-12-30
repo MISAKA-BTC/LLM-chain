@@ -5,7 +5,7 @@ f, w, require = c.funding, c.w, c.require
 
 
 def purposes(job):
-    """The private MSKPDV09 trial maps each slot to separate fee and PANEL outputs."""
+    """The private MSKPDW09 (legacy MSKPDV09) trial maps each slot to separate fee and PANEL outputs."""
     slot = w.integer(job['slot'], 'slot')
     require(slot in (0, 1) and c.same(
         [job[k] for k in ('producer', 'supplier', 'eligiblePanel', 'selectedPanelSeats', 'maximumSourceParentRequests')],

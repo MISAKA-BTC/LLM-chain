@@ -31,6 +31,7 @@ mod round_window;
 mod round_route;
 use round_window::Stage;
 mod turns;
+mod transfer_order;
 use super::{Settings, TimedStream, channel_recovery::Query as ChannelQuery, funding::bounded_packet, read_configuration, read_key, retain_once};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{
@@ -161,7 +162,7 @@ struct ActiveWorker {
 /// registering fee inputs or reading any private signing material.
 pub(super) fn preflight(root: &Path, params: &Params) -> io::Result<()> {
     let Some((authority, key)) = authority::Authority::read_policy(root, params)? else {
-        for name in ["resident-job-template-v1.borsh", "resident-job-template-v2.borsh", "resident-cycle-lease-policy-v1.json"] {
+        for name in ["resident-job-template-v1.borsh", "resident-job-template-v2.borsh", "resident-job-order-v1.json", "resident-cycle-lease-policy-v1.json"] {
             if root.join(name).try_exists()? {
                 return Err(bad("Job or Lease lacks a resident cycle authority"));
             }
@@ -302,12 +303,18 @@ impl ActiveWorker {
             DealerCustody::resume(root, &plan, seat, storage)
         }
     }
-    pub fn poll(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, settings: &Settings) -> io::Result<()> {
+    fn poll(
+        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, settings: &Settings,
+        discovered: Option<io::Result<Vec<kaspa_consensus_core::palw_state_v2::fast_cycle::FastCycleLeaseReceipt>>>,
+    ) -> io::Result<()> {
         self.reconcile_selection(native, tip, epoch)?;
         // This cache only throttles retries. The durable route action debit
         // remains authoritative across handovers, restarts and branch changes.
         self.private_attempts.retain(|_, at| at.elapsed() < Duration::from_secs(2));
-        let leases = view::discover(native, tip, epoch)?;
+        let leases = match discovered {
+            Some(result) => result?,
+            None => view::discover(native, tip, epoch)?,
+        };
         let candidate_daa = native.get_virtual_daa_score();
         view::current(native, tip, epoch)?;
         let authority = &self.authority.terms;
@@ -504,8 +511,12 @@ impl ActiveWorker {
             }
             let independent = snapshot.lease.lease.independent();
             let mut material = [None; 4];
-            for n in 0..routes.len() {
-                let at = (self.next_route + n) % routes.len();
+            let resident_pair = snapshot.lease.lease.resident() && cycle.review.is_none()
+                && cycle.plan.as_ref().is_some_and(|plan| plan.is_execution());
+            let order = transfer_order::probes(self.next_route, 3 - seat, resident_pair, |i| {
+                self.authority.private_route_unattempted(&borsh::to_vec(&routes[i])?)
+            })?;
+            for at in order {
                 let route = &routes[at];
                 let peer = usize::from(route.sender.max(route.recipient));
                 if self.dials.busy(peer) || self.sessions.waiting_for_view(peer) || self.sessions.busy(route.purpose, peer) { continue; }
@@ -811,15 +822,36 @@ impl Worker {
         // Obligations and Job supply share one finite action journal. Reserve
         // the former first and never poll those two writers concurrently.
         active.wake = wake.clone();
-        let obligations = active.poll(native, tip, epoch, settings);
+        let allowed = self.new_payload_allowed;
+        // At cold start read the selected VSS work list while the independent
+        // lease journal checks the original seats, funds and consent. No
+        // action-journal entry or secret is shared with the reader. An error
+        // after a lease debit must never cause a second poll in this turn.
+        let mut discovered = None;
+        let mut early = None;
+        if allowed && active.authority.reserved_leases().is_empty()
+            && let Some(source) = active.leases.as_mut().filter(|s| s.initial_discovery())
+        {
+            let (params, key) = (&active.params, &active.key);
+            let (exchange, _) = turns::sources(
+                true,
+                || source.poll(native, params, tip, epoch, settings, key, allowed, wake),
+                || {
+                    discovered = Some(view::discover(native, tip, epoch));
+                    Ok(())
+                },
+            );
+            early = Some(exchange);
+        }
+        let obligations = active.poll(native, tip, epoch, settings, discovered);
         let ActiveWorker { leases, jobs, params, key, root, authority, .. } = active;
         let params = &*params;
-        let allowed = self.new_payload_allowed;
         let (succession, intake) = turns::sources(
-            leases.is_some() && jobs.is_some() && allowed,
-            || match leases {
-                Some(source) => source.poll(native, params, tip, epoch, settings, key, allowed, wake),
-                None => Ok(()),
+            early.is_none() && leases.is_some() && jobs.is_some() && allowed,
+            || match (early, leases) {
+                (Some(exchange), _) => exchange,
+                (None, Some(source)) => source.poll(native, params, tip, epoch, settings, key, allowed, wake),
+                (None, None) => Ok(()),
             },
             || match jobs {
                 Some(source) if allowed => source.supply(root, params, authority, native, tip, epoch, None, &self.protected_sources).map(|_| ()),

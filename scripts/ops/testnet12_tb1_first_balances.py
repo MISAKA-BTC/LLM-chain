@@ -1,4 +1,4 @@
-"""Reconcile the 21 original fee outpoints at a pinned MSKPDV09 first Final.
+"""Reconcile the 21 original fee outpoints at a pinned MSKPDW09 (legacy MSKPDV09) first Final.
 
 Historical, pre-award evidence only. Reads saved replies, never a live node.
 """

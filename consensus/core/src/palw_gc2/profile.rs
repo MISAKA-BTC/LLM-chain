@@ -19,6 +19,8 @@ pub const FORFEITURE_RULES_DOMAIN: &[u8] = b"MISAKA/isolated/MOE3-worker-forfeit
 /// Version 1 authorizes only the unissued worker purchase leg D. It creates
 /// no authority over LP funds, service fees, old registrations or old awards.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct ForfeitureRules {
     pub version: u16,
     pub from_daa: u64,
@@ -39,6 +41,8 @@ impl ForfeitureRules {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct MaturityRules {
     pub from_daa: u64,
     pub max_original_depth: u64,
@@ -73,6 +77,8 @@ impl MaturityRules {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct BootstrapCommitments {
     pub block: Hash64,
     pub daa_score: u64,
@@ -89,6 +95,8 @@ pub struct BootstrapCommitments {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct HistoryLimits {
     pub max_merge_groups: u32,
     pub max_accepted_transactions: u32,
@@ -97,6 +105,8 @@ pub struct HistoryLimits {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct CertificationRules {
     pub faults: u16,
     pub max_positions: u16,
@@ -112,6 +122,8 @@ pub struct CertificationRules {
 /// All values are supplied by the isolated adoption authority. No public or
 /// shipped preset supplies defaults. Old paid-genesis bytes remain untouched.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct IsolatedGc2Manifest {
     /// Inner service protocol. The annex envelope retains P2 semantics.
     pub exec_annex: Option<ExecAnnexV1>,
@@ -124,6 +136,7 @@ pub struct IsolatedGc2Manifest {
     pub history: HistoryLimits,
     pub certification: CertificationRules,
     pub dealer: IsolatedDealerDescriptor,
+    #[cfg_attr(feature = "private-integration-config", serde(deserialize_with = "confirmation_work_bytes"))]
     pub confirmation_work_le: [u8; 64],
     pub confirmation_depth: u32,
     /// Independent prospective G05 sweep; None leaves the old state/root path.
@@ -134,11 +147,19 @@ pub struct IsolatedGc2Manifest {
 /// MSKGC203 extends the exact MSKGC202 body. History bounds are shared.
 /// Keep the old inline encodings byte-for-byte, including nested retained rows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "private-integration-config", derive(serde::Deserialize))]
+#[cfg_attr(feature = "private-integration-config", serde(deny_unknown_fields))]
 pub struct ExecAnnexV1 {
     pub version: u16,
     pub activation_daa: u64,
     pub tx_profile: Hash64,
     pub schedule_id: Hash64,
+}
+
+#[cfg(feature = "private-integration-config")]
+fn confirmation_work_bytes<'de, D: serde::Deserializer<'de>>(input: D) -> Result<[u8; 64], D::Error> {
+    let bytes: Vec<u8> = serde::Deserialize::deserialize(input)?;
+    bytes.try_into().map_err(|_| serde::de::Error::custom("expected 64 little-endian work bytes"))
 }
 
 impl BorshSerialize for IsolatedGc2Manifest {
@@ -290,6 +311,26 @@ impl IsolatedGc2Manifest {
         else { MANIFEST_MAGIC }
     }
 
+    /// Offline preparation only. This returns a new pin candidate, never an
+    /// installed profile. Startup must independently audit all four sources.
+    #[cfg(feature = "private-integration-config")]
+    pub fn initial_annex_candidate(&self, observed: &[BootstrapCommitments]) -> Result<Self, ProfileError> {
+        self.validate()?;
+        let [first, second, third, fourth] = observed else { return Err(ProfileError::Bootstrap) };
+        let requested = &self.bootstrap;
+        if self.version != 2 || self.exec_annex.is_none()
+            || first != second || first != third || first != fourth
+            || first.block != requested.block || first.daa_score != requested.daa_score
+            || first.blue_score != requested.blue_score || first.legacy_identity != requested.legacy_identity
+            || first.legacy_schedule != requested.legacy_schedule
+        {
+            return Err(ProfileError::Bootstrap);
+        }
+        let candidate = Self { bootstrap: *first, ..*self };
+        candidate.validate()?;
+        Ok(candidate)
+    }
+
     pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
         self.validate().map_err(profile_io)?;
         let mut bytes = self.magic().to_vec();
@@ -330,6 +371,29 @@ pub struct Gc2Profile {
     public_minimal: Option<super::public_minimal_activation_v1::PublicMinimalActivationV1>,
 }
 impl Gc2Profile {
+    /// Local write ceiling on the isolated P2 predecessor only. The raw
+    /// annex pins H before exec_annex_activation_daa() can return it. Never
+    /// use this limit to grant a capability or judge another node's block.
+    pub fn isolated_prefix_end(&self) -> Option<u64> {
+        if self.public_activation_id.is_some() || self.minimal_activation.is_some() {
+            return None;
+        }
+        Some(self.manifest.exec_annex?.activation_daa)
+    }
+
+    /// Blocks below H still require ordinary full validation. In particular,
+    /// a valid final parent may advance the *next* virtual DAA beyond H.
+    pub fn check_local_prefix_candidate(&self, daa: u64, trusted: bool) -> Result<(), crate::errors::block::RuleError> {
+        if self.isolated_prefix_end().is_some_and(|end| trusted || daa >= end) {
+            return Err(crate::errors::block::RuleError::LocalNativeCapacityUnavailable(
+                crate::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                    "isolated P2 predecessor", "only ordinary blocks before the pinned EXEC annex are available",
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// The isolated cut is named by its P2 manifest. A public P2 has no
     /// annex. Only the later, explicitly versioned Minimal contract can opt
     /// into one after checking the original Court, market and P2 identities.
@@ -671,6 +735,57 @@ mod tests {
 
 
     #[cfg(feature = "private-integration-config")]
+    #[cfg(feature = "private-integration-config")]
+    #[test]
+    fn initial_annex_preparation_preserves_the_selected_point_and_all_non_root_terms() {
+        let input = *fixture_exec_annex_profile().manifest();
+        let mut rows = [input.bootstrap; 4];
+        assert_eq!(input.initial_annex_candidate(&rows).unwrap(), input);
+        assert!(input.initial_annex_candidate(&rows[..3]).is_err());
+        assert!(input.initial_annex_candidate(&[input.bootstrap; 5]).is_err());
+        assert!(IsolatedGc2Manifest { exec_annex: None, ..input }.initial_annex_candidate(&rows).is_err());
+        for i in 0..4 {
+            rows[i].retained_material = Hash64::from_u64_word(902);
+            if i != 3 {
+                assert!(input.initial_annex_candidate(&rows).is_err());
+            }
+        }
+        let candidate = input.initial_annex_candidate(&rows).unwrap();
+        assert_eq!(candidate, IsolatedGc2Manifest { bootstrap: rows[0], ..input });
+        assert_ne!(candidate.contract_id().unwrap(), input.contract_id().unwrap());
+        assert_eq!(IsolatedGc2Manifest::from_bytes(&candidate.to_bytes().unwrap()).unwrap(), candidate);
+        let initial = input.bootstrap;
+        for wrong in [
+            BootstrapCommitments { block: Hash64::from_u64_word(903), ..initial },
+            BootstrapCommitments { daa_score: initial.daa_score + 1, ..initial },
+            BootstrapCommitments { blue_score: initial.blue_score + 1, ..initial },
+            BootstrapCommitments { legacy_identity: Hash::from_bytes([22; 32]), ..initial },
+            BootstrapCommitments { legacy_schedule: Hash::from_bytes([23; 32]), ..initial },
+            BootstrapCommitments { pending_liabilities: Hash64::default(), ..initial },
+        ] {
+            assert!(input.initial_annex_candidate(&[wrong; 4]).is_err());
+        }
+    }
+
+    #[test]
+    fn isolated_prefix_is_exclusive_even_if_daa_skips_the_cut() {
+        let active = fixture_exec_annex_profile();
+        let prior = active.without_minimal_activation();
+        let end = active.exec_annex_activation_daa().unwrap();
+        assert_eq!(prior.exec_annex_activation_daa(), None);
+        assert_eq!(prior.isolated_prefix_end(), Some(end));
+        prior.check_local_prefix_candidate(end - 1, false).unwrap();
+        for (daa, trusted) in [(0, true), (end - 1, true), (end, false), (end + 7, false), (u64::MAX, false)] {
+            assert!(matches!(prior.check_local_prefix_candidate(daa, trusted),
+                Err(crate::errors::block::RuleError::LocalNativeCapacityUnavailable(_))));
+        }
+        for other in [active, super::super::minimal_activation_v1::fixture().0] {
+            assert_eq!(other.isolated_prefix_end(), None);
+            other.check_local_prefix_candidate(end, false).unwrap();
+            other.check_local_prefix_candidate(end, true).unwrap();
+        }
+    }
+
     #[test]
     fn isolated_court_schedule_binds_header_and_only_new_signed_openings() {
         use crate::{
