@@ -124,6 +124,17 @@ pub(super) fn check_request_literal(event: &SourceRequestEventV2<'_>) -> Result<
     }
     Ok(())
 }
+/// Borrow the fixed op3 prefix. The role signature remains the native
+/// carrier verifier's responsibility.
+pub(crate) fn request_body_data(body: &[u8]) -> Result<SourceRequest, SourceErrorV2> {
+    use crate::palw_positive_court_v2::coordinator::native_body::SOURCE_REQUEST_BODY_BYTES_V2;
+    if body.len() as u64 != SOURCE_REQUEST_BODY_BYTES_V2 || body.get(..5) != Some(&[2, 0, 1, 0, 3]) {
+        return Err(SourceErrorV2::Binding);
+    }
+    let end = body.len() - SIGNATURE_BYTES - 64;
+    borsh::from_slice(&body[5..end]).map_err(|_| SourceErrorV2::Binding)
+}
+
 /// op4 carries only case + accepted RequestId + raw existing-G14 Vec body.
 /// Provider identity must come from actual carrier/delegation authority.
 pub(super) fn response_data<'a>(case: CaseId, event: &SourceResponseEventV2<'a>) -> Result<&'a [u8], SourceErrorV2> {

@@ -44,7 +44,12 @@ impl<'a> Reader<'a> {
         if n > 32 || n > self.rest.len() / 64 {
             return Err(PositiveSourceGeometryErrorV2::Binding);
         }
-        (0..n).map(|_| self.hash()).collect()
+        let mut hashes = Vec::new();
+        hashes.try_reserve_exact(n).map_err(|_| PositiveSourceGeometryErrorV2::Budget)?;
+        for _ in 0..n {
+            hashes.push(self.hash()?);
+        }
+        Ok(hashes)
     }
     fn ids(&mut self, max: usize) -> Result<Vec<u32>, PositiveSourceGeometryErrorV2> {
         let n = self.u32()? as usize;
@@ -77,6 +82,25 @@ impl TirSourceGeometryV2 {
         if bytes.len() as u64 > range.max_unit_bytes {
             return Err(PositiveSourceGeometryErrorV2::Budget);
         }
+        let (index, unit) = StoredUnitV2::decode_opening(self.input_form(), self.prefill, request, bytes)?;
+        let bound = self.check_unit(request.kind, index, &unit)?;
+        let (data, body) = unit.sizes()?;
+        if data != bound.max_data_bytes || body != bytes.len() as u64 || body > bound.max_unit_bytes {
+            return Err(PositiveSourceGeometryErrorV2::Binding);
+        }
+        Ok((index, unit))
+    }
+}
+
+impl StoredUnitV2 {
+    /// Reuse the same bounded raw decoder when the original class is no
+    /// longer resident. Callers must authenticate the returned unit.
+    pub(crate) fn decode_opening(
+        form: PalwPromptIdsFormV1,
+        prefill: u32,
+        request: &SourceRequest,
+        bytes: &[u8],
+    ) -> Result<(u64, Self), PositiveSourceGeometryErrorV2> {
         let mut r = Reader { rest: bytes };
         let (index, unit) = match request.kind {
             SourceKind::ArtifactInventory => {
@@ -91,8 +115,8 @@ impl TirSourceGeometryV2 {
                 let opening = PalwArtifactOpeningV1 { operand, leaf_index: r.u32()?, leaf_count: r.u32()?, path: r.hashes()? };
                 (u64::from(opening.leaf_index), StoredUnitV2::Artifact(opening))
             }
-            SourceKind::Input => match self.input_form() {
-                PalwPromptIdsFormV1::Flat => (0, StoredUnitV2::FlatInput(r.ids(self.prefill as usize)?)),
+            SourceKind::Input => match form {
+                PalwPromptIdsFormV1::Flat => (0, StoredUnitV2::FlatInput(r.ids(prefill as usize)?)),
                 PalwPromptIdsFormV1::MerkleV1 => {
                     let opening = PalwPromptIdsOpeningV1 {
                         prompt_token_count: r.u32()?,
@@ -105,11 +129,6 @@ impl TirSourceGeometryV2 {
             },
         };
         if !r.rest.is_empty() || !(request.first..request.end).contains(&index) {
-            return Err(PositiveSourceGeometryErrorV2::Binding);
-        }
-        let bound = self.check_unit(request.kind, index, &unit)?;
-        let (data, body) = unit.sizes()?;
-        if data != bound.max_data_bytes || body != bytes.len() as u64 || body > bound.max_unit_bytes {
             return Err(PositiveSourceGeometryErrorV2::Binding);
         }
         Ok((index, unit))

@@ -8,7 +8,7 @@ use misaka_palw_positive_contract::{
     assignment::control_material::encode_assignment_control_v2, identity::ResultId, rows::NativeHash64,
 };
 
-fn event(n: u8) -> AcceptedMaterial {
+pub(super) fn event(n: u8) -> AcceptedMaterial {
     source_material(AcceptedOrigin {
         accepting_block: NativeHash64([1; 64]),
         carrier_block: NativeHash64([2; 64]),
@@ -19,6 +19,22 @@ fn event(n: u8) -> AcceptedMaterial {
         accepted_blue_score: 95,
     })
     .unwrap()
+}
+
+pub(super) fn receipt(n: u8, settlement: Option<AcceptedMaterial>) -> ServiceReceiptRow {
+    ServiceReceiptRow {
+        case: binding().case,
+        result: binding().result,
+        kind: misaka_palw_positive_contract::messages::SourceKind::Input,
+        source: Digest([17; 64]),
+        unit: 0,
+        duty: event(1),
+        response: event(n),
+        provider: PrincipalId(Digest([9; 64])),
+        bytes: 4,
+        additional_work: 1,
+        settlement,
+    }
 }
 
 fn binding() -> AssignmentUseRow {
@@ -103,9 +119,9 @@ fn replay(before: &Balance, tx: &Transaction, at: u8, rows: &[(u8, u64)], receip
     let mut responses: Vec<Response> = rows
         .iter()
         .map(|&(id, amount)| Response {
-            original: event(id),
+            receipt: receipt(id, Some(event_at)),
             seen: true,
-            debit: Some((event_at, native_assignment_outpoint_v2(before.point.unwrap()), amount)),
+            debit: Some((native_assignment_outpoint_v2(before.point.unwrap()), amount)),
         })
         .collect();
     payment(
@@ -164,8 +180,8 @@ fn retained_case_rejects_repeated_receipts_reordered_amounts_and_diverted_change
 #[test]
 fn retained_case_prices_first_responses_once_including_unpaid_units() {
     let input = native_assignment_outpoint_v2(NativeOutpoint { transaction: binding().origin.carrier_transaction, index: 1 });
-    let mut paid = Response { original: event(2), debit: Some((event(4), input, 8)), seen: false };
-    let mut unpaid = Response { original: event(3), debit: None, seen: false };
+    let mut paid = Response { receipt: receipt(2, Some(event(4))), debit: Some((input, 8)), seen: false };
+    let mut unpaid = Response { receipt: receipt(3, None), debit: None, seen: false };
     let mut left = 14;
     assert!(paid.price(event(2), 9, &mut left).is_err());
     assert!(paid.price(event(3), 8, &mut left).is_err());

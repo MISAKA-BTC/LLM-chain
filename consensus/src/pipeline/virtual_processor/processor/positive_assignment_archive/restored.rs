@@ -144,10 +144,13 @@ fn check_case(
     }
     limits.record_limits.max_logical_heap_bytes = limits.record_limits.max_logical_heap_bytes.min(heap);
     let _scratch = reserve(scratch)?;
-    let links = check_case_journal_links_v2(store, pin, limits).map_err(case_read_error)?;
+    let (links, requests) =
+        kaspa_consensus_core::palw_positive_journal_chain_v2::check_case_journal_links_with_requests_v2(store, pin, limits)
+            .map_err(case_read_error)?;
     let used = links.quote().total_record_bytes / 2;
     let remaining = budget - used * CASE_WORK_PER_BYTE;
-    let mut payments = kaspa_consensus_core::palw_state_v2::RetainedCaseFundingV2::open(aux, m, pin.case, heap - scratch, remaining)?;
+    let mut payments =
+        kaspa_consensus_core::palw_state_v2::RetainedCaseFundingV2::open(aux, m, pin.case, requests, heap - scratch, remaining)?;
     links
         .visit_forward_with_id(store, |key, record| {
             let boundary = exact_case_boundary_v2(record).map_err(fault)?;

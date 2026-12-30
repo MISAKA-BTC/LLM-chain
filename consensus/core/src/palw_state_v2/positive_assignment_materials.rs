@@ -699,10 +699,9 @@ fn validate_source_case_material_v2(
 ) -> Result<(), PalwStateV2Error> {
     use crate::{
         palw_positive_assignment_case_material_v2::AssignmentCaseBoundaryV2,
-        palw_positive_court_v2::coordinator::native_body::SOURCE_REQUEST_BODY_BYTES_V2,
-        palw_positive_source_v2::history::response_body_data,
+        palw_positive_source_v2::history::{request_body_data, response_body_data},
     };
-    use misaka_palw_positive_contract::{messages::SourceRequest, rows::AcceptedMaterial};
+    use misaka_palw_positive_contract::rows::AcceptedMaterial;
 
     let failure = |why| PalwStateV2Error::DeltaMismatch(why);
     let header = record.header();
@@ -790,12 +789,7 @@ fn validate_source_case_material_v2(
     };
     let raw = record.payload();
     if operation == 3 {
-        const REQUEST_BYTES: usize = 4 + 3 * 64 + 1 + 16;
-        if raw.get(..5) != Some(&[2, 0, 1, 0, 3]) || raw.len() as u64 != SOURCE_REQUEST_BODY_BYTES_V2 {
-            return Err(failure("source request journal literal extent"));
-        }
-        let request: SourceRequest =
-            borsh::from_slice(&raw[5..5 + REQUEST_BYTES]).map_err(|_| failure("source request journal codec"))?;
+        let request = request_body_data(raw).map_err(|_| failure("source request journal codec"))?;
         let old_requested = previous_union.map_or(0, |row| row.requested_units);
         let fresh = next_union.requested_units.checked_sub(old_requested).ok_or_else(|| failure("source request removed units"))?;
         request.validate(next_union.source_units).map_err(|_| failure("source request journal range"))?;
