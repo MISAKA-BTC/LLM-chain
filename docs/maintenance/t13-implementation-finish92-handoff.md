@@ -3153,3 +3153,15 @@ EVM非搭載での有償PQ起動は未達。kaspad/src/daemon.rs は非搭載時
 f0bf9f75afからRust 25ファイル +973/−209、回帰5件追加。DB・署名形式・wire変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。R01系9件は署名済み交代目録、再提示、Full通常受付、SDKで末尾以外の閉鎖照合、R06系5件は単一Claim照会と保存下限前の原本、提供者別の全期間履行・失権・全額精算、R05・R17は実原本・独立承認・審査済み読取器と再計算器・原因別解除を残す。型検査・ビルド・回帰実行・実動、R19独立監査・R63資源実測・R66性能は①が担当。
 
 累積構文検査はLLMarket Rust 1100、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio 867deaeは変更なし。差分検査、LLMarket 348a9547dc・Studio 44faee8への仮マージで競合なし。既存のAGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は予約額不足でプレビューのみ。公開操作・実資金操作・配備・pushなし。
+
+<a id="handoff258"></a>
+## 第258回　役務交代の復元と支払後の照合
+
+- 6bb77709fa。Case再読と旧初回返金でop13直後の履歴、旧担当の退任、新担当の署名・役務と最初のJ拘束を照合。後続の交代や支払後の状態を代用できない。DB再読とsnapshot出力は既存の役務・本人勘定を数え、支払ゼロも含め全Joinを元の上限で照合。原本比較には既存の所有者検査を使い、署名の正当性は元の検証処理で確認する。①は `archived_joins_reopen_every_unpaid_role_and_lease_in_both_directions` と `join_archive_preserves_the_original_lease_after_retirement_and_rejects_repriced_service` を確認。
+- 4e2212a545・6bb77709fa。SDKが最新の選択履歴に残るAの取消・失効と直後の初回返金を支払前後の履歴と比較。後続支出や保管記録で再送を許可しない。追加記録の親取引判定をSDK・本体・snapshotで共用。CLIの既払照会に閉鎖受領票と確認範囲を表示。op243で得られないPC2ACTRL全体の再計算は本体の再生が担当。①は `original_poster_receipt_survives_a_later_debit_without_enabling_a_second_first_return`、`later_storage_record_is_neither_the_original_close_nor_a_new_refund_authority`、`poster_history_refuses_incomplete_or_replaced_close_and_payment_frames` を確認。
+- 0c0cb71ba8。GC2復元は応答に使われない当番の釣銭も保存範囲の実生成と照合する。①は `funded_turn_requires_the_original_change_even_without_a_later_response`、`quiet_turns_do_not_spend_or_reassign_retained_or_archived_response_change` で所有者・生成時点・原額の相違と重複消費を確認。
+- b6da940470。隔離復旧時に確かめたV1の再受理原本をwriterに継承。①は `reopened_v1_obligation_tracks_its_replacement_across_writer_cuts`、`displaced_export_keeps_pending_locks_only_on_the_replayed_prefix_and_allows_later_payment` で再編時の維持・撤回・別受理と原本欠落時の停止を確認する。
+
+0d7f8888bcからRust 22ファイル +904/−61、回帰7件追加。新規台帳・wire・署名形式・DB変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・最終再提示・Full通常受付が残る。RFC-0010 §11.1の未割当番号・domainは作らず、旧r1の原本から拡張権限を生成しない。R06系5件は保存下限前の実支出、単一Claim照会、全期間の提供者別履行・失権・全額精算。R05・R17は実原本、審査済み読取器・再計算器、独立配布と承認、原因別解除を残す。①は型検査・ビルド・回帰実行・[46行とTB1追加6群](t13-recovery-closure-drill.md#funds258)、R19独立監査・R63資源実測・R66性能を別判定。
+
+構文検査はLLMarket Rust 1102、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio 867deaeは変更なし。差分検査、LLMarket 348a9547dc・Studio 44faee8への仮マージで競合なし。既存のAGENTS.md変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予約額不足でプレビューのみ。公開操作、実資金操作、配備、pushなし。
