@@ -3,6 +3,7 @@
 use super::*;
 mod batch;
 pub(super) mod fee;
+mod rotation;
 use crate::positive_source::selected_relay_inputs;
 use fee::FeeSource;
 use kaspa_consensus_core::{
@@ -400,6 +401,7 @@ impl PaymentCandidate {
         let mut history =
             batch::History::new(s, f, open.material.native_preimages.source_policy, open.material.native_preimages.case_fees)?;
         let pin = (report.query.selected_parent, s.import_epoch, s.generation);
+        let mut rotations = rotation::Trace::new(open.relay_open().ok_or_else(held)?, count, &mut room, &schedule)?;
         drop(open);
         let mut prior_spends = Vec::new();
         prior_spends.try_reserve_exact(count).map_err(|_| capacity())?;
@@ -409,7 +411,7 @@ impl PaymentCandidate {
         for (i, origin) in std::iter::once(f.funding_origin).chain(input.spends.iter().copied()).enumerate() {
             let location = checked_position(prior, origin, s.close.now_daa)?;
             let scope = (i != 0).then_some(InputScope::HistoricalCase(limits.max_body_bytes));
-            let before = if i == 0 { None } else { Box::pin(sponsor::parent(client, params, &location)).await? };
+            let before = if i == 0 { None } else { Some(Box::pin(sponsor::required_parent(client, params, &location)).await?) };
             let (_, _, (tx, receipts)) = accepted_with_scope(client, params, pin, &location, scope, |carrier, tx, entries| {
                 if carrier.as_bytes() != origin.carrier_block.0 {
                     return Err(held());
@@ -427,17 +429,18 @@ impl PaymentCandidate {
                 if assignment != input.assignment.id() || case != input.case.case {
                     return Err(held());
                 }
-                if i == count {
-                    let registration = input.bound.0.origin;
-                    if !assignment_tx_precedes_v2(prior, registration) || !registration.in_earlier_block_than(origin) {
-                        return Err(held());
-                    }
-                }
                 history.spend(params, &mut room, tx, entries, before.as_deref(), (prior, origin), &receipts)?;
                 Ok((tx.clone(), receipts))
             })
             .await?;
-            drop(before);
+            if let Some(parent) = before {
+                let old = rotations.read(params, &parent, &input, (prior, origin), &tx, receipts.len())?;
+                drop(parent);
+                Box::pin(sponsor::registered_carrier_with(client, params, pin, &old.0, &old.1, None, |registration, entries| {
+                    rotation::reserve(&mut room, &schedule, registration, entries, &receipts)
+                }))
+                .await?;
+            }
             if i == 0 {
                 deposit = Some(tx);
                 if count != 0 {
@@ -452,6 +455,7 @@ impl PaymentCandidate {
         if room.units != 0 {
             return Err(held());
         }
+        rotations.finish(&input)?;
         history.finish(f)?;
         let deposit = deposit.ok_or_else(held)?;
         let archive = CaseRelayArchive {

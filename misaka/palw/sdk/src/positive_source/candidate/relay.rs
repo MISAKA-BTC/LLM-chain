@@ -390,7 +390,7 @@ impl PaymentCandidate {
         if previous.carrier_charge_material(archive.bound_fees).map_err(|_| held())? != previous.metadata_charge {
             return Err(held());
         }
-        check_signatures(&custody.registration_body(previous), &f.payer_key)?;
+        poster::selected_pair(params, previous, custody, &f.payer_key, s.close.now_daa)?;
         let pin = (report.query.selected_parent, s.import_epoch, s.generation);
         Box::pin(sponsor::registered_carrier(client, params, pin, previous, custody, Some(archive.bound_fees))).await?;
         let limits = AssignmentBodyLimitsV2::from_policy(&open.material.assignment_policy).map_err(|_| held())?;

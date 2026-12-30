@@ -41,11 +41,21 @@ pub(super) async fn parent(
     if !active(params, slot.accepted_daa) {
         return Ok(None);
     }
+    Box::pin(required_parent(client, params, slot)).await.map(Some)
+}
+
+// C rotations also need the two relay pairs at this exact cursor,
+// independent of whether the registered-account profile was active.
+pub(super) async fn required_parent(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    slot: &Position,
+) -> io::Result<Box<PalwStateCarriageVerifiedV1>> {
     let (view, header) = Box::pin(registration::checkpoint(client, params, slot.accepting_block)).await?;
     if header.daa_score != slot.accepted_daa || header.blue_score != slot.accepted_blue_score || view.parent_daa > slot.accepted_daa {
         return Err(held());
     }
-    Ok(Some(Box::new(view)))
+    Ok(Box::new(view))
 }
 
 fn registry<'a>(
@@ -199,6 +209,18 @@ pub(super) async fn registered_carrier(
     custody: &Custody,
     archived: Option<Fees>,
 ) -> io::Result<()> {
+    registered_carrier_with(client, params, pin, auth, custody, archived, |_, _| Ok(())).await
+}
+
+pub(super) async fn registered_carrier_with(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    pin: (Hash64, u64, u64),
+    auth: &Authorization,
+    custody: &Custody,
+    archived: Option<Fees>,
+    reserve: impl FnOnce(&Transaction, &Vec<UtxoEntry>) -> io::Result<()>,
+) -> io::Result<()> {
     let at = auth.origin;
     if at.event_ordinal != 0 {
         return Err(held());
@@ -217,6 +239,7 @@ pub(super) async fn registered_carrier(
         {
             return Err(held());
         }
+        reserve(tx, &entries)?;
         gross_fee(&entries, &tx.outputs, auth.quote.fee, archived)?;
         verify(params, before.as_deref(), at.accepted_daa, tx, entries, Inputs::All)?;
         Ok(())

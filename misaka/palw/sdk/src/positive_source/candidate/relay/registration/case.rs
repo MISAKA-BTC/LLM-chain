@@ -96,7 +96,7 @@ pub(in crate::positive_source::candidate::relay) fn observed(
 
 // Reopen only the pair live at the debit. A subsequently collected
 // registration need not exist in the current projection.
-fn predecessor(
+pub(in crate::positive_source::candidate::relay) fn predecessor(
     params: &Params,
     before: &PalwStateCarriageVerifiedV1,
     funds: &FundingRow,
