@@ -55,7 +55,7 @@ fn scan(
             if let Some(input) = pending.inputs.get_mut(&key(point)) {
                 if input.checkpoint_creation.replace(coin.block_daa_score).is_some()
                     || !input.matches(&coin)
-                    || input.live && coin.block_daa_score != input.first.1
+                    || input.live && coin.block_daa_score != input.first_daa
                 {
                     return Err(invalid("supplier checkpoint coin differs from the observed input"));
                 }
@@ -86,7 +86,7 @@ fn scan(
             // Already spent here. Continue the ordinary selected rewind
             // starting at this exact point, without assuming a reply.
             None => (),
-            Some(daa) if daa < input.first.1 => input.next = pending.settled.replace(key),
+            Some(daa) if daa < input.first_daa => input.next = pending.settled.replace(key),
             Some(_) => input.live = true,
         }
     }

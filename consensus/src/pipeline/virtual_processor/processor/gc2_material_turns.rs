@@ -32,7 +32,8 @@ fn reserve<K, V>() -> io::Result<Lease> {
 struct Input {
     payer: Hash64,
     gross: u64,
-    first: At,
+    first_daa: u64,
+    earliest_left: usize,
     last: u64,
     live: bool,
     next: Option<Key>,
@@ -44,7 +45,7 @@ impl Input {
     fn matches(&self, coin: &UtxoEntry) -> bool {
         !coin.is_coinbase
             && coin.amount == self.gross
-            && coin.block_daa_score <= self.first.1
+            && coin.block_daa_score <= self.first_daa
             && coin.script_public_key == p2pkh_mldsa87_spk(&self.payer.as_bytes())
     }
 }
@@ -73,8 +74,17 @@ impl Pending {
         }
         let mut unresolved = false;
         for (point, gross) in points.into_iter().zip(amounts) {
-            let mut input =
-                Input { payer, gross, first: at, last: at.1, live: false, next: None, checkpoint_creation: None, lease: None };
+            let mut input = Input {
+                payer,
+                gross,
+                first_daa: at.1,
+                earliest_left: 1,
+                last: at.1,
+                live: false,
+                next: None,
+                checkpoint_creation: None,
+                lease: None,
+            };
             if let Some(coin) = read(&point)? {
                 if !input.matches(&coin) {
                     return Err(invalid("funded supplier turn differs from the selected coin"));
@@ -93,8 +103,14 @@ impl Pending {
                     return Err(invalid("conflicting supplier observations of one input"));
                 }
                 prior.last = prior.last.max(at.1);
-                if at.1 < prior.first.1 {
-                    prior.first = at;
+                // The supplier index is not in selected-chain order. A
+                // single representative block cannot settle a DAA tie.
+                if at.1 < prior.first_daa {
+                    prior.first_daa = at.1;
+                    prior.earliest_left = 1;
+                } else if at.1 == prior.first_daa {
+                    prior.earliest_left =
+                        prior.earliest_left.checked_add(1).ok_or_else(|| invalid("supplier turn count overflows"))?;
                 }
             } else {
                 input.lease = reserve::<Key, Input>()?;
@@ -125,12 +141,15 @@ impl Pending {
                 return Err(invalid("supplier turn clock differs from the selected block"));
             }
             for key in keys {
-                let Some(input) = self.inputs.get(&key) else { continue };
+                let Some(input) = self.inputs.get_mut(&key) else { continue };
                 if !input.live {
                     return Err(invalid("supplier input was already spent at the observed turn"));
                 }
-                if input.first == at {
-                    self.inputs.remove(&key);
+                if input.first_daa == daa {
+                    input.earliest_left = input.earliest_left.checked_sub(1).ok_or_else(|| invalid("duplicate supplier visit"))?;
+                    if input.earliest_left == 0 {
+                        self.inputs.remove(&key);
+                    }
                 }
             }
         }
@@ -144,7 +163,7 @@ impl Pending {
             return Err(StoreError::DataInconsistency("supplier observation contradicts the physical UTXO history".into()));
         }
         input.live = true;
-        if coin.block_daa_score < input.first.1 {
+        if coin.block_daa_score < input.first_daa {
             // This also proves the gross amount for an older observation
             // below the retained carrier floor. No earlier debit is needed.
             input.next = self.settled.replace(key);
@@ -312,6 +331,41 @@ mod tests {
             assert!(start().rewind(daa, removed, main, entry).is_err());
         }
         assert!(start().remember((h(40), 40), (h(22), 22), h(3), pair(), [18, 16], &mut |_| Ok(None)).is_err());
+    }
+
+    #[test]
+    fn tied_supplier_turns_reopen_every_earliest_observation_in_either_index_order() {
+        let [main, reference] = pair();
+        let tip = (h(40), 40);
+        for order in [[27, 28, 26, 25], [25, 26, 27, 28]] {
+            for live in [false, true] {
+                let replay = || {
+                    let mut pending = Pending::default();
+                    for id in order {
+                        pending
+                            .remember(tip, (h(id), if id < 27 { 25 } else { 27 }), h(3), pair(), [18, 15], &mut |p| {
+                                Ok(live.then(|| if *p == main { coin(18, 3, 25) } else { coin(15, 3, 24) }))
+                            })
+                            .unwrap();
+                    }
+                    if !live {
+                        pending.rewind(30, true, main, coin(18, 3, 25)).unwrap();
+                        pending.rewind(30, true, reference, coin(15, 3, 24)).unwrap();
+                        pending.finish_edge().unwrap();
+                    }
+                    pending.visit((h(28), 27)).unwrap();
+                    pending.visit((h(27), 27)).unwrap();
+                    pending.visit((h(26), 25)).unwrap();
+                    assert_eq!(pending.finish().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                    pending
+                };
+                // Created between the two turns, after the oldest observation.
+                assert!(replay().rewind(25, false, main, coin(18, 3, 25)).is_err());
+                let mut retry = replay();
+                retry.visit((h(25), 25)).unwrap();
+                retry.finish().unwrap();
+            }
+        }
     }
 
     #[test]
