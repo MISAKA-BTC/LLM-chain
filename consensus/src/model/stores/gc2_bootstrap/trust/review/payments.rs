@@ -691,8 +691,8 @@ struct Snapshot<'a> {
     rows: &'a [v2::LockRow],
 }
 
-impl Snapshot<'_> {
-    fn check(self, id: Hash64, lock: &v2::LockRow, receipt: v2::Payment) -> io::Result<()> {
+impl<'a> Snapshot<'a> {
+    fn payout(self, id: Hash64) -> io::Result<&'a v2::LockRow> {
         // The independently opened inventories use native byte order.
         // Search without copying the archive or re-reading selected state.
         let mut rows = self.rows;
@@ -702,12 +702,14 @@ impl Snapshot<'_> {
             match prior.request.id()?.as_byte_slice().cmp(id.as_byte_slice()) {
                 std::cmp::Ordering::Less => rows = &rows[mid + 1..],
                 std::cmp::Ordering::Greater => rows = &rows[..mid],
-                std::cmp::Ordering::Equal => {
-                    return protected::check_opened_row(self.block, self.daa, prior, lock, receipt);
-                }
+                std::cmp::Ordering::Equal => return Ok(prior),
             }
         }
         Err(invalid("reviewed payment point has no matching payout row"))
+    }
+
+    fn check(self, id: Hash64, lock: &v2::LockRow, receipt: v2::Payment) -> io::Result<()> {
+        protected::check_opened_row(self.block, self.daa, self.payout(id)?, lock, receipt)
     }
 }
 
@@ -752,7 +754,7 @@ pub(super) struct Settlements<'a> {
     replayed: Vec<&'a [Edge<'a>]>,
     later: BTreeSet<(Hash64, Hash64)>,
     // A detached reservation is never itself required on the new branch.
-    // Keep the selected replacements for the exact signed-point replay.
+    // Keep selected replacements for reservation and signed-point replay.
     reaccepted: BTreeMap<Hash64, v2::LockRow>,
     signed: BTreeSet<(Hash64, Hash64)>,
     roots: BTreeMap<Hash64, Hash64>,
@@ -765,7 +767,7 @@ impl<'a> Settlements<'a> {
     // Collect every generation before inspecting the first receipt. This
     // keeps the check independent of which archive contained it first.
     pub(super) fn bind(&mut self, reviewed: ReviewedPoints<'a>, prior_root: Hash64) -> io::Result<()> {
-        if !self.receipts.is_empty() {
+        if !self.receipts.is_empty() || !self.reaccepted.is_empty() {
             return Err(invalid("reviewed payment snapshots changed during settlement checks"));
         }
         let predecessor = reviewed.snapshots[0].block;
@@ -1033,11 +1035,14 @@ impl Settlements<'_> {
                 return Err(invalid("replacement payout still refers to a detached lock or another request"));
             }
             self.later.insert((through, row.block));
+            let pending = v2::LockRow { paid: None, ..row };
+            if let Some(point) = self.snapshots.get(&row.block) {
+                protected::check_reservation(point.block, point.daa, point.payout(id)?, &pending)?;
+            }
+            if *self.reaccepted.entry(id).or_insert(pending) != pending {
+                return Err(invalid("conflicting reaccepted payout reservations on one selection"));
+            }
             if let Some(receipt) = row.paid {
-                let pending = v2::LockRow { paid: None, ..row };
-                if *self.reaccepted.entry(id).or_insert(pending) != pending {
-                    return Err(invalid("conflicting reaccepted payout reservations on one selection"));
-                }
                 self.record(through, id, &pending, receipt)?;
             }
         }
