@@ -2092,3 +2092,34 @@ M01〜04の静的判定を維持。T13のcheck_baseは既存EVM起動条件の�
 既存の `mdc24_issue_position_and_permanent_lp_share_one_reversible_journal`、`permanent_lp_reopens_original_curve_without_turning_receipt_into_balance` を旧版と新版で維持する。Walletは maturity_candidate と maturity の check_capacity、install_market、永久LPの resolve_at_fill で元契約と登録先の判定を共有。通常注文の accepted_for_market は authenticated_first_payer_key を利用。回帰 `wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell`。既存の `direct_position_shows_the_original_recipient_without_selecting_a_legacy_balance` と `direct_issuance_reports_maturity_before_purchase_and_expiry_without_credit` も対象。元の支払時点と売却後の残高を分けてSDK・CLI・Wallet・Studioを照合する。
 
 LLMarket Rust 18ファイル +838/−109。Studio変更なし。UTXO、署名形式、DB、wire、残高台帳の追加なし。LLMarket統合先 `e18e8117c3`、Studio `44faee8`、旧復旧 `84193b6da2` と仕様 `6261f0c428` は枝の参照がなく、統合先に含まれる両コミットを使用。両リポジトリの仮マージは競合なし。累積構文はLLMarket Rust 908（関数内断片1件を含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先と同じ作業中のAGENTS.mdは保全。[合成API](t13-recovery-closure-api.md)は予算予約不足で全8件未送信・採用なし。型検査、ビルド、実動、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、実資金操作、配備、pushなし。
+
+<a id="handoff202"></a>
+## 第202回　Caseの署名再照合、資料要求と応答の認可上限、立証者の事前登録と復旧
+
+T13新規Genesis、仕様枝 `6261f0c428`。LLMarket `01de4db5da` からコード `3e7bd04e23`、Studio `0a3d95b`。99行は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。今回は判定変更なし。[全46項目](t13-recovery-closure-drill.md#funds202)と新規7件・改名2件を含む回帰は①が実行する。
+
+### R01・02・20〜25・30、関連する R03・04
+
+- `ef609c3ab1`、`34e1e1f337`。選択枝の読込と適用でそれぞれ独立に署名原本を認証。各履歴のResult・鍵・署名・ClaimIndex・役務・契約・原資・初回outpoint・実拘束額・責任を比較し、状態と履歴の連結を再検査。BindResultと完全に一致する場合だけ同じ読込中の署名検査を共有する。Courtの受付、資格、期限とFull入力は維持。別の枝・試行への持越しなし。
+- `bf48beee4d`、`3e7bd04e23`。後続Caseを一律拒否していた箇所で、下限検査後に履歴のFull入力、役務、証人、要求、R2と投票を集計する。資料要求の署名は原本の役割・鍵・範囲を照合後、台帳のprepare_requestで反映前に一度検証。重複・重なる要求も一件ずつ検証。署名不一致は拒否し、原本欠落時は同じ選択点から取得し直す。
+- 単一ML入力、加入なしの例では初回の基礎検査が13件から10件。A・C存続時は4件追加し、現入力1、過去の要求のFull・要求署名・役務各1で応答は18件（129,942バイト）。1件増で137,161バイトとなり上限131,072を超過。op12はsequence 2でも独立の2読込で下限が36件から22件（158,818バイト）に下がるが依然拒否。op7と決定処理も上限を緩和しない。RFC-0010 §11.1の新規op8・13署名原本、役務交代とJ通常支払、全額精算は未完。check_rowは2.1限定を維持。
+- 回帰 `assigned_checker_shares_only_the_exact_bind_signatures_at_the_original_clock`、`case_prefix_compares_every_original_signature_and_clock_but_rechecks_live_rows`、`source_reply_prices_every_request_and_full_input_against_the_same_selected_head`、`consumed_assignment_return_counts_both_walks_and_their_full_archived_inputs`、`literal_case_inputs_still_bound_the_walk_after_matching_signed_prefixes`。末尾2件が旧フィルタ consumed_assignment_return_cannot_fit_even_before_its_full_archived_inputs と additional_case_prefix_or_attestation_alone_exhausts_native_capacity に対応。
+- 併走回帰 `independent_common_journal_full_body_equality_does_not_bypass_request_signature_or_g14_authentication`、`independent_logical_duplicates_still_require_actor_g14_clock_and_origin_authorization`、`scheduled_draw_charges_both_result_journals_on_each_walk`、`case_body_charges_repeated_literal_checks_and_requires_canonical_lengths`、`physical_votes_follow_each_session_and_each_retained_worker_decision`。
+
+### R09・10・13・14・26
+
+- `a21c074294`。GC2立証者の事前登録対象を次DAA時点の採掘者・G14・P2署名者の原期限、lot原本、他の留保控除後の回収可能額で制限。事前登録で投票や支出は生じない。公開断片だけでは提供者別の全期間履行、失権と実支払を確定できない。
+- `paid_precommit_uses_each_live_role_deadline_and_the_collectible_remainder`、`gc2_selected_publication_reorg_keeps_observed_head_and_reverts_economic_receipt`、`certified_trace_uses_first_threshold_block_across_repost_snapshot_and_reorg`。
+
+### R05・17
+
+- `1b0ed32003`。停止原本の保存再試行で短い断片が残ったとき、所有者と先頭部分が一致する完全な原本または意図と完全な保存準備記録を再照合。部分同士の合成、審査中の置換と旧writer復帰を拒否。独立承認、原因別の停止解除、全writer復帰は未完。
+- `a_short_retry_never_fills_a_partial_pair_or_masks_a_conflict_during_review`、`retiring_a_short_retry_cannot_remove_an_identical_replacement`、`short_conflict_retry_defers_to_the_exact_staged_linked_or_durable_original`。
+
+### EVMを利用しない市場と①への引継ぎ
+
+M01〜04の静的判定を維持。T13のcheck_baseは既存EVM起動条件の継承を拒否する。T13の公開Genesisと初回Falcon発効設定は未承認。kaspadの既定featureはevmを含む。利用者がEVM・ブリッジ・Gasを使わずに売買できること、EVMを含まない成果物の起動、D07の独立認可を区別する。
+
+既存の `mdc24_issue_position_and_permanent_lp_share_one_reversible_journal`、`permanent_lp_reopens_original_curve_without_turning_receipt_into_balance` を旧版と新版で維持する。Walletは maturity_candidate と maturity の check_capacity、install_market、永久LPの resolve_at_fill で元契約と登録先の判定を共有。通常注文の accepted_for_market は authenticated_first_payer_key を利用。回帰 `wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell`。既存の `direct_position_shows_the_original_recipient_without_selecting_a_legacy_balance` と `direct_issuance_reports_maturity_before_purchase_and_expiry_without_credit` も対象。元の支払時点と売却後の残高を分けてSDK・CLI・Wallet・Studioを照合する。
+
+LLMarket Rust 21ファイル +1157/−207。Studio変更なし。UTXO、署名形式、DB、wire、残高台帳の追加なし。LLMarket統合先 `e18e8117c3`、Studio `44faee8`、旧復旧 `84193b6da2` と仕様 `6261f0c428` は枝の参照がなく、統合先に含まれる両コミットを使用。両リポジトリの仮マージは競合なし。累積構文はLLMarket Rust 911（関数内断片1件を含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先と同じ作業中のAGENTS.mdは保全。[合成API](t13-recovery-closure-api.md)は予算予約不足で全8件未送信・採用なし。型検査、ビルド、実動、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、実資金操作、配備、pushなし。
