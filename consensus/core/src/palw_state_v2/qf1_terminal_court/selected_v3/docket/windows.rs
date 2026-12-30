@@ -95,34 +95,82 @@ fn check_tied_requests(row: &Selected, j: &Journal, account: &court::MaterialAcc
             .then_some(d.requested)
         })
     };
-    let count = late().count();
-    if count == 0 {
+    let requests = late().count();
+    if requests == 0 {
         return Ok(());
     }
+    // A contributor can be off the selected path. Only an observation
+    // on the accepting block itself supplies the publication's DAA.
+    let publication = economic.origin;
+    let accepting_daa = row
+        .adverse
+        .filter(|(at, _)| at.block == publication.block)
+        .map(|(at, _)| at.daa)
+        .or_else(|| account.charges.values().find(|fee| fee.block == publication.block).map(|fee| fee.daa));
+    let before = |at: Observed| {
+        row.certificate.is_some_and(|(cert, _)| at.block == cert.block || at.daa < cert.daa)
+            || accepting_daa.is_some_and(|daa| at.daa < daa)
+    };
+    // One paid block opens all coordinates of the same request. A reply
+    // on another coordinate must strictly follow that block. Include its
+    // position only if it can order this tie, never an unrelated reply.
+    let answers = || {
+        account.duties.values().filter_map(move |d| {
+            let reply = d.reply?;
+            (d.requested.ms == publication.ms && reply.ms == publication.ms).then_some((d.requested.block, reply))
+        })
+    };
+    let count = requests.checked_add(answers().count()).ok_or_else(invalid)?;
     let bytes = count.checked_mul(std::mem::size_of::<Hash64>()).ok_or_else(invalid)?;
-    let lease = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(bytes as u64)
+    let lease = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(u64::try_from(bytes).map_err(|_| invalid())?)
         .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
     let mut blocks = Vec::new();
     blocks.try_reserve_exact(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
     for request in late() {
-        if row.certificate.is_some_and(|(cert, _)| request.block == cert.block || request.daa < cert.daa) {
+        if before(request) {
             return Err(invalid());
         }
         blocks.push(request.block);
     }
+    blocks.sort_unstable();
+    blocks.dedup();
+    let distinct = blocks.len();
+    for (request, reply) in answers() {
+        if blocks[..distinct].binary_search(&request).is_err() {
+            continue;
+        }
+        if reply.block == publication.block || before(reply) {
+            return Err(invalid());
+        }
+        blocks.push(reply.block);
+    }
     if let Some(owner) = lease.as_ref() {
         owner.materialized_v1();
     }
-    blocks.sort_unstable();
-    check_prior_carriers(&blocks, economic.origin, j.accepted.iter().map(|event| event.at))
+    if blocks.len() > distinct {
+        blocks.sort_unstable();
+    }
+    check_prior_carriers(&blocks, publication, j.accepted.iter().map(|event| (event.at, event.source_block)))
 }
 
-fn check_prior_carriers(late: &[Hash64], publication: Position, positions: impl Iterator<Item = Position>) -> io::Result<()> {
-    for at in positions {
-        if at.block == publication.block {
+fn check_prior_carriers(
+    late: &[Hash64],
+    publication: Position,
+    positions: impl Iterator<Item = (Position, Hash64)>,
+) -> io::Result<()> {
+    // Contributors are strict ancestors of the accepting block. Only
+    // an exact match with a selected material block establishes order.
+    // Inspect all groups accepted at Publish, but no later mergeset.
+    let mut reached = false;
+    for (at, source) in positions {
+        if reached && at.block != publication.block {
             break;
         }
-        if at.ms == publication.ms && late.binary_search(&at.block).is_ok() {
+        reached = at.block == publication.block;
+        if at.ms == publication.ms
+            && (!reached && late.binary_search(&at.block).is_ok()
+                || source != publication.block && late.binary_search(&source).is_ok())
+        {
             return Err(invalid());
         }
     }
@@ -289,11 +337,89 @@ mod tests {
         let later = Observed { block: h(55), daa: 6, ..cert };
         check(later, economic.resolve_end).unwrap();
         assert!(check(later, economic.resolve_end + 1).is_err());
-        let publish = economic.origin;
+    }
+
+    #[test]
+    fn only_selected_contributors_through_publication_order_tied_material_blocks() {
+        let h = Hash64::from_u64_word;
+        let publish = journal().book.times.economic.unwrap().origin;
         let tied = Position { block: h(56), ..publish };
-        assert!(check_prior_carriers(&[tied.block], publish, [tied, publish].into_iter()).is_err());
-        check_prior_carriers(&[tied.block], publish, [publish, tied].into_iter()).unwrap();
-        check_prior_carriers(&[publish.block], publish, [tied, publish].into_iter()).unwrap();
+        let prior = (tied, h(57));
+        let first = (publish, h(58));
+        let last = (Position { order: publish.order + 1, ..publish }, h(59));
+        let later = (Position { block: h(60), ..publish }, h(61));
+        let check = |block| check_prior_carriers(&[block], publish, [prior, first, last, later].into_iter());
+        for earlier in [tied.block, prior.1, first.1, last.1] {
+            assert!(check(earlier).is_err());
+        }
+        for unordered in [publish.block, later.0.block, later.1] {
+            check(unordered).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_tied_paid_batch_keeps_the_original_answer_cut_when_one_coordinate_replied_at_publish() {
+        use crate::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+        let h = Hash64::from_u64_word;
+        let j = journal();
+        let t = &j.book.times;
+        let g14 = t.g14.unwrap();
+        let publish = t.economic.unwrap().origin;
+        let (id, cert) = t.certified.unwrap();
+        let row = Selected {
+            claim: t.claim,
+            original: Observed { block: t.original, daa: 1, ms: t.limits.exec_ms },
+            work: h(42),
+            reservation: h(43),
+            g14: Some((Observed { block: g14.origin.block, daa: 2, ms: g14.origin.ms }, h(8))),
+            certificate: Some((Observed { block: cert.block, daa: 5, ms: cert.ms }, id)),
+            adverse: None,
+            locked: None,
+            missed: None,
+        };
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        route.aux.insert((TABLE, key(DOCKET, row.claim)), borsh::to_vec(&borsh::to_vec(&j).unwrap()).unwrap());
+        let request = Observed { block: h(70), daa: 6, ms: publish.ms };
+        let check = |sibling: bool, reply: Observed, end| {
+            let mut account = court::MaterialAccount::default();
+            let duty = court::MaterialDuty {
+                offence: h(51),
+                bond: PalwBondKeyV2(TransactionOutpoint::new(h(52), 0)),
+                lot: 1,
+                requested: request,
+                deadline_exclusive_daa: 10,
+                reply: Some(reply),
+                inconclusive: None,
+            };
+            let last = Observed { block: h(73), daa: 9, ms: end };
+            let other = if sibling { request } else { Observed { block: h(71), ..request } };
+            account.duties.insert(h(50), court::MaterialDuty { reply: Some(last), ..duty });
+            account.duties.insert(h(54), court::MaterialDuty { requested: other, ..duty });
+            for (at, response) in [(request, false), (other, false), (reply, true), (last, true)] {
+                account.charges.insert(
+                    at.block,
+                    court::MaterialCharge {
+                        block: at.block,
+                        daa: at.daa,
+                        ms: at.ms,
+                        response,
+                        reference: false,
+                        input: TransactionOutpoint::new(at.block, 0),
+                        payer: h(74),
+                        amount: 5,
+                    },
+                );
+            }
+            check_observations(&route, &row, t.limits, &account)
+        };
+        let at_publish = Observed { block: publish.block, ..request };
+        check(true, at_publish, g14.resolve_end).unwrap();
+        assert!(check(true, at_publish, g14.resolve_end + 1).is_err());
+        // Equal DAA on another batch or a later reply alone proves no order.
+        check(false, at_publish, g14.resolve_end + 1).unwrap();
+        check(true, Observed { block: h(72), ..at_publish }, g14.resolve_end + 1).unwrap();
+        // A higher accepting DAA independently orders the earlier request.
+        assert!(check(false, Observed { daa: 7, ..at_publish }, g14.resolve_end + 1).is_err());
     }
 
     #[test]
