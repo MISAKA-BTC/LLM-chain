@@ -49,19 +49,35 @@ impl Quote<'_> {
     ) -> Result<(), RuleError> {
         let processor = self.processor;
         let store = processor.palw_state_v2_store.read();
-        visit_reserved(&*store, pin, bind, limits, relay, |at, checks, actor, frame| {
+        visit_reserved(&*store, pin, bind, limits, |at, checks, actor, frame| {
             self.full(at, work, 1)?;
+            let checks = match checks {
+                Some(n) => n,
+                None if !relay => 0,
+                None => {
+                    let Row::Funding(f) = self.row(Key::Funding(pin.case)).map_err(|_| unavailable())? else {
+                        return Err(unavailable());
+                    };
+                    // Only the last, exhausting spend has no R2. A later
+                    // zero balance cannot remove a prior pair from the quote.
+                    successor_checks(f.current_outpoint.is_none(), f.last_settlement.map(|m| m.origin), at)
+                }
+            };
             self.ml(checks)?;
             let actor = match frame {
                 Some(raw) => Some(self.frame_author(raw).map_err(|_| unavailable())?),
                 None => actor,
             };
             if let Some(actor) = actor {
-                self.prover(a, Some(actor), joins, relay, Some(at))?;
+                self.prover(a, Some(actor), joins, relay, Some(at), frame.is_some())?;
             }
             Ok(())
         })
     }
+}
+
+fn successor_checks(drained: bool, last: Option<AcceptedOrigin>, at: AcceptedOrigin) -> u64 {
+    if drained && last == Some(at) { 0 } else { 2 }
 }
 
 pub(in super::super) fn draw_inputs(
@@ -73,7 +89,7 @@ pub(in super::super) fn draw_inputs(
 ) -> Result<(), RuleError> {
     // The draw opens both archives, but never starts the Court machine.
     let store = processor.palw_state_v2_store.read();
-    visit_reserved(&*store, pin, bind, limits, false, |at, _, _, _| full(at))
+    visit_reserved(&*store, pin, bind, limits, |at, _, _, _| full(at))
 }
 
 fn visit_reserved(
@@ -81,8 +97,7 @@ fn visit_reserved(
     pin: CaseJournalPinV2,
     bind: AcceptedOrigin,
     mut limits: CaseJournalChainLimitsV2,
-    relay: bool,
-    visit: impl FnMut(AcceptedOrigin, u64, Option<PrincipalId>, Option<&[u8]>) -> Result<(), RuleError>,
+    visit: impl FnMut(AcceptedOrigin, Option<u64>, Option<PrincipalId>, Option<&[u8]>) -> Result<(), RuleError>,
 ) -> Result<(), RuleError> {
     let index = pin.head.sequence.checked_mul(size_of::<Digest>() as u64).ok_or_else(unavailable)?;
     limits.max_index_bytes = limits.max_index_bytes.min(index);
@@ -91,7 +106,7 @@ fn visit_reserved(
         .and_then(|n| n.checked_add(POSITIVE_JOURNAL_DECODE_WORKSPACE_BYTES_V1 as u64))
         .ok_or_else(unavailable)?;
     let _scratch = reserve_native_requests_v1(scratch).map_err(RuleError::LocalNativeCapacityUnavailable)?.ok_or_else(unavailable)?;
-    walk(store, pin, bind, limits, relay, visit)
+    walk(store, pin, bind, limits, visit)
 }
 
 fn walk(
@@ -99,8 +114,7 @@ fn walk(
     pin: CaseJournalPinV2,
     bind: AcceptedOrigin,
     limits: CaseJournalChainLimitsV2,
-    relay: bool,
-    mut visit: impl FnMut(AcceptedOrigin, u64, Option<PrincipalId>, Option<&[u8]>) -> Result<(), RuleError>,
+    mut visit: impl FnMut(AcceptedOrigin, Option<u64>, Option<PrincipalId>, Option<&[u8]>) -> Result<(), RuleError>,
 ) -> Result<(), RuleError> {
     let links = check_case_journal_links_v2(store, pin, limits).map_err(|_| unavailable())?;
     links
@@ -112,7 +126,7 @@ fn walk(
             }
             if h.kind == CaseJournalEventKind::NativeTransaction {
                 // replay_case_source_payment reopens the pending successor pair.
-                return visit(h.origin, if relay { 2 } else { 0 }, None, None);
+                return visit(h.origin, None, None, None);
             }
             let raw = record.payload();
             let kind = scan_native_body_v2(
@@ -130,7 +144,7 @@ fn walk(
             if target.case != pin.case || target.result.is_some_and(|id| id != pin.result) {
                 return Err(unavailable());
             }
-            visit(h.origin, event_checks(kind).ok_or_else(unavailable)?, target.actor, (kind == 2).then_some(raw))
+            visit(h.origin, Some(event_checks(kind).ok_or_else(unavailable)?), target.actor, (kind == 2).then_some(raw))
         })
         .map_err(|why| match why {
             CaseJournalVisitErrorV2::Chain(_) => unavailable(),
@@ -189,6 +203,9 @@ mod tests {
         };
         // Identity and shape only. This quote does not admit the synthetic
         // Bind or its requests and does not stand in for Full verification.
+        assert_eq!(successor_checks(true, Some(origin(3)), origin(2)), 2);
+        assert_eq!(successor_checks(true, Some(origin(3)), origin(3)), 0);
+        assert_eq!(successor_checks(false, Some(origin(3)), origin(3)), 2);
         let mut store = History::default();
         let mut append = |n: u8, previous, kind, payload| {
             let header = CaseJournalHeader {
@@ -228,7 +245,8 @@ mod tests {
         let ml = Scheme::MlDsa87.cost();
         let price = |db: &History, pin, inputs: u64| {
             let mut usage = initial_usage(ml, false, ml, ml).unwrap();
-            walk(db, pin, origin(1), limits, false, |at, checks, actor, frame| {
+            walk(db, pin, origin(1), limits, |at, checks, actor, frame| {
+                let checks = checks.unwrap();
                 assert!(frame.is_none());
                 assert_eq!(actor, (checks == 2).then_some(PrincipalId(digest(5))));
                 usage = add(ml, usage, ml, if at == origin(2) { inputs } else { 1 }).ok_or_else(unavailable)?;
@@ -237,17 +255,18 @@ mod tests {
             })?;
             Ok::<_, RuleError>(usage.add_checked(ml).unwrap())
         };
-        assert_eq!(price(&store, one, 1).unwrap(), ml.times(18).unwrap());
-        assert!(price(&store, one, 2).is_err());
+        assert_eq!(price(&store, one, 1).unwrap(), ml.times(15).unwrap());
+        assert_eq!(price(&store, one, 4).unwrap(), ml.times(18).unwrap());
+        assert!(price(&store, one, 5).is_err());
         assert!(price(&store, two, 1).is_err());
-        assert!(price(&store, answered, 1).is_err());
+        assert_eq!(price(&store, answered, 1).unwrap(), ml.times(16).unwrap());
         let mut altered = one;
         altered.head.history.digest = digest(12);
         assert!(price(&store, altered, 1).is_err());
-        assert!(walk(&store, one, origin(2), limits, false, |_, _, _, _| Ok(())).is_err());
+        assert!(walk(&store, one, origin(2), limits, |_, _, _, _| Ok(())).is_err());
         let saved = store.0.remove(&bind.head.head).unwrap();
         assert!(price(&store, one, 1).is_err());
         store.0.insert(bind.head.head, saved);
-        assert_eq!(price(&store, one, 1).unwrap(), ml.times(18).unwrap());
+        assert_eq!(price(&store, one, 1).unwrap(), ml.times(15).unwrap());
     }
 }

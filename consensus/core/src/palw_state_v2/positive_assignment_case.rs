@@ -64,8 +64,9 @@ fn assignment(state: &PalwChainStateV2, id: AssignmentId) -> Result<AssignmentRo
 fn rooted_bundle(
     state: &PalwChainStateV2,
     id: AssignmentId,
-) -> Result<(AssignmentRow, PositiveRowBundleV2, CaseJournalPinV2), PalwStateV2Error> {
-    linked_bundle(state, id, None)
+) -> Result<(AssignmentRow, AssignedCaseAnchorV2, CaseJournalPinV2), PalwStateV2Error> {
+    let (a, bundle, pin) = linked_bundle(state, id, None)?;
+    Ok((a, AssignedCaseAnchorV2 { id, pin, bundle }, pin))
 }
 
 fn linked_bundle(
@@ -118,6 +119,36 @@ pub struct AssignedCaseAnchorV2 {
     pin: CaseJournalPinV2,
     bundle: PositiveRowBundleV2,
 }
+// Read-only. In particular a caller cannot substitute a different miner
+// or signature between checking the bundle and reconstructing the Court.
+impl std::ops::Deref for AssignedCaseAnchorV2 {
+    type Target = PositiveRowBundleV2;
+    fn deref(&self) -> &Self::Target {
+        &self.bundle
+    }
+}
+
+// This comparison is separate from fee and liability reconciliation.
+// It must cover all arguments of the miner and funding verifiers.
+fn same_bind_signatures(
+    b: &PositiveRowBundleV2,
+    payload: &crate::palw_positive_court_v2::coordinator::assignment_body::AssignedResultPayloadV2,
+    miner: &[u8; PUBKEY_BYTES],
+    payer: &[u8; PUBKEY_BYTES],
+    origin: AcceptedOrigin,
+) -> bool {
+    b.result.origin == origin
+        && b.funding.funding_origin == origin
+        && b.result.result == payload.result
+        && &b.result.miner_key == miner
+        && b.result.miner_signature == payload.miner_signature
+        && b.case.service == payload.service
+        && b.funding.consent == payload.consent
+        && b.funding.basis == payload.basis
+        && &b.funding.payer_key == payer
+        && b.funding.payer_signature == payload.payer_signature
+}
+
 impl AssignedCaseAnchorV2 {
     pub fn subject(&self) -> (AssignmentId, CaseJournalPinV2) {
         (self.id, self.pin)
@@ -168,7 +199,7 @@ impl PalwChainStateV2 {
         if pin.case != case || pin.result != case_row.result {
             return Err(refuse("Case and original Assignment refer to different subjects"));
         }
-        Ok(Some(AssignedCaseAnchorV2 { id: assignment, pin, bundle }))
+        Ok(Some(bundle))
     }
 }
 
@@ -411,7 +442,7 @@ impl NativeAssignedCaseSessionV2<'_> {
             return Err(refuse("native Case session lineage or before-row changed"));
         }
         reject_legacy_aliases(state, &a, self.result)?;
-        Ok((a, bundle))
+        Ok((a, bundle.bundle))
     }
     pub(super) fn result(&self) -> &MinerResultCommit {
         self.result
@@ -1415,7 +1446,7 @@ impl AssignmentAdmissionMaterialV2 {
 fn prepare_initial_case_checker_v2(
     state: &PalwChainStateV2,
     backing: &NativeCommittedAssignedCaseV2,
-    bundle: &PositiveRowBundleV2,
+    bundle: &AssignedCaseAnchorV2,
 ) -> Result<NativeAssignedCourtV2, PalwStateV2Error> {
     use crate::{
         palw_native_resource_v1::{NativeHeapV1, preflight_native_value_v1},
@@ -1481,8 +1512,6 @@ fn prepare_initial_case_checker_v2(
         || source != &row.source_consent
         || prover != &row.prover_consent
         || *id != row.id()
-        || payload.result != bundle.result.result
-        || payload.service != bundle.case.service
         || payload.result.case_id() != backing.pin().case
         || payload.result.id() != backing.pin().result
     {
@@ -1503,17 +1532,9 @@ fn prepare_initial_case_checker_v2(
     if funding.authorization != row.bundle.funding || funding.funding_origin != row.origin {
         return Err(refuse("original Case payer identity"));
     }
-    payload
-        .consent
-        .authenticate(
-            &payload.result,
-            &payload.service,
-            &payload.basis,
-            first.origin().accepted_daa,
-            &funding.payer_key,
-            &payload.payer_signature,
-        )
-        .map_err(refuse)?;
+    if !same_bind_signatures(bundle, payload, &row.worker_key, &funding.payer_key, first.origin()) {
+        return Err(refuse("original Case signatures differ from the selected miner or payer"));
+    }
     let qualified = crate::palw_positive_assignment_funds_v2::qualify_accepted_case_funding_output_v2(
         &prior,
         &funding,
@@ -1528,18 +1549,13 @@ fn prepare_initial_case_checker_v2(
     .map_err(refuse)?;
     let rooted_funding = &bundle.funding;
     let [_, fee, capital, surplus] = qualified.initial_legs();
-    if rooted_funding.funding_origin != first.origin()
-        || rooted_funding.original_outpoint != qualified.outpoint()
+    if rooted_funding.original_outpoint != qualified.outpoint()
         || rooted_funding.initial_locked != qualified.amount()
         || [rooted_funding.fee.initial, rooted_funding.capital.initial, rooted_funding.surplus.initial]
             != [fee.initial, capital.initial, surplus.initial]
-        || rooted_funding.consent != payload.consent
-        || rooted_funding.basis != payload.basis
         || rooted_funding.liability != prior.liability
         || prior.liability != row.liability
         || bundle.case.liability != prior.liability
-        || rooted_funding.payer_key != funding.payer_key
-        || rooted_funding.payer_signature != payload.payer_signature
     {
         return Err(refuse("rooted Case funds differ from the actual accepted C output"));
     }
@@ -1670,16 +1686,14 @@ fn prepare_initial_case_checker_v2(
         return Err(capacity());
     }
     let lease = reserve(checker_heap)?;
-    let prepared = PreparedCheck::authenticate(
+    let prepared = PreparedCheck::for_assigned_case(
         binding.admission(),
         resources.class(),
         Hash64::from_bytes(binding.admission().artifact.0),
         binding.job(),
         prompt_form,
         resources.check_limits(),
-        payload.result.clone(),
-        &row.worker_key,
-        &payload.miner_signature,
+        bundle,
     )
     .map_err(refuse)?;
     let coverage = prepared.descriptor();
@@ -1699,14 +1713,11 @@ fn prepare_initial_case_checker_v2(
         max_generated_heap_bytes,
     };
     let authority = NativeAssignedPanelAuthorityV2 { step: Rc::new(RefCell::new(None)) };
-    let court = ContractCourtV2::new(
+    let court = ContractCourtV2::for_assigned_case(
         TirCourtCheckerV2,
         PanelSignatureVerifierV2::new(authority.clone()),
         binding.admission(),
-        payload.result.clone(),
-        &row.worker_key,
-        &payload.miner_signature,
-        payload.service,
+        bundle,
         CourtLimitsV2 {
             max_attempts: fact_count as u32,
             max_total_wire_bytes: positive.max_all_attempt_bytes,
@@ -2297,7 +2308,7 @@ fn matches_source_cursor(
 fn replay_assigned_court_history_v2(
     state: &PalwChainStateV2,
     backing: &NativeCommittedAssignedCaseV2,
-    rooted: &PositiveRowBundleV2,
+    rooted: &AssignedCaseAnchorV2,
 ) -> Result<NativeAssignedCourtV2, PalwStateV2Error> {
     replay_assigned_court_and_sources_v2(state, backing, rooted).map(|(machine, _)| machine)
 }
@@ -2307,7 +2318,7 @@ fn replay_assigned_court_history_v2(
 fn replay_assigned_court_and_sources_v2(
     state: &PalwChainStateV2,
     backing: &NativeCommittedAssignedCaseV2,
-    rooted: &PositiveRowBundleV2,
+    rooted: &AssignedCaseAnchorV2,
 ) -> Result<(NativeAssignedCourtV2, closing::SourceTotals), PalwStateV2Error> {
     use crate::palw_positive_court_v2::coordinator::native_body::{PositiveNativeOperationV2 as Op, decode_native_body_v2};
     // Every consumer uses the same complete sequence, including the first
@@ -3153,6 +3164,44 @@ mod tests {
     use super::*;
     use crate::palw_staged_court_state_v1::PalwStagedCourtKeyV1 as K;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn assigned_checker_shares_only_the_exact_bind_signatures_at_the_original_clock() {
+        use crate::palw_positive_court_v2::coordinator::assignment_body::AssignedResultPayloadV2;
+        let (index, result, case, funding, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        crate::palw_positive_rows_v2::validate_positive_bundle_v2(&index, &result, &case, &funding).unwrap();
+        let b = PositiveRowBundleV2 { index, result, case, funding };
+        let payload = AssignedResultPayloadV2 {
+            result: b.result.result.clone(),
+            miner_signature: b.result.miner_signature,
+            service: b.case.service,
+            basis: b.funding.basis,
+            consent: b.funding.consent.clone(),
+            payer_signature: b.funding.payer_signature,
+        };
+        let miner = &b.result.miner_key;
+        let payer = &b.funding.payer_key;
+        let at = b.result.origin;
+        assert!(same_bind_signatures(&b, &payload, miner, payer, at));
+        for n in 0..9 {
+            let mut p = payload.clone();
+            let mut clock = at;
+            let mut worker = *miner;
+            let mut source = *payer;
+            match n {
+                0 => p.result.output.0[0] ^= 1,
+                1 => p.miner_signature[0] ^= 1,
+                2 => p.service.deadline ^= 1,
+                3 => p.basis.mandatory_relations ^= 1,
+                4 => p.consent.funding_output_index ^= 1,
+                5 => p.payer_signature[0] ^= 1,
+                6 => worker[0] ^= 1,
+                7 => source[0] ^= 1,
+                _ => clock.accepted_daa ^= 1,
+            }
+            assert!(!same_bind_signatures(&b, &p, &worker, &source, clock), "changed input {n}");
+        }
+    }
 
     #[test]
     fn worker_payment_cannot_leave_a_relay_required_assignment_without_current_custody() {

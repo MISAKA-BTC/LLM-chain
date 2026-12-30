@@ -220,6 +220,30 @@ impl<C: CourtCheckerV2, V: CarrierVerifierV2> ContractCourtV2<C, V> {
     ) -> Result<Self, CourtErrorV2<C::Error, V::Error>> {
         rooted.check(ClaimForm::PositiveResultV2, &result).map_err(CourtErrorV2::Contract)?;
         result.authenticate(miner_key, signature).map_err(CourtErrorV2::Contract)?;
+        Self::from_authenticated(checker, verifier, result, service, limits, now)
+    }
+
+    pub(crate) fn for_assigned_case(
+        checker: C,
+        verifier: V,
+        rooted: &AdmissionContext,
+        selected: &crate::palw_state_v2::AssignedCaseAnchorV2,
+        limits: CourtLimitsV2,
+        now: u64,
+    ) -> Result<Self, CourtErrorV2<C::Error, V::Error>> {
+        let result = &selected.result.result;
+        rooted.check(ClaimForm::PositiveResultV2, result).map_err(CourtErrorV2::Contract)?;
+        Self::from_authenticated(checker, verifier, result.clone(), selected.case.service, limits, now)
+    }
+
+    fn from_authenticated(
+        checker: C,
+        verifier: V,
+        result: MinerResultCommit,
+        service: MinerServiceContract,
+        limits: CourtLimitsV2,
+        now: u64,
+    ) -> Result<Self, CourtErrorV2<C::Error, V::Error>> {
         service.validate(&result, now).map_err(CourtErrorV2::Contract)?;
         if now >= limits.deadline || limits.deadline > service.deadline {
             return Err(CourtErrorV2::Deadline);

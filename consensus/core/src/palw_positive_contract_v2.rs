@@ -2353,6 +2353,33 @@ impl PreparedCheck {
     ) -> Result<Self, AdapterError> {
         rooted.check(ClaimForm::PositiveResultV2, &result)?;
         result.authenticate(miner_key, signature)?;
+        Self::derive_authenticated(registered, artifact, job, form, limits, result)
+    }
+
+    /// Only the original signed Result from the selected Case may share
+    /// its authentication. Admission and all local derivations still run.
+    pub(crate) fn for_assigned_case(
+        rooted: &AdmissionContext,
+        registered: &PalwTirClassV1,
+        artifact: Hash64,
+        job: &PalwJobContextV2,
+        form: PalwPromptIdsFormV1,
+        limits: CheckLimits,
+        selected: &crate::palw_state_v2::AssignedCaseAnchorV2,
+    ) -> Result<Self, AdapterError> {
+        let result = &selected.result.result;
+        rooted.check(ClaimForm::PositiveResultV2, result)?;
+        Self::derive_authenticated(registered, artifact, job, form, limits, result.clone())
+    }
+
+    fn derive_authenticated(
+        registered: &PalwTirClassV1,
+        artifact: Hash64,
+        job: &PalwJobContextV2,
+        form: PalwPromptIdsFormV1,
+        limits: CheckLimits,
+        result: MinerResultCommit,
+    ) -> Result<Self, AdapterError> {
         if result.job != digest(job.job_id)
             || result.execution != digest(job.context_hash())
             || result.registered_class != digest(registered.class_id(&artifact))

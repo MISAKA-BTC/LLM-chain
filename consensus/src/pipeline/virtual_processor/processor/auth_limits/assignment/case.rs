@@ -13,10 +13,9 @@ use misaka_palw_positive_contract::{
     wire::EvidenceFrame,
 };
 
-// Parent pin + prepare_case_subject each read a signed bundle. Rebuilding
-// the checker authenticates the three Open roles, payer, and miner twice
-// (PreparedCheck::authenticate and ContractCourtV2::new).
-pub(super) const INITIAL_CHECKS: u64 = 2 + 2 + 3 + 1 + 2;
+// Parent and current reads each authenticate a complete bundle. Only
+// their own sealed result is shared within a walk. All Open roles remain.
+pub(super) const INITIAL_CHECKS: u64 = 2 + 2 + 3;
 const INITIAL_FULL_MIN: u64 = 1 + 2; // Open, BindResult in both journals
 // Each reader has already authenticated its immutable bundle. A prefix
 // compares the signed bytes and links; its own Full inputs remain payable.
@@ -241,7 +240,7 @@ impl Quote<'_> {
             actor
         };
         if actor.is_some() || joins != 0 {
-            self.prover(&a, actor, joins, relay, None)?;
+            self.prover(&a, actor, joins, relay, None, kind == 2)?;
         }
         if head.sequence > 1 {
             let votes = AuthBlock::assignment_worker_rechecks_v2(self.state, &c, &r).map_err(|_| unavailable())?;
@@ -264,6 +263,7 @@ impl Quote<'_> {
         mut joins: u64,
         relay: bool,
         before: Option<AcceptedOrigin>,
+        frame: bool,
     ) -> Result<(), RuleError> {
         // Match find_prover_step. A requester may instead be a drawn
         // verifier. Only matching roles authenticate, even if retired.
@@ -305,7 +305,7 @@ impl Quote<'_> {
                     if before.is_none() && rotated {
                         self.ml(1)?;
                     }
-                    if matching && (!role.retired || before.is_some()) {
+                    if matching && !frame && (!role.retired || before.is_some()) {
                         self.ml(1 + u64::from(rotated))?;
                     }
                 }
@@ -343,7 +343,8 @@ mod tests {
             if kind == Kind::JoinProver {
                 usage = add(ml, usage, ml, join_checks(false)).ok_or_else(unavailable)?;
             }
-            usage = add(ml, usage, ml, 1).ok_or_else(unavailable)?;
+            // Two literal inputs on each retained control.
+            usage = add(ml, usage, ml, 2).ok_or_else(unavailable)?;
             Ok(())
         })
         .unwrap();
@@ -355,10 +356,11 @@ mod tests {
             })
             .is_err()
         );
-        // A second Full input or the relay pair cannot fit this quote.
+        // Another Full input or an additional live relay cannot fit.
         assert!(add(ml, usage, ml, 1).is_none());
         assert_eq!(join_checks(true), 4);
-        assert!(add(ml, initial_usage(ml, true, ml, ml).unwrap(), ml, join_checks(true)).is_none());
+        let both = poster_reads(ml, initial_usage(ml, true, ml, ml).unwrap(), true, 1).unwrap();
+        assert!(add(ml, both, ml, join_checks(true)).is_none());
         // A retained debit is not an alternative Result binding.
         for wrong in [Kind::Settlement, Kind::MetadataReceipt, Kind::Cancel, Kind::Expire, Kind::Open] {
             let mut invalid = frames;
@@ -374,16 +376,17 @@ mod tests {
     #[test]
     fn initial_case_prices_poster_and_source_packages_separately_at_the_selected_cursor() {
         let ml = Scheme::MlDsa87.cost();
-        // One expiry input, one Open and two reads of Result, the two
-        // original C signatures and the current A package reach the cap.
-        let source = initial_usage(ml, true, ml, ml).unwrap();
-        assert_eq!(source, ml.times(15).unwrap());
-        let both = poster_reads(ml, source, true, 1).unwrap();
-        assert_eq!(ml.add_checked(both).unwrap(), ml.times(18).unwrap());
-        assert_eq!(poster_reads(ml, source, false, 1), Some(source));
-        assert!(poster_reads(ml.times(2).unwrap(), source, true, 1).is_none());
+        // A request from the original prover has one input, two request
+        // checks and the matching role. Both live packages fit exactly.
+        let current = ml.times(4).unwrap();
+        let source = initial_usage(current, true, ml, ml).unwrap();
+        assert_eq!(source, ml.times(12).unwrap());
+        let both = poster_reads(current, source, true, 1).unwrap();
+        assert_eq!(current.add_checked(both).unwrap(), ml.times(18).unwrap());
+        assert_eq!(poster_reads(current, source, false, 1), Some(source));
+        assert!(poster_reads(ml.times(5).unwrap(), source, true, 1).is_none());
         let mut block = AuthBlock::default();
-        for price in [ml, both] {
+        for price in [current, both] {
             block.reserve(price, Declaration::default()).unwrap().finish().unwrap();
         }
         assert_eq!(block.used(), ml.times(18).unwrap());
@@ -460,10 +463,11 @@ mod tests {
     #[test]
     fn initial_case_roles_relay_and_original_full_reads_share_one_ceiling() {
         let ml = Scheme::MlDsa87.cost();
-        // Two direct panel checks and two transaction inputs. The same
-        // accepted Result is checked by each of two distinct readers.
+        // Two direct panel checks, two transaction inputs, three extra
+        // Open inputs and one matching role fill the same envelope.
         let direct = ml.times(4).unwrap();
-        let extra = initial_usage(direct, false, ml, ml).unwrap();
+        let open = ml.times(4).unwrap();
+        let extra = initial_usage(direct, false, open, ml).unwrap();
         let with_role = add(direct, extra, ml, 1).unwrap();
         assert!(add(direct, with_role, ml, 1).is_none());
         let mut meter = AuthBlock::default();
@@ -471,22 +475,18 @@ mod tests {
             meter.reserve(cost, Declaration::default()).unwrap().finish().unwrap();
         }
         assert_eq!(meter.used(), ml.times(18).unwrap());
-        assert!(initial_usage(direct, false, ml, ml.times(2).unwrap()).is_none());
-        assert!(initial_usage(direct, true, ml, ml).is_none());
-        // A drawn requester pays no additional prover role check.
-        // This fits with C only; a live A pair would exceed the cap.
+        assert!(initial_usage(direct, false, open, ml.times(2).unwrap()).is_none());
+        assert!(initial_usage(direct, true, open, ml).is_none());
         let drawn = ml.times(3).unwrap();
         let extra = initial_usage(drawn, true, ml, ml).unwrap();
-        assert!(poster_reads(drawn, extra, true, 1).is_none());
-        assert_eq!(drawn.add_checked(extra).unwrap(), ml.times(18).unwrap());
-        assert!(add(drawn, extra, ml, 1).is_none());
+        let both = poster_reads(drawn, extra, true, 1).unwrap();
+        assert_eq!(drawn.add_checked(both).unwrap(), ml.times(17).unwrap());
+        assert!(add(drawn, both, ml, 2).is_none());
         let dual = kaspa_consensus_core::pq_accounts::auth_limits::dual();
-        // An Expire with a dual Open needs 130,922 bytes. The same
-        // dual on BindResult is read twice, so the price no longer fits.
-        let expiry = initial_usage(ml, false, dual, ml).unwrap();
-        assert_eq!(ml.add_checked(expiry).unwrap().auth_bytes, 130_922);
-        assert!(add(ml, expiry, ml, 1).is_none());
-        assert!(initial_usage(ml, false, ml, dual).is_none());
+        let expiry = initial_usage(direct, false, dual, ml).unwrap();
+        assert_eq!(direct.add_checked(expiry).unwrap().auth_bytes, 130_922);
+        assert!(add(direct, expiry, ml, 1).is_none());
+        assert!(initial_usage(direct, false, ml, dual).is_none());
     }
 
     #[test]
@@ -494,13 +494,13 @@ mod tests {
         let ml = Scheme::MlDsa87.cost();
         assert_eq!(replay_floor(0), None);
         assert_eq!(replay_floor(u64::MAX), None);
-        assert_eq!(replay_floor(1), Some(13));
-        assert_eq!(replay_floor(2), Some(14));
+        assert_eq!(replay_floor(1), Some(10));
+        assert_eq!(replay_floor(2), Some(11));
         assert!(add(ml, Usage::default(), ml, replay_floor(2).unwrap()).is_some());
-        assert!(add(ml, Usage::default(), ml, replay_floor(6).unwrap()).is_none());
+        assert!(add(ml, Usage::default(), ml, replay_floor(9).unwrap()).is_none());
         assert!(add(ml, Usage::default(), ml, replay_checks(7, 1, 15).unwrap()).is_none());
-        assert_eq!(replay_checks(7, 3, 19), Some(34));
-        assert_eq!(replay_checks(12, 3, 6), Some(36));
+        assert_eq!(replay_checks(7, 3, 19), Some(31));
+        assert_eq!(replay_checks(12, 3, 6), Some(30));
         assert_eq!(replay_checks(12, 2, u64::MAX), None);
     }
 }

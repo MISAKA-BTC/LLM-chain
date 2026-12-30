@@ -542,9 +542,10 @@ mod tests {
     }
 
     #[test]
-    fn consumed_assignment_return_cannot_fit_even_before_its_full_archived_inputs() {
+    fn consumed_assignment_return_counts_both_walks_and_their_full_archived_inputs() {
         let ml = Scheme::MlDsa87.cost();
-        assert!(add(ml, Usage::default(), ml, 2 * case::INITIAL_CHECKS).is_none());
+        let signed = add(ml, Usage::default(), ml, 2 * case::INITIAL_CHECKS).unwrap();
+        assert!(add(ml, signed, ml, 2 * (1 + 2)).is_none());
     }
 
     #[test]

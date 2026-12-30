@@ -22,11 +22,11 @@ const BUNDLE: u64 = 2; // miner and funding consent
 // Creation and ensure_current in certification_session, then another
 // ensure_current in its consumer's check_session.
 const SESSION: u64 = 3 * BUNDLE;
-// Scheduled replay opens three roles, payer and miner twice, plus Full
+// Scheduled replay shares the selected miner and payer signatures. Add the three roles and Full
 // Open and BindResult in both journals. Additional Case records are
 // charged separately. Both readers compare the signed bytes with the
 // bundle already authenticated in that walk. Full inputs remain distinct.
-const REPLAY: u64 = 3 + 1 + 2 + (1 + 2) + SESSION;
+const REPLAY: u64 = 3 + (1 + 2) + SESSION;
 const DECISION_BASE: u64 = 5 * BUNDLE + REPLAY;
 const RELEASE_BASE: u64 = 3 * BUNDLE + REPLAY;
 
@@ -234,7 +234,7 @@ mod tests {
         c.worker_receipts = 1;
         assert_eq!(c.current(6, false).unwrap(), 17);
         assert_eq!(c.current(7, true).unwrap(), 17 + 14 + 2 + 3);
-        assert_eq!(c.scheduled(false, 7).unwrap(), 25 + 6 + 17 + 2);
+        assert_eq!(c.scheduled(false, 7).unwrap(), 22 + 6 + 17 + 2);
         c.votes = u64::MAX;
         assert!(c.current(7, true).is_err());
         c.votes = 0;
@@ -256,7 +256,7 @@ mod tests {
         assert!(reserve_probe(&mut block, u64::MAX).is_err());
         let decision = Rechecks::default().scheduled(false, 1).unwrap();
         let release = Rechecks { votes: 1, ..Default::default() }.scheduled(true, 2).unwrap();
-        assert_eq!((decision, release), (25, 23));
+        assert_eq!((decision, release), (22, 20));
         for n in [decision, release] {
             let usage = ml.times(n).unwrap();
             assert!(!usage.fits(TX_MAX));
