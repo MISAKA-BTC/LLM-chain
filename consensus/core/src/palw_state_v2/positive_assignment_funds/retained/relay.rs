@@ -31,18 +31,85 @@ impl AssignmentAdmissionMaterialViewV2<'_> {
         work: u64,
     ) -> io::Result<u64> {
         let Some(open) = self.relay_open() else { return Ok(work) };
-        let scratch = pending_funding_relay_archive_workspace_v2();
-        if scratch > heap {
-            return Err(unavailable());
-        }
-        let _held = reserve_native_pending_requests_v1(scratch)
-            .map_err(|reason| io::Error::new(io::ErrorKind::WouldBlock, reason))?
-            .ok_or_else(unavailable)?;
+        let _held = pair_workspace(heap)?;
         open.retained_cursors(aux, a, self.material.assignment_policy.max_prover_joins, work)
     }
 }
 
+pub(super) fn pair_workspace(heap: u64) -> io::Result<NativeDemandLeaseV1> {
+    let scratch = pending_funding_relay_archive_workspace_v2();
+    if scratch > heap {
+        return Err(unavailable());
+    }
+    reserve_native_pending_requests_v1(scratch)
+        .map_err(|reason| io::Error::new(io::ErrorKind::WouldBlock, reason))?
+        .ok_or_else(unavailable)
+}
+
+impl AssignmentAdmissionMaterialV2 {
+    /// The settlement index already decodes each selected debit. Check the
+    /// spent J at that point, even if the prover has retired. A rotations
+    /// already have to cover the stronger reserve end in the structural walk.
+    pub fn check_retained_join_debit_v2(
+        &self,
+        aux: &PositiveAuxRowsV2,
+        a: &AssignmentRow,
+        debit: &AssignmentSettlementRow,
+        heap: u64,
+        work: &mut u64,
+    ) -> io::Result<()> {
+        if !self.funding_relay.requires_relay() || !matches!(debit.funding, AssignmentSettlementFundingV2::Prover(_)) {
+            return Ok(());
+        }
+        let end = crate::palw_positive_assignment_funds_v2::assignment_refund_before_v2(
+            a.source_consent.budget.retention_until,
+            self.assignment_policy.refund_window_daa,
+            a.bundle.terms.reserve_until_daa,
+        )
+        .ok_or_else(invalid)?;
+        if self.assignment != debit.assignment {
+            return Err(invalid());
+        }
+        let _held = pair_workspace(heap)?;
+        AssignmentRelayOpenV2::spent_pair(
+            aux,
+            self.assignment,
+            Purpose::ProverJoin,
+            debit.debit,
+            a.source_consent.budget.retention_until..end,
+            work,
+        )
+    }
+}
+
 impl AssignmentRelayOpenV2 {
+    // The structural walk already matches each R2 to its previous input,
+    // amount, position and reservation. Only the original Open can supply
+    // the exclusive upper bound, including for a since-spent continuation.
+    pub(in crate::palw_state_v2) fn spent_pair(
+        aux: &PositiveAuxRowsV2,
+        id: AssignmentId,
+        purpose: Purpose,
+        funding: NativeOutpoint,
+        window: std::ops::Range<u64>,
+        work: &mut u64,
+    ) -> io::Result<()> {
+        let Some((auth, hold)) = Self::retained_pair(aux, funding, purpose, work)? else { return Ok(()) };
+        hold.check_pair(&auth).map_err(|_| invalid())?;
+        if hold.binding.is_none()
+            || auth.terms.assignment != id
+            || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
+                hold.covered_until_daa(&auth),
+                auth.policy.rollback_margin_daa,
+                window.start,
+                Some(window.end),
+            )
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     // Charge both lookups even for a collected pair. A single missing
     // half never proves that the original registration was collected.
     #[inline(never)]

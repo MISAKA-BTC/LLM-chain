@@ -108,7 +108,7 @@ impl<'a> Payments<'a> {
         // consent. No new signature decision is made by the archive reader.
         let hashes = 2 * ASSIGNMENT_BUNDLE_BYTES_V2 + 4 * ASSIGNMENT_TERMS_BYTES_V2;
         charged = bound(add(charged, mul(joins, hashes)?)?, work)?;
-        let mut payments = Self::open(aux, a, heap, work - charged, order)?;
+        let mut payments = Self::index(aux, a, heap, work - charged, order, material)?;
         payments.work = add(payments.work, charged)?;
         payments.joins = Some(Walk { original: a, order, previous: None, remaining: joins });
         // A diagnostic walk may not have the accepted quote. Its signed

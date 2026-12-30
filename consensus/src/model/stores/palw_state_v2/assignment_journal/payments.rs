@@ -65,12 +65,24 @@ pub(crate) struct Payments<'a> {
 }
 
 impl<'a> Payments<'a> {
+    #[cfg(test)]
     pub(crate) fn open(
         aux: &'a PositiveAuxRowsV2,
         a: &'a AssignmentRow,
         heap: u64,
         work: u64,
         order: PaymentOrder,
+    ) -> StoreResult<Self> {
+        Self::index(aux, a, heap, work, order, None)
+    }
+
+    fn index(
+        aux: &'a PositiveAuxRowsV2,
+        a: &'a AssignmentRow,
+        heap: u64,
+        work: u64,
+        order: PaymentOrder,
+        material: Option<&AssignmentAdmissionMaterialV2>,
     ) -> StoreResult<Self> {
         let assignment = a.id();
         let prefix = kaspa_consensus_core::palw_state_v2::assignment_settlement_prefix_v2(assignment);
@@ -163,6 +175,17 @@ impl<'a> Payments<'a> {
         let mut unused_refund: Option<AssignmentSettlementRow> = None;
         for ((_, key), raw) in selected() {
             let row = payment(key, raw)?;
+            if let Some(m) = material {
+                let mut left = work - charge;
+                m.check_retained_join_debit_v2(aux, a, &row, heap - index, &mut left).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::WouldBlock {
+                        capacity("retained personal debit relay budget")
+                    } else {
+                        corrupt("retained personal debit relay differs from the original Open")
+                    }
+                })?;
+                charge = work - left;
+            }
             if row.leg == Leg::Refund && !matches!(a.status, AssignmentStatusV2::Consumed { .. }) {
                 // Both tranches must be on the same debit. The receipt
                 // walk checks their consecutive ordinals and once IDs.

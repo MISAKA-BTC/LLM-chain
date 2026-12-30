@@ -108,6 +108,7 @@ pub struct RetainedCaseFundingV2<'a> {
     unpriced: u64,
     balance: Balance,
     expected: Balance,
+    relay_window: Option<std::ops::Range<u64>>,
     responses: Vec<Response>,
     duties: Vec<Duty>,
     authority: request::Authority<'a>,
@@ -273,6 +274,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
             payee,
             unpriced: c.usage.fee,
             balance: Balance { point: Some(f.original_outpoint), amount: f.initial_locked, last: None },
+            relay_window: view.relay_open().map(|open| a.source_consent.budget.retention_until..open.refund_before_daa()),
             expected: Balance {
                 point: f.current_outpoint,
                 amount: case_cursor_value_v2(&f).map_err(|_| different())?,
@@ -403,6 +405,21 @@ impl<'a> RetainedCaseFundingV2<'a> {
         } else {
             if shape.kind != 12 || shape.receipt_entries == 0 || shape.receipt_entries > self.responses.len() as u64 {
                 return Err(different());
+            }
+            // The initial and current coins are covered by the cursor
+            // check. A previous payment made this intermediate C output.
+            if let Some(window) = &self.relay_window
+                && self.balance.last.is_some()
+            {
+                let _held = relay::pair_workspace(self.heap)?;
+                crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2::spent_pair(
+                    self.aux,
+                    self.binding.assignment,
+                    misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::CaseC,
+                    self.balance.point.ok_or_else(different)?,
+                    window.clone(),
+                    &mut self.work,
+                )?;
             }
             self.balance = payment(
                 &self.balance,

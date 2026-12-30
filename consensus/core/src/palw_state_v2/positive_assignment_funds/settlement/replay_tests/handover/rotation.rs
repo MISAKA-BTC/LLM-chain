@@ -618,6 +618,45 @@ fn discharged_join_still_checks_the_original_signed_refund_end_until_pair_collec
 }
 
 #[test]
+fn spent_relay_checks_the_original_refund_end_for_each_intermediate_case_and_join_coin() {
+    use std::io::ErrorKind;
+    let PersonalRelay { a, f, custody, next, r2, spend, .. } = personal_relay_prefix();
+    for purpose in [RelayFundingPurposeV2::CaseC, RelayFundingPurposeV2::ProverJoin] {
+        let mut rows = PositiveAuxRowsV2::new();
+        let terms = FundingRelayTermsV2 { funding_purpose: purpose, ..next };
+        let funding = terms.funding_outpoint;
+        let check = |aux: &PositiveAuxRowsV2, end, work: &mut u64| {
+            AssignmentRelayOpenV2::spent_pair(aux, a.id(), purpose, funding, 480..end, work)
+        };
+        // A collected historical package is not the current live pair.
+        check(&rows, 500, &mut 2).unwrap();
+        assert_eq!(check(&rows, 500, &mut 1).unwrap_err().kind(), ErrorKind::WouldBlock);
+        let (auth, mut hold) = signed_personal_registration(terms, r2);
+        insert(&mut rows, Body::FundingRelayAuthorization(auth));
+        assert_eq!(check(&rows, 500, &mut 2).unwrap_err().kind(), ErrorKind::InvalidData);
+        insert(&mut rows, Body::FundingRelayCustody(hold.clone()));
+        assert_eq!(check(&rows, 500, &mut 2).unwrap_err().kind(), ErrorKind::InvalidData);
+        let reservation = if purpose == RelayFundingPurposeV2::CaseC {
+            crate::palw_positive_assignment_funds_v2::case_relay_rotation_reservation_v2(spend, f.reservation, hold.reservation)
+        } else {
+            assignment_relay_rotation_reservation_v2(spend, f.reservation, hold.reservation)
+        };
+        hold.binding = Some(FundingRelayBindingV2 {
+            origin: spend,
+            predecessor: Some(f.original_outpoint),
+            reservation,
+            ..custody.binding.unwrap()
+        });
+        insert(&mut rows, Body::FundingRelayCustody(hold));
+        let mut work = 2;
+        check(&rows, 500, &mut work).unwrap();
+        assert_eq!(work, 0);
+        assert_eq!(check(&rows, 501, &mut 2).unwrap_err().kind(), ErrorKind::InvalidData);
+        assert_eq!(check(&rows, 480, &mut 2).unwrap_err().kind(), ErrorKind::InvalidData);
+    }
+}
+
+#[test]
 fn retained_join_rotation_checks_the_current_coin_and_original_refund_tail_independently() {
     let PersonalRelay { mut installed, a, mut f, auth: initial, custody, next, r2, spend, .. } = personal_relay_prefix();
     let rows = &mut installed.kernel_route.as_mut().unwrap().aux;
