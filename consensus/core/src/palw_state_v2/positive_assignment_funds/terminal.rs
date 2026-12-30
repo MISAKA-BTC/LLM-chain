@@ -842,9 +842,9 @@ impl History<'_> {
 
     // Verify completed slots independently of any new transaction. In
     // particular, the last debit must still be checked on restore and undo.
-    pub(super) fn restore(&self, selected: &PalwChainStateV2, saved: &record::Recovered<'_>) -> Option<usize> {
-        let replay = self.reconcile(selected, record::Source::Cached(&saved.spends), Request::Restore)?;
-        (replay.closure == saved.closure && replay.pending == saved.pending).then_some(replay.pending)
+    fn restore_prefix(&self, selected: &PalwChainStateV2, saved: &record::Recovered<'_>, paid: usize) -> Option<usize> {
+        let replay = self.reconcile(selected, record::Source::Cached(saved.spends.get(..paid)?), Request::Restore)?;
+        (replay.closure == saved.closure && replay.pending == saved.pending_after(paid)?).then_some(replay.pending)
     }
 }
 
@@ -872,22 +872,20 @@ impl NativeAssignmentFullHistoryV2<'_> {
             return Err(missing());
         }
         let (slot, changes) = replay.payment.ok_or_else(missing)?;
-        let start = builder.entries.len();
-        // Record the real pre-event state and native inputs before the
-        // first mutation. The existing DATA recipe grants no r1 authority.
-        let boundary = AssignmentControlBoundaryV2::from_actual_data_v2(
-            slot.assignment,
-            slot.origin,
-            action.selected_parent(),
-            builder.state.state_root(),
-            start,
-            action.entries(),
-            action.fee(),
-        )
-        .map_err(refused)?;
+        // Use the same pre-event root and delta position captured by
+        // apply_positive_assignment_raw_v2 before *any* event writes.
+        // Never move the checkpoint forward to fit an intervening mutation.
+        let boundary = builder.current_assignment_control_boundary_v2(slot.assignment)?;
         boundary.check_populated_data(action.transaction(), action.entries(), action.fee()).map_err(refused)?;
-        changes.write(builder, &slot)?;
-        Ok(record::Posted { slot, boundary, interval: start..builder.entries.len() })
+        let root = builder.native_reservation.state_root_v2(&builder.state).map_err(PalwStateV2Error::NativeResource)?;
+        let posted = record::Posted::from_live_prefix(slot, boundary, root, builder.entries.len()).ok_or_else(missing)?;
+        if !saved.closure.fits(&posted)
+            || !archive::follows(posted.slot.assignment, saved.closure.close, saved.spends.last().map(|s| s.original), &posted)
+        {
+            return Err(missing());
+        }
+        changes.write_posted(builder, &posted)?;
+        Ok(posted)
     }
 
     /// Reapply exactly the next full slot to the restored pre-event
@@ -900,25 +898,30 @@ impl NativeAssignmentFullHistoryV2<'_> {
     ) -> Result<(), PalwStateV2Error> {
         let missing = || refused("terminal redo differs from the retained payment or selected prefix");
         let (history, saved) = self.retained(selected).ok_or_else(missing)?;
-        let (last, spends) = saved.spends.split_last().ok_or_else(missing)?;
-        let before = last.carrier.prefix_state().map_err(|_| missing())?;
-        if builder.state.state_root() != before.state_root() {
+        let root = builder.native_reservation.state_root_v2(&builder.state).map_err(PalwStateV2Error::NativeResource)?;
+        let index =
+            record::next_debit(saved.spends.iter().map(|s| &s.original.boundary), root, builder.entries.len()).ok_or_else(missing)?;
+        let next = saved.spends.get(index).ok_or_else(missing)?;
+        let paid = index.checked_add(1).ok_or_else(missing)?;
+        let pending = saved.pending_after(paid).ok_or_else(missing)?;
+        let before = next.carrier.prefix_state().map_err(|_| missing())?;
+        if root != before.state_root() {
             return Err(missing());
         }
-        let checked =
-            history.reconcile(&builder.state, record::Source::Cached(spends), Request::Replay(last.carrier)).ok_or_else(missing)?;
-        let pending = checked.pending.checked_sub(1).ok_or_else(missing)?;
+        let checked = history
+            .reconcile(&builder.state, record::Source::Cached(&saved.spends[..index]), Request::Replay(next.carrier))
+            .ok_or_else(missing)?;
         let (slot, changes) = checked.payment.ok_or_else(missing)?;
-        let range = changes.locate(&slot, last.delta).ok_or_else(missing)?;
-        last.check(&slot, &range).ok_or_else(missing)?;
+        let range = changes.locate(&slot, next.delta).ok_or_else(missing)?;
+        next.check(&slot, &range).ok_or_else(missing)?;
         if checked.closure != saved.closure
-            || pending != saved.pending
-            || builder.entries.as_slice() != last.delta.entries.get(..range.start).ok_or_else(missing)?
+            || checked.pending.checked_sub(1) != Some(pending)
+            || builder.entries.as_slice() != next.delta.entries.get(..range.start).ok_or_else(missing)?
         {
             return Err(missing());
         }
-        let entries = last.delta.entries.get(range).ok_or_else(missing)?;
-        changes.write_verified(builder, &slot, entries, |state| history.restore(state, &saved) == Some(pending))
+        let entries = next.delta.entries.get(range).ok_or_else(missing)?;
+        changes.write_verified(builder, &slot, entries, |state| history.restore_prefix(state, &saved, paid) == Some(pending))
     }
 
     /// Remove only the final full-spend slot. Recover the forward
@@ -932,20 +935,23 @@ impl NativeAssignmentFullHistoryV2<'_> {
         let missing = || refused("terminal undo does not recover the selected predecessor");
         let (history, saved) = self.retained(selected).ok_or_else(missing)?;
         let replay = history.reconcile(&builder.state, record::Source::Cached(&saved.spends), Request::Detach).ok_or_else(missing)?;
-        if replay.closure != saved.closure || replay.pending != saved.pending {
+        let paid = saved.closure.capacity().checked_sub(replay.pending).ok_or_else(missing)?;
+        if replay.closure != saved.closure || saved.pending_after(paid) != Some(replay.pending) {
             return Err(missing());
         }
         let (slot, changes) = replay.payment.ok_or_else(missing)?;
-        let (last, spends) = saved.spends.split_last().ok_or_else(missing)?;
-        let range = changes.locate(&slot, last.delta).ok_or_else(missing)?;
-        let entries = last.delta.entries.get(range).ok_or_else(missing)?;
-        let expected = last.carrier.prefix_state().map_err(|_| missing())?.state_root();
+        let index = paid.checked_sub(1).ok_or_else(missing)?;
+        let last = saved.spends.get(index).ok_or_else(missing)?;
+        // Closed::replay has just located and checked this exact slot,
+        // interval and pre-event root against the same retained carrier.
+        // Changes::undo checks the inverse against each forward entry.
+        let entries = last.delta.entries.get(last.original.interval.clone()).ok_or_else(missing)?;
+        let expected = Hash64::from_bytes(last.original.boundary.pre_event_root.0);
         let pending = replay.pending.checked_add(1).ok_or_else(missing)?;
         let checkpoint = builder.try_checkpoint()?;
         let result = (|| {
             changes.undo(builder, &slot, entries)?;
-            let prior = history.reconcile(&builder.state, record::Source::Cached(spends), Request::Restore).ok_or_else(missing)?;
-            if builder.state.state_root() != expected || prior.closure != saved.closure || prior.pending != pending {
+            if builder.state.state_root() != expected || history.restore_prefix(&builder.state, &saved, index) != Some(pending) {
                 return Err(missing());
             }
             Ok(())
@@ -960,6 +966,13 @@ impl NativeAssignmentFullHistoryV2<'_> {
 impl History<'_> {
     fn reconcile(&self, selected: &PalwChainStateV2, source: record::Source<'_, '_>, request: Request<'_>) -> Option<Reconciled> {
         self.with_inventory(selected, request, |closed, completed, candidate, frozen, closure| {
+            // Only detach can already have reversed a suffix. Cold
+            // installation and new payments still require the complete,
+            // ordered original set. Never select by a supplied ordinal.
+            let source = match (request, source) {
+                (Request::Detach, record::Source::Cached(records)) => record::Source::Cached(records.get(..completed.len())?),
+                (_, source) => source,
+            };
             let prior_spends = source.open(completed)?;
             let progress = closed.replay(selected, completed, prior_spends, candidate, frozen)?;
             let payment = match request {

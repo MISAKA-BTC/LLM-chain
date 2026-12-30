@@ -93,23 +93,41 @@ impl borsh::BorshSerialize for Posted {
 }
 
 impl Posted {
-    /// The paid account, order, outputs and once subjects are derived
-    /// again. Only the fixed checkpoint is taken from local storage.
-    pub(super) fn from_checkpoint(slot: batch::Full, boundary: AssignmentControlBoundaryV2, end: u64) -> Option<Self> {
+    // One marker per line, an additional receipt write for each C
+    // service, then exactly one funding row. Determine the interval
+    // before changing anything and use it for live, cold and IBD reads.
+    fn planned(slot: batch::Full, boundary: AssignmentControlBoundaryV2) -> Option<Self> {
         let start = usize::try_from(boundary.before_delta_end).ok()?;
-        let end = usize::try_from(end).ok()?;
         let responses = slot.lines.iter().filter(|l| slot.purpose == Purpose::CaseC && l.service.is_some()).count();
-        let expected_end = start.checked_add(slot.lines.len())?.checked_add(responses)?.checked_add(1)?;
+        let end = start.checked_add(slot.lines.len())?.checked_add(responses)?.checked_add(1)?;
         if slot.lines.is_empty()
             || boundary.assignment != slot.assignment
             || boundary.origin != slot.origin
             || boundary.origin.event_ordinal != 0
-            || end != expected_end
             || boundary.canonical_bytes().is_err()
         {
             return None;
         }
         Some(Self { slot, boundary, interval: start..end })
+    }
+
+    pub(super) fn from_live_prefix(
+        slot: batch::Full,
+        boundary: AssignmentControlBoundaryV2,
+        root: Hash64,
+        first: usize,
+    ) -> Option<Self> {
+        if !starts_at(&boundary, root, first) {
+            return None;
+        }
+        Self::planned(slot, boundary)
+    }
+
+    /// The paid account, order, outputs and once subjects are derived
+    /// again. Only the fixed checkpoint is taken from local storage.
+    pub(super) fn from_checkpoint(slot: batch::Full, boundary: AssignmentControlBoundaryV2, end: u64) -> Option<Self> {
+        let image = Self::planned(slot, boundary)?;
+        (image.interval.end == usize::try_from(end).ok()?).then_some(image)
     }
 
     /// A forward import has the executed prefix and accepting block. It
@@ -253,6 +271,30 @@ pub(in super::super) struct Recovered<'a> {
     pub(super) closure: Closure,
     pub(super) spends: Vec<Spend<'a>>,
     pub pending: usize,
+}
+
+fn starts_at(boundary: &AssignmentControlBoundaryV2, root: Hash64, first: usize) -> bool {
+    boundary.pre_event_root.0 == root.as_bytes() && usize::try_from(boundary.before_delta_end).ok() == Some(first)
+}
+
+// A retained selection can have many full debits. Match the next
+// forward position without using an arrival index or a caller ordinal.
+pub(super) fn next_debit<'a>(
+    boundaries: impl Iterator<Item = &'a AssignmentControlBoundaryV2>,
+    root: Hash64,
+    first: usize,
+) -> Option<usize> {
+    let mut matches = boundaries.enumerate().filter(|(_, boundary)| starts_at(boundary, root, first));
+    let (index, _) = matches.next()?;
+    matches.next().is_none().then_some(index)
+}
+
+impl Recovered<'_> {
+    pub(super) fn pending_after(&self, paid: usize) -> Option<usize> {
+        let remaining = self.spends.len().checked_sub(paid)?;
+        let pending = self.pending.checked_add(remaining)?;
+        (paid.checked_add(pending)? == self.closure.capacity()).then_some(pending)
+    }
 }
 
 pub(super) fn interval(
@@ -632,6 +674,31 @@ mod tests {
             assert!(posted_extent(&account, &remaining, &services).unwrap() < limit);
         }
         assert_eq!(total, plan.total_bytes);
+    }
+
+    #[test]
+    fn redo_finds_only_the_unique_native_prefix_across_equal_daa_payments() {
+        let (row, ..) = journal_fixture();
+        let root = Hash64::from_u64_word;
+        let boundary = |ordinal, at, end| AssignmentControlBoundaryV2 {
+            version: 2,
+            revision: 1,
+            assignment: row.id(),
+            origin: AcceptedOrigin { accepted_tx_ordinal: ordinal, ..row.origin },
+            selected_parent: NativeHash64([9; 64]),
+            pre_event_root: Digest(root(at).as_bytes()),
+            before_delta_end: end,
+            populated_inputs: Digest([3; 64]),
+            input_count: 1,
+            fee: 1,
+        };
+        let records = [boundary(1, 10, 3), boundary(2, 11, 7), boundary(3, 12, 12)];
+        for (index, &(at, first)) in [(10, 3), (11, 7), (12, 12)].iter().enumerate() {
+            assert_eq!(next_debit(records.iter(), root(at), first), Some(index));
+            assert_eq!(next_debit(records.iter(), root(at), first + 1), None);
+            assert_eq!(next_debit(records.iter(), root(13), first), None);
+        }
+        assert_eq!(next_debit([&records[1], &records[1]].into_iter(), root(11), 7), None);
     }
 
     #[test]

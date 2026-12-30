@@ -448,6 +448,47 @@ mod tests {
     }
 
     #[test]
+    fn terminal_undo_and_redo_select_exact_paid_prefix_without_releasing_pending_slots() {
+        let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(0));
+        static ROWS: &[&[u8]] = &[b"closed", b"paid-A", b"paid-B"];
+        let view = |n: usize| Fixture { branch: 1, rows: &ROWS[..n], duplicate: false };
+        for count in 1..=3 {
+            assert!(store.terminal_images(&view(count), LIMITS, None).is_err());
+            let mut batch = WriteBatch::default();
+            let (quote, ticket) = store.terminal_images(&view(count), LIMITS, Some(&mut batch)).unwrap();
+            assert_eq!((quote.reserved, quote.added), (18, put_size(6).unwrap()));
+            db.write(batch).unwrap();
+            drop(ticket);
+        }
+        // Detached originals stay immutable and do not grant the shorter
+        // selection a payment or free the remainder of its reservation.
+        for count in [3, 2, 1, 2, 3] {
+            let (cold, _) = store.terminal_images(&view(count), LIMITS, None).unwrap();
+            assert_eq!((cold.bytes, cold.reserved), (6 * count as u64, 18));
+            let mut batch = WriteBatch::default();
+            let before = batch.size_in_bytes();
+            let (replay, _) = store.terminal_images(&view(count), LIMITS, Some(&mut batch)).unwrap();
+            assert_eq!((replay.added, batch.size_in_bytes()), (0, before));
+        }
+        db.delete(view(3).key(1).unwrap()).unwrap();
+        assert!(store.terminal_images(&view(1), LIMITS, None).is_ok());
+        assert!(store.terminal_images(&view(3), LIMITS, None).is_err());
+        // IBD may recover the earlier original only after the last one
+        // compares byte for byte. A stale tail cannot stage a partial repair.
+        let changed = Fixture { rows: &[b"closed", b"paid-A", b"paid-X"], ..view(3) };
+        let mut batch = WriteBatch::default();
+        let before = batch.size_in_bytes();
+        assert!(store.terminal_images(&changed, LIMITS, Some(&mut batch)).is_err());
+        assert_eq!(batch.size_in_bytes(), before);
+        let (repair, ticket) = store.terminal_images(&view(3), LIMITS, Some(&mut batch)).unwrap();
+        assert_eq!(repair.added, put_size(6).unwrap());
+        db.write(batch).unwrap();
+        drop(ticket);
+        assert!(store.terminal_images(&view(3), LIMITS, None).is_ok());
+    }
+
+    #[test]
     fn terminal_reopen_switches_forks_without_replacing_or_partly_appending_originals() {
         let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
         let path = db.path().to_path_buf();

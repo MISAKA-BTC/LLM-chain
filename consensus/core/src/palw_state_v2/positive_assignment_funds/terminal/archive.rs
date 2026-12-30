@@ -45,26 +45,28 @@ impl<'a> History<'a> {
     }
 }
 
+pub(super) fn follows(id: AssignmentId, close: AcceptedMaterial, previous: Option<&record::Posted>, payment: &record::Posted) -> bool {
+    let prior = previous.map_or(close.origin, |p| p.boundary.origin);
+    let b = payment.boundary;
+    b.canonical_bytes().is_ok()
+        && b.assignment == id
+        && payment.slot.assignment == id
+        && payment.slot.close == close
+        && payment.slot.origin == b.origin
+        && b.origin.event_ordinal == 0
+        && precedes(prior, b.origin)
+        && !payment.interval.is_empty()
+        && usize::try_from(b.before_delta_end).ok() == Some(payment.interval.start)
+        && previous.is_none_or(|p| prior.accepting_block != b.origin.accepting_block || payment.interval.start >= p.interval.end)
+}
+
 fn ordered(id: AssignmentId, close: AcceptedMaterial, posted: &[record::Posted]) -> bool {
-    let mut prior = close.origin;
-    let mut end = 0;
+    let mut previous = None;
     for payment in posted {
-        let b = payment.boundary;
-        if b.canonical_bytes().is_err()
-            || b.assignment != id
-            || payment.slot.assignment != id
-            || payment.slot.close != close
-            || payment.slot.origin != b.origin
-            || b.origin.event_ordinal != 0
-            || !precedes(prior, b.origin)
-            || payment.interval.is_empty()
-            || usize::try_from(b.before_delta_end).ok() != Some(payment.interval.start)
-            || (prior.accepting_block == b.origin.accepting_block && payment.interval.start < end)
-        {
+        if !follows(id, close, previous, payment) {
             return false;
         }
-        prior = b.origin;
-        end = payment.interval.end;
+        previous = Some(payment);
     }
     true
 }
@@ -261,7 +263,7 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
             let (original, (carrier, delta)) = slots.next()?;
             (original.boundary.origin == origin && carrier.origin() == origin).then_some(record::Spend { carrier, delta, original })
         })?;
-        (slots.next().is_none() && recovered.pending.checked_add(originals.len())? == images.closure.capacity()).then_some(recovered)
+        (slots.next().is_none() && recovered.pending_after(originals.len())? == recovered.pending).then_some(recovered)
     }
 
     /// Installation is all-or-nothing. Even a fully paid inventory must

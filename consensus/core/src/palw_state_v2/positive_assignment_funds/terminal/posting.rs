@@ -214,17 +214,26 @@ impl Changes {
         if found != keys.len() {
             return None;
         }
+        drop(keys);
         let start = at?;
         let end = start.checked_add(found)?.checked_add(self.responses.len())?.checked_add(1)?;
-        self.check_entries(slot, record::interval(delta, slot.origin, start..end)?)?;
-        // Earlier partial spends in the same block can move this cursor.
-        // Once drained there is no later continuation or second write.
-        let funding = self.after.key().encode();
-        if delta
-            .entries
-            .get(end..)?
+        let interval = record::interval(delta, slot.origin, start..end)?;
+        self.check_entries(slot, interval)?;
+        // Earlier partial spends may move this cursor. After the Full
+        // neither its drained balance nor its paid C receipts may be
+        // overwritten, even if a later write restores the expected bytes.
+        // Borrow only keys from the already checked native interval.
+        let paid: std::collections::BTreeSet<&[u8]> = interval
             .iter()
-            .any(|entry| matches!(entry, PalwDeltaEntryV2::KernelRouteRow {table: KERNEL_AUX_TABLE, key, ..} if *key == funding))
+            .filter_map(|entry| match entry {
+                PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, .. } => Some(key.as_slice()),
+                _ => None,
+            })
+            .collect();
+        if paid.len() != self.responses.len().checked_add(1)?
+            || delta.entries.get(end..)?.iter().any(|entry| {
+                matches!(entry, PalwDeltaEntryV2::KernelRouteRow {table: KERNEL_AUX_TABLE, key, ..} if paid.contains(key.as_slice()))
+            })
         {
             return None;
         }
@@ -287,6 +296,16 @@ impl Changes {
         Ok(())
     }
 
+    pub(super) fn write_posted(&self, builder: &mut TransitionBuilder<'_>, posted: &record::Posted) -> Result<(), PalwStateV2Error> {
+        if builder.entries.len() != posted.interval.start {
+            return Err(mismatch());
+        }
+        self.write_checked(builder, &posted.slot, |_, written| {
+            posted.interval.start.checked_add(written.len()) == Some(posted.interval.end)
+        })
+    }
+
+    #[cfg(test)]
     pub(super) fn write(&self, builder: &mut TransitionBuilder<'_>, slot: &batch::Full) -> Result<(), PalwStateV2Error> {
         self.write_checked(builder, slot, |_, _| true)
     }

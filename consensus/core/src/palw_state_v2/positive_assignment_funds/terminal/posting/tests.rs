@@ -84,6 +84,17 @@ fn reopen_delta(b: &TransitionBuilder<'_>, from: usize, account: &Account<'_>, s
     assert_eq!(changes.locate(slot, &delta), Some(from..b.entries.len()));
     assert_eq!(record::paid_origin(account, changes.before.clone(), changes.after.clone()), Some(Some(slot.origin)));
     let end = delta.entries.len();
+    if slot.purpose == Purpose::CaseC {
+        let response = delta.entries[from..end]
+            .iter()
+            .find(|e| matches!(e, PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, .. }))
+            .unwrap()
+            .clone();
+        assert_ne!(response, delta.entries[end - 1]);
+        delta.entries.push(response);
+        assert!(changes.locate(slot, &delta).is_none());
+        delta.entries.truncate(end);
+    }
     delta.entries.push(delta.entries[from].clone());
     assert!(changes.locate(slot, &delta).is_none());
     delta.entries.truncate(end);
@@ -141,9 +152,13 @@ fn check_poster_archive(
         entries: entries.to_vec(),
     };
     let interval = start..entries.len();
+    let live = record::Posted::from_live_prefix(slot.clone(), boundary, root, start).unwrap();
     let cold = record::Posted::from_checkpoint(slot.clone(), boundary, interval.end as u64).unwrap();
     let forward = record::Posted::from_accepted(slot.clone(), account, &carrier, &delta).unwrap();
+    assert_eq!(borsh::to_vec(&live).unwrap(), borsh::to_vec(&cold).unwrap());
     assert_eq!(borsh::to_vec(&cold).unwrap(), borsh::to_vec(&forward).unwrap());
+    assert!(record::Posted::from_live_prefix(slot.clone(), boundary, root, start + 1).is_none());
+    assert!(record::Posted::from_live_prefix(slot.clone(), boundary, Hash64::from_u64_word(99), start).is_none());
     let mut changed = delta.clone();
     changed.entries.swap(interval.start, interval.start + 1);
     assert!(record::Posted::from_accepted(slot.clone(), account, &carrier, &changed).is_none());
@@ -215,7 +230,27 @@ fn full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balanc
     assert_eq!(collision, b.state.state_root());
     assert_eq!(b.entries.len(), from + 1);
     b.restore(save);
-    changes.write(&mut b, &slot).unwrap();
+    let script = tx.outputs[1].script_public_key.clone();
+    let inputs = [UtxoEntry::new(175, script.clone(), 10, false), UtxoEntry::new(10, script, 10, false)];
+    let boundary = AssignmentControlBoundaryV2::from_actual_data_v2(
+        slot.assignment,
+        slot.origin,
+        Hash64::from_u64_word(15),
+        prior,
+        from,
+        &inputs,
+        10,
+    )
+    .unwrap();
+    let mut posted = record::Posted::from_live_prefix(slot.clone(), boundary, prior, from).unwrap();
+    posted.interval.end += 1;
+    assert!(changes.write_posted(&mut b, &posted).is_err());
+    assert_eq!(b.state.state_root(), prior);
+    assert_eq!(b.entries.len(), from);
+    assert_eq!(origins(&b.state), Some(vec![]));
+    posted.interval.end -= 1;
+    changes.write_posted(&mut b, &posted).unwrap();
+    assert_eq!(posted.interval, from..b.entries.len());
     reopen_delta(&b, from, &account, &slot, &changes);
     check_poster_archive(&original, &tx, &account, &slot, &b.entries, from);
     let paid = b.state.state_root();
