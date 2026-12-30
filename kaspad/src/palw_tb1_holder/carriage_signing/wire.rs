@@ -188,7 +188,6 @@ pub(super) fn decode(mut bytes: &[u8]) -> io::Result<(Header, Vec<Transaction>)>
     if !bytes.is_empty()
         || header.hash != kaspa_consensus_core::hashing::header::hash(&header)
         || !txs[0].is_coinbase()
-        || !txs[0].outputs.is_empty()
         || txs[1..].iter().any(Transaction::is_coinbase)
         || txs.iter().any(|t| !t.id_is_current())
         || kaspa_consensus_core::merkle::calc_hash_merkle_root(txs.iter()) != header.hash_merkle_root
@@ -248,6 +247,8 @@ mod tests {
         };
         let mut txs = [Transaction::default(), Transaction::default()];
         txs[0].subnetwork_id = kaspa_consensus_core::subnets::SUBNETWORK_ID_COINBASE;
+        // A zero own subsidy does not suppress payouts from accepted parents.
+        txs[0].outputs.push(kaspa_consensus_core::tx::TransactionOutput::new(1, ScriptPublicKey::new(0, Default::default())));
         txs[1].payload = vec![7, 8, 9];
         for tx in &mut txs {
             tx.finalize()

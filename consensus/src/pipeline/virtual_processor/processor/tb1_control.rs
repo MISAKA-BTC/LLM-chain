@@ -110,7 +110,7 @@ impl VirtualStateProcessor {
             let state = self.palw_historical_state_checked_v1(child)?;
             let profile = params.palw_fast_final600_at(accepting.daa_score).ok_or_else(invalid)?;
             let clock =
-                profile.consensus_time(state.state().selected_rate_clock_ms()?.ok_or_else(invalid)?).map_err(io::Error::other)?.0;
+                profile.origin_ms.checked_add(state.state().selected_rate_clock_ms()?.ok_or_else(invalid)?).ok_or_else(invalid)?;
             self.with_accepted_link_inner_v1(child, |link, rows| {
                 let verified = pending.accepted_link(&accepting, link, rows)?;
                 let statement = verified.statement();

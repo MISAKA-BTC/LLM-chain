@@ -3984,7 +3984,7 @@ impl VirtualStateProcessor {
             .transpose().map_err(Self::minimal_reward_error_v1)?.flatten();
         let own_subsidy = if header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1 {
             if minimal_source.is_some() || self.native_redemption_params_v33.palw_tb1_carriage.is_none() {
-                return Err(RuleError::InvalidGc2Header("TB1 control cannot originate a reward".into()));
+                return Err(crate::errors::RuleError::InvalidGc2Header("TB1 control cannot originate a reward".into()));
             }
             0
         } else if let Some(source)=minimal_source {source.nominal_sompi}
