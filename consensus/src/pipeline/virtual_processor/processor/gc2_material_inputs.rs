@@ -60,6 +60,10 @@ impl Leg {
         point == TransactionOutpoint::new(self.id, 0) && self.payer == payer && self.change == gross
     }
 
+    pub(in super::super) fn matches_input(self, payer: Hash64, gross: u64) -> bool {
+        self.payer == payer && self.amount == gross
+    }
+
     pub(in super::super) fn created(self, coin: &UtxoEntry, accepted: u64) -> bool {
         !coin.is_coinbase
             && coin.block_daa_score == accepted

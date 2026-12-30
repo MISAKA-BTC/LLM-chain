@@ -226,7 +226,7 @@ impl Trail {
         }
         let producer = |id| origins.binary_search_by_key(&id, |pair| pair.0).ok().map(|i| origins[i].1);
         let archive = std::mem::take(&mut self.archived).0;
-        if origins.is_empty() && archive.is_empty() {
+        if origins.is_empty() && archive.is_empty() && self.related.is_none() {
             return Ok(());
         }
         // A quiet turn can be the only later witness to a response
@@ -243,10 +243,12 @@ impl Trail {
                         return Err(invalid("funded supplier turn differs from its material change"));
                     }
                     turn.observed_by[i] = Some(turn.observed_by[i].map_or(daa, |old| old.min(daa)));
-                } else if let Some(saved) = archive.get(&id)
-                    && (daa < saved.daa || !saved.leg.provides(point, payer, gross))
-                {
-                    return Err(invalid("funded supplier turn differs from archived material change"));
+                } else if let Some(saved) = archive.get(&id) {
+                    if daa < saved.daa || !saved.leg.provides(point, payer, gross) {
+                        return Err(invalid("funded supplier turn differs from archived material change"));
+                    }
+                } else if let Some(sources) = &mut self.related {
+                    sources.observe(at, daa, point, payer, gross)?;
                 }
             }
             Ok(())
@@ -321,6 +323,9 @@ impl Trail {
         child: Hash64,
         parent: Hash64,
     ) -> io::Result<()> {
+        if let Some(sources) = &mut self.related {
+            sources.reach(child)?;
+        }
         let (turn, _lease, related) = if let Some((turn, lease)) = self.turns.remove(&parent) {
             (turn, lease, false)
         } else if let Some(sources) = &mut self.related
@@ -524,6 +529,82 @@ mod tests {
             assert!(sources.remember(debit, Some(12)).is_err());
             assert!(sources.attach(&mut prior).is_err());
         }
+    }
+
+    #[test]
+    fn single_claim_unspent_external_pair_requires_both_creations_on_the_observed_edge() {
+        let (a, b) = (fixture(2), fixture(4));
+        let pair = [a, b].map(|l| TransactionOutpoint::new(l.id, 0));
+        let open = |child, payer, values| {
+            let mut trail = Trail::default();
+            trail.scope(h(61));
+            // No recorded spend by the subject. Its original quiet turn
+            // is the sole link to the two external change outputs.
+            trail.connect(10, |visit| visit(h(8), 12, payer, pair, values))?;
+            let mut prior = Turn::new(12, a, Some(b))?;
+            let sources = trail.related.as_mut().unwrap();
+            sources.reach(child)?;
+            sources.attach(&mut prior)?;
+            Ok::<_, io::Error>(prior)
+        };
+        assert!(open(h(9), h(5), [11, 11]).is_err()); // later creation at tied DAA
+        assert!(open(h(8), h(6), [11, 11]).is_err());
+        assert!(open(h(8), h(5), [11, 12]).is_err());
+        let change = |daa| UtxoEntry::new(11, p2pkh_mldsa87_spk(&h(5).as_bytes()), daa, false);
+        let partial = || {
+            let mut prior = open(h(8), h(5), [11, 11]).unwrap();
+            assert!(matches!(prior.change, [Change::Unclaimed, Change::Unclaimed]));
+            assert_eq!(prior.observed_by, [Some(12); 2]);
+            prior.observe(12, true, a.input, coin(11)).unwrap();
+            prior.observe(12, true, b.input, coin(11)).unwrap();
+            prior.observe(12, false, pair[0], change(12)).unwrap();
+            prior
+        };
+        assert!(partial().finish().is_err());
+        assert!(partial().observe(13, false, pair[1], change(13)).is_err());
+        let mut retry = partial();
+        retry.observe(12, false, pair[1], change(12)).unwrap();
+        retry.finish().unwrap();
+    }
+
+    #[test]
+    fn single_claim_external_change_must_survive_every_quiet_turn_before_its_only_spend() {
+        let source = fixture(3);
+        let point = TransactionOutpoint::new(source.id, 0);
+        let next = paid(1, point, 8, h(5));
+        let open = || {
+            let mut trail = Trail::default();
+            trail.scope(h(61));
+            trail
+                .connect(10, |visit| {
+                    let pair = [TransactionOutpoint::new(h(80), 7), point];
+                    visit(h(10), 15, h(5), pair, [7, 11])?;
+                    visit(h(8), 12, h(5), pair, [7, 11])
+                })
+                .unwrap();
+            trail.related.unwrap()
+        };
+        let producer = || Turn::new(12, source, None).unwrap();
+        let mut late = open();
+        late.reach(h(10)).unwrap();
+        assert!(late.attach(&mut producer()).is_err());
+        let mut spent = open();
+        spent.reach(h(10)).unwrap();
+        assert!(spent.remember(next, Some(12)).is_err());
+        assert!(open().remember(next, Some(13)).is_err());
+        // The original carrier can fall before this query's history.
+        // The spending input must still agree with the observation.
+        assert!(open().remember(paid(1, point, 8, h(6)), Some(10)).is_err());
+        assert!(open().remember(paid(1, point, 7, h(5)), Some(10)).is_err());
+        assert!(open().observe(h(11), 16, point, h(5), 12).is_err());
+        let mut valid = open();
+        valid.remember(next, Some(12)).unwrap();
+        valid.reach(h(10)).unwrap();
+        valid.reach(h(8)).unwrap();
+        let mut original = producer();
+        valid.attach(&mut original).unwrap();
+        assert_eq!(original.observed_by, [Some(12), None]);
+        assert!(matches!(original.change[0], Change::Required(Some(12))));
     }
 
     #[test]
