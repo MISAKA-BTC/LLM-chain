@@ -135,6 +135,16 @@ impl CheckedCaseJournalLinksV2 {
         source: &S,
         mut visitor: impl FnMut(CaseJournalRecordView<'_>) -> Result<(), V>,
     ) -> Result<(), CaseJournalVisitErrorV2<S::Error, V>> {
+        self.visit_forward_with_id(source, |_, record| visitor(record))
+    }
+
+    /// Expose the already verified storage key to the private writer.
+    /// The caller must still discard all writes on any later failure.
+    pub fn visit_forward_with_id<S: CaseJournalSourceV2, V>(
+        &self,
+        source: &S,
+        mut visitor: impl FnMut(Digest, CaseJournalRecordView<'_>) -> Result<(), V>,
+    ) -> Result<(), CaseJournalVisitErrorV2<S::Error, V>> {
         let mut raw = 0u64;
         let mut workspace = 0u64;
         for (offset, &head) in self.reverse_heads.iter().rev().enumerate() {
@@ -156,7 +166,7 @@ impl CheckedCaseJournalLinksV2 {
                     if sequence == self.pin.head.sequence {
                         check_latest(record, history, self.pin).map_err(CaseJournalVisitErrorV2::Chain)?;
                     }
-                    visitor(record).map_err(CaseJournalVisitErrorV2::Visitor)
+                    visitor(head, record).map_err(CaseJournalVisitErrorV2::Visitor)
                 })
                 .map_err(|error| CaseJournalVisitErrorV2::Chain(CaseJournalChainErrorV2::Source(error)))??;
         }

@@ -95,6 +95,20 @@ fn case_pin(
     Ok(Some(CaseJournalPinV2 { scope: r.result.scope, case, result, head }))
 }
 
+// Retain the typed missing key for a legacy snapshot that did not
+// carry journals. Cold startup still treats this as temporary unavailability.
+fn case_read_error(e: CaseJournalChainErrorV2<StoreError>) -> io::Error {
+    match e {
+        CaseJournalChainErrorV2::Source(missing @ StoreError::KeyNotFound(_)) => reader_store_io_error(missing),
+        other => fault(case_journal_fault_v2(other)),
+    }
+}
+
+fn case_bytes(work: u64, cap: u64, events: u64) -> io::Result<u64> {
+    let reads = events.checked_mul(2).ok_or_else(|| invalid("Case read count overflow"))?;
+    Ok(work.min(cap).checked_sub(reads).ok_or_else(|| wait("assigned Case journal read work"))? / 7)
+}
+
 fn check_case(
     store: &impl CaseJournalSourceV2<Error = StoreError>,
     state: Option<&PalwChainStateV2>,
@@ -102,7 +116,7 @@ fn check_case(
     pin: CaseJournalPinV2,
     heap: u64,
     work: u64,
-    mut visit: impl FnMut(CaseJournalRecordView<'_>) -> io::Result<()>,
+    mut visit: impl FnMut(Digest, CaseJournalRecordView<'_>) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut limits = case_journal_limits_v2(m).map_err(fault)?;
     let n = pin.head.sequence;
@@ -111,8 +125,7 @@ fn check_case(
     }
     // Two lookups and four hash passes, plus two decodes and the
     // forward inspection of each canonical event envelope.
-    let unique =
-        work.min(m.positive_policy.max_case_work).checked_sub(2 * n).ok_or_else(|| wait("assigned Case journal read work"))? / 7;
+    let unique = case_bytes(work, m.positive_policy.max_case_work, n)?;
     limits.max_total_record_bytes = limits.max_total_record_bytes.min(2 * unique);
     limits.max_index_bytes = n * size_of::<Digest>() as u64;
     let scratch = limits.max_index_bytes
@@ -123,9 +136,9 @@ fn check_case(
     }
     limits.record_limits.max_logical_heap_bytes = limits.record_limits.max_logical_heap_bytes.min(heap);
     let _scratch = reserve(scratch)?;
-    let links = check_case_journal_links_v2(store, pin, limits).map_err(|e| fault(case_journal_fault_v2(e)))?;
+    let links = check_case_journal_links_v2(store, pin, limits).map_err(|e| case_read_error(e))?;
     links
-        .visit_forward(store, |record| {
+        .visit_forward_with_id(store, |key, record| {
             let boundary = exact_case_boundary_v2(record).map_err(fault)?;
             if record.header().sequence == 1
                 && let Some(state) = state
@@ -133,10 +146,10 @@ fn check_case(
                 rooted_initial_assigned_case_bind_v2(state, m.assignment, record, boundary)
                     .map_err(|_| invalid("assigned Case does not start at the selected BindResult"))?;
             }
-            visit(record)
+            visit(key, record)
         })
         .map_err(|e| match e {
-            CaseJournalVisitErrorV2::Chain(e) => fault(case_journal_fault_v2(e)),
+            CaseJournalVisitErrorV2::Chain(e) => case_read_error(e),
             CaseJournalVisitErrorV2::Visitor(e) => e,
         })
 }
@@ -213,25 +226,25 @@ fn check_journals(
         if let Some((reader, batch)) = source {
             let frames = snapshot::receive_assignment(state, id, head.next_ordinal, limits, raw, reader)?;
             let report = store
-                .visit_selected_assignment_journal_v2(state, id, limits, Some(&open), Some((raw, &frames.records)), |h, bytes| {
-                    batch.assignment(h.id(), bytes)
+                .visit_selected_assignment_journal_v2(state, id, limits, Some(&open), Some((raw, &frames.records)), |key, _, bytes| {
+                    batch.assignment(key, bytes)
                 })
                 .map_err(reader_store_io_error)?;
             drop(frames);
             if let Some(pin) = pin {
                 let (heap, work) = case_budget(report.hash_work)?;
                 let records = snapshot::receive_case(reader, m, pin, work)?;
-                check_case(&records, Some(state), m, pin, heap, work, |r| {
-                    batch.case(r.head(), r.raw_bytes()).map_err(reader_store_io_error)
+                check_case(&records, Some(state), m, pin, heap, work, |key, r| {
+                    batch.case(key, r.raw_bytes()).map_err(reader_store_io_error)
                 })?;
             }
         } else {
             let report = store
-                .visit_selected_assignment_journal_v2(state, id, limits, Some(&open), None, |_, _| Ok(()))
+                .visit_selected_assignment_journal_v2(state, id, limits, Some(&open), None, |_, _, _| Ok(()))
                 .map_err(reader_store_io_error)?;
             if let Some(pin) = pin {
                 let (heap, work) = case_budget(report.hash_work)?;
-                check_case(store, Some(state), m, pin, heap, work, |_| Ok(()))?;
+                check_case(store, Some(state), m, pin, heap, work, |_, _| Ok(()))?;
             }
         }
         Ok(())
@@ -283,7 +296,7 @@ mod tests {
     fn missing_selected_case_material_waits_while_a_changed_pin_is_invalid() {
         use kaspa_consensus_core::palw_positive_journal_chain_v2::CaseJournalInvalidV2;
         use kaspa_database::prelude::DbKey;
-        let classify = |e| fault(case_journal_fault_v2(e)).kind();
+        let classify = |e| case_read_error(e).kind();
         assert_eq!(
             classify(CaseJournalChainErrorV2::Source(StoreError::KeyNotFound(DbKey::new(&[1], [2; 64])))),
             ErrorKind::WouldBlock

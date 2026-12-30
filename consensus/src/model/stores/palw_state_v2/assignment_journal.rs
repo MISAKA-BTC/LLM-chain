@@ -481,6 +481,14 @@ pub struct AssignmentJournalReadReportV2 {
     pub raw_bytes: u64,
     pub hash_work: u64,
 }
+impl AssignmentJournalReadReportV2 {
+    /// Both sender and reader reserve both identity domains on both passes.
+    /// Metadata additionally prices the original worker once per Assignment.
+    pub(crate) fn work_for(bytes: u64, worker_bytes: usize) -> Option<u64> {
+        bytes.checked_mul(4)?.checked_add(worker_bytes as u64)
+    }
+}
+
 impl DbPalwStateV2Store {
     /// Visit actual persisted bytes selected by the supplied CURRENT rooted
     /// state, in event order. This is data-integrity/availability diagnostics;
@@ -494,7 +502,7 @@ impl DbPalwStateV2Store {
         limits: AssignmentJournalReadLimitsV2,
         mut visit: impl FnMut(AssignmentJournalHeaderV2, &[u8]) -> StoreResult<()>,
     ) -> StoreResult<AssignmentJournalReadReportV2> {
-        self.visit_selected_assignment_journal_v2(state, assignment, limits, None, None, |header, raw| {
+        self.visit_selected_assignment_journal_v2(state, assignment, limits, None, None, |_, header, raw| {
             visit(header, &raw[ASSIGNMENT_JOURNAL_HEADER_BYTES_V2..])
         })
     }
@@ -530,7 +538,7 @@ impl DbPalwStateV2Store {
         limits: AssignmentJournalReadLimitsV2,
         open: Option<&AssignmentJournalRecordViewV2<'_>>,
         incoming: Option<(&[u8], &[Vec<u8>])>,
-        mut visit: impl FnMut(AssignmentJournalHeaderV2, &[u8]) -> StoreResult<()>,
+        mut visit: impl FnMut(Digest, AssignmentJournalHeaderV2, &[u8]) -> StoreResult<()>,
     ) -> StoreResult<AssignmentJournalReadReportV2> {
         if [limits.max_frames, limits.max_record_bytes, limits.max_total_raw_bytes, limits.max_work, limits.max_heap_bytes]
             .into_iter()
@@ -574,7 +582,12 @@ impl DbPalwStateV2Store {
                 _ => corrupt("current rooted Assignment frame chain invalid"),
             })?;
         let raw_bound = mul(extent.record_bytes, 2)?;
-        let mut hash_work = bound(mul(raw_bound, 2)?, limits.max_work)?;
+        let work = |worker| {
+            let total = AssignmentJournalReadReportV2::work_for(extent.record_bytes, worker)
+                .ok_or_else(|| capacity("journal work overflow"))?;
+            bound(total, limits.max_work)
+        };
+        let mut hash_work = work(0)?;
         let mut worker = None;
         let index = mul(head.next_ordinal, size_of::<Digest>() as u64)?;
         // The caller retains and deducts any separately pinned Open.
@@ -614,7 +627,7 @@ impl DbPalwStateV2Store {
                 }
                 if let Some((boundary, receipt)) = metadata(view)? {
                     if worker.is_none() {
-                        hash_work = bound(add(hash_work, rows.assignment.worker_key.len() as u64)?, limits.max_work)?;
+                        hash_work = work(rows.assignment.worker_key.len())?;
                         worker = Some(misaka_palw_positive_contract::identity::principal(&rows.assignment.worker_key));
                     }
                     if Some(receipt.provider) != worker {
@@ -655,7 +668,7 @@ impl DbPalwStateV2Store {
                 if view.header().id() != id {
                     return Err(corrupt("immutable frame identity changed"));
                 }
-                visit(view.header(), raw)
+                visit(id, view.header(), raw)
             })??;
         }
         if raw_bytes != raw_bound {

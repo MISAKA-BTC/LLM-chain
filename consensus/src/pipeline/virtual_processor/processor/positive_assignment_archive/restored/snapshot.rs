@@ -62,8 +62,15 @@ fn write_owner(store: &DbPalwStateV2Store, aux: &PositiveAuxRowsV2, a: &Assignme
                 .native_assignment_journal_storage_limit_v2()
                 .checked_sub(quote.record_bytes)
                 .ok_or_else(|| invalid("snapshot Open storage"))?;
-            let mut work =
+            let after_open =
                 policy.max_replay_work.min(m.custody.replay_work).checked_sub(quote.work).ok_or_else(|| wait("snapshot Open work"))?;
+            let remaining = |left, worker_bytes| {
+                use crate::model::stores::palw_state_v2::assignment_journal::AssignmentJournalReadReportV2;
+                let used = m.native_assignment_journal_storage_limit_v2().checked_sub(left)?;
+                after_open.checked_sub(AssignmentJournalReadReportV2::work_for(used, worker_bytes)?)
+            };
+            let mut worker_bytes = 0;
+            let mut work = remaining(left, worker_bytes).ok_or_else(|| wait("snapshot Open replay"))?;
             out.write_all(raw)?;
             let mut previous = first.header.id();
             for ordinal in 1..head.next_ordinal {
@@ -73,7 +80,10 @@ fn write_owner(store: &DbPalwStateV2Store, aux: &PositiveAuxRowsV2, a: &Assignme
                 }
                 let len = u64::from(f.header.payload_bytes) + ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
                 left = left.checked_sub(len).ok_or_else(|| invalid("snapshot history storage"))?;
-                work = work.checked_sub(2 * len).ok_or_else(|| wait("snapshot history work"))?;
+                if f.header.kind == AssignmentJournalEventKindV2::MetadataReceipt {
+                    worker_bytes = a.worker_key.len();
+                }
+                work = remaining(left, worker_bytes).ok_or_else(|| wait("snapshot history work"))?;
                 let _record = reserve(len)?;
                 previous = f.header.id();
                 store
@@ -97,7 +107,7 @@ fn write_owner(store: &DbPalwStateV2Store, aux: &PositiveAuxRowsV2, a: &Assignme
                     Some(m.positive_policy.max_case_heap_bytes),
                     OpenQuote::scratch_bytes() + quote.record_bytes,
                 )?;
-                check_case(store, None, m, pin, heap, work, |record| {
+                check_case(store, None, m, pin, heap, work, |_, record| {
                     let raw = record.raw_bytes();
                     let n = u32::try_from(raw.len()).map_err(|_| invalid("snapshot Case size"))?;
                     out.write_all(&n.to_le_bytes())?;
@@ -210,6 +220,23 @@ pub(super) fn receive_assignment(
     Ok(frames)
 }
 
+fn case_size(input: &mut PruningJournalsV2<'_>) -> io::Result<u64> {
+    let mut prefix = [0; 4];
+    if input.limit() < prefix.len() as u64 {
+        return Err(invalid("truncated snapshot Case length"));
+    }
+    // A short physical read within a verified extent remains a local I/O error.
+    input.read_exact(&mut prefix)?;
+    Ok(u64::from(u32::from_le_bytes(prefix)))
+}
+
+fn local_journal_error(e: io::Error) -> io::Error {
+    if matches!(e.get_ref().and_then(|inner| inner.downcast_ref::<StoreError>()), Some(StoreError::KeyNotFound(_))) {
+        return io::Error::new(ErrorKind::NotFound, e);
+    }
+    e
+}
+
 pub(super) fn receive_case(
     input: &mut PruningJournalsV2<'_>,
     m: &AssignmentAdmissionMaterialV2,
@@ -221,17 +248,19 @@ pub(super) fn receive_case(
     if count > limits.max_events {
         return Err(invalid("snapshot Case count"));
     }
-    let mut left =
-        (limits.max_total_record_bytes / 2).min(work.min(m.positive_policy.max_case_work).saturating_sub(count.saturating_mul(2)) / 7);
+    let mut left = limits.max_total_record_bytes / 2;
+    let mut room = case_bytes(work, m.positive_policy.max_case_work, count)?;
+    if room / (CASE_JOURNAL_MIN_RECORD_BYTES as u64) < count {
+        return Err(wait("snapshot Case replay budget"));
+    }
     let mut frames = Records::new(count, CASE_JOURNAL_MIN_RECORD_BYTES, input.limit().min(left))?;
     for _ in 0..count {
-        let mut prefix = [0; 4];
-        input.read_exact(&mut prefix)?;
-        let n = u64::from(u32::from_le_bytes(prefix));
+        let n = case_size(input)?;
         if n < CASE_JOURNAL_MIN_RECORD_BYTES as u64 || n > limits.record_limits.max_record_bytes {
             return Err(invalid("snapshot Case frame extent"));
         }
-        left = left.checked_sub(n).ok_or_else(|| invalid("snapshot Case original storage or work"))?;
+        left = left.checked_sub(n).ok_or_else(|| invalid("snapshot Case original storage"))?;
+        room = room.checked_sub(n).ok_or_else(|| wait("snapshot Case replay budget"))?;
         frames.push(input, n)?;
     }
     frames.lease.materialized_v1();
@@ -263,8 +292,10 @@ impl VirtualStateProcessor {
                 if self.is_consensus_exiting.load(Ordering::Acquire) {
                     return Err(ErrorKind::Interrupted.into());
                 }
-                let incoming = journals.as_deref_mut().map(|reader| (reader, &mut writes));
-                check_journals(store, state, a, incoming)
+                match journals.as_deref_mut() {
+                    Some(reader) => check_journals(store, state, a, Some((reader, &mut writes))),
+                    None => check_journals(store, state, a, None).map_err(local_journal_error),
+                }
             })?;
         }
         if journals.is_some_and(|reader| reader.limit() != 0) {
@@ -291,4 +322,47 @@ fn pruning_case_replays_the_same_bounded_records_backward_then_forward_without_d
         assert_eq!(read(2).unwrap(), bytes);
     }
     assert!(read(2).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_snapshot_reacquires_only_missing_originals_and_preserves_local_failures() {
+    use kaspa_database::prelude::DbKey;
+    let absent = || StoreError::KeyNotFound(DbKey::new(&[1], [2; 64]));
+    let from_case = case_read_error(CaseJournalChainErrorV2::Source(absent()));
+    assert_eq!(from_case.kind(), ErrorKind::WouldBlock);
+    assert_eq!(local_journal_error(from_case).kind(), ErrorKind::NotFound);
+    assert_eq!(local_journal_error(reader_store_io_error(absent())).kind(), ErrorKind::NotFound);
+    let busy = reader_store_io_error(StoreError::LocalResourceUnavailable("quota".into()));
+    assert_eq!(local_journal_error(busy).kind(), ErrorKind::WouldBlock);
+    assert_eq!(local_journal_error(invalid("control")).kind(), ErrorKind::InvalidData);
+}
+
+#[cfg(test)]
+#[test]
+fn snapshot_case_distinguishes_an_incomplete_prefix_from_a_truncated_local_file() {
+    let mut bytes = &[1u8, 2, 3][..];
+    for n in 0..4 {
+        let mut short = (&mut bytes as &mut dyn Read).take(n);
+        assert_eq!(case_size(&mut short).unwrap_err().kind(), ErrorKind::InvalidData);
+        assert_eq!(short.limit(), n);
+    }
+    let mut damaged = (&mut bytes as &mut dyn Read).take(4);
+    assert_eq!(case_size(&mut damaged).unwrap_err().kind(), ErrorKind::UnexpectedEof);
+}
+
+#[cfg(test)]
+#[test]
+fn pruning_replay_charges_open_both_passes_and_one_worker_before_case_bytes() {
+    use crate::model::stores::palw_state_v2::assignment_journal::AssignmentJournalReadReportV2 as Report;
+    let open = 100u64;
+    let metadata = 10u64;
+    assert_eq!(Report::work_for(open, 0), Some(400));
+    let spent = Report::work_for(open + 2 * metadata, 32).unwrap();
+    assert_eq!(spent, 512);
+    assert_eq!(Report::work_for(u64::MAX, 0), None);
+    assert_eq!(case_bytes(586 - spent, 100, 2).unwrap(), 10);
+    assert_eq!(case_bytes(585 - spent, 100, 2).unwrap(), 9);
+    assert_eq!(case_bytes(586 - spent, 73, 2).unwrap(), 9);
+    assert_eq!(case_bytes(3, 100, 2).unwrap_err().kind(), ErrorKind::WouldBlock);
 }
