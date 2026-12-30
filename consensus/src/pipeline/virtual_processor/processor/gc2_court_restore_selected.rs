@@ -212,6 +212,33 @@ fn paid_before_empty_turn(turn: (u64, Hash64), block: Hash64, score: impl FnOnce
     Ok(paid < turn.0)
 }
 
+// Below the pinned floor only compare headers for the exact IDs already
+// committed in the selected account. Above it join the ordinary branch
+// walk, including a different block at the floor DAA.
+fn released_turn_score(
+    floor: (Hash64, u64, u64),
+    block: Hash64,
+    daa: u64,
+    checked: impl FnOnce() -> io::Result<u64>,
+    retained: impl FnOnce() -> io::Result<u64>,
+) -> io::Result<u64> {
+    if block == floor.0 {
+        return if daa == floor.1 { Ok(floor.2) } else { Err(invalid("Court supplier turn differs from the history floor")) };
+    }
+    if daa > floor.1 {
+        let score = retained()?;
+        return if score > floor.2 { Ok(score) } else { Err(invalid("Court supplier turn precedes its retained interval")) };
+    }
+    let score = checked()?;
+    if score < floor.2 {
+        return Ok(score);
+    }
+    if daa == floor.1 && score > floor.2 && retained()? == score {
+        return Ok(score);
+    }
+    Err(invalid("Court supplier event conflicts with the pinned history floor"))
+}
+
 fn check_material_totals(
     account: &MaterialAccount,
     remaining: Option<[u64; 2]>,
@@ -626,8 +653,29 @@ impl<'a> History<'a> {
         history: Released<'_>,
         through: u64,
     ) -> io::Result<()> {
-        let Released::Published(book, records, _) = history else { return Ok(()) };
         let floor = self.selected.court_history_floor_v3();
+        let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
+        if let Some((block, daa)) = account.released_funded_tie_v3(state, row.claim)? {
+            let grant = state.qf1_supplier_funding(row.claim).ok_or_else(|| invalid("Court funded turn lost its fee grant"))?;
+            let vp = self.vp;
+            let mut score = |id| {
+                released_turn_score(
+                    floor,
+                    id,
+                    daa,
+                    || {
+                        let header = vp.headers_store.get_header(id).map_err(reader_store_io_error)?;
+                        check_history_header_v1(&header, id)?;
+                        check_event(row.original.daa, through, daa, None, header.daa_score, header.blue_score)?;
+                        Ok(header.blue_score)
+                    },
+                    || self.selected.court_event(id, daa, None),
+                )
+            };
+            let turn = (score(block)?, block);
+            account.check_funded_response_allowance_v3(grant, daa, |paid| paid_before_empty_turn(turn, paid, || score(paid)))?;
+        }
+        let Released::Published(book, records, _) = history else { return Ok(()) };
         let Some(start) = retained_supplier_start(row, floor, |at| {
             let header = self.vp.headers_store.get_header(at.block).map_err(reader_store_io_error)?;
             check_history_header_v1(&header, at.block)?;
@@ -639,7 +687,6 @@ impl<'a> History<'a> {
         };
         let approval = self.position(start, row.original.daa, through)?;
         let certified = row.certificate.map(|(p, _)| self.position(p, start.daa, through)).transpose()?;
-        let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
         self.check_publications(book, approval, certified, &account)?;
         self.carrier_debits(records, floor.2, start.daa, through)?;
         Ok(())
@@ -981,6 +1028,24 @@ mod tests {
         assert!(check(due, 2, 1, 1).is_err());
         assert!(check(due, 3, 2, 1).is_err());
         assert!(check(due, 3, 1, 0).is_err());
+    }
+
+    #[test]
+    fn released_response_charge_at_the_floor_reopens_only_the_retained_side_of_a_tie() {
+        let h = Hash64::from_u64_word;
+        let floor = (h(3), 10, 21);
+        let unused = || -> io::Result<u64> { panic!("unnecessary history read") };
+        assert_eq!(released_turn_score(floor, h(1), 9, || Ok(19), unused).unwrap(), 19);
+        assert_eq!(released_turn_score(floor, h(2), 10, || Ok(20), unused).unwrap(), 20);
+        assert_eq!(released_turn_score(floor, h(3), 10, unused, unused).unwrap(), 21);
+        assert_eq!(released_turn_score(floor, h(4), 10, || Ok(22), || Ok(22)).unwrap(), 22);
+        assert_eq!(released_turn_score(floor, h(5), 11, unused, || Ok(23)).unwrap(), 23);
+        assert!(released_turn_score(floor, h(3), 9, unused, unused).is_err());
+        assert!(released_turn_score(floor, h(1), 9, || Ok(22), unused).is_err());
+        assert!(released_turn_score(floor, h(2), 10, || Ok(21), unused).is_err());
+        assert!(released_turn_score(floor, h(4), 10, || Ok(22), || Ok(23)).is_err());
+        let missing = released_turn_score(floor, h(2), 10, || Err(io::ErrorKind::WouldBlock.into()), unused);
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]

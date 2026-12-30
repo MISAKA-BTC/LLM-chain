@@ -280,6 +280,80 @@ pub(super) fn check(
 }
 
 impl court::MaterialAccount {
+    // The paired change chain already checked by Account::derive is
+    // ordered even across a DAA plateau. Walk it backwards once. Fees
+    // creating the observed outputs precede the turn and those consuming
+    // them follow it. Independent payments have no such ordering.
+    pub(super) fn needs_order(&self, grant: SupplierFunding, daa: u64, observed: Pair) -> io::Result<bool> {
+        let funding = self.responses.ok_or_else(invalid)?;
+        let fee = grant.total_fee().ok_or_else(invalid)?;
+        let mut left = funding.maximum.checked_sub(fee).ok_or_else(invalid)?;
+        let mut tied = 0u64;
+        for charge in self.charges.values().filter(|p| p.response && p.payer == funding.payer) {
+            if charge.daa < daa {
+                left = left.checked_sub(charge.amount).ok_or_else(invalid)?;
+            } else if charge.daa == daa {
+                tied = tied.checked_add(charge.amount).ok_or_else(invalid)?;
+            }
+        }
+        if tied <= left {
+            return Ok(false);
+        }
+        let mut current = funding.current;
+        let mut before = false;
+        let mut remaining = self.charges.len() / 2;
+        while current != funding.original {
+            remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
+            before |= current == observed;
+            let [a, b] = current.map(|p| self.charges.get(&p.transaction_id).copied());
+            let (a, b) = (a.ok_or_else(invalid)?, b.ok_or_else(invalid)?);
+            if !response_handoff(grant, funding.payer, a, b) || before && a.daa > daa || !before && a.daa < daa {
+                return Err(invalid());
+            }
+            if a.daa == daa {
+                let amount = a.amount.checked_add(b.amount).ok_or_else(invalid)?;
+                tied = tied.checked_sub(amount).ok_or_else(invalid)?;
+                if before {
+                    left = left.checked_sub(amount).ok_or_else(invalid)?;
+                }
+            }
+            current = [a.input, b.input];
+        }
+        if !before && observed != funding.original {
+            return Err(invalid());
+        }
+        Ok(tied > left)
+    }
+
+    /// After custody release, ask for the exact selected order only if
+    /// independent payments can change the last funded turn's eligibility.
+    pub fn released_funded_tie_v3(&self, state: &State, claim: Hash64) -> io::Result<Option<(Hash64, u64)>> {
+        let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
+        let grant: SupplierFunding = get(route, public_key(SUPPLIER_FUNDING, claim))?.ok_or_else(invalid)?;
+        let funding = self.responses.ok_or_else(invalid)?;
+        if funding.original != grant.inputs {
+            return Err(invalid());
+        }
+        if funding.remaining >= grant.total_fee().ok_or_else(invalid)? {
+            return Ok(None);
+        }
+        let mut last = None;
+        for &actor in self.duties.keys() {
+            let Some((block, pair)) = get::<(Hash64, Pair)>(route, scoped(MATERIAL_FUNDED_INPUTS, claim, actor))? else {
+                continue;
+            };
+            let (empty, daa) = state.qf1_material_empty_block(claim, actor).ok_or_else(invalid)?;
+            if block != empty {
+                return Err(invalid());
+            }
+            if last.is_none_or(|(_, prior, _)| daa > prior) {
+                last = Some((block, daa, pair));
+            }
+        }
+        let Some((block, daa, pair)) = last else { return Ok(None) };
+        Ok(self.needs_order(grant, daa, pair)?.then_some((block, daa)))
+    }
+
     /// The signed allowance never increases. Only the last funded turn
     /// needs a prefix sum. A voluntary response from another input still
     /// spends the signer's allowance, including its separately paid leg.

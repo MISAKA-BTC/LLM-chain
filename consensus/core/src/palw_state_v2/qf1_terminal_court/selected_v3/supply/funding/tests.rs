@@ -108,6 +108,51 @@ fn response_pair_replays_by_input_even_at_equal_clocks_and_third_parties_do_not_
 }
 
 #[test]
+fn released_funded_turn_uses_the_change_chain_before_requesting_tied_headers() {
+    use crate::palw_state_v2::qf1_terminal_court::{MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_INPUTS};
+    let (claim, actor, block) = (h(91), h(92), h(93));
+    let (_, _, terms, grant) = frozen();
+    let mut account = Account::default();
+    account
+        .record(
+            actor,
+            Duty {
+                owner: (h(74), terms.bond, terms.lot),
+                deadline: 111,
+                request: Observed { daa: 95, ..at(73) },
+                paid: reply(35, 37, 9),
+                reply: None,
+                inconclusive: None,
+            },
+        )
+        .unwrap();
+    // 33 total, 11 per pair. All three responses are at the same DAA.
+    // Reconstruct from the spend chain, regardless of page order.
+    for (from, to, id) in [(13, 15, 22), (7, 11, 23), (11, 13, 21)] {
+        account.record_fees(at(id), reply(from, to, 2), true).unwrap();
+    }
+    let mut r = route();
+    let scoped = |tag: &[u8; 8]| (TABLE, [tag.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat());
+    r.aux.insert((TABLE, public_key(SUPPLIER_FUNDING, claim)), borsh::to_vec(&grant).unwrap());
+    r.aux.insert(scoped(MATERIAL_EMPTY_BLOCK), borsh::to_vec(&(block, 100u64)).unwrap());
+    let mut state = State::genesis();
+    state.kernel_route = Some(r);
+    let mut check = |account: &mut Account, pair| {
+        account.receipts.responses = Some(account.derive(h(2), terms, grant, false).unwrap());
+        state.kernel_route.as_mut().unwrap().aux.insert(scoped(MATERIAL_FUNDED_INPUTS), borsh::to_vec(&(block, pair)).unwrap());
+        account.receipts.released_funded_tie_v3(&state, claim)
+    };
+    assert_eq!(check(&mut account, grant.inputs).unwrap(), None);
+    assert_eq!(check(&mut account, inputs(13)).unwrap(), None);
+    assert!(check(&mut account, inputs(15)).is_err());
+    // A separate voluntary payment by the supplier can matter only
+    // when it crosses the remaining margin.
+    account.record_fees(at(24), reply(41, 43, 2), true).unwrap();
+    assert_eq!(check(&mut account, inputs(11)).unwrap(), None);
+    assert_eq!(check(&mut account, inputs(13)).unwrap(), Some((block, 100)));
+}
+
+#[test]
 fn funded_turn_reopens_the_signed_allowance_before_a_tied_voluntary_reference_fee() {
     let (_, _, terms, grant) = frozen();
     let mut account = Account::default();
