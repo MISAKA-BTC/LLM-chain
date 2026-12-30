@@ -208,6 +208,49 @@ impl<'a> UtxoArchiveViewV2<'a> {
         Ok(changed)
     }
 
+    /// Account for the physical outputs of one original transaction. A
+    /// later accepted spend in this same block cancels its addition in
+    /// the net diff. The caller must resolve every remaining false slot
+    /// from that suffix before accepting any of these observations.
+    pub(crate) fn original_outputs_v2(
+        &self,
+        tx: &kaspa_consensus_core::tx::Transaction,
+        daa: u64,
+        seen: &mut [bool],
+    ) -> Result<(), StoreError> {
+        let mismatch = || StoreError::DataInconsistency("archived UTXO differs from original output".into());
+        if seen.len() != tx.outputs.len() || seen.iter().any(|v| *v) {
+            return Err(mismatch());
+        }
+        let id = tx.id();
+        let mut removed = self.removed;
+        visit_utxo_map_v2(&mut removed, |at, _| {
+            if at.transaction_id == id {
+                return Err(mismatch());
+            }
+            Ok(())
+        })?;
+        let mut added = self.added;
+        visit_utxo_map_v2(&mut added, |at, coin| {
+            if at.transaction_id != id {
+                return Ok(());
+            }
+            let index = at.index as usize;
+            let output = tx.outputs.get(index).ok_or_else(mismatch)?;
+            if seen[index]
+                || coin.daa != daa
+                || coin.coinbase != tx.is_coinbase()
+                || coin.amount != output.value
+                || coin.version != output.script_public_key.version()
+                || coin.script != output.script_public_key.script()
+            {
+                return Err(mismatch());
+            }
+            seen[index] = true;
+            Ok(())
+        })
+    }
+
     /// A consumed input cannot remain in the additions, including a
     /// same-prefix creation which must cancel out of both maps.
     pub(crate) fn spent_input_v2(&self, point: TransactionOutpoint) -> Result<Option<ArchiveUtxoEntryV2<'a>>, StoreError> {
@@ -274,6 +317,39 @@ fn visit_utxo_map_v2<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_assignment_outputs_keep_their_indices_scripts_and_acceptance_clock() {
+        use kaspa_consensus_core::{
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            tx::{Transaction, TransactionOutput},
+        };
+        let script = ScriptPublicKey::new(3, [0x51; 9].as_slice().into());
+        let out = TransactionOutput::new(23, script.clone());
+        let tx = Transaction::new(0, vec![], vec![out.clone(), out], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![]);
+        let at = |i| TransactionOutpoint::new(tx.id(), i);
+        let coin = UtxoEntry::new(23, script, 27, false);
+        let check = |add: Vec<(TransactionOutpoint, UtxoEntry)>, remove: Vec<(TransactionOutpoint, UtxoEntry)>| {
+            let raw = bincode::serialize(&(add, remove)).unwrap();
+            let mut seen = [false; 2];
+            UtxoArchiveViewV2::new(&raw).unwrap().original_outputs_v2(&tx, 27, &mut seen).map(|_| seen)
+        };
+        let row = |index| (at(index), coin.clone());
+        assert_eq!(check(vec![row(1), row(0)], vec![]).unwrap(), [true, true]);
+        assert_eq!(check(vec![row(1)], vec![]).unwrap(), [false, true]);
+        assert!(check(vec![row(1), row(1)], vec![]).is_err());
+        assert!(check(vec![row(2)], vec![]).is_err());
+        assert!(check(vec![row(0)], vec![row(1)]).is_err());
+        for changed in [
+            UtxoEntry { amount: 24, ..coin.clone() },
+            UtxoEntry { block_daa_score: 26, ..coin.clone() },
+            UtxoEntry { is_coinbase: true, ..coin.clone() },
+            UtxoEntry { script_public_key: ScriptPublicKey::new(4, [0x51; 9].as_slice().into()), ..coin.clone() },
+            UtxoEntry { script_public_key: ScriptPublicKey::new(3, [0x52; 9].as_slice().into()), ..coin.clone() },
+        ] {
+            assert!(check(vec![row(0), (at(1), changed)], vec![]).is_err());
+        }
+    }
 
     #[test]
     fn assignment_spent_input_cannot_survive_the_net_change_at_the_same_index() {

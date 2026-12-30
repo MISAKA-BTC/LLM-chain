@@ -181,6 +181,32 @@ impl<'a> AcceptanceArchiveViewV2<'a> {
         self.0.len() as u64
     }
 
+    /// Bind the original to its unique physical position before using
+    /// the surrounding accepted order. A visitor can stop on error.
+    fn relative_v2(
+        &self,
+        at: u32,
+        (carrier, index, id): (BlockHash, u32, BlockHash),
+        mut stop: impl FnMut(bool, ArchiveOriginV2) -> bool,
+    ) -> Result<(), StoreError> {
+        let mut pinned = false;
+        let mut conflict = false;
+        visit_acceptance_bytes_v2(self.0, |ordinal, origin| {
+            let here = ordinal == u64::from(at);
+            let same = origin.0 == carrier && origin.1.index_within_block == index;
+            if here || same || origin.1.transaction_id == id {
+                pinned = here && same && origin.1.transaction_id == id;
+                conflict = !pinned;
+                return conflict;
+            }
+            stop(ordinal < u64::from(at), origin)
+        })?;
+        if conflict || !pinned {
+            return Err(StoreError::DataInconsistency("archived transaction position differs".into()));
+        }
+        Ok(())
+    }
+
     /// The archived input may refer to a transaction earlier in the same
     /// accepting prefix. The bound is exclusive and spans all mergeset blocks.
     /// Scan the tail too. A repeated creator or a creation after the
@@ -188,30 +214,51 @@ impl<'a> AcceptanceArchiveViewV2<'a> {
     pub(crate) fn input_creator_v2(
         &self,
         before: u32,
-        (carrier, index, spender): (BlockHash, u32, BlockHash),
+        spender: (BlockHash, u32, BlockHash),
         transaction: kaspa_consensus_core::TransactionId,
     ) -> Result<Option<ArchiveOriginV2>, StoreError> {
         let mut found = None;
-        let mut conflict = false;
-        let mut pinned = false;
-        visit_acceptance_bytes_v2(self.0, |ordinal, origin| {
-            let at = ordinal == u64::from(before);
-            if at || origin.1.transaction_id == spender || (origin.0 == carrier && origin.1.index_within_block == index) {
-                pinned = at && origin.0 == carrier && origin.1.index_within_block == index && origin.1.transaction_id == spender;
-                if !pinned {
-                    conflict = true;
-                    return true;
-                }
-            }
+        let mut conflict = spender.2 == transaction;
+        self.relative_v2(before, spender, |earlier, origin| {
             if origin.1.transaction_id == transaction {
-                conflict = ordinal >= u64::from(before) || found.replace(origin).is_some();
+                conflict = !earlier || found.replace(origin).is_some();
             }
             conflict
         })?;
-        if conflict || !pinned {
-            return Err(StoreError::DataInconsistency("archived spender or unique earlier creator differs".into()));
+        if conflict {
+            return Err(StoreError::DataInconsistency("archived input lacks a unique earlier creator".into()));
         }
         Ok(found)
+    }
+
+    pub(crate) fn visit_output_suffix_v2(
+        &self,
+        after: u32,
+        producer: (BlockHash, u32, BlockHash),
+        mut stop: impl FnMut(BlockHash, &mut dyn Iterator<Item = Result<AcceptedTxEntry, StoreError>>) -> bool,
+    ) -> Result<(), StoreError> {
+        // Pin the producer across all groups before opening any other
+        // body. The second pass lends one ordered group at a time.
+        let mut invalid_order = false;
+        self.relative_v2(after, producer, |earlier, (block, row)| {
+            invalid_order = !earlier && (row.index_within_block == 0 || (block == producer.0 && row.index_within_block <= producer.1));
+            invalid_order
+        })?;
+        if invalid_order {
+            return Err(StoreError::DataInconsistency("invalid original output suffix order".into()));
+        }
+        let mut skip = u64::from(after) + 1;
+        visit_acceptance_groups_v2(self.0, |block, count, entries| {
+            if skip >= count {
+                skip -= count;
+                return Ok(false);
+            }
+            for _ in 0..skip {
+                entries.next().ok_or_else(|| StoreError::DataInconsistency("truncated acceptance prefix".into()))??;
+            }
+            skip = 0;
+            Ok(stop(block, entries))
+        })
     }
 }
 
@@ -229,7 +276,23 @@ fn accepted_origin_from_bytes_v2(raw: &[u8], ordinal: u32) -> Result<Option<Arch
 /// bincode v1 fixed-int sequence and byte-string framing. Both BlockHash
 /// and TransactionId serialize as a length-prefixed Hash64. Only a validated
 /// view uses early exit, so a bad tail cannot pass an ordinal lookup.
-fn visit_acceptance_bytes_v2(mut raw: &[u8], mut stop: impl FnMut(u64, ArchiveOriginV2) -> bool) -> Result<(), StoreError> {
+fn visit_acceptance_bytes_v2(raw: &[u8], mut stop: impl FnMut(u64, ArchiveOriginV2) -> bool) -> Result<(), StoreError> {
+    let mut ordinal = 0u64;
+    visit_acceptance_groups_v2(raw, |block, _, rows| {
+        for row in rows {
+            if stop(ordinal, (block, row?)) {
+                return Ok(true);
+            }
+            ordinal = ordinal.checked_add(1).ok_or_else(|| StoreError::DataInconsistency("acceptance ordinal overflow".into()))?;
+        }
+        Ok(false)
+    })
+}
+
+fn visit_acceptance_groups_v2(
+    mut raw: &[u8],
+    mut group: impl FnMut(BlockHash, u64, &mut dyn Iterator<Item = Result<AcceptedTxEntry, StoreError>>) -> Result<bool, StoreError>,
+) -> Result<(), StoreError> {
     fn invalid() -> StoreError {
         StoreError::DataInconsistency("malformed accepted origin record".into())
     }
@@ -247,20 +310,19 @@ fn visit_acceptance_bytes_v2(mut raw: &[u8], mut stop: impl FnMut(u64, ArchiveOr
 
     const ENTRY_BYTES: usize = 8 + 64 + 4;
     let count = u64::from_le_bytes(take(&mut raw)?);
-    let mut ordinal = 0u64;
     for _ in 0..count {
         let block = hash(&mut raw)?;
         let entries = u64::from_le_bytes(take(&mut raw)?);
         let extent = usize::try_from(entries).ok().and_then(|n| n.checked_mul(ENTRY_BYTES)).ok_or_else(invalid)?;
         let (body, tail) = raw.split_at_checked(extent).ok_or_else(invalid)?;
         raw = tail;
-        for mut entry in body.chunks_exact(ENTRY_BYTES) {
+        let mut rows = body.chunks_exact(ENTRY_BYTES).map(|mut entry| {
             let transaction_id = hash(&mut entry)?;
             let index_within_block = u32::from_le_bytes(take(&mut entry)?);
-            if stop(ordinal, (block, AcceptedTxEntry { transaction_id, index_within_block })) {
-                return Ok(());
-            }
-            ordinal = ordinal.checked_add(1).ok_or_else(invalid)?;
+            Ok(AcceptedTxEntry { transaction_id, index_within_block })
+        });
+        if group(block, entries, &mut rows)? {
+            return Ok(());
         }
     }
     if !raw.is_empty() {
@@ -331,6 +393,36 @@ mod tests {
         trailing.push(0);
         assert!(check_gc2_acceptance_extent_v1(&trailing, limits).is_err());
         assert!(check_gc2_acceptance_extent_v1(&raw[..raw.len() - 1], limits).is_err());
+    }
+
+    #[test]
+    fn assignment_output_suffix_starts_after_the_exact_original_across_groups() {
+        let h = BlockHash::from_u64_word;
+        let group = |n, ids: &[u64]| MergesetBlockAcceptanceData {
+            block_hash: h(n),
+            accepted_transactions: ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| AcceptedTxEntry { transaction_id: h(*id), index_within_block: i as u32 + 1 })
+                .collect(),
+        };
+        let raw = bincode::serialize(&vec![group(1, &[4, 5, 6]), group(2, &[]), group(3, &[7])]).unwrap();
+        let archive = AcceptanceArchiveViewV2::new(&raw).unwrap();
+        let at = (h(1), 2, h(5));
+        let mut visits = Vec::new();
+        archive
+            .visit_output_suffix_v2(1, at, |block, rows| {
+                visits.extend(rows.map(|row| (block, row.unwrap().transaction_id)));
+                false
+            })
+            .unwrap();
+        assert_eq!(visits, [(h(1), h(6)), (h(3), h(7))]);
+        assert!(archive.visit_output_suffix_v2(2, at, |_, _| false).is_err());
+        assert!(archive.input_creator_v2(1, at, h(5)).is_err());
+        let reversed = bincode::serialize(&vec![group(1, &[4, 5]), group(1, &[6])]).unwrap();
+        assert!(AcceptanceArchiveViewV2::new(&reversed).unwrap().visit_output_suffix_v2(1, at, |_, _| false).is_err());
+        let repeated = bincode::serialize(&vec![group(1, &[4, 5, 6]), group(3, &[5])]).unwrap();
+        assert!(AcceptanceArchiveViewV2::new(&repeated).unwrap().visit_output_suffix_v2(1, at, |_, _| false).is_err());
     }
 
     #[test]

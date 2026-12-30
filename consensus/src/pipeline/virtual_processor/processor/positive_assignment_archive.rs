@@ -658,19 +658,101 @@ pub(in crate::pipeline::virtual_processor) fn tir_registration_admission_bytes_v
     Some(bytes)
 }
 
-fn original_input_replay_work_v2(acceptance_bytes: u64, inputs: u64) -> Result<u64, NativeAssignmentArchiveErrorV2> {
-    // Each input may walk the pinned record twice. Count empty mergeset
-    // blocks as well as accepted entries, plus the duplicate input check.
+fn original_carriage_work_v2(acceptance_bytes: u64, inputs: u64, outputs: u64) -> Result<u64, NativeAssignmentArchiveErrorV2> {
+    // Two creator lookups per input, the duplicate input check and
+    // output slots. Price suffix scans only when an output nets out.
     acceptance_bytes
         .checked_mul(2)
         .and_then(|n| n.checked_add(inputs))
         .and_then(|n| n.checked_mul(inputs))
-        .ok_or(NativeAssignmentArchiveErrorV2::Invalid("native input replay work overflow"))
+        .and_then(|n| n.checked_add(outputs.checked_mul(4)?))
+        .ok_or(NativeAssignmentArchiveErrorV2::Invalid("native carriage replay work overflow"))
 }
 
 fn utxo_diff_scans_v2(inputs: u64) -> Result<u64, NativeAssignmentArchiveErrorV2> {
-    // Validate once, then price both passes for every requested outpoint.
-    inputs.checked_mul(2).and_then(|n| n.checked_add(1)).ok_or(NativeAssignmentArchiveErrorV2::Invalid("UTXO replay work overflow"))
+    // Validate once, check all outputs in one scan, then price both
+    // passes for every requested input.
+    inputs.checked_mul(2).and_then(|n| n.checked_add(2)).ok_or(NativeAssignmentArchiveErrorV2::Invalid("UTXO replay work overflow"))
+}
+
+// Only an actual later accepted transaction can account for an output
+// missing from the net diff. A transaction on another branch, or a live
+// lookup after a later block spent it, is never evidence for this step.
+fn original_output_spend_v2(
+    source: BlockHash,
+    seen: &mut [bool],
+    expected: BlockHash,
+    spender: &kaspa_consensus_core::tx::Transaction,
+) -> Result<(), NativeAssignmentArchiveErrorV2> {
+    use NativeAssignmentArchiveErrorV2 as E;
+    if spender.is_coinbase() || !spender.id_is_current() || spender.id() != expected || expected == source {
+        return Err(E::Invalid("later accepted spender identity"));
+    }
+    for point in spender.inputs.iter().map(|input| input.previous_outpoint).filter(|p| p.transaction_id == source) {
+        let slot = seen.get_mut(point.index as usize).ok_or(E::Invalid("later spend outside the original output range"))?;
+        if std::mem::replace(slot, true) {
+            return Err(E::Invalid("duplicate or still-live same-step output spend"));
+        }
+    }
+    Ok(())
+}
+
+fn reconcile_original_outputs_v2(
+    acceptance: &AcceptanceArchiveViewV2<'_>,
+    diff: &UtxoArchiveViewV2<'_>,
+    (origin, index): (AcceptedOrigin, u32),
+    tx: &kaspa_consensus_core::tx::Transaction,
+    heap: u64,
+    vp: &VirtualStateProcessor,
+    work: &mut u64,
+    mut reads: Option<&mut u64>,
+) -> Result<(), NativeAssignmentArchiveErrorV2> {
+    use NativeAssignmentArchiveErrorV2 as E;
+    let bytes =
+        (tx.outputs.len() as u64).checked_add(size_of::<Vec<bool>>() as u64).ok_or(E::Invalid("original output slots overflow"))?;
+    let remaining = heap.checked_sub(bytes).ok_or(E::Unavailable("original output scratch cap"))?;
+    let lease = reserve_native_pending_requests_v1(bytes).map_err(E::Resource)?.ok_or(E::Unavailable("original output scratch"))?;
+    let mut seen = Vec::new();
+    seen.try_reserve_exact(tx.outputs.len()).map_err(|_| E::Unavailable("original output allocation"))?;
+    if seen.capacity() > tx.outputs.len() {
+        return Err(E::Unavailable("original output allocation exceeds quote"));
+    }
+    seen.resize(tx.outputs.len(), false);
+    lease.materialized_v1();
+    diff.original_outputs_v2(tx, origin.accepted_daa, &mut seen)
+        .map_err(|e| archive_store_fault_v2(e, "original output differs from accepted UTXO addition"))?;
+    if seen.iter().all(|v| *v) {
+        return Ok(());
+    }
+    // Recheck the original's position, then reopen all later groups.
+    charge_archive_work_v2(work, acceptance.byte_len_v2().checked_mul(2).ok_or(E::Invalid("suffix work overflow"))?)?;
+    let mut result = Ok(());
+    let at = (BlockHash::from_bytes(origin.carrier_block.0), index, tx.id());
+    acceptance
+        .visit_output_suffix_v2(origin.accepted_tx_ordinal, at, |block, rows| {
+            result = (|| {
+                if let Some(left) = reads.as_deref_mut() {
+                    *left = left.checked_sub(1).ok_or(E::Unavailable("relay suffix read cap"))?;
+                }
+                let extent = vp
+                    .block_transactions_store
+                    .visit_archive_suffix_v2(block, rows, *work / 2, remaining, |id, spender| {
+                        original_output_spend_v2(tx.id(), &mut seen, id, spender)
+                            .map_err(|_| StoreError::DataInconsistency("original same-step output spend differs".into()))
+                    })
+                    .map_err(|e| archive_store_fault_v2(e, "original output spender archive"))?;
+                charge_archive_work_v2(work, extent * 2)
+            })();
+            // Include the entire suffix even after the last missing slot
+            // was found, so a second consumer cannot be hidden by ordering.
+            result.is_err()
+        })
+        .map_err(|e| archive_store_fault_v2(e, "original output acceptance suffix"))?;
+    result?;
+    if seen.iter().any(|v| !*v) {
+        return Err(E::Invalid("accepted output has neither a physical addition nor a same-step spend"));
+    }
+    Ok(())
 }
 
 fn exact_case_boundary_v2(record: CaseJournalRecordView<'_>) -> Result<AssignmentCaseBoundaryV2, NativeAssignmentArchiveErrorV2> {
@@ -2061,7 +2143,10 @@ impl VirtualStateProcessor {
         }
         // Bound both scans for same-prefix creators, plus the duplicate-input
         // check, before calling the shared populated-input reconstruction.
-        charge_archive_work_v2(&mut remaining_work, original_input_replay_work_v2(acceptance_bytes, tx.inputs.len() as u64)?)?;
+        charge_archive_work_v2(
+            &mut remaining_work,
+            original_carriage_work_v2(acceptance_bytes, tx.inputs.len() as u64, tx.outputs.len() as u64)?,
+        )?;
         let scans = utxo_diff_scans_v2(tx.inputs.len() as u64)?;
         let (entries, lease, retained_heap) = self
             .utxo_diffs_store
@@ -2075,7 +2160,8 @@ impl VirtualStateProcessor {
                             tx,
                             maximum_heap,
                             (size_of::<NativeAcceptedCaseCarriageV2>() + size_of::<[usize; 2]>()) as u64,
-                            |creator, index, heap| self.read_archive_transaction_v2(creator, index, heap, &mut remaining_work),
+                            &mut remaining_work,
+                            None,
                         )
                     })
                     .map_err(|error| archive_store_fault_v2(error, "bounded original acceptance archive"))?
@@ -2362,7 +2448,7 @@ impl VirtualStateProcessor {
         let acceptance_bytes = replay.acceptance_bytes;
         replay.charge(1, acceptance_bytes)?;
 
-        replay.charge(0, original_input_replay_work_v2(acceptance_bytes, tx.inputs.len() as u64)?)?;
+        replay.charge(0, original_carriage_work_v2(acceptance_bytes, tx.inputs.len() as u64, tx.outputs.len() as u64)?)?;
         let scans = utxo_diff_scans_v2(tx.inputs.len() as u64)?;
         replay.charge(1, 0)?;
         let (entries, lease, retained_heap) = self
@@ -2377,10 +2463,8 @@ impl VirtualStateProcessor {
                             tx,
                             input_heap,
                             0,
-                            |creator, index, heap| {
-                                replay.charge(1, 0)?;
-                                self.read_archive_transaction_v2(creator, index, heap, &mut replay.remaining_work)
-                            },
+                            &mut replay.remaining_work,
+                            Some(&mut replay.remaining_reads),
                         )
                     })
                     .map_err(|error| archive_store_fault_v2(error, "bounded original relay acceptance archive"))?
@@ -2992,12 +3076,22 @@ impl VirtualStateProcessor {
         tx: &kaspa_consensus_core::tx::Transaction,
         maximum_heap: u64,
         owner_heap: u64,
-        mut load_creator: impl FnMut(BlockHash, u32, u64) -> Result<ArchivedTransactionV2, NativeAssignmentArchiveErrorV2>,
+        work: &mut u64,
+        mut reads: Option<&mut u64>,
     ) -> Result<
         (Vec<UtxoEntry>, kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1, u64),
         NativeAssignmentArchiveErrorV2,
     > {
         use NativeAssignmentArchiveErrorV2 as E;
+        // The diff and accepted order remain pinned through both sides.
+        // Output scratch is released before pricing the retained inputs.
+        reconcile_original_outputs_v2(acceptance, diff, (origin, index), tx, maximum_heap, self, work, reads.as_deref_mut())?;
+        let mut load_creator = |creator, index, heap| {
+            if let Some(left) = reads.as_deref_mut() {
+                *left = left.checked_sub(1).ok_or(E::Unavailable("relay creator read cap"))?;
+            }
+            self.read_archive_transaction_v2(creator, index, heap, work)
+        };
         // First pass borrows actual originals and prices every clone before
         // constructing the populated input vector or validation scratch.
         let mut heap = owner_heap
@@ -3082,6 +3176,47 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod archive_fault_tests {
     use super::*;
+
+    #[test]
+    fn assignment_output_gap_requires_a_distinct_later_spender_at_the_literal_index() {
+        use kaspa_consensus_core::tx::{Transaction, TransactionInput};
+        let source = BlockHash::from_u64_word(90);
+        let unrelated = BlockHash::from_u64_word(91);
+        let spend = |index| {
+            Transaction::new(
+                0,
+                vec![
+                    TransactionInput::new(TransactionOutpoint::new(unrelated, 0), vec![], 0, 1),
+                    TransactionInput::new(TransactionOutpoint::new(source, index), vec![], 0, 1),
+                ],
+                vec![],
+                0,
+                SUBNETWORK_ID_PALW_LIFECYCLE,
+                0,
+                vec![],
+            )
+        };
+        let tx = spend(1);
+        let mut seen = [true, false];
+        assert!(original_output_spend_v2(source, &mut seen, unrelated, &tx).is_err());
+        for index in [0, 2] {
+            let other = spend(index);
+            assert!(original_output_spend_v2(source, &mut seen, other.id(), &other).is_err());
+        }
+        assert_eq!(seen, [true, false]);
+        original_output_spend_v2(source, &mut seen, tx.id(), &tx).unwrap();
+        assert_eq!(seen, [true, true]);
+        assert!(original_output_spend_v2(source, &mut seen, tx.id(), &tx).is_err());
+    }
+
+    #[test]
+    fn original_settlement_replay_prices_output_slots_and_one_shared_diff_scan() {
+        assert_eq!(utxo_diff_scans_v2(3).unwrap(), 8);
+        assert_eq!(original_carriage_work_v2(100, 3, 35).unwrap(), 600 + 9 + 140);
+        assert!(utxo_diff_scans_v2(u64::MAX / 2).is_err());
+        assert!(original_carriage_work_v2(1, 1, u64::MAX).is_err());
+        assert!(original_carriage_work_v2(u64::MAX / 2, 1, 1).is_err());
+    }
 
     #[test]
     fn archive_replay_charges_new_roles_and_registrations_only_in_the_applied_interval() {
