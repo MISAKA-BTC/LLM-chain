@@ -140,3 +140,195 @@ crate::palw_native_resource_v1::native_struct!(VerifiedReviewFeeTransferV1;openi
 crate::palw_native_resource_v1::native_struct!(MinimalReviewFeeDebitV1;transfer,parent,accepted);
 crate::palw_native_resource_v1::native_struct!(MinimalReviewFeePaymentV1;opening,accepted);
 crate::palw_native_resource_v1::wire::wire_struct!(MinimalReviewFeePaymentV1;FeeOpening,PalwBlockContextV2);
+
+impl PalwChainStateV2 {
+    /// Read a fee change only in the state immediately after its actual
+    /// acceptance. The service payment (#0) stays ordinary. Its change
+    /// (#1) was reserved for the whole acceptance even if the last
+    /// obligation released the account during the same fold.
+    pub fn minimal_review_fee_change_v1(
+        &self,
+        instruction: &MinimalReviewFeeInstructionV1,
+        transaction: Hash64,
+        signed: Hash64,
+    ) -> io::Result<Option<TransactionOutpoint>> {
+        instruction.validate()?;
+        let Some(point) = self.last_point().filter(|_| self.kernel_route.is_some()) else {
+            return Err(invalid("review fee acceptance state unavailable"));
+        };
+        let offer = instruction.offer;
+        let account = read::<FeeAccount>(self, key(ACCOUNT, offer))?;
+        let slot = read::<PaymentSlot>(self, payment_key(offer, instruction.role))?;
+        let (account, slot) = match (account, slot) {
+            (None, None) => return Ok(None),
+            (Some(a), Some(s)) => (a, s),
+            _ => return Err(invalid("incomplete review fee receipt")),
+        };
+        slot.validate()?;
+        if account.offer != offer || slot.offer != offer || slot.role != instruction.role || slot.lease != account.lease {
+            return Err(invalid("review fee slot differs from its account"));
+        }
+        let current = slot.payment;
+        let o = &current.opening;
+        if !slot.paid || o.transaction != transaction {
+            if account.paid.iter().any(|(_, id)| *id == transaction) {
+                return Err(invalid("review fee payment missing from its own slot"));
+            }
+            return Ok(None);
+        }
+        if o.instruction != *instruction || o.transaction_hash != signed {
+            return Err(invalid("review fee instruction or signed transaction changed"));
+        }
+        if current.accepted.block != point.block {
+            return Ok(None);
+        }
+        if current.accepted != *point {
+            return Err(invalid("review fee acceptance clock changed"));
+        }
+        check_account(self, &account)?;
+        // The two fixed paid roles can occur in either order. Only the
+        // other slot can supply the input to the second payment.
+        let previous = match instruction.sequence {
+            0 => None,
+            1 => {
+                let role = match instruction.role {
+                    ReviewRoleV1::G14 => ReviewRoleV1::GateC,
+                    ReviewRoleV1::GateC => ReviewRoleV1::G14,
+                };
+                let prior = read::<PaymentSlot>(self, payment_key(offer, role))?
+                    .ok_or_else(|| invalid("review fee predecessor unavailable"))?;
+                prior.validate()?;
+                if !prior.paid || prior.role != role {
+                    return Err(invalid("review fee predecessor is not the other paid role"));
+                }
+                Some(prior.payment)
+            }
+            _ => return Err(invalid("review fee sequence exceeds the reserved slots")),
+        };
+        review_change(&account, previous.as_ref(), &current).map(Some)
+    }
+}
+
+fn review_change(
+    account: &FeeAccount,
+    previous: Option<&MinimalReviewFeePaymentV1>,
+    current: &MinimalReviewFeePaymentV1,
+) -> io::Result<TransactionOutpoint> {
+    let mut input = account.original_input;
+    let mut amount = account.initial_amount;
+    let mut blue = account.accepted.blue_score;
+    let mut service = 0u64;
+    let mut fees = 0u64;
+    for (i, payment) in previous.into_iter().chain([current]).enumerate() {
+        let o = &payment.opening;
+        if o.instruction.offer != account.offer
+            || o.lease != account.lease
+            || account.claim.value != Some(o.instruction.claim)
+            || o.payer != account.payer
+            || o.instruction.sequence as usize != i
+            || payment.accepted.blue_score <= blue
+            || account.paid.get(&o.instruction.allocation) != Some(&o.transaction)
+            || o.input != input
+            || o.input_amount != amount
+            || o.service_sompi == 0
+            || o.transaction_fee_sompi == 0
+            || o.change != TransactionOutpoint::new(o.transaction, 1)
+            || o.change_amount == 0
+            || o.service_sompi.checked_add(o.transaction_fee_sompi).and_then(|v| v.checked_add(o.change_amount)) != Some(amount)
+        {
+            return Err(invalid("review fee does not spend and continue its original balance"));
+        }
+        service = service.checked_add(o.service_sompi).ok_or_else(|| invalid("review service overflow"))?;
+        fees = fees.checked_add(o.transaction_fee_sompi).ok_or_else(|| invalid("review fee overflow"))?;
+        input = o.change;
+        amount = o.change_amount;
+        blue = payment.accepted.blue_score;
+    }
+    if account.head != input
+        || account.remaining != amount
+        || account.sequence != 1 + u32::from(previous.is_some())
+        || account.service_paid != service
+        || account.transaction_fees != fees
+    {
+        return Err(invalid("review fee change is not the accepted account head"));
+    }
+    Ok(input)
+}
+
+#[cfg(test)]
+#[test]
+fn same_acceptance_review_change_replays_both_fees_after_account_release() {
+    let h = Hash64::from_u64_word;
+    let at = |n| PalwBlockContextV2 { block: h(n), daa_score: n, blue_score: n, subsidy: 0 };
+    let original = TransactionOutpoint::new(h(1), 3);
+    let receipt = |role, sequence: u32, input, amount: u64, n: u64| MinimalReviewFeePaymentV1 {
+        accepted: at(n),
+        opening: FeeOpening {
+            instruction: MinimalReviewFeeInstructionV1 {
+                version: 2,
+                offer: h(2),
+                claim: h(3),
+                allocation: h(n + 1),
+                role,
+                position: 0,
+                sequence,
+            },
+            lease: h(4),
+            source: at(n - 1),
+            source_index: 1,
+            transaction: h(n),
+            transaction_hash: h(n + 2),
+            entry_hash: h(n + 3),
+            input,
+            input_amount: amount,
+            payer: h(5),
+            recipient: h(6),
+            service_sompi: 7,
+            transaction_fee_sompi: 2,
+            change: TransactionOutpoint::new(h(n), 1),
+            change_amount: amount - 9,
+        },
+    };
+    let first = receipt(ReviewRoleV1::GateC, 0, original, 30, 10);
+    let second = receipt(ReviewRoleV1::G14, 1, first.opening.change, 21, 20);
+    let mut paid = PaidIndex::default();
+    paid.insert(first.allocation(), first.opening.transaction).unwrap();
+    paid.insert(second.allocation(), second.opening.transaction).unwrap();
+    let account = FeeAccount {
+        offer: h(2),
+        lease: h(4),
+        accepted: at(8),
+        payer: h(5),
+        original_input: original,
+        initial_amount: 30,
+        head: second.opening.change,
+        remaining: 12,
+        service_paid: 14,
+        transaction_fees: 4,
+        sequence: 2,
+        claim: ClaimSlot { value: Some(h(3)) },
+        paid,
+        released: ReleaseSlot { value: Some((at(20), 5)) },
+    };
+    let mut opening = account.clone();
+    opening.paid = PaidIndex::default();
+    opening.paid.insert(first.allocation(), first.opening.transaction).unwrap();
+    opening.sequence = 1;
+    opening.head = first.opening.change;
+    opening.remaining = first.opening.change_amount;
+    opening.service_paid = first.opening.service_sompi;
+    opening.transaction_fees = first.opening.transaction_fee_sompi;
+    opening.released = ReleaseSlot::default();
+    assert_eq!(review_change(&opening, None, &first).unwrap(), first.opening.change);
+    assert_eq!(review_change(&account, Some(&first), &second).unwrap(), TransactionOutpoint::new(h(20), 1));
+    assert!(review_change(&account, None, &second).is_err());
+    let mut moved = second.clone();
+    moved.opening.input = original;
+    assert!(review_change(&account, Some(&first), &moved).is_err());
+    let mut changed = second.clone();
+    changed.opening.change.index = 0;
+    assert!(review_change(&account, Some(&first), &changed).is_err());
+    let mut changed = first;
+    changed.opening.change_amount += 1;
+    assert!(review_change(&account, Some(&changed), &second).is_err());
+}

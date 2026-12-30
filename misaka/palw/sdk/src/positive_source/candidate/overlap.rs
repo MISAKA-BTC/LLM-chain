@@ -3,13 +3,95 @@
 //! payment. An equal DAA alone does not identify an intra-block output.
 use super::*;
 use kaspa_consensus_core::{palw_funded_escrow_v1::palw_wrapped_tfo1_provisional_lock_v1, palw_mode_v2::PalwConsensusMode};
+use kaspa_consensus_core::{palw_minimal_review_v1::fees::MinimalReviewFeeInstructionV1, palw_state_v2::PalwChainStateV2};
 use kaspa_rpc_core::{RpcOptionalTransaction as Row, RpcOptionalTransactionInput};
+
+#[derive(Debug, Default)]
+pub(super) struct Created {
+    pub(super) points: Vec<TransactionOutpoint>,
+    // Only receipts whose change is actually nominated for a fee.
+    reviews: Vec<(MinimalReviewFeeInstructionV1, TransactionOutpoint, Hash64)>,
+}
+
+impl Created {
+    pub(super) fn check_service_changes(&self, state: &PalwChainStateV2, slot: &Position) -> io::Result<()> {
+        let point = state.last_point().ok_or_else(missing_history)?;
+        if point.block != slot.accepting_block || point.daa_score != slot.accepted_daa || point.blue_score != slot.accepted_blue_score
+        {
+            return Err(held());
+        }
+        // A paid GC2 stage returns every output to its original
+        // sponsor. A paid review protects only the payer's change.
+        for p in &self.points {
+            if state
+                .gc2_dealer_stage_payment(p.transaction_id)
+                .map_err(|_| missing_history())?
+                .is_some_and(|payment| payment.accepted_at().block == point.block)
+            {
+                return Err(held());
+            }
+        }
+        for (instruction, p, signed) in &self.reviews {
+            if state.minimal_review_fee_change_v1(instruction, p.transaction_id, *signed).map_err(|_| missing_history())? == Some(*p) {
+                return Err(held());
+            }
+        }
+        Ok(())
+    }
+}
 
 fn point(input: &RpcOptionalTransactionInput) -> io::Result<TransactionOutpoint> {
     input.previous_outpoint.ok_or_else(missing_history)?.try_into().map_err(|_| missing_history())
 }
 
+// merge_fee_scope::scan uses this height-independent extractor before
+// applying the mergeset. The declaration binds only its carrier's own
+// output, and still reserves it if no Bond row survives the fold.
+fn declared_bond(source: &Transaction) -> Option<TransactionOutpoint> {
+    use kaspa_consensus_core::{
+        palw_lifecycle_objects_v2::palw_lifecycle_objects_from_accepted_txs_v2, palw_state_v2::PalwConsensusObjectV2,
+    };
+    if source.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
+        return None;
+    }
+    let result = palw_lifecycle_objects_from_accepted_txs_v2(std::slice::from_ref(source));
+    result.objects.into_iter().find_map(|carried| match carried.object {
+        PalwConsensusObjectV2::BondRegistered { bond, .. } => Some(bond.0),
+        _ => None,
+    })
+}
+
+// An older coin can be declared again in the raw body, even when the
+// duplicate transaction is omitted from Full. This check covers the
+// payment's own verified carrier, not unseen raw sibling blocks.
+pub(super) fn raw_declarations(payment: &Transaction, body: &[Transaction]) -> io::Result<()> {
+    // Full already bounded the payment's input count and proved it
+    // matches the signed transaction. Index only those inputs.
+    let mut points = Vec::new();
+    points.try_reserve_exact(payment.inputs.len()).map_err(|_| held())?;
+    points.extend(payment.inputs.iter().map(|input| input.previous_outpoint));
+    points.sort_unstable_by_key(|p| (p.transaction_id, p.index));
+    for source in body {
+        if source.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+            || points.binary_search_by_key(&source.id(), |p| p.transaction_id).is_err()
+        {
+            continue;
+        }
+        if declared_bond(source).is_some_and(|bond| {
+            points.binary_search_by_key(&(bond.transaction_id, bond.index), |p| (p.transaction_id, p.index)).is_ok()
+        }) {
+            return Err(held());
+        }
+    }
+    Ok(())
+}
+
 fn provisional(params: &Params, daa: u64, source: &Transaction) -> Option<TransactionOutpoint> {
+    // Declared bonds and wrapped escrow carriers use distinct
+    // subnetworks. Only the latter is subject to the TIR fence.
+    if source.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE {
+        return declared_bond(source);
+    }
     if !params.palw_tir_public_conviction_v1_fence().is_some_and(|f| f.is_active(daa)) {
         return None;
     }
@@ -45,7 +127,7 @@ fn confirm_coin(
 // The caller checked the accepted ID set, transaction ordinal and GC2
 // order where applicable. On older profiles this remains an own-node
 // observation. No second block page or all-transactions index is built.
-pub(super) fn payment(params: &Params, slot: &Position, mut rows: Vec<Row>) -> io::Result<(Row, Vec<TransactionOutpoint>)> {
+pub(super) fn payment(params: &Params, slot: &Position, mut rows: Vec<Row>) -> io::Result<(Row, Created)> {
     let ordinal = slot.tx_ordinal as usize;
     if ordinal == 0 || ordinal >= rows.len() {
         return Err(held());
@@ -70,7 +152,7 @@ pub(super) fn payment(params: &Params, slot: &Position, mut rows: Vec<Row>) -> i
     // complete Full transaction to the signed carrier, including payload.
     let payload = payment.payload.as_deref().ok_or_else(missing_history)?;
     let debit = payload.starts_with(&[1, 0, 176, 2, 0, 1, 0, 12]).then(|| point(&payment.inputs[0])).transpose()?;
-    let mut created = Vec::new();
+    let mut created = Created::default();
     for (i, other) in rows.into_iter().enumerate() {
         let info = other.verbose_data.as_ref().ok_or_else(missing_history)?;
         let id = info.transaction_id.ok_or_else(missing_history)?;
@@ -95,7 +177,8 @@ pub(super) fn payment(params: &Params, slot: &Position, mut rows: Vec<Row>) -> i
             continue;
         }
         // Removing the target leaves all preceding indices unchanged.
-        if i >= ordinal || hash(&source) != signed.ok_or_else(missing_history)? {
+        let signed = signed.ok_or_else(missing_history)?;
+        if i >= ordinal || hash(&source) != signed {
             return Err(held());
         }
         let locked = provisional(params, slot.accepted_daa, &source);
@@ -105,10 +188,16 @@ pub(super) fn payment(params: &Params, slot: &Position, mut rows: Vec<Row>) -> i
             }
             confirm_coin(input, &source, locked, slot.accepted_daa)?;
             if Some(*p) != debit {
-                if created.is_empty() {
-                    created.try_reserve_exact(inputs.len()).map_err(|_| held())?;
+                if created.points.is_empty() {
+                    created.points.try_reserve_exact(inputs.len()).map_err(|_| held())?;
                 }
-                created.push(*p);
+                created.points.push(*p);
+                if p.index == 1 && source.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE {
+                    if let Ok(instruction) = MinimalReviewFeeInstructionV1::decode(&source.payload) {
+                        created.reviews.try_reserve(1).map_err(|_| held())?;
+                        created.reviews.push((instruction, *p, signed));
+                    }
+                }
             }
         }
     }
@@ -174,8 +263,8 @@ mod tests {
         let parent =
             row(&Transaction::new(TX_VERSION, vec![], vec![], 0, kaspa_consensus_core::subnets::SUBNETWORK_ID_COINBASE, 0, vec![]));
         let verify = |pos: &Position, rows| payment(&SIMNET_PARAMS, pos, rows);
-        let (_, points) = verify(&position, vec![parent.clone(), row(&source), pay.clone(), row(&other)]).unwrap();
-        assert_eq!(points, [TransactionOutpoint::new(source.id(), 1)]);
+        let (_, created) = verify(&position, vec![parent.clone(), row(&source), pay.clone(), row(&other)]).unwrap();
+        assert_eq!(created.points, [TransactionOutpoint::new(source.id(), 1)]);
         assert!(verify(&position, vec![parent.clone(), row(&source), pay.clone(), row(&duplicate)]).is_err());
         let mut hidden = row(&duplicate);
         hidden.inputs[0].previous_outpoint = Some(TransactionOutpoint::new(source.id(), 0).into());
@@ -183,7 +272,7 @@ mod tests {
         position.tx_ordinal = 1;
         assert!(verify(&position, vec![parent.clone(), pay.clone(), row(&source)]).is_err());
         // The DAA can plateau. The coin may be from an older parent.
-        assert!(verify(&position, vec![parent, pay]).unwrap().1.is_empty());
+        assert!(verify(&position, vec![parent, pay]).unwrap().1.points.is_empty());
     }
 
     #[test]
@@ -208,9 +297,80 @@ mod tests {
             }
             payment(&SIMNET_PARAMS, &pos, vec![row(&parent), row(&source), target])
         };
-        assert_eq!(read(12, false).unwrap().1, [fee]);
-        assert_eq!(read(14, false).unwrap().1, [fee, first]);
+        assert_eq!(read(12, false).unwrap().1.points, [fee]);
+        assert_eq!(read(14, false).unwrap().1.points, [fee, first]);
         assert!(source_history_unavailable(&read(14, true).unwrap_err()));
+    }
+
+    #[test]
+    fn review_carrier_reopens_only_the_fee_change_and_never_tags_the_payee() {
+        use kaspa_consensus_core::palw_minimal_review_v1::ReviewRoleV1;
+        let h = Hash64::from_u64_word;
+        let mut source = tx(TransactionOutpoint::new(h(32), 1), 6);
+        let instruction = MinimalReviewFeeInstructionV1 {
+            version: 2,
+            offer: h(3),
+            claim: h(4),
+            allocation: h(5),
+            role: ReviewRoleV1::G14,
+            position: 0,
+            sequence: 1,
+        };
+        source.payload = instruction.encode().unwrap();
+        source.finalize();
+        let parent = tx(TransactionOutpoint::new(h(33), 2), 2);
+        let check = |index| {
+            let (pos, target) = receipt(&source, index);
+            payment(&SIMNET_PARAMS, &pos, vec![row(&parent), row(&source), target]).unwrap().1
+        };
+        assert!(check(0).reviews.is_empty());
+        assert_eq!(check(1).reviews, [(instruction, TransactionOutpoint::new(source.id(), 1), hash(&source))]);
+    }
+
+    fn declaration(collateral: u64, index: u32) -> Transaction {
+        use kaspa_consensus_core::{
+            palw_lifecycle_objects_v2::{PALW_LIFECYCLE_TX_VERSION_V2, PalwLifecycleTxPayloadV2},
+            palw_state_v2::{PalwBondKeyV2, PalwConsensusObjectV2},
+        };
+        let mut source = tx(TransactionOutpoint::new(Hash64::from_u64_word(2), 1), 6);
+        let object = PalwConsensusObjectV2::BondRegistered {
+            bond: PalwBondKeyV2(TransactionOutpoint::new(Hash64::default(), index)),
+            pubkey: vec![7; 4],
+            operator_pubkey: vec![21; 8],
+            collateral,
+            payout_payload: Hash64::from_bytes([6; 64]),
+            capable_classes: Default::default(),
+            signature: vec![1; 8],
+        };
+        source.payload = borsh::to_vec(&PalwLifecycleTxPayloadV2 { version: PALW_LIFECYCLE_TX_VERSION_V2, object }).unwrap();
+        source.finalize();
+        source
+    }
+
+    #[test]
+    fn full_registration_reserves_the_declared_index_even_without_a_committed_bond() {
+        let parent = tx(TransactionOutpoint::new(Hash64::from_u64_word(3), 2), 2);
+        let check = |source: &Transaction, index| {
+            let (pos, target) = receipt(source, index);
+            payment(&SIMNET_PARAMS, &pos, vec![row(&parent), row(source), target])
+        };
+        let valid = declaration(3, 1);
+        assert!(check(&valid, 1).is_err());
+        assert_eq!(check(&valid, 0).unwrap().1.points, [TransactionOutpoint::new(valid.id(), 0)]);
+        // A declaration above the output's actual value does not bind.
+        check(&declaration(4, 1), 1).unwrap();
+        check(&declaration(3, 2), 1).unwrap();
+    }
+
+    #[test]
+    fn raw_repeated_bond_locks_the_fee_even_if_absent_from_full() {
+        let repeated = declaration(7, 0);
+        let paid = tx(TransactionOutpoint::new(repeated.id(), 0), 8);
+        let change = tx(TransactionOutpoint::new(repeated.id(), 1), 8);
+        let peer = declaration(6, 0);
+        raw_declarations(&paid, std::slice::from_ref(&peer)).unwrap();
+        raw_declarations(&change, std::slice::from_ref(&repeated)).unwrap();
+        assert!(raw_declarations(&paid, &[paid.clone(), repeated]).is_err());
     }
 
     #[test]

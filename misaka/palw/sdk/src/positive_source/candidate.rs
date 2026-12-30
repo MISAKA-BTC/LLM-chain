@@ -277,7 +277,7 @@ async fn locate(
         let page = Arc::try_unwrap(details.chain_block_accepted_transactions).map_err(|_| held())?.pop().ok_or_else(held)?;
         let (payment, created) = overlap::payment(params, r, page.accepted_transactions)?;
         drop(ids);
-        if !created.is_empty() {
+        if !created.points.is_empty() {
             Box::pin(relay::check_same_block_sponsors(client, params, r, &created)).await?;
         }
         Some(payment)
@@ -368,7 +368,13 @@ async fn accepted_with_scope<T>(
         {
             return Err(held());
         }
-        let inputs = full.map(|row| populated_entries(row, tx)).transpose()?.unwrap_or_default();
+        let inputs = if let Some(row) = full {
+            let entries = populated_entries(row, tx)?;
+            overlap::raw_declarations(tx, &block.transactions)?;
+            entries
+        } else {
+            Vec::new()
+        };
         Ok((carrier, ordered_carrier_index, inspect(carrier, tx, inputs)?))
     }
 }

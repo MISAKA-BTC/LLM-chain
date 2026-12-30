@@ -58,9 +58,11 @@ pub(super) async fn check_same_block_sponsors(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
     slot: &Position,
-    points: &[TransactionOutpoint],
+    created: &overlap::Created,
 ) -> io::Result<()> {
     let after = Box::pin(registration::after_settlement(client, params, slot.accepting_block, slot.accepted_daa)).await?;
+    created.check_service_changes(&after.state, slot)?;
+    let points = &created.points;
     sponsor::reservations::services(params, &after.state, slot.accepted_daa, points.iter().copied())?;
     after.state.require_free_assignment_points_v2(points.iter().copied()).map_err(|_| held())
 }
