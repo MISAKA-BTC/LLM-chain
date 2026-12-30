@@ -679,7 +679,7 @@ fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_r
             export: PaymentCut {
                 anchor: v2::Prefix { block: corrected.block, root: native.state_root() },
                 inner: native.state_root(),
-                ..PaymentCut::at(corrected.block, corrected.block)
+                ..PaymentCut::at_anchor(corrected)
             },
             edges: vec![],
             prior: empty.exact(&native).unwrap(),
@@ -900,6 +900,7 @@ fn displaced_recomputation_reopens_paid_and_pending_rows_at_the_join_and_retains
     let mut locks = [1, 2, 3].map(|nonce| v1::LockRow {
         request: v1::Request { nonce, source: h(50 + nonce), ..legacy.request },
         block: export.block,
+        daa: export.daa,
         ..legacy
     });
     locks.sort_by_key(|row| row.request.id().unwrap().as_bytes());
@@ -907,10 +908,12 @@ fn displaced_recomputation_reopens_paid_and_pending_rows_at_the_join_and_retains
     let mut payouts = [1, 2, 3, 4].map(|nonce| v2::LockRow {
         request: v2::Request { nonce, source: h(60 + nonce), ..lock.request },
         block: export.block,
+        daa: export.daa,
         ..lock
     });
     payouts.sort_by_key(|row| row.request.id().unwrap().as_bytes());
     payouts[0].block = lock.block;
+    payouts[0].daa = lock.daa;
     payouts[0].paid = Some(receipt);
     payouts[2].block = join;
     let empty = External { locks: &[], payouts: &[] };

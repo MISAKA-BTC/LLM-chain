@@ -118,7 +118,7 @@ impl<'a> Book<'a> {
         Ok(())
     }
 
-    fn settle(&mut self, row: &'a v2::LockRow) -> io::Result<()> {
+    fn settle(&mut self, row: &'a v2::LockRow) -> io::Result<u64> {
         let receipt = row.paid.as_ref().ok_or_else(|| invalid("missing replayed payment"))?;
         let (locked, paid) = self.reservations.get_mut(&row.request.id()?).ok_or_else(|| invalid("missing replayed reservation"))?;
         if paid.is_some() || !preserved(locked.0, row) {
@@ -126,7 +126,7 @@ impl<'a> Book<'a> {
         }
         self.spent.consume(locked.0.intent_tx, receipt)?;
         *paid = Some(receipt);
-        Ok(())
+        Ok(receipt.daa)
     }
 
     fn compare(&self, expected: External<'_>) -> io::Result<()> {
@@ -150,46 +150,59 @@ impl<'a> Book<'a> {
 
 impl<'a> History<'a> {
     pub(super) fn reconstruct(
-        edges: &'a [Edge<'a>],
+        opening: Opening<'a>,
         path: &BTreeMap<Hash64, usize>,
-        anchor: Hash64,
-        prior: External<'a>,
-        corrected: External<'a>,
+        old: ManifestV1,
+        corrected: ManifestV1,
+        export: PaymentCut,
         installed: External<'a>,
     ) -> io::Result<BTreeMap<usize, Changes<'a>>> {
         let mut book = Book::default();
         // These payments are already recorded at the prior origin. Consume
         // their inputs once, but never add them to a later block's flow.
-        for row in prior.locks {
+        for row in opening.prior_external.locks {
             book.legacy(row)?;
         }
-        for row in prior.payouts {
+        for row in opening.prior_external.payouts {
             book.reserve(Reservation(row))?;
             if row.paid.is_some() {
                 book.settle(row)?;
             }
         }
         let changes = Changes::at_blocks(installed, |block| path.get(&block).copied().filter(|&p| p != 0));
-        let boundary = *path.get(&anchor).ok_or_else(|| invalid("missing recovery anchor in direct payment history"))?;
-        if boundary == 0 {
-            book.compare(corrected)?;
-        }
-        for at in 1..=edges.len() {
+        let boundary = *path.get(&corrected.block).ok_or_else(|| invalid("missing recovery anchor in direct payment history"))?;
+        // A detached tail has no native state walk. A per-row range check
+        // alone would let a later reservation fund an earlier one by
+        // reversing their DAAs. Follow the direct edges, carrying only
+        // observed clocks across empty blocks. Equal DAAs are valid.
+        let mut last = (0, old.daa);
+        let mut observe = |at: usize, daa: u64| {
+            if daa < last.1 || (at == last.0 && daa != last.1) {
+                return Err(invalid("inconsistent block DAA in recovery payment history"));
+            }
+            last = (at, daa);
+            Ok(())
+        };
+        for at in 0..=opening.payments.len() {
             if let Some(batch) = changes.get(&at) {
                 for &row in &batch.legacy {
+                    observe(at, row.daa)?;
                     book.legacy(row)?;
                 }
                 for &row in &batch.reservations {
+                    observe(at, row.0.daa)?;
                     book.reserve(row)?;
                 }
                 for &row in &batch.settlements {
-                    book.settle(row)?;
+                    observe(at, book.settle(row)?)?;
                 }
             }
             if at == boundary {
-                book.compare(corrected)?;
+                observe(at, corrected.daa)?;
+                book.compare(opening.corrected_external)?;
             }
         }
+        observe(opening.payments.len(), export.daa)?;
         book.compare(installed)?;
         Ok(changes)
     }
@@ -207,7 +220,7 @@ fn reviewed_replay_uses_the_old_inner_signing_root_and_rejects_another_root_befo
     let prefix = v2::Prefix { block: old.block, root: h(90) };
     let paid = v2::LockRow { paid: Some(v2::Payment { prefix, ..receipt }), ..lock };
     let target = ManifestV1 { generation: 2, previous: old.digest().unwrap(), block: receipt.block, daa: receipt.daa, ..old };
-    let export = PaymentCut::at(target.block, target.block);
+    let export = PaymentCut::at_anchor(target);
     let opening = Opening {
         key: Binding {
             old: old.digest().unwrap(),
@@ -244,9 +257,10 @@ fn recompute_carries_prior_payments_once_and_replays_each_later_settlement_befor
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let old = local(dir.path()).manifest;
     let h = Hash64::from_u64_word;
+    let (lock, prior) = payout_fixture();
+    let old = ManifestV1 { daa: prior.daa, ..old };
     let target = ManifestV1 { generation: 2, previous: old.digest().unwrap(), block: h(20), ..old };
     let cut = PaymentCut::at(target.block, h(22));
-    let (lock, prior) = payout_fixture();
     let previous = v2::LockRow { paid: Some(prior), ..lock };
     let pending = v2::LockRow {
         request: v2::Request { nonce: 2, source: h(28), ..lock.request },
@@ -254,15 +268,23 @@ fn recompute_carries_prior_payments_once_and_replays_each_later_settlement_befor
         fee_tx: h(30),
         intent_tx: h(31),
         block: target.block,
+        daa: target.daa,
         ..lock
     };
-    let receipt = v2::Payment { tx: h(25), fee_index: 1, block: cut.block, prefix: v2::Prefix { block: h(21), root: h(23) }, ..prior };
+    let receipt = v2::Payment {
+        tx: h(25),
+        fee_index: 1,
+        block: cut.block,
+        daa: cut.daa,
+        prefix: v2::Prefix { block: h(21), root: h(23) },
+        ..prior
+    };
     let edges = [
         Edge { parent: old.block, block: target.block, coinbase: h(41), drain: &[] },
         Edge { parent: target.block, block: receipt.prefix.block, coinbase: h(42), drain: &[] },
         Edge { parent: receipt.prefix.block, block: cut.block, coinbase: h(43), drain: &[] },
     ];
-    let legacy = [v1::LockRow { block: cut.block, ..legacy_fixture(lock) }];
+    let legacy = [v1::LockRow { block: cut.block, daa: cut.daa, ..legacy_fixture(lock) }];
     let run = |intent_tx, payment| {
         let mut middle = [previous, v2::LockRow { intent_tx, ..pending }];
         middle.sort_by_key(|row| row.request.id().unwrap().as_bytes());
@@ -297,9 +319,63 @@ fn recompute_carries_prior_payments_once_and_replays_each_later_settlement_befor
     };
     // The two payouts spend distinct outputs of one fee transaction.
     assert_eq!(run(pending.intent_tx, receipt).unwrap(), 3);
+    assert!(run(pending.intent_tx, v2::Payment { daa: cut.daa - 1, ..receipt }).is_err());
     assert!(run(pending.intent_tx, v2::Payment { tx: prior.tx, ..receipt }).is_err());
     assert!(run(pending.intent_tx, v2::Payment { fee_index: prior.fee_index, ..receipt }).is_err());
     assert!(run(lock.intent_tx, receipt).is_err());
     assert!(run(prior.fee_tx, receipt).is_err());
     assert!(run(pending.intent_tx, v2::Payment { fee_tx: lock.intent_tx, fee_index: 0, ..receipt }).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn replay_requires_one_daa_per_block_and_keeps_payment_clocks_ordered_across_empty_edges() {
+    use super::super::super::tests::local;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let owner = local(dir.path());
+    let old = owner.manifest;
+    let h = Hash64::from_u64_word;
+    let target = ManifestV1 { generation: 2, previous: old.digest().unwrap(), block: h(20), daa: 10, ..old };
+    let cut = PaymentCut::at(target.block, h(24));
+    let edges = [
+        Edge { parent: old.block, block: target.block, coinbase: h(30), drain: &[] },
+        Edge { parent: target.block, block: h(21), coinbase: h(31), drain: &[] },
+        Edge { parent: h(21), block: h(22), coinbase: h(32), drain: &[] },
+        Edge { parent: h(22), block: h(23), coinbase: h(33), drain: &[] },
+        Edge { parent: h(23), block: cut.block, coinbase: h(34), drain: &[] },
+    ];
+    let empty = External { locks: &[], payouts: &[] };
+    let row = payout_fixture().0;
+    let inspect = |block, daa, valid| {
+        let locks = [v1::LockRow { block: h(21), ..legacy_fixture(row) }];
+        let payouts = [v2::LockRow { block, daa, ..row }];
+        let verifier: Recompute = if valid {
+            |_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(50))
+        } else {
+            |_, _, _, _, _, _, _| panic!("inconsistent replay reached the release verifier")
+        };
+        let opening = Opening {
+            key: Binding {
+                old: old.digest().unwrap(),
+                corrected: target.digest().unwrap(),
+                record_sha256: "review",
+                generation_sha256: "export",
+                commitment: h(50),
+            },
+            payments: &edges,
+            prior_external: empty,
+            corrected_external: empty,
+            exported_external: Some((cut.block, External { locks: &locks, payouts: &payouts })),
+            verifier: Some(verifier),
+        };
+        assert_eq!(opening.preflight(&owner, target, cut).is_ok(), valid);
+        assert_eq!(opening.recompute(old, h(16), target, cut).is_ok(), valid);
+    };
+    inspect(h(21), row.daa, true);
+    inspect(h(21), row.daa + 1, false);
+    inspect(h(23), row.daa - 1, false);
+    inspect(h(23), row.daa, true);
+    inspect(h(23), cut.daa + 1, false);
+    inspect(cut.block, cut.daa - 1, false);
+    inspect(cut.block, cut.daa, true);
 }

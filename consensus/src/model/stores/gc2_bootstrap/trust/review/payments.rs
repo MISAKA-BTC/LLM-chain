@@ -61,6 +61,11 @@ impl PaymentCut {
     }
 
     #[cfg(test)]
+    fn at_anchor(anchor: ManifestV1) -> Self {
+        Self { daa: anchor.daa, ..Self::at(anchor.block, anchor.block) }
+    }
+
+    #[cfg(test)]
     fn at(anchor: Hash64, block: Hash64) -> Self {
         let h = Hash64::from_u64_word;
         Self {
@@ -240,14 +245,7 @@ impl<'a> Opening<'a> {
         export: PaymentCut,
     ) -> io::Result<(usize, BTreeMap<usize, recompute::Changes<'a>>)> {
         let (paid, path, installed) = self.payment_path(old, corrected, export)?;
-        let changes = recompute::History::reconstruct(
-            self.payments,
-            &path,
-            corrected.block,
-            self.prior_external,
-            self.corrected_external,
-            installed,
-        )?;
+        let changes = recompute::History::reconstruct(self, &path, old, corrected, export, installed)?;
         Ok((paid, changes))
     }
 
@@ -431,14 +429,9 @@ fn recovery_resolves_both_reviewed_readers_before_opening_the_record_or_recomput
     let path = dir.path().join("record");
     fs::write(&path, raw).unwrap();
     approved.check_record(&path, old.manifest, target).unwrap();
-    ready.recompute(old.manifest, h(16), target, PaymentCut::at(target.block, target.block)).unwrap();
+    ready.recompute(old.manifest, h(16), target, PaymentCut::at_anchor(target)).unwrap();
     let wrong = Opening { verifier: Some(|_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(66))), ..complete };
-    assert!(
-        resolve(&[wrong], &approved)
-            .unwrap()
-            .recompute(old.manifest, h(16), target, PaymentCut::at(target.block, target.block))
-            .is_err()
-    );
+    assert!(resolve(&[wrong], &approved).unwrap().recompute(old.manifest, h(16), target, PaymentCut::at_anchor(target)).is_err());
     assert!(!approved.local_handoff);
 }
 
@@ -579,12 +572,9 @@ fn matching_record_pins_do_not_replace_recomputation_on_the_corrected_reader() {
     let empty = External { locks: &[], payouts: &[] };
     let opening =
         Opening { key, verifier: None, payments: &[], prior_external: empty, corrected_external: empty, exported_external: None };
-    assert_eq!(
-        opening.recompute(old, h(16), later, PaymentCut::at(later.block, later.block)).unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
+    assert_eq!(opening.recompute(old, h(16), later, PaymentCut::at_anchor(later)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     let different = Opening { verifier: Some(|_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(11))), ..opening };
-    assert!(different.recompute(old, h(16), later, PaymentCut::at(later.block, later.block)).is_err());
+    assert!(different.recompute(old, h(16), later, PaymentCut::at_anchor(later)).is_err());
     let same = Opening {
         verifier: Some(|_, _, at, history, _, _, suffix| {
             assert!(history.edges.is_empty() && history.changes.is_empty() && suffix.is_none() && at.block != Hash64::default());
@@ -592,8 +582,8 @@ fn matching_record_pins_do_not_replace_recomputation_on_the_corrected_reader() {
         }),
         ..opening
     };
-    same.recompute(old, h(16), later, PaymentCut::at(later.block, later.block)).unwrap();
-    assert!(same.recompute(later, h(16), old, PaymentCut::at(later.block, later.block)).is_err());
+    same.recompute(old, h(16), later, PaymentCut::at_anchor(later)).unwrap();
+    assert!(same.recompute(later, h(16), old, PaymentCut::at_anchor(later)).is_err());
     assert!(same.recompute(old, h(16), later, PaymentCut::at(later.block, h(99))).is_err());
 }
 
