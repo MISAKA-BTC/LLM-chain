@@ -140,6 +140,84 @@ class Integrated(unittest.TestCase):
         self.assertIn("B01",self.close()["groups"]["PARTIAL"])
 
 
+    def direct(self, *, change=None):
+        import devnet_genesis_service as direct
+        f = self.fixture
+        f.data["directGenesis"] = h(5)
+        f.audit(ready=True)
+        self.open_hash = sha256(self.opening.read_bytes()).hexdigest()
+        for suite in self.files.values():
+            suite["ledgerSha256"] = self.open_hash
+        self.populate()
+        (f.root/"direct").mkdir()
+        common = dict(genesis=h(5),launchSha256=f.data["launchSha256"],ledgerSha256=self.open_hash)
+        head = dict(assignment=h(1),configuration=h(51),parent=h(52),child=h(53),root=h(54),
+                    paymentAuthority=h(55),reservations=h(56),startTransaction=h(57),mode="direct",
+                    startConsumed=True,legacyRecoveryUsed=False,registrations=[h(i) for i in range(81,85)])
+        peers = {str(i):dict(head) for i in range(8)}
+        chain = f.artifacts["A09"]["generations"]
+        for g in chain:
+            g["startKind"] = "direct" if g["generation"] == 1 else "normal"
+        pair = f.artifacts["A05"]["finals"]
+        for name in ("A02","A03","A04"):
+            f.artifacts[name].update(pair[0])
+        for i,j in enumerate(pair):
+            j.update(assignment=h(1),jobAccepted=True,jobBlock=h(66+i),execFreeze=h(71+i),panelFreeze=h(73+i),
+                     execRelease=h(75+i),panelRelease=h(77+i))
+        blocks = [head["child"],h(66),h(21),h(67),h(22)]
+        edges = [dict(parent=x,child=y,acceptedJobs=[],finalClaims=[]) for x,y in zip(blocks,blocks[1:])]
+        for i,j in enumerate(pair):
+            edges[2*i]["acceptedJobs"].append(j["job"])
+            edges[2*i+1]["finalClaims"].append(j["claim"])
+        if change:
+            change(peers,chain,pair,edges)
+        start = f.pin(direct.START,dict(common,peers=peers))
+        for key in direct.CASES:
+            f.artifacts[key]["sources"].append(start)
+            f.artifacts[key]["assignment"] = h(1)
+        f.artifacts["A05"]["sources"].append(f.pin(direct.HISTORY,dict(common,edges=edges)))
+
+    def test_direct_term_pair_and_six_ordinary_handovers(self):
+        self.direct()
+        self.assertTrue(self.close()["allReportedPass"])
+        closed = json.loads(self.out.read_bytes())
+        del closed["directGenesis"]
+        self.out.write_text(json.dumps(closed))
+        with self.assertRaises(ValueError):
+            session.audit(self.out,complete=True)
+
+    def test_direct_pair_rejects_foreign_first_claim(self):
+        self.direct()
+        self.fixture.artifacts["A04"]["claim"] = h(701)
+        self.assertEqual(self.close()["groups"]["FAIL"],["A05"])
+
+    def test_direct_pair_rejects_successor(self):
+        self.direct(change=lambda peers,chain,pair,edges: pair[1].update(assignment=h(2)))
+        self.assertEqual(self.close()["groups"]["FAIL"],["A05"])
+
+    def test_direct_pair_rejects_earlier_registration(self):
+        def early(peers,chain,pair,edges):
+            pair[1].update(jobBlock=h(66))
+            edges[0]["acceptedJobs"].append(edges[2]["acceptedJobs"].pop())
+        self.direct(change=early)
+        self.assertEqual(self.close()["groups"]["FAIL"],["A05"])
+
+    def test_direct_pair_rejects_reused_release(self):
+        self.direct(change=lambda peers,chain,pair,edges: pair[1].update(panelRelease=pair[0]["panelRelease"]))
+        self.assertEqual(self.close()["groups"]["FAIL"],["A05"])
+
+    def test_direct_pair_rejects_history_gap(self):
+        self.direct(change=lambda peers,chain,pair,edges: edges[2].update(parent=h(66)))
+        self.assertEqual(self.close()["groups"]["FAIL"],["A05"])
+
+    def test_direct_recovery_does_not_count_as_rotation(self):
+        self.direct(change=lambda peers,chain,pair,edges: chain[3].update(startKind="recovery"))
+        self.assertEqual(self.close()["groups"]["FAIL"],["A09"])
+
+    def test_direct_start_requires_eight_matching_views(self):
+        self.direct(change=lambda peers,chain,pair,edges: peers["7"].update(root=h(45)))
+        self.assertEqual(self.close()["groups"]["FAIL"],["A01","A02","A03","A04","A05","A09"])
+
     def test_all_cases_from_five_files(self):
         self.populate()
         report = self.close()

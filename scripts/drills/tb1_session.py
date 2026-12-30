@@ -189,6 +189,11 @@ def audit(path, *, ready=False, close=False, complete=False):
     root = path.resolve().parent
     if data["schema"] == matrix.SCHEMA:
         require(data.get("suites") == template["suites"], "changed integrated suite plan")
+    if "directGenesis" in data:
+        require(data["schema"] == matrix.SCHEMA and identity(data["directGenesis"])
+                and digest(data.get("launchSha256")), "missing direct Genesis plan")
+        require(not any(row["status"] == "PASS" for row in data["cases"])
+                or "sourceLedgerSha256" in data, "direct service needs the five observers")
     extra = data["tb1"]
     require(type(extra) is list and len(extra) == len(GROUPS), "missing TB1 groups")
     groups = {state: [] for state in matrix.STATES}
@@ -218,6 +223,10 @@ def audit(path, *, ready=False, close=False, complete=False):
     if "sourceLedgerSha256" in data:
         require(matrix.evidence_digest(root, data["openingLedger"]) == data["sourceLedgerSha256"],
                 "changed opening ledger")
+        opening = json.loads((root/data["openingLedger"]).read_bytes(),object_pairs_hook=unique)
+        require(all(opening.get(key) == data.get(key) for key in
+                    ("directGenesis","launchSha256","commit","binarySha256","profile","session")),
+                "changed launch or service scope")
         if "sharedTrace" in data:
             trace = data["sharedTrace"]
             require(matrix.evidence_digest(root, trace["path"]) == trace["sha256"], "changed shared trace")
@@ -248,6 +257,8 @@ def ready_for_launch(path, manifest, *, launch_digest):
             and report["binarySha256"] == manifest["nodeBinary"]["sha256"]
             and report["session"] == manifest["session"], "another Devnet session or candidate")
     data = json.loads(raw, object_pairs_hook=unique)
+    if "directGenesis" in data:
+        require(data["directGenesis"] == manifest["genesis"], "different direct Genesis")
     require("sourceLedgerSha256" not in data, "closed suite snapshot cannot start a new session")
     require(digest(launch_digest) and data["launchSha256"] == launch_digest, "another launch manifest")
     require(len(report["groups"]["NOT_RUN"]) == len(matrix.IDS)
@@ -264,6 +275,7 @@ def main(argv=None):
     init.add_argument("--commit", required=True)
     init.add_argument("--binary-sha256", required=True)
     init.add_argument("--launch", type=Path, help="pin the exact ordinary paid launch manifest")
+    init.add_argument("--direct-genesis", help="audit direct initial service on this Genesis (observation only)")
     check = commands.add_parser("check")
     check.add_argument("path", type=Path)
     for flag in ("ready", "close", "complete"):
@@ -277,6 +289,10 @@ def main(argv=None):
             require((plan["session"], plan["sourceCommit"], plan["nodeBinary"]["sha256"]) ==
                     (args.session, args.commit, args.binary_sha256), "launch candidate differs")
             data["launchSha256"] = hashlib.sha256(raw).hexdigest()
+        if args.direct_genesis is not None:
+            require(args.launch and identity(args.direct_genesis) and args.direct_genesis == plan["genesis"]
+                    and plan["clock"] == {"mode":"wall"}, "expected direct Genesis of a pinned wall-clock launch")
+            data["directGenesis"] = args.direct_genesis
         with args.path.open("x", encoding="utf-8") as stream:
             json.dump(data, stream, ensure_ascii=False, indent=2)
             stream.write("\n")

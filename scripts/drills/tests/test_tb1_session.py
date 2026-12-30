@@ -120,6 +120,21 @@ class Session(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fresh ledger"):
             ready()
 
+    def test_direct_observation_is_bound_to_wall_launch(self):
+        manifest = dict(session="unit",sourceCommit="9"*40,nodeBinary=dict(sha256="4"*64),
+                        clock=dict(mode="wall"),genesis=h(19))
+        args = ["init", str(self.path), "--session", "unit", "--commit", "9"*40, "--binary-sha256", "4"*64,
+                "--launch",str(self.root/"manifest.json"),"--direct-genesis",h(19)]
+        for change in (dict(genesis=h(20)),dict(clock=dict(mode="accelerated"))):
+            self.pin("manifest.json",dict(manifest,**change))
+            with self.assertRaises(ValueError):
+                session.main(args)
+            self.assertFalse(self.path.exists())
+        self.pin("manifest.json",manifest)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(session.main(args),0)
+        self.assertEqual(json.loads(self.path.read_bytes())["directGenesis"],h(19))
+
     def test_evidence_cannot_cross_sessions_or_candidates(self):
         self.attach("A01")
         self.audit()
