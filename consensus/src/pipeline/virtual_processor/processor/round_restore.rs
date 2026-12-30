@@ -432,6 +432,33 @@ mod tests {
     }
 
     #[test]
+    fn released_unpublished_failure_rewinds_the_original_edge_without_opening_the_floor() {
+        let h = BlockHash::from_u64_word;
+        let replay = |include_parent: bool, available: bool| {
+            // A jumped deadline can record Original, miss and lock at
+            // once. All three point at 7, so none is its predecessor.
+            let mut events = Vec::new();
+            for _ in 0..3 {
+                events.push((7, h(7), Some(CutClock::Schedule(100)), None));
+            }
+            if include_parent { events.push((3, h(3), None, None)); }
+            let mut edges = Vec::new();
+            walk(events, h(8), 100, |id| {
+                Ok(if id == h(8) { (8, 120) } else if id == h(7) { (7, 100) } else { (3, 100) })
+            }, |child| {
+                assert_ne!(child, h(3));
+                if child == h(7) && !available { return Err(pending("missing Original delta")); }
+                edges.push(child);
+                Ok(if child == h(8) { h(7) } else { h(3) })
+            })?;
+            Ok::<_, io::Error>(edges)
+        };
+        assert_eq!(replay(false, true).unwrap(), [h(8)]);
+        assert_eq!(replay(true, false).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(replay(true, true).unwrap(), [h(8), h(7)]);
+    }
+
+    #[test]
     fn released_supplier_first_on_approval_rewinds_to_its_parent_without_crossing_the_floor() {
         let h = BlockHash::from_u64_word;
         let run = |floor_event: bool, available: bool| {

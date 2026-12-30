@@ -503,17 +503,48 @@ mod tests {
         let mut j = journal(&book, &money::derive(&book).unwrap(), &records);
         let inspect = |j: &Journal, receipt| {
             let mut points = vec![];
-            retired::visit(j, receipt, |p| {
-                points.push(p);
-                Ok(())
-            })?;
+            retired::visit(
+                j,
+                receipt,
+                |_, _, _, _| Ok(None),
+                |p| {
+                    points.push(p);
+                    Ok(())
+                },
+            )?;
             Ok::<_, io::Error>(points)
         };
         assert_eq!(inspect(&j, None).unwrap(), vec![deposit]);
         assert_eq!(inspect(&j, Some(first_paid)).unwrap(), vec![deposit, input]);
         assert!(inspect(&j, Some(confused)).is_err());
         assert_eq!(inspect(&j, Some(next_paid)).unwrap(), vec![deposit]);
-        assert_eq!(retired::visit(&j, None, |_| Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(
+            retired::visit(&j, None, |_, _, _, _| Ok(None), |_| Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        let check = |receipt, result: io::Result<Option<TransactionOutpoint>>| {
+            let mut original = Some(result);
+            let mut points = vec![];
+            retired::visit(
+                &j,
+                receipt,
+                |block, daa, order, id| {
+                    let carrier = &j.accepted[2];
+                    assert_eq!((block, daa, order, id), (carrier.source_block, carrier.source_daa, carrier.at.order, carrier.tx));
+                    original.take().unwrap()
+                },
+                |p| {
+                    points.push(p);
+                    Ok(())
+                },
+            )?;
+            Ok::<_, io::Error>(points)
+        };
+        assert_eq!(check(None, Ok(Some(input))).unwrap(), vec![deposit, input]);
+        assert_eq!(check(Some(first_paid), Ok(Some(input))).unwrap(), vec![deposit, input]);
+        assert!(check(None, Ok(Some(fee))).is_err());
+        assert!(check(Some(confused), Ok(Some(input))).is_err());
+        assert_eq!(check(None, Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         j.book.append(part).unwrap();
         j.accepted.push(next);
         assert_eq!(inspect(&j, Some(next_paid)).unwrap(), vec![deposit, fee]);

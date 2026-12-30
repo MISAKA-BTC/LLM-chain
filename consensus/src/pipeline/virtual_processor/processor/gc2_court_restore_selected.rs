@@ -947,6 +947,11 @@ impl<'a> History<'a> {
             Released::Published(book, records, contract) => self.filings(state, &clock, &account, book, records, contract),
             Released::Unpublished(_) => {
                 let fixed = account.failure.ok_or_else(|| invalid("released Court lacks its original failure cut"))?;
+                // A live claim already opens EXEC before Original. Once
+                // custody ends, Original itself can be the oldest event.
+                // Include its incoming edge even if the miss and lock
+                // were in the very same selected update.
+                self.selected.court_debit_parent_v3(row.original.block, origin)?;
                 self.unpublished(state, &clock, fixed)
             }
         }

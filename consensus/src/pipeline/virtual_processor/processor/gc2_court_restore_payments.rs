@@ -8,12 +8,27 @@ use kaspa_consensus_core::palw_state_v2::{
     CourtPaymentAuditV3, CourtPointV3, PalwBlockContextV2, PalwDeltaEntryV2, PalwStateDeltaV2, PalwStateParamsV2,
 };
 use kaspa_consensus_core::{
+    block::Block,
     palw_state_v2::PalwChainStateV2,
-    tx::{TransactionOutpoint, UtxoEntry},
+    tx::{Transaction, TransactionOutpoint, UtxoEntry},
     utxo::utxo_diff::UtxoDiff,
 };
 use kaspa_database::prelude::StoreError;
 use std::io;
+
+fn first_debit(transactions: &[Transaction], order: u32, id: Hash64) -> io::Result<TransactionOutpoint> {
+    let tx = transactions
+        .get(order as usize)
+        .filter(|tx| order != 0 && tx.id_is_current() && tx.id() == id)
+        .ok_or_else(|| invalid("Court First differs from its original contributor"))?;
+    let [deposit, fee] = tx.inputs.as_slice() else {
+        return Err(invalid("Court First lost one of its funding inputs"));
+    };
+    if deposit.previous_outpoint == fee.previous_outpoint {
+        return Err(invalid("Court First reused its dedicated input for fees"));
+    }
+    Ok(deposit.previous_outpoint)
+}
 
 fn check_retired(
     point: TransactionOutpoint,
@@ -36,15 +51,32 @@ impl VirtualStateProcessor {
         diff: Option<&UtxoDiff>,
         selected: impl Fn(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
     ) -> io::Result<()> {
-        if state.gc2_protocol_manifest()?.is_none() {
-            return Ok(());
-        }
-        state.visit_gc2_court_retired_v3(|point| {
-            if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            check_retired(point, diff, &selected)
-        })
+        let Some(manifest) = state.gc2_protocol_manifest()? else { return Ok(()) };
+        // Physical retention pins the adopted predecessor, not the moving
+        // serving snapshot. Every new First has a post-activation source.
+        // The separate acceptance replay verifies the actual UTXO value.
+        let mut cached: Option<Block> = None;
+        state.visit_gc2_court_retired_with_inputs_v3(
+            |source, daa, order, id| {
+                if daa <= manifest.bootstrap.daa_score {
+                    return Ok(None);
+                }
+                if cached.as_ref().is_none_or(|b| b.hash() != source) {
+                    cached = Some(self.restored_body_v1(source)?);
+                }
+                let body = cached
+                    .as_ref()
+                    .filter(|b| b.header.daa_score == daa)
+                    .ok_or_else(|| invalid("Court First contributor clock changed"))?;
+                first_debit(&body.transactions, order, id).map(Some)
+            },
+            |point| {
+                if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                check_retired(point, diff, &selected)
+            },
+        )
     }
 }
 
@@ -250,6 +282,31 @@ impl Cursor<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retired_first_recovers_only_the_dedicated_input_at_the_committed_contributor_position() {
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::TransactionInput};
+        let h = Hash64::from_u64_word;
+        let dedicated = TransactionOutpoint::new(h(8), 3);
+        let ordinary = TransactionOutpoint::new(h(8), 4);
+        let make = |points: &[TransactionOutpoint]| {
+            Transaction::new(
+                0,
+                points.iter().map(|&p| TransactionInput::new(p, vec![], 0, 1)).collect(),
+                vec![],
+                0,
+                SUBNETWORK_ID_PALW_LIFECYCLE,
+                0,
+                vec![],
+            )
+        };
+        let rows = [make(&[]), make(&[ordinary]), make(&[dedicated, ordinary]), make(&[ordinary, ordinary])];
+        let id = rows[2].id();
+        assert_eq!(first_debit(&rows, 2, id).unwrap(), dedicated);
+        for (index, expected) in [(0, rows[0].id()), (1, id), (1, rows[1].id()), (2, rows[1].id()), (3, rows[3].id()), (4, id)] {
+            assert!(first_debit(&rows, index, expected).is_err());
+        }
+    }
+
     #[test]
     fn retired_first_deposit_is_absent_on_both_sides_of_virtual_acceptance() {
         use super::super::super::bmr1_restore::selected_entry;
