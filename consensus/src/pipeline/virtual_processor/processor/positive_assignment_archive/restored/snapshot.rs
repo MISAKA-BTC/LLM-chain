@@ -92,6 +92,8 @@ fn write_owner(store: &DbPalwStateV2Store, aux: &PositiveAuxRowsV2, a: &Assignme
                         if view.frame() != f {
                             return Err(invalid("snapshot frame identity"));
                         }
+                        crate::model::stores::palw_state_v2::assignment_journal::retained_control(&view, |key| get(aux, key).ok())
+                            .map_err(reader_store_io_error)?;
                         out.write_all(raw)
                     })
                     .map_err(reader_store_io_error)??;

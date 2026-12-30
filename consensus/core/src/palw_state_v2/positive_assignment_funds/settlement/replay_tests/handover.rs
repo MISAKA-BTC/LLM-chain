@@ -605,6 +605,47 @@ fn join_batch_binds_the_signed_carrier_retirement_and_personal_lock_without_a_de
 }
 
 #[test]
+fn retained_join_reopens_original_consent_signature_and_position_with_or_without_case() {
+    use crate::palw_positive_assignment_funds_v2::matches_retained_join_v2 as matches;
+    use misaka_palw_positive_contract::identity::{CaseId, ResultId};
+    let (_, a, prior, head) = open();
+    for case in [None, Some((CaseId(Digest([17; 64])), ResultId(Digest([18; 64]))))] {
+        let entries = signed_handover(&a, &prior, head.clone(), 31, |join| join.case = case);
+        let row = |index: usize| {
+            let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(raw), .. } = &entries[index] else { panic!() };
+            native(key, raw).unwrap()
+        };
+        let Body::AssignmentProverFunding(f) = row(3) else { panic!() };
+        let Body::AssignmentJournalFrame(frame) = row(4) else { panic!() };
+        let h = frame.header;
+        let mut body = borsh::to_vec(&PositiveAssignmentNativeBodyV2 {
+            version: 2,
+            revision: 1,
+            operation: PositiveAssignmentNativeOperationV2::JoinAssignmentProver { consent: f.consent, signature: f.payer_signature },
+        })
+        .unwrap();
+        let read = |key| {
+            assert_eq!(key, NativeRowKey::AssignmentProverFunding { assignment: a.id(), prover: f.consent.prover });
+            Some(Body::AssignmentProverFunding(f.clone()))
+        };
+        assert!(matches(&h, &body, read));
+        assert!(!matches(&h, &body, |_| None));
+        let mut moved = h;
+        moved.origin.accepted_tx_ordinal += 1;
+        assert!(!matches(&moved, &body, read));
+        let mut other = f.clone();
+        other.consent.prover.index += 1;
+        assert!(!matches(&h, &body, |_| Some(Body::AssignmentProverFunding(other))));
+        assert!(!matches(&h, &body[..body.len() - 1], read));
+        *body.last_mut().unwrap() ^= 1;
+        assert!(!matches(&h, &body, read));
+        *body.last_mut().unwrap() ^= 1;
+        body.push(0);
+        assert!(!matches(&h, &body, read));
+    }
+}
+
+#[test]
 fn personal_coin_reopens_the_literal_join_body_output_and_registered_payer() {
     use crate::palw_positive_assignment_funds_v2::matches_join_funding_tx_v2 as matches;
     let (_, a, prior, head) = open();

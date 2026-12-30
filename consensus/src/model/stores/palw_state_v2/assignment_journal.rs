@@ -38,7 +38,10 @@ fn metadata(
 // A selected header hash also commits to the bytes of the control.
 // Reopen their subject independently before exposing any forward event.
 // Open itself is checked against the accepted material by the cold owner.
-fn retained_control(view: &AssignmentJournalRecordViewV2<'_>) -> StoreResult<()> {
+pub(crate) fn retained_control(
+    view: &AssignmentJournalRecordViewV2<'_>,
+    read: impl FnOnce(NativeRowKey) -> Option<NativeRowBody>,
+) -> StoreResult<()> {
     use kaspa_consensus_core::palw_positive_court_v2::coordinator::assignment_body::scan_assignment_continuation_id_v2;
     let h = view.header();
     if matches!(h.kind, AssignmentJournalEventKindV2::Open | AssignmentJournalEventKindV2::MetadataReceipt) {
@@ -46,7 +49,11 @@ fn retained_control(view: &AssignmentJournalRecordViewV2<'_>) -> StoreResult<()>
     }
     let (_, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(view, u64::from(h.payload_bytes))
         .map_err(|_| corrupt("assignment control envelope or operation differs"))?;
-    if scan_assignment_continuation_id_v2(body).ok() != Some(h.assignment) {
+    if h.kind == AssignmentJournalEventKindV2::JoinProver {
+        if !kaspa_consensus_core::palw_positive_assignment_funds_v2::matches_retained_join_v2(&h, body, read) {
+            return Err(corrupt("retained Join differs from original selected funding"));
+        }
+    } else if scan_assignment_continuation_id_v2(body).ok() != Some(h.assignment) {
         return Err(corrupt("assignment control names another source"));
     }
     Ok(())
@@ -615,7 +622,9 @@ impl DbPalwStateV2Store {
                 if h.id() != expected || h.assignment != assignment || h.ordinal != ordinal {
                     return Err(corrupt("persisted frame chain identity"));
                 }
-                retained_control(view)?;
+                retained_control(view, |key| {
+                    kaspa_consensus_core::palw_positive_rows_v2::PositiveRowsV2::new(state).read(key).ok().flatten().map(|r| r.body)
+                })?;
                 if let Some((child, boundary, child_receipt)) = pending_receipt.take() {
                     let purpose = child_receipt.purpose;
                     if !AssignmentControlBoundaryV2::metadata_position_v2(purpose, &child, h.origin) {
