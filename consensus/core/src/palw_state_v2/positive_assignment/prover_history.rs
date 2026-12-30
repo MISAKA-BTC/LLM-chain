@@ -28,7 +28,7 @@ pub(super) fn role_at(
 
 // Compare all fields including the signed consent, lease and admission.
 // A later replacement can only flip retirement, never rewrite the work.
-fn active_at(selected: &AssignmentRoleRow, mut before: AssignmentRoleRow, event: AcceptedOrigin) -> bool {
+pub(in crate::palw_state_v2) fn active_at(selected: &AssignmentRoleRow, mut before: AssignmentRoleRow, event: AcceptedOrigin) -> bool {
     if before.retired || !precedes(before.origin, event) {
         return false;
     }

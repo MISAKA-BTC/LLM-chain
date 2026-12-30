@@ -86,24 +86,32 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     };
     let body = |operation| borsh::to_vec(&PositiveAssignmentNativeBodyV2 { version: 2, revision: 1, operation }).unwrap();
     let expire = body(PositiveAssignmentNativeOperationV2::ExpireAssignment { assignment: a.id() });
-    let end = assignment_frame_v2(a.id(), 1, Digest([19; 64]), AssignmentJournalEventKindV2::Expire, close, &expire, 1024).unwrap();
-    let head = AssignmentJournalHeadRow {
-        assignment: a.id(),
-        next_ordinal: 2,
-        last_frame: end.header.id(),
-        origin: close,
-        retention_until_daa: a.bundle.terms.reserve_until_daa,
-    };
+    use misaka_palw_positive_contract::assignment::open_material::{AssignmentOpenLimitsV2, encode_assignment_open_v2};
+    let raw =
+        encode_assignment_open_v2(&[1; 17], &[2, 0, 1, 0, 8, 7], [&[7; 32], &[8; 15]], AssignmentOpenLimitsV2::within_payload(1024))
+            .unwrap();
+    let first = assignment_frame_v2(a.id(), 0, Digest([0; 64]), AssignmentJournalEventKindV2::Open, a.origin, &raw, 1024).unwrap();
+    let initial = first.append_to(None, a.bundle.terms.reserve_until_daa).unwrap();
+    let end = assignment_frame_v2(a.id(), 1, initial.last_frame, AssignmentJournalEventKindV2::Expire, close, &expire, 1024).unwrap();
+    let head = end.append_to(Some(&initial), initial.retention_until_daa).unwrap();
     a.status = AssignmentStatusV2::ExpiredUnconsumed;
     a.last_event = close;
     for row in [
         NativeRowBody::Assignment(a.clone()),
         NativeRowBody::AssignmentFunding(f.clone()),
+        NativeRowBody::AssignmentJournalFrame(first),
+        NativeRowBody::AssignmentJournalHead(initial),
         NativeRowBody::AssignmentJournalFrame(end),
-        NativeRowBody::AssignmentJournalHead(head),
     ] {
         apply_delta_entry(&mut parent, &write(None, row), false).unwrap();
     }
+
+    apply_delta_entry(
+        &mut parent,
+        &write(Some(NativeRowBody::AssignmentJournalHead(initial)), NativeRowBody::AssignmentJournalHead(head)),
+        false,
+    )
+    .unwrap();
 
     // The two eligible legs share one output. Fee and capital stay locked.
     tx.payload.truncate(3);

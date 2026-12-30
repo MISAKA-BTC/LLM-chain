@@ -92,12 +92,9 @@ fn funding_image(row: &AssignmentFundingRow) -> Digest {
     crate::palw_positive_certification_v2::p_hash(b"misaka/positive/assignment/close-local-image/v2", row)
 }
 
-fn close_status(kind: AssignmentJournalEventKindV2, now: u64, before: u64) -> Result<AssignmentStatusV2, PalwStateV2Error> {
-    match kind {
-        AssignmentJournalEventKindV2::Cancel => Ok(AssignmentStatusV2::Cancelled),
-        AssignmentJournalEventKindV2::Expire if now >= before => Ok(AssignmentStatusV2::ExpiredUnconsumed),
-        _ => Err(refusal("not an accepted cancellation or timely expiry")),
-    }
+pub(super) fn close_status(kind: AssignmentJournalEventKindV2, now: u64, before: u64) -> Result<AssignmentStatusV2, PalwStateV2Error> {
+    crate::palw_positive_assignment_funds_v2::unused_close_status_v2(kind, now, before)
+        .ok_or_else(|| refusal("not an accepted cancellation or timely expiry"))
 }
 
 // The original unused-return path accepts no earlier spend and produces
@@ -457,6 +454,7 @@ mod tests {
     fn only_original_close_can_return_unused_success_leg_at_cutoff() {
         use AssignmentJournalEventKindV2::*;
         assert!(close_status(Expire, 9, 10).is_err());
+        assert!(close_status(Cancel, 10, 10).is_err());
         assert_eq!(close_status(Expire, 10, 10).unwrap(), AssignmentStatusV2::ExpiredUnconsumed);
         assert_eq!(close_status(Cancel, 9, 10).unwrap(), AssignmentStatusV2::Cancelled);
         for kind in [Open, JoinProver, MetadataReceipt, BindResult, Settlement] {

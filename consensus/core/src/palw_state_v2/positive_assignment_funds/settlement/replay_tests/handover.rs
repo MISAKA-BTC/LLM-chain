@@ -215,3 +215,117 @@ fn restore_authenticates_each_role_once_and_checks_both_funding_copies() {
     assert!(check(&copy).is_err());
     assert_eq!(check(&rows).unwrap(), 4);
 }
+
+fn parent(rows: PositiveAuxRowsV2) -> PalwChainStateV2 {
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(PalwKernelRouteStateV1::new(
+        palw_kernel_route_policy_v1(Hash64::from_u64_word(7), Hash64::from_u64_word(8)),
+        None,
+        misaka_palw_kernel::rows::LedgerScalarsV1::default(),
+    ));
+    for ((table, key), value) in rows {
+        let entry = PalwDeltaEntryV2::KernelRouteRow { table, key, old: None, new: Some(value) };
+        apply_delta_entry(&mut state, &entry, false).unwrap();
+    }
+    state
+}
+
+fn mutate(entry: &mut PalwDeltaEntryV2, change: impl FnOnce(&mut Body)) {
+    let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(raw), .. } = entry else { panic!() };
+    let mut row = NativeRowValue::decode(key, raw).unwrap();
+    change(&mut row.body);
+    *raw = row.encode().unwrap();
+}
+
+fn point(at: AcceptedOrigin) -> PalwBlockContextV2 {
+    PalwBlockContextV2 {
+        block: Hash64::from_bytes(at.accepting_block.0),
+        daa_score: at.accepted_daa,
+        blue_score: at.accepted_blue_score,
+        subsidy: 0,
+    }
+}
+
+#[test]
+fn join_replay_preserves_retired_duties_and_requires_the_entire_signed_transition() {
+    use crate::palw_state_v2::{apply_delta_prefix_v2, apply_delta_v2, revert_delta_v2};
+    let (rows, a, prior, head) = open();
+    let state = parent(rows);
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0).unwrap();
+    let delta = PalwStateDeltaV2 { point: point(a.origin), entries: handover(&a, &prior, head, 31) };
+    let n = delta.entries.len();
+    let prefix = |i| apply_delta_prefix_v2(&state, &delta, i, &params);
+    assert_eq!(prefix(0).unwrap().state_root(), state.state_root());
+    for i in 1..n {
+        assert!(prefix(i).is_err(), "cut through handover at {i}");
+        let mut missing = delta.clone();
+        missing.entries.remove(i);
+        assert!(check_delta(&missing).is_err());
+    }
+    let next = apply_delta_v2(&state, &delta, &params).unwrap();
+    assert_eq!(prefix(n).unwrap().state_root(), next.state_root());
+    assert_eq!(validate_positive_aux_restore_v2(&next.kernel_route.as_ref().unwrap().aux).unwrap().signature_checks, 4);
+    let undo = revert_delta_v2(&next, &delta, &params).unwrap();
+    assert_eq!(undo.state_root(), state.state_root());
+    assert_eq!(apply_delta_v2(&undo, &delta, &params).unwrap().state_root(), next.state_root());
+    let mut changed = delta.clone();
+    mutate(&mut changed.entries[1], |r| {
+        let Body::AssignmentRole(r) = r else { panic!() };
+        r.lease.digest.0[0] ^= 1;
+    });
+    assert!(check_delta(&changed).is_err());
+    let mut replaced = delta.clone();
+    mutate(&mut replaced.entries[2], |r| {
+        let Body::AssignmentRole(r) = r else { panic!() };
+        r.signature[0] ^= 1;
+    });
+    assert!(check_delta(&replaced).is_err());
+    mutate(&mut replaced.entries[3], |r| {
+        let Body::AssignmentProverFunding(f) = r else { panic!() };
+        f.payer_signature[0] ^= 1;
+    });
+    assert!(apply_delta_v2(&state, &replaced, &params).is_err());
+    let mut orphan = state.clone();
+    let k = NativeRowKey::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 };
+    orphan.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, k.encode()));
+    assert!(apply_delta_v2(&orphan, &delta, &params).is_err());
+}
+
+#[test]
+fn unused_close_replays_only_on_its_original_side_of_the_result_cutoff() {
+    use AssignmentJournalEventKindV2::{Cancel, Expire};
+    let (rows, a, _, head) = open();
+    let cutoff = a.bundle.terms.result_before_daa;
+    for (kind, op, status) in [(Cancel, 10u8, AssignmentStatusV2::Cancelled), (Expire, 11, AssignmentStatusV2::ExpiredUnconsumed)] {
+        for now in [cutoff - 1, cutoff, cutoff + 1] {
+            let at = AcceptedOrigin {
+                accepting_block: NativeHash64([66; 64]),
+                carrier_block: NativeHash64([67; 64]),
+                carrier_transaction: NativeHash64([68; 64]),
+                accepted_daa: now,
+                accepted_blue_score: a.origin.accepted_blue_score + 1,
+                ..a.origin
+            };
+            let frame = assignment_frame_v2(a.id(), 1, head.last_frame, kind, at, &[2, 0, 1, 0, op], 1024).unwrap();
+            let tail = frame.append_to(Some(&head), head.retention_until_daa).unwrap();
+            let changed = AssignmentRow { status, last_event: at, ..a.clone() };
+            let mut restored = rows.clone();
+            insert(&mut restored, Body::Assignment(changed.clone()));
+            insert(&mut restored, Body::AssignmentJournalFrame(frame));
+            insert(&mut restored, Body::AssignmentJournalHead(tail));
+            let mut delta = PalwStateDeltaV2 {
+                point: point(at),
+                entries: vec![
+                    write(Some(Body::Assignment(a.clone())), Body::Assignment(changed)),
+                    write(None, Body::AssignmentJournalFrame(frame)),
+                    write(Some(Body::AssignmentJournalHead(head)), Body::AssignmentJournalHead(tail)),
+                ],
+            };
+            let valid = (kind == Cancel) == (now < cutoff);
+            assert_eq!(check_delta(&delta).is_ok(), valid);
+            assert_eq!(validate_positive_aux_restore_v2(&restored).is_ok(), valid);
+            delta.entries.pop();
+            assert!(check_delta(&delta).is_err());
+        }
+    }
+}

@@ -169,16 +169,21 @@ impl Reader<'_> {
                     add(&mut binds, 1)?;
                     binding = Some(frame.header.origin);
                 }
-                AssignmentJournalEventKindV2::Cancel => {
-                    add(&mut cancels, 1)?;
-                    terminal = Some(frame);
-                }
-                AssignmentJournalEventKindV2::Expire => {
-                    add(&mut expires, 1)?;
-                    terminal = Some(frame);
-                    if frame.header.origin.accepted_daa < a.bundle.terms.result_before_daa {
+                kind @ (AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire) => {
+                    if crate::palw_positive_assignment_funds_v2::unused_close_status_v2(
+                        kind,
+                        frame.header.origin.accepted_daa,
+                        a.bundle.terms.result_before_daa,
+                    ) != Some(a.status)
+                    {
                         return inconsistent();
                     }
+                    if kind == AssignmentJournalEventKindV2::Cancel {
+                        add(&mut cancels, 1)?;
+                    } else {
+                        add(&mut expires, 1)?;
+                    }
+                    terminal = Some(frame);
                 }
                 AssignmentJournalEventKindV2::JoinProver => {
                     add(&mut join_frames, 1)?;

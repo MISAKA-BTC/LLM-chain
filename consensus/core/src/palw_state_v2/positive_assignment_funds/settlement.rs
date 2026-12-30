@@ -3,6 +3,7 @@
 //! release a remaining duty on the strength of an empty receipt list.
 use super::*;
 pub(in crate::palw_state_v2) mod archive;
+mod handover;
 #[cfg(test)]
 mod replay_tests;
 mod rotation;
@@ -169,6 +170,9 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
         return Ok(());
     }
     match (key_kind(key)?, old) {
+        (NativeRowKey::AssignmentRole { role: misaka_palw_positive_contract::assignment::AssignmentRoleV2::Prover, .. }, None) => {
+            return handover::check_role(aux, key, new.ok_or_else(mismatch)?);
+        }
         (NativeRowKey::FundingRelayCustody { .. }, _) => {
             return crate::palw_positive_rows_v2::restore::check_replayed_custody_v2(aux, key, old, new.ok_or_else(mismatch)?)
                 .map_err(|_| {
@@ -212,8 +216,17 @@ pub(super) fn check_selected_frame(
     aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
     frame: &misaka_palw_positive_contract::assignment::rows::AssignmentJournalFrameRow,
 ) -> Result<(), PalwStateV2Error> {
-    if frame.header.kind != AssignmentJournalEventKindV2::Settlement {
-        return Ok(());
+    use AssignmentJournalEventKindV2 as Kind;
+    match frame.header.kind {
+        Kind::Cancel | Kind::Expire => {
+            if aux.contains_key(&(KERNEL_AUX_TABLE, NativeRowKey::AssignmentUse(frame.header.assignment).encode())) {
+                return Err(mismatch());
+            }
+            return check_preceding_frame(aux, frame);
+        }
+        Kind::JoinProver => return check_preceding_frame(aux, frame),
+        Kind::Settlement => {}
+        _ => return Ok(()),
     }
     let key = (KERNEL_AUX_TABLE, NativeRowKey::AssignmentFunding(frame.header.assignment).encode());
     let NativeRowBody::AssignmentFunding(funds) = native(&key.1, aux.get(&key).ok_or_else(mismatch)?)? else {
@@ -672,7 +685,6 @@ fn binding_span(
     match (c.purpose, b.predecessor) {
         (PosterA, None) => {
             let NativeRowBody::AssignmentJournalFrame(frame) = fresh(0)? else { return Err(mismatch()) };
-            let NativeRowBody::AssignmentJournalHead(head) = fresh(1)? else { return Err(mismatch()) };
             // Open installs the account and then its role rows. A
             // different assignment at the same position is not this Open.
             let mut prior = prefix.iter().rev();
@@ -698,10 +710,7 @@ fn binding_span(
                     _ => return Err(mismatch()),
                 }
             }
-            if frame.header.kind != AssignmentJournalEventKindV2::Open
-                || frame.header.origin != b.origin
-                || frame.append_to(None, head.retention_until_daa).map_err(|_| mismatch())? != head
-            {
+            if frame.header.kind != AssignmentJournalEventKindV2::Open || frame.header.origin != b.origin {
                 return Err(mismatch());
             }
         }
@@ -738,6 +747,26 @@ fn binding_span(
     Ok(())
 }
 
+/// The retained material and the delta must describe the same append.
+/// Both directions use the original forward image, including the old
+/// retention bound. An initial head can only belong to Open.
+pub(in crate::palw_state_v2) fn check_frame_head(
+    frame: &misaka_palw_positive_contract::assignment::rows::AssignmentJournalFrameRow,
+    entry: &PalwDeltaEntryV2,
+) -> Result<Option<AcceptedOrigin>, PalwStateV2Error> {
+    let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new: Some(raw) } = entry else { return Err(mismatch()) };
+    let head = |raw: &[u8]| match native(key, raw)? {
+        NativeRowBody::AssignmentJournalHead(h) => Ok(h),
+        _ => Err(mismatch()),
+    };
+    let prior = old.as_deref().map(head).transpose()?;
+    let next = head(raw)?;
+    if frame.append_to(prior.as_ref(), next.retention_until_daa).map_err(|_| mismatch())? != next {
+        return Err(mismatch());
+    }
+    Ok(prior.map(|h| h.origin))
+}
+
 fn visit_entries(
     point: PalwBlockContextV2,
     entries: &[PalwDeltaEntryV2],
@@ -747,6 +776,8 @@ fn visit_entries(
     let mut pending = None;
     // Both accounts use the same op12. A transaction cannot consume
     // two accounts, even when they have independent journal heads.
+    let mut expected_head = None;
+    let mut join = handover::Handover::default();
     let mut registration = None;
     let mut prior_ordinal = None;
     let mut observe = |origin: AcceptedOrigin| {
@@ -802,15 +833,10 @@ fn visit_entries(
                 };
                 observe(after.last_settlement.ok_or_else(mismatch)?.origin)?;
             }
-            NativeRowKey::AssignmentProverFunding { .. } => {
-                // No r1 payment group can move an existing J. Preserve
-                // initial historical rows but do not let an isolated balance
-                // change pass as a payment on persist, undo or prefix load.
-                let (None, Some(bytes)) = (old, new) else { return Err(mismatch()) };
-                let NativeRowBody::AssignmentProverFunding(f) = native(key, bytes)? else { return Err(mismatch()) };
-                if f.last_settlement.is_some() || f.current_outpoint != Some(f.original_outpoint) {
-                    return Err(mismatch());
-                }
+            kind @ (NativeRowKey::Assignment(_)
+            | NativeRowKey::AssignmentRole { .. }
+            | NativeRowKey::AssignmentProverFunding { .. }) => {
+                join.observe(kind, entry)?;
             }
             NativeRowKey::AssignmentFunding(id) if old.is_some() => {
                 let first = start.take().ok_or_else(mismatch)?;
@@ -866,40 +892,52 @@ fn visit_entries(
                     return Err(mismatch());
                 }
             }
-            NativeRowKey::AssignmentJournalFrame { assignment, .. } if old.is_none() => {
+            NativeRowKey::AssignmentJournalHead(id) => {
+                if expected_head.take() != Some((i, id)) {
+                    return Err(mismatch());
+                }
+            }
+            NativeRowKey::AssignmentJournalFrame { assignment, .. } => {
+                if old.is_some() || expected_head.replace((i.checked_add(1).ok_or_else(mismatch)?, assignment)).is_some() {
+                    return Err(mismatch());
+                }
                 let NativeRowBody::AssignmentJournalFrame(frame) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
                     return Err(mismatch());
                 };
-                if frame.header.kind == AssignmentJournalEventKindV2::Settlement {
-                    let (id, event, previous, at, from) = pending.take().ok_or_else(mismatch)?;
-                    if (assignment, frame.payload, i) != (id, event, at) {
-                        return Err(mismatch());
+                let group = std::mem::take(&mut join);
+                if group.pending() && frame.header.kind != AssignmentJournalEventKindV2::JoinProver {
+                    return Err(mismatch());
+                }
+                let prior = check_frame_head(&frame, entries.get(i + 1).ok_or_else(mismatch)?)?;
+                let (previous, payment) = match frame.header.kind {
+                    AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire => {
+                        observe(frame.header.origin)?;
+                        (group.close(&frame)?, None)
                     }
-                    // append_assignment_frame_v2 writes the fixed head immediately
-                    // after the frame. Reconstruct it, retaining the original clock.
-                    let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key: head_key, old: Some(a), new: Some(b) }) =
-                        entries.get(i + 1)
-                    else {
-                        return Err(mismatch());
-                    };
-                    let NativeRowBody::AssignmentJournalHead(old_head) = native(head_key, a)? else {
-                        return Err(mismatch());
-                    };
-                    let NativeRowBody::AssignmentJournalHead(new_head) = native(head_key, b)? else {
-                        return Err(mismatch());
-                    };
-                    if old_head.origin != previous
-                        || frame.append_to(Some(&old_head), old_head.retention_until_daa).map_err(|_| mismatch())? != new_head
-                    {
-                        return Err(mismatch());
+                    AssignmentJournalEventKindV2::JoinProver => {
+                        observe(frame.header.origin)?;
+                        (group.finish(&frame)?, None)
                     }
+                    AssignmentJournalEventKindV2::Settlement => {
+                        let (id, event, previous, at, from) = pending.take().ok_or_else(mismatch)?;
+                        if (assignment, frame.payload, i) != (id, event, at) {
+                            return Err(mismatch());
+                        }
+                        (previous, Some(from))
+                    }
+                    _ => continue,
+                };
+                if prior != Some(previous) {
+                    return Err(mismatch());
+                }
+                if let Some(from) = payment {
                     visit(from, i.checked_add(2).ok_or_else(mismatch)?)?;
                 }
             }
             _ => {}
         }
     }
-    if registration.is_some() || start.is_some() || pending.is_some() {
+    if expected_head.is_some() || join.incomplete() || registration.is_some() || start.is_some() || pending.is_some() {
         return Err(mismatch());
     }
     Ok(())
@@ -963,42 +1001,44 @@ mod ordinal_tests {
             let (fk, fv) = store(NativeRowBody::AssignmentJournalFrame(frame));
             let (hk, hv) = store(NativeRowBody::AssignmentJournalHead(head));
             let mut aux = BTreeMap::from([(fk.clone(), fv), (hk, hv)]);
-            check_unused_tail(&aux, &payment, status, at, close).unwrap();
+            let cutoff = if status == Status::Cancelled { at + 1 } else { at };
+            assert_eq!(check_unused_tail(&aux, &payment, status, at, close).is_ok(), status == Status::ExpiredUnconsumed);
+            check_unused_tail(&aux, &payment, status, cutoff, close).unwrap();
             assert_eq!(check_unused_tail(&aux, &payment, status, at + 1, close).is_ok(), status == Status::Cancelled);
             assert!(check_unused_tail(&aux, &payment, Status::Open, at, close).is_err());
             let (key, value) = encode(payment);
             aux.insert(key.clone(), value);
-            check_unused_tail(&aux, &payment, status, at, close).unwrap();
+            check_unused_tail(&aux, &payment, status, cutoff, close).unwrap();
             aux.remove(&key).unwrap();
             let mut altered = payment;
             altered.receipt.digest = Digest([99; 64]);
-            assert!(check_unused_tail(&aux, &altered, status, at, close).is_err());
+            assert!(check_unused_tail(&aux, &altered, status, cutoff, close).is_err());
             altered = payment;
             altered.origin = close;
-            assert!(check_unused_tail(&aux, &altered, status, at, close).is_err());
+            assert!(check_unused_tail(&aux, &altered, status, cutoff, close).is_err());
             altered = payment;
             altered.origin.accepting_block = NativeHash64([93; 64]);
-            assert!(check_unused_tail(&aux, &altered, status, at, close).is_err());
+            assert!(check_unused_tail(&aux, &altered, status, cutoff, close).is_err());
             altered.origin.accepted_blue_score += 1;
             altered.origin.accepted_daa += 1;
-            assert!(check_unused_tail(&aux, &altered, status, at, close).is_err());
+            assert!(check_unused_tail(&aux, &altered, status, cutoff, close).is_err());
             let used = (KERNEL_AUX_TABLE, NativeRowKey::AssignmentUse(id).encode());
             aux.insert(used.clone(), vec![]);
-            assert!(check_unused_tail(&aux, &payment, status, at, close).is_err());
+            assert!(check_unused_tail(&aux, &payment, status, cutoff, close).is_err());
             aux.remove(&used);
             aux.remove(&fk);
-            assert!(check_unused_tail(&aux, &payment, status, at, close).is_err());
+            assert!(check_unused_tail(&aux, &payment, status, cutoff, close).is_err());
             let replacement = assignment_frame_v2(id, 1, Digest([9; 64]), kind, close, &[2, 0, 1, 0, op, 1], 1024).unwrap();
             aux.extend([store(NativeRowBody::AssignmentJournalFrame(replacement))]);
             let mut revised = payment;
             revised.receipt = replacement.payload;
-            assert!(check_unused_tail(&aux, &revised, status, at, close).is_err());
+            assert!(check_unused_tail(&aux, &revised, status, cutoff, close).is_err());
             aux.extend([store(NativeRowBody::AssignmentJournalHead(AssignmentJournalHeadRow {
                 last_frame: replacement.header.id(),
                 ..head
             }))]);
-            assert!(check_unused_tail(&aux, &payment, status, at, close).is_err());
-            check_unused_tail(&aux, &revised, status, at, close).unwrap();
+            assert!(check_unused_tail(&aux, &payment, status, cutoff, close).is_err());
+            check_unused_tail(&aux, &revised, status, cutoff, close).unwrap();
         }
     }
 

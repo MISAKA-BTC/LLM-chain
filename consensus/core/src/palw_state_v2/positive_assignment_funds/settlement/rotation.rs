@@ -233,8 +233,15 @@ fn previous_cursor(
         {
             Ok(())
         }
-        (Status::Cancelled, None) if frame.header.kind == AssignmentJournalEventKindV2::Cancel => Ok(()),
-        (Status::ExpiredUnconsumed, None) if frame.header.kind == AssignmentJournalEventKindV2::Expire => Ok(()),
+        (status @ (Status::Cancelled | Status::ExpiredUnconsumed), None)
+            if crate::palw_positive_assignment_funds_v2::unused_close_status_v2(
+                frame.header.kind,
+                frame.header.origin.accepted_daa,
+                a.bundle.terms.result_before_daa,
+            ) == Some(status) =>
+        {
+            Ok(())
+        }
         (Status::Open, None)
             if !matches!(
                 frame.header.kind,

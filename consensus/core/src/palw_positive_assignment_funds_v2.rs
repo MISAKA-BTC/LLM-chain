@@ -77,6 +77,22 @@ pub(crate) fn relay_registered_before_funding_v2(
     registration.in_earlier_block_than(funding)
 }
 
+/// Outer clock shared by live admission, refund and historical replay.
+/// The actual signed cancellation may end earlier. Its two signatures
+/// and the exact earlier cutoff remain mandatory at native verification.
+pub(crate) fn unused_close_status_v2(
+    kind: AssignmentJournalEventKindV2,
+    now: u64,
+    before: u64,
+) -> Option<misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2> {
+    use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2 as Status;
+    match kind {
+        AssignmentJournalEventKindV2::Cancel if now < before => Some(Status::Cancelled),
+        AssignmentJournalEventKindV2::Expire if now >= before => Some(Status::ExpiredUnconsumed),
+        _ => None,
+    }
+}
+
 /// The original pre-Case return spends against the Cancel/Expire payload.
 /// Settlement-once binds the source leg and amount cursor; it does not bind
 /// this payload. Recheck the independent selected journal in both directions.
@@ -86,17 +102,11 @@ pub(crate) fn unused_return_matches_v2(
     frame: &AssignmentJournalFrameRow,
     payment: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
 ) -> bool {
-    use AssignmentJournalEventKindV2 as Kind;
     use misaka_palw_positive_contract::assignment::rows::{
-        AssignmentSettlementFundingV2 as Funding, AssignmentSettlementLegV2 as Leg, AssignmentStatusV2 as Status,
+        AssignmentSettlementFundingV2 as Funding, AssignmentSettlementLegV2 as Leg,
     };
     let close = frame.header.origin;
-    let terminal = match (status, frame.header.kind) {
-        (Status::Cancelled, Kind::Cancel) => true,
-        (Status::ExpiredUnconsumed, Kind::Expire) => close.accepted_daa >= result_before,
-        _ => false,
-    };
-    terminal
+    unused_close_status_v2(frame.header.kind, close.accepted_daa, result_before) == Some(status)
         && frame.validate_shape().is_ok()
         && frame.header.assignment == payment.assignment
         && frame.payload == payment.receipt

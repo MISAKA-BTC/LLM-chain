@@ -48,7 +48,7 @@ pub struct CheckedUnconsumedAssignmentCloseV2 {
 
 mod close;
 pub(super) mod inventory;
-mod prover_history;
+pub(super) mod prover_history;
 fn assignment_checker_room_v2(cap: u64, open: u64) -> Result<u64, PalwStateV2Error> {
     cap.checked_sub(open).filter(|v| *v != 0).ok_or(PalwStateV2Error::NativeContextUnavailable(
         crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
@@ -1327,13 +1327,9 @@ impl TransitionBuilder<'_> {
     ) -> Result<(), PalwStateV2Error> {
         use crate::palw_positive_court_v2::coordinator::assignment_body::PositiveAssignmentNativeOperationV2 as O;
 
-        let (id, kind, status) = match operation {
-            O::CancelAssignment { cancellation, .. } => {
-                (cancellation.assignment, AssignmentJournalEventKindV2::Cancel, AssignmentStatusV2::Cancelled)
-            }
-            O::ExpireAssignment { assignment } => {
-                (*assignment, AssignmentJournalEventKindV2::Expire, AssignmentStatusV2::ExpiredUnconsumed)
-            }
+        let (id, kind) = match operation {
+            O::CancelAssignment { cancellation, .. } => (cancellation.assignment, AssignmentJournalEventKindV2::Cancel),
+            O::ExpireAssignment { assignment } => (*assignment, AssignmentJournalEventKindV2::Expire),
             _ => return Err(refusal("wrong Assignment close operation")),
         };
         let rooted = PositiveRowsV2::new(&self.state).assignment(id).map_err(refusal)?;
@@ -1341,6 +1337,7 @@ impl TransitionBuilder<'_> {
         if row.status != AssignmentStatusV2::Open {
             return Err(refusal("only the current unconsumed Assignment can close"));
         }
+        let status = close::close_status(kind, ctx.daa_score, row.bundle.terms.result_before_daa)?;
         let rules = action.rules();
         if rules.original_material() != Some(row.admission_material) {
             return Err(missing_assignment_history());
@@ -1370,9 +1367,6 @@ impl TransitionBuilder<'_> {
                     .authenticate_poster(&row.bundle, &rooted.funding.payer_key, poster_signature, ctx.daa_score)
                     .map_err(refusal)?;
                 cancellation.authenticate_worker(&row.bundle, &row.worker_key, worker_signature, ctx.daa_score).map_err(refusal)?;
-            }
-            O::ExpireAssignment { .. } if ctx.daa_score < row.bundle.terms.result_before_daa => {
-                return Err(refusal("expiry needs the original result cutoff"));
             }
             _ => {}
         }

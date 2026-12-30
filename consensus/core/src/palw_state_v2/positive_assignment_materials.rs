@@ -66,18 +66,7 @@ impl PositiveAssignmentAcceptedMaterialV2 {
         {
             return Err(mismatch());
         }
-        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new: Some(raw) } = head_entry else {
-            return Err(mismatch());
-        };
-        let head = |raw: &[u8]| match NativeRowValue::decode(key, raw).map_err(|_| mismatch())?.body {
-            NativeRowBody::AssignmentJournalHead(h) => Ok(h),
-            _ => Err(mismatch()),
-        };
-        let prior = old.as_deref().map(head).transpose()?;
-        let current = head(raw)?;
-        if frame.append_to(prior.as_ref(), current.retention_until_daa).map_err(|_| mismatch())? != current {
-            return Err(mismatch());
-        }
+        super::positive_assignment_funds::settlement::check_frame_head(&frame,head_entry).map_err(|_| mismatch())?;
         Ok((boundary, event))
     }
 
