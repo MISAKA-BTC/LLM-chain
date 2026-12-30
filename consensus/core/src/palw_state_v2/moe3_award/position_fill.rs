@@ -143,10 +143,13 @@ pub(super) fn resolve(
     let issued = issuance.filter(|s| s.offer == id).ok_or(BAD)?;
     if !contract.wallet_at_acceptance(offer.accepted.daa_score) { return Ok(None); }
     let job = &offer.offer.job;
+    // The LP and Wallet readers can run before a full snapshot walk.
+    // Reuse the issuance slot and original quote, never the retry clock.
+    award.check_minimal_window(&job.quote, issued.issuance_daa)?;
     if source.reservation != award.reservation || source.subject.work_key != award.work
         || source.work.network_id != contract.network || source.work.genesis_hash != contract.genesis
         || offer.offer.review.as_ref().is_none_or(|r| r.miner_bond != award.miner)
-        || job.class_id != award.model || job.quote.model != award.model || job.quote.deadline != award.deadline
+        || job.class_id != award.model
         || route.aux_row::<PalwBondKeyV2>(TABLE, &key(b'b', &claim.as_bytes())) != Some(award.miner)
     {
         return Err(BAD);
@@ -160,6 +163,7 @@ pub(super) fn resolve(
     }
     let final_key = [court::PUBLIC_FINAL.as_slice(), subject.as_byte_slice()].concat();
     let receipt: court::PublicFinalReceipt = route.aux_row(TABLE, &final_key).ok_or(BAD)?;
+    if receipt.final_daa > issued.issuance_daa { return Err(BAD); }
     let recipient = registered_recipient(award, claim, source.open_daa, job.beneficiary, &receipt).ok_or(BAD)?;
     Ok(Some(WalletCredit {
         contract: contract.id().map_err(|_| BAD)?, offer: id, claim, ticket: source.subject.ticket, recipient,
@@ -350,7 +354,7 @@ mod tests {
         // Only test the recipient resolver. No approval, confirmation or
         // entitlement to issue is constructed by this component fixture.
         let block = h(856);
-        let origin = minimal_review::PositionOrigin { offer, final_position: Some((block, subject)) };
+        let origin = minimal_review::PositionOrigin { offer, issuance_daa: receipt.final_daa, final_position: Some((block, subject)) };
         let read = |r: &PalwKernelRouteStateV1| resolve(r, claim, &award, Some(origin));
         assert!(read(&route).is_err());
         route.aux.insert(final_key.clone(), borsh::to_vec(&receipt).unwrap());
@@ -373,12 +377,16 @@ mod tests {
         assert!(destination(&route, claim, &award).is_err()); // no issuance sidecar
         for wrong in [
             minimal_review::PositionOrigin { offer: h(854), ..origin },
+            minimal_review::PositionOrigin { issuance_daa: receipt.final_daa - 1, ..origin },
+            minimal_review::PositionOrigin { issuance_daa: award.deadline + 1, ..origin },
             minimal_review::PositionOrigin { final_position: None, ..origin },
             minimal_review::PositionOrigin { final_position: Some((h(857), subject)), ..origin },
             minimal_review::PositionOrigin { final_position: Some((block, h(858))), ..origin },
         ] {
             assert!(resolve(&route, claim, &award, Some(wrong)).is_err());
         }
+        let at_deadline = minimal_review::PositionOrigin { issuance_daa: award.deadline, ..origin };
+        assert_eq!(resolve(&restored, claim, &award, Some(at_deadline)).unwrap().unwrap().recipient, payout);
         let credit = read(&route).unwrap().unwrap();
         assert_eq!(credit.recipient, payout);
         assert_eq!(credit.ticket, original.subject.ticket);

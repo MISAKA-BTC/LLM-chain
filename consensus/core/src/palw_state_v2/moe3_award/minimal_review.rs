@@ -89,13 +89,15 @@ fn checked_slot(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,claim
 #[derive(Clone, Copy)]
 pub(super) struct PositionOrigin {
     pub offer: Hash64,
+    pub issuance_daa: u64,
     pub final_position: Option<(Hash64, Hash64)>,
 }
 impl Slot {
     fn position_origin(&self) -> PositionOrigin {
         PositionOrigin {
             offer: self.offer,
-            final_position: self.confirmation.final_position(self.receipt.quote.claim, self.receipt.work),
+            issuance_daa: self.confirmation.issuance_daa(),
+            final_position: self.confirmation.final_position(self.receipt.quote.claim, self.receipt.work, self.receipt.source),
         }
     }
 }
