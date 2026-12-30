@@ -141,6 +141,33 @@ fn check_group(before: &Aux, after: &Aux, selected: &Aux, group: &[AssignmentSet
     settlement::check_payment_tail(after, group.last()?).ok()
 }
 
+// A bound registration is immutable until spent. A different reservation
+// or binding can share the same material id, so compare both native rows.
+pub(super) fn retained_pair(origin: &Aux, later: &Aux, funding: NativeOutpoint, purpose: Purpose, live: bool) -> Option<()> {
+    let bound = origin.get(&(KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode()))?;
+    settlement::archive::retained_relay(origin, later, funding, purpose, bound, live).ok()
+}
+
+// Compare the prior continuation with the next spend's actual prefix,
+// then follow the consumed pair to closure. A spent pair may have been
+// collected together, but cannot reappear. J's initial package remains
+// required by selected_join_capital even after retirement.
+pub(super) fn retained_rotation(
+    active: Option<&Aux>,
+    before: &Aux,
+    after: &Aux,
+    closed: &Aux,
+    funding: NativeOutpoint,
+    purpose: Purpose,
+) -> Option<()> {
+    if let Some(bound) = active {
+        retained_pair(bound, before, funding, purpose, true)?;
+    }
+    retained_pair(before, closed, funding, purpose, active.is_none() && purpose == Purpose::ProverJoin)?;
+    let retained = closed.contains_key(&(KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode()));
+    retained_pair(before, after, funding, purpose, retained)
+}
+
 pub(super) fn relay(
     rows: &PositiveRowsV2<'_>,
     funding: NativeOutpoint,
@@ -169,6 +196,39 @@ mod tests {
         let marker = assignment_marker(obligation, row.debit, row.amount, row.origin.accepted_daa);
         aux.insert((KERNEL_AUX_TABLE, value.body.key().encode()), value.encode().unwrap());
         aux.insert((PALW_SETTLEMENT_ONCE_TABLE_V1, row.once.digest.0.to_vec()), borsh::to_vec(&marker).unwrap());
+    }
+
+    #[test]
+    fn closure_reopens_both_relay_rows_across_partial_debits_and_allows_only_complete_collection() {
+        let (f, ..) = fixture(&[19; PUBKEY_BYTES]);
+        let point = f.original_outpoint;
+        let empty = Aux::new();
+        for purpose in [Purpose::PosterA, Purpose::ProverJoin] {
+            let auth = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayAuthorization { funding: point, purpose }.encode());
+            let hold = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding: point, purpose }.encode());
+            let pair = Aux::from([(auth.clone(), vec![1]), (hold.clone(), vec![2])]);
+            let continued =
+                |before: &Aux, after: &Aux, closed: &Aux| retained_rotation(Some(&pair), before, after, closed, point, purpose);
+            continued(&pair, &pair, &pair).unwrap();
+            continued(&pair, &pair, &empty).unwrap();
+            continued(&pair, &empty, &empty).unwrap();
+            assert!(continued(&pair, &empty, &pair).is_none());
+            assert!(continued(&empty, &empty, &empty).is_none());
+            assert_eq!(retained_rotation(None, &pair, &empty, &empty, point, purpose).is_some(), purpose == Purpose::PosterA);
+            for key in [auth, hold] {
+                let mut changed = pair.clone();
+                changed.insert(key.clone(), vec![3]);
+                // Swapping only custody leaves the authorization and
+                // material id unchanged at the next pre-spend snapshot.
+                assert!(continued(&changed, &empty, &empty).is_none());
+                assert!(continued(&pair, &changed, &empty).is_none());
+                assert!(continued(&pair, &pair, &changed).is_none());
+                assert!(retained_pair(&pair, &changed, point, purpose, true).is_none());
+                changed.remove(&key);
+                assert!(continued(&pair, &changed, &empty).is_none());
+                assert!(continued(&pair, &pair, &changed).is_none());
+            }
+        }
     }
 
     #[test]

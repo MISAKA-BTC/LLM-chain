@@ -65,23 +65,12 @@ impl Paid {
             // one is borrowed from its actual post-debit image instead.
             let prefix = spends.prefix;
             let selected = &prefix.kernel_route_state_v1()?.aux;
-            let mut active = selected;
+            let mut active = None;
             let mut spend = |group: &[AssignmentSettlementRow]| {
                 let at = group.first()?.origin;
                 let spends::Event { prior, post, after_aux, a, carrier, payload } = spends.reopen(group)?;
                 let before = &carrier.prefix_state().ok()?.kernel_route_state_v1()?.aux;
-                retained_pair(active, before, cursor.current, true)?;
-                // A retained package cannot disappear and later reappear.
-                let original = cursor.current == account.original;
-                let retained = original
-                    || selected.contains_key(&(
-                        KERNEL_AUX_TABLE,
-                        NativeRowKey::FundingRelayCustody { funding: cursor.current, purpose }.encode(),
-                    ));
-                retained_pair(before, after_aux, cursor.current, retained)?;
-                if !original {
-                    retained_pair(before, selected, cursor.current, false)?;
-                }
+                spends::retained_rotation(active, before, after_aux, selected, cursor.current, purpose)?;
                 let NativeRowBody::AssignmentProverFunding(old) = prior.read(key).ok()??.body else { return None };
                 let NativeRowBody::AssignmentProverFunding(after) = post.read(key).ok()??.body else { return None };
                 cursor.matches(&old, account, at)?;
@@ -96,7 +85,7 @@ impl Paid {
                 let next = cursor.debit(&old, payload, group, case, carrier.transaction(), carrier.entries(), carrier.fee())?;
                 next.check_rotation(&prior, &post, &a.assignment, &old, refund_before)?;
                 next.reconcile(old, &after)?;
-                active = after_aux;
+                active = Some(after_aux);
                 cursor = next;
                 Some(())
             };
@@ -111,19 +100,10 @@ impl Paid {
             } else {
                 spend(&[first])?;
             }
-            retained_pair(active, selected, cursor.current, true)?;
+            spends::retained_pair(active?, selected, cursor.current, purpose, true)?;
         }
         cursor.matches(&f, account, account.close.origin)
     }
-}
-
-// Keep the entire registration and binding, not only the signed body
-// identifier. A spent historical pair may have been pruned together;
-// neither a substituted lease nor a missing half is acceptable.
-fn retained_pair(origin: &Aux, later: &Aux, funding: NativeOutpoint, live: bool) -> Option<()> {
-    let purpose = Purpose::ProverJoin;
-    let bound = origin.get(&(KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode()))?;
-    settlement::archive::retained_relay(origin, later, funding, purpose, bound, live).ok()
 }
 
 struct Cursor {
@@ -306,17 +286,17 @@ mod tests {
         let auth = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayAuthorization { funding, purpose }.encode());
         let custody = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode());
         let initial = Aux::from([(auth.clone(), vec![7]), (custody.clone(), vec![8])]);
-        retained_pair(&initial, &initial, funding, true).unwrap();
+        spends::retained_pair(&initial, &initial, funding, purpose, true).unwrap();
         for key in [auth, custody] {
             let mut changed = initial.clone();
             changed.insert(key.clone(), vec![9]);
-            assert!(retained_pair(&initial, &changed, funding, true).is_none());
-            assert!(retained_pair(&initial, &changed, funding, false).is_none());
+            assert!(spends::retained_pair(&initial, &changed, funding, purpose, true).is_none());
+            assert!(spends::retained_pair(&initial, &changed, funding, purpose, false).is_none());
             changed.remove(&key);
-            assert!(retained_pair(&initial, &changed, funding, false).is_none());
+            assert!(spends::retained_pair(&initial, &changed, funding, purpose, false).is_none());
         }
-        assert!(retained_pair(&initial, &Aux::new(), funding, true).is_none());
-        retained_pair(&initial, &Aux::new(), funding, false).unwrap();
+        assert!(spends::retained_pair(&initial, &Aux::new(), funding, purpose, true).is_none());
+        spends::retained_pair(&initial, &Aux::new(), funding, purpose, false).unwrap();
     }
 
     #[test]

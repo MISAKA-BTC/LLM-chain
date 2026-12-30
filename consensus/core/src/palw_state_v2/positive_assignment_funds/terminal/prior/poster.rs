@@ -52,8 +52,11 @@ impl Paid {
     ) -> Option<()> {
         let f = &rooted.funding;
         let mut cursor = Cursor::initial(f);
+        let mut active = None;
         self.visit(|group| {
             let event = spends.reopen(group)?;
+            let before = &event.carrier.prefix_state().ok()?.kernel_route_state_v1()?.aux;
+            spends::retained_rotation(active, before, event.after_aux, aux, cursor.current, Purpose::PosterA)?;
             let old = &event.a.funding;
             cursor.matches(old, f)?;
             let NativeRowBody::AssignmentFunding(after) = event.post.read(NativeRowKey::AssignmentFunding(f.assignment)).ok()??.body
@@ -79,14 +82,13 @@ impl Paid {
                 carrier.entries(),
                 carrier.fee(),
             )?;
-            cursor.advance(&event, &after)
+            cursor.advance(&event, &after)?;
+            active = Some(event.after_aux);
+            Some(())
         })?;
         cursor.matches(f, f)?;
-        if let Some(active) = cursor.active {
-            let rows = PositiveRowsV2::new(spends.prefix);
-            if spends::relay(&rows, cursor.current, Purpose::PosterA)?.0.material != active {
-                return None;
-            }
+        if let Some(bound) = active {
+            spends::retained_pair(bound, aux, cursor.current, Purpose::PosterA, true)?;
         }
         Some(())
     }
@@ -96,7 +98,6 @@ struct Cursor {
     current: NativeOutpoint,
     last: Option<AcceptedMaterial>,
     legs: [BalanceLeg; 4],
-    active: Option<AcceptedMaterial>,
 }
 
 impl Cursor {
@@ -104,7 +105,6 @@ impl Cursor {
         Self {
             current: f.original_outpoint,
             last: None,
-            active: None,
             legs: [f.worker, f.fee, f.capital, f.surplus].map(|l| BalanceLeg {
                 initial: l.initial,
                 remaining: l.initial,
@@ -135,8 +135,7 @@ impl Cursor {
         let (previous, hold) = spends::relay(&event.prior, self.current, purpose)?;
         let (pending, mut pending_custody) = spends::relay(&event.prior, next, purpose)?;
         let (auth, bound) = spends::relay(&event.post, next, purpose)?;
-        if self.active.is_some_and(|active| active != previous.material)
-            || !settlement::poster_package(a, old, None, &previous, &hold).ok()?
+        if !settlement::poster_package(a, old, None, &previous, &hold).ok()?
             || pending != auth
             || pending_custody.binding.is_some()
             || !settlement::poster_package(a, after, Some(old), &auth, &bound).ok()?
@@ -159,7 +158,6 @@ impl Cursor {
         self.current = next;
         self.last = Some(event.payload);
         self.legs = [after.worker, after.fee, after.capital, after.surplus];
-        self.active = Some(auth.material);
         Some(())
     }
 }
