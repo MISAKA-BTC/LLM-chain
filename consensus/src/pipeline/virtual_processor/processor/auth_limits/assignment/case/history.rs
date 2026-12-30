@@ -47,6 +47,7 @@ impl Quote<'_> {
         work: u64,
         joins: u64,
         relay: bool,
+        passes: u64,
     ) -> Result<(), RuleError> {
         let processor = self.processor;
         let store = processor.palw_state_v2_store.read();
@@ -64,13 +65,15 @@ impl Quote<'_> {
                     successor_checks(f.current_outpoint.is_none(), f.last_settlement.map(|m| m.origin), at)
                 }
             };
-            self.ml(checks)?;
+            self.ml(checks.checked_mul(passes).ok_or_else(|| self.refuse())?)?;
             let actor = match frame {
                 Some(raw) => Some(self.frame_author(raw).map_err(|_| unavailable())?),
                 None => actor,
             };
             if let Some(actor) = actor {
-                self.prover(a, Some(actor), joins, relay, Some(at), frame.is_some())?;
+                for _ in 0..passes {
+                    self.prover(a, Some(actor), joins, relay, Some(at), frame.is_some())?;
+                }
             }
             Ok(())
         })
@@ -252,18 +255,38 @@ mod tests {
                 assert!(frame.is_none());
                 assert_eq!(actor, (checks == 1).then_some(PrincipalId(digest(5))));
                 usage = add(ml, usage, ml, if at == origin(2) { inputs } else { 1 }).ok_or_else(unavailable)?;
-                usage = add(ml, usage, ml, checks + u64::from(actor.is_some())).ok_or_else(unavailable)?;
+                usage = add(ml, usage, ml, checks).ok_or_else(unavailable)?;
                 Ok(())
             })?;
             Ok::<_, RuleError>(usage.add_checked(ml).unwrap())
         };
-        assert_eq!(price(&store, one, 1, false).unwrap(), ml.times(14).unwrap());
-        assert_eq!(price(&store, one, 1, true).unwrap(), ml.times(18).unwrap());
-        assert!(price(&store, one, 2, true).is_err());
-        assert_eq!(price(&store, two, 1, false).unwrap(), ml.times(17).unwrap());
+        assert_eq!(price(&store, one, 1, false).unwrap(), ml.times(13).unwrap());
+        assert_eq!(price(&store, one, 1, true).unwrap(), ml.times(17).unwrap());
+        assert_eq!(price(&store, one, 2, true).unwrap(), ml.times(18).unwrap());
+        assert!(price(&store, one, 3, true).is_err());
+        assert_eq!(price(&store, two, 1, false).unwrap(), ml.times(15).unwrap());
         assert!(price(&store, two, 1, true).is_err());
-        assert_eq!(price(&store, answered, 1, false).unwrap(), ml.times(15).unwrap());
-        assert!(price(&store, answered, 1, true).is_err());
+        assert_eq!(price(&store, answered, 1, false).unwrap(), ml.times(14).unwrap());
+        assert_eq!(price(&store, answered, 1, true).unwrap(), ml.times(18).unwrap());
+        // Include the separate fee input in both current Full checks.
+        // Re-verify the literal request three times, comparing the role
+        // with the exact signed Open at each historical prefix.
+        let direct = ml.times(2).unwrap();
+        let settlement = |pin, inputs| {
+            let mut used = payment_usage(direct, false, ml, ml).unwrap();
+            walk(&store, pin, origin(1), limits, |at, checks, actor, _| {
+                let count = checks.unwrap();
+                assert_eq!(actor, (count == 1).then_some(PrincipalId(digest(5))));
+                used = add(direct, used, ml, if at == origin(2) { inputs } else { 1 }).ok_or_else(unavailable)?;
+                used = add(direct, used, ml, PAYMENT_PASSES * count).ok_or_else(unavailable)?;
+                Ok(())
+            })?;
+            Ok::<_, RuleError>(used.add_checked(direct).unwrap())
+        };
+        assert_eq!(settlement(answered, 1).unwrap(), ml.times(17).unwrap());
+        assert_eq!(settlement(answered, 2).unwrap(), ml.times(18).unwrap());
+        assert!(settlement(answered, 3).is_err());
+        assert!(settlement(two, 1).is_err());
         let mut altered = one;
         altered.head.history.digest = digest(12);
         assert!(price(&store, altered, 1, true).is_err());
@@ -271,6 +294,6 @@ mod tests {
         let saved = store.0.remove(&bind.head.head).unwrap();
         assert!(price(&store, one, 1, true).is_err());
         store.0.insert(bind.head.head, saved);
-        assert_eq!(price(&store, one, 1, true).unwrap(), ml.times(18).unwrap());
+        assert_eq!(price(&store, one, 1, true).unwrap(), ml.times(17).unwrap());
     }
 }

@@ -24,11 +24,25 @@ fn replay_floor(sequence: u64) -> Option<u64> {
     sequence.checked_sub(1)?.checked_mul(LATER_EVENT_MIN)?.checked_add(INITIAL_CHECKS + INITIAL_FULL_MIN)
 }
 
-// UTXO qualification and the selected application each replay the
-// consumed Case on settlement. Variable items already include their own
-// multiplicity (including the two P vote passes for an attestation).
+// UTXO qualification, rehearsal and selected application each replay the
+// mutable Case. Only the one immutable archive, its two Bind signatures
+// and the original three Open signatures are shared.
+const PAYMENT_PASSES: u64 = 3;
+const PAYMENT_ORIGINAL: u64 = 2 + 3;
 fn replay_checks(kind: u8, sequence: u64, extra: u64) -> Option<u64> {
-    replay_floor(sequence)?.checked_mul(if kind == 12 { 2 } else { 1 })?.checked_add(extra)
+    let base =
+        if kind == 12 { sequence.checked_sub(1)?.checked_add(PAYMENT_ORIGINAL + INITIAL_FULL_MIN)? } else { replay_floor(sequence)? };
+    base.checked_add(extra)
+}
+
+pub(super) fn payment_usage(direct: Usage, relay: bool, open: Usage, result: Usage) -> Option<Usage> {
+    // Current input scripts can run again at capture after ordinary Full
+    // validation. op12 itself carries no outer signature. All three
+    // constructions compare the same original C pair to live custody.
+    let signatures = PAYMENT_ORIGINAL + if relay { 2 } else { 0 };
+    let used = add(direct, direct, Scheme::MlDsa87.cost(), signatures)?;
+    let used = add(direct, used, open, 1)?;
+    add(direct, used, result, 2)
 }
 
 fn initial_usage(direct: Usage, relay: bool, open: Usage, result: Usage) -> Option<Usage> {
@@ -183,7 +197,7 @@ impl Quote<'_> {
         } else {
             // A lower bound can reject before opening any retained bytes.
             // It cannot price extra inputs or coalesced requests.
-            let extra = if matches!(kind, 7 | 12) {
+            let extra = if kind == 7 {
                 AuthBlock::assignment_case_rechecks_v2(self.state, &c, &r, kind)
                     .map_err(|why| if why.kind() == std::io::ErrorKind::InvalidData { self.refuse() } else { unavailable() })?
             } else {
@@ -191,9 +205,9 @@ impl Quote<'_> {
             };
             let floor = replay_checks(kind, head.sequence, extra).ok_or_else(|| self.refuse())?;
             add(self.direct, Usage::default(), Scheme::MlDsa87.cost(), floor).ok_or_else(|| self.refuse())?;
-            // Both require more than today's cap even for one input per
-            // event. Never promote their floor to an exact reservation.
-            if matches!(kind, 7 | 12) {
+            // P needs separate vote and session pricing. Its floor
+            // alone cannot authorize the operation.
+            if kind == 7 {
                 return Err(self.refuse());
             }
         }
@@ -211,8 +225,43 @@ impl Quote<'_> {
         let result = self.archived_input_cost(r.origin, work)?;
         // initial_usage includes C's original package at checker
         // construction. The archive independently validates A's package.
-        let used = initial_usage(self.direct, relay, open, result).ok_or_else(|| self.refuse())?;
+        let passes = if kind == 12 { PAYMENT_PASSES } else { 1 };
+        let used =
+            if kind == 12 { payment_usage(self.direct, relay, open, result) } else { initial_usage(self.direct, relay, open, result) }
+                .ok_or_else(|| self.refuse())?;
         self.extra = poster_reads(self.direct, used, live_poster_relay(self.state, &a, relay)?, 1).ok_or_else(|| self.refuse())?;
+        let worker = if kind == 12 {
+            use kaspa_consensus_core::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2;
+            let Row::Funding(source) = self.row(Key::Funding(case)).map_err(|_| unavailable())? else { return Err(unavailable()) };
+            let Row::AssignmentFunding(poster) = self.row(Key::AssignmentFunding(id)).map_err(|_| unavailable())? else {
+                return Err(unavailable());
+            };
+            let spends = |point| native_assignment_outpoint_v2(point) == self.tx.inputs[0].previous_outpoint;
+            let worker = poster.current_outpoint.is_some_and(spends);
+            if worker == source.current_outpoint.is_some_and(spends) {
+                return Err(self.refuse());
+            }
+            if relay {
+                // The optional output can be ordinary change. A uses
+                // index 1, C follows every paid receipt. A real R2 must
+                // still qualify at preview, transport and application.
+                let count = u32::from_le_bytes(raw.get(134..138).and_then(|b| b.try_into().ok()).ok_or_else(|| self.refuse())?);
+                let index = if worker { 1 } else { count };
+                let purpose = if worker { Purpose::PosterA } else { Purpose::CaseC };
+                let funding = self.output(index);
+                if self.tx.outputs.get(index as usize).is_some()
+                    && PositiveRowsV2::new(self.state)
+                        .read(Key::FundingRelayAuthorization { funding, purpose })
+                        .map_err(|_| unavailable())?
+                        .is_some()
+                {
+                    self.relay(purpose, funding, 2, if worker { 2 } else { PAYMENT_PASSES })?;
+                }
+            }
+            worker
+        } else {
+            false
+        };
         let txid = self.tx.id();
         let state = self.state;
         let mut joins = 0u64;
@@ -226,7 +275,7 @@ impl Quote<'_> {
                 if kind == Kind::JoinProver {
                     // check_prover_history_v2 verifies the signed role and,
                     // on a relay Open, initial purpose and the R pair.
-                    self.ml(join_checks(relay))?;
+                    self.ml(passes * join_checks(relay))?;
                     joins = joins.checked_add(1).ok_or_else(unavailable)?;
                 }
                 self.full(at, work, 1)
@@ -240,18 +289,20 @@ impl Quote<'_> {
             actor
         };
         if actor.is_some() || joins != 0 {
-            self.prover(&a, actor, joins, relay, None, kind == 2)?;
+            for _ in 0..passes {
+                self.prover(&a, actor, joins, relay, None, kind == 2)?;
+            }
         }
         if head.sequence > 1 {
-            let votes = AuthBlock::assignment_worker_rechecks_v2(self.state, &c, &r).map_err(|_| unavailable())?;
-            self.ml(votes)?;
+            let votes = AuthBlock::assignment_worker_rechecks_v2(self.state, &c, &r, worker).map_err(|_| unavailable())?;
+            self.ml(votes.checked_mul(passes).ok_or_else(|| self.refuse())?)?;
             let pin = kaspa_consensus_core::palw_positive_journal_chain_v2::CaseJournalPinV2 {
                 scope: r.result.scope,
                 case,
                 result: c.result,
                 head,
             };
-            self.history(&a, pin, r.origin, limits.ok_or_else(unavailable)?, work, joins, relay)?;
+            self.history(&a, pin, r.origin, limits.ok_or_else(unavailable)?, work, joins, relay, passes)?;
         }
         Ok(())
     }
@@ -288,7 +339,9 @@ impl Quote<'_> {
                 && before.is_none_or(|at| {
                     kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(role.origin, at)
                 });
-            if matching {
+            // The initial role is compared to the exact verified Open.
+            // A joined actor still authenticates at each historical event.
+            if matching && role.bond != a.bundle.terms.prover {
                 self.ml(1)?;
             }
             if matches!(role.authorization, AssignmentRoleAuthorizationV2::Joined(_)) {
@@ -376,8 +429,8 @@ mod tests {
     #[test]
     fn initial_case_prices_poster_and_source_packages_separately_at_the_selected_cursor() {
         let ml = Scheme::MlDsa87.cost();
-        // A request from the original prover has two inputs, one ledger
-        // check and the matching role. Both live packages fit exactly.
+        // A request from the original prover has three inputs and one
+        // ledger check. The role is already in the authenticated Open.
         let current = ml.times(4).unwrap();
         let source = initial_usage(current, true, ml, ml).unwrap();
         assert_eq!(source, ml.times(12).unwrap());
@@ -500,7 +553,7 @@ mod tests {
         assert!(add(ml, Usage::default(), ml, replay_floor(9).unwrap()).is_none());
         assert!(add(ml, Usage::default(), ml, replay_checks(7, 1, 15).unwrap()).is_none());
         assert_eq!(replay_checks(7, 3, 19), Some(31));
-        assert_eq!(replay_checks(12, 3, 6), Some(30));
+        assert_eq!(replay_checks(12, 3, 6), Some(16));
         assert_eq!(replay_checks(12, 2, u64::MAX), None);
     }
 }

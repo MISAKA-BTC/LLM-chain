@@ -643,7 +643,7 @@ impl VirtualStateProcessor {
         else {
             return Ok(None);
         };
-        let (assignment, pin) = anchor.subject();
+        let (assignment, _) = anchor.subject();
         let Some(open) = self.load_original_assignment_open_v2(parent, state, assignment, None)? else {
             return Err(E::Unavailable("committed Case original Assignment material"));
         };
@@ -674,7 +674,16 @@ impl VirtualStateProcessor {
             .ok_or(E::Unavailable("original Open exhausts Case archive heap"))?;
         let NativeCaseJournalCarriagesV2 { bind, records, work, heap, mut lease } =
             self.load_rooted_case_journal_carriages_v2((parent, state), &anchor, limits, available_heap, maximum_work)?;
-        let mut remaining_heap = available_heap.checked_sub(heap).ok_or(E::Unavailable("retained Case archive heap"))?;
+        // Retain exactly the signed rows already used to check every prefix.
+        // Their allocation follows the archive through qualification and fold.
+        let anchor_bytes = std::mem::size_of_val(&anchor) as u64;
+        let mut remaining_heap = available_heap
+            .checked_sub(heap)
+            .and_then(|n| n.checked_sub(anchor_bytes))
+            .ok_or(E::Unavailable("retained Case archive heap"))?;
+        lease.grow_pending_memory_v1(anchor_bytes).map_err(E::Resource)?;
+        let anchor = Box::new(anchor);
+        lease.materialized_v1();
         let mut remaining_work = maximum_work.checked_sub(work).ok_or(E::Unavailable("retained Case archive work"))?;
         let assignment_records =
             self.load_assignment_control_history_v2((parent, state), &open, &mut lease, &mut remaining_heap, &mut remaining_work)?;
@@ -685,7 +694,7 @@ impl VirtualStateProcessor {
             open.material,
             open.raw,
             open.carriage,
-            pin,
+            anchor,
             records,
             assignment_records,
             lease,

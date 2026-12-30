@@ -163,6 +163,36 @@ fn index_payment<T>(
     Ok(previous)
 }
 
+// Per merge member. Only the candidate's immutable archive crosses the
+// UTXO boundary. Roles, fees, live rows and amounts are checked again.
+#[derive(Default)]
+struct PaymentArchives {
+    by_id: std::collections::HashMap<TransactionId, PaymentArchive>,
+    owner: Option<NativeDemandLeaseV1>,
+}
+
+struct PaymentArchive {
+    literal: kaspa_consensus_core::TransactionHash,
+    backing: Box<kaspa_consensus_core::palw_state_v2::NativeCommittedAssignedCaseV2>,
+    _owner: NativeDemandLeaseV1,
+}
+
+impl PaymentArchives {
+    fn retain(
+        &mut self,
+        tx: &Transaction,
+        backing: kaspa_consensus_core::palw_state_v2::NativeCommittedAssignedCaseV2,
+    ) -> Result<(), NativeCoverageV1> {
+        let owner = reserve_native_pending_requests_v1(std::mem::size_of_val(&backing) as u64)?
+            .ok_or_else(|| NativeCoverageV1::unsupported::<Self>("Case archive", "missing candidate owner"))?;
+        let backing = Box::new(backing);
+        owner.materialized_v1();
+        let archive = PaymentArchive { literal: kaspa_consensus_core::hashing::tx::hash(tx), backing, _owner: owner };
+        let _ = index_payment(&mut self.by_id, &mut self.owner, tx.id(), archive)?;
+        Ok(())
+    }
+}
+
 /// Full-accepted payments in acceptance order. A plans own additional
 /// variable data, moved intact from the preview index into this list.
 pub(super) struct AcceptedPaymentsV2<T> {
@@ -1352,7 +1382,7 @@ impl VirtualStateProcessor {
     /// Qualify only a literal op12 whose first input is the rooted Case coin.
     /// Local archive/capacity faults propagate outside transaction rejection so
     /// pruning or resource pressure cannot change the accepted UTXO set.
-    pub(super) fn prepare_worker_payment_v2(
+    fn prepare_worker_payment_v2(
         &self,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         parent: BlockHash,
@@ -1360,6 +1390,7 @@ impl VirtualStateProcessor {
         amounts: &[u64],
         daa: u64,
         locks: &PalwEscrowSpendLocksV1,
+        archives: Option<&mut PaymentArchives>,
     ) -> Result<Option<kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2>, NativeCoverageV1> {
         use crate::pipeline::virtual_processor::processor::positive_assignment_archive::NativeAssignmentArchiveErrorV2 as E;
         use kaspa_consensus_core::palw_state_v2::{
@@ -1382,6 +1413,7 @@ impl VirtualStateProcessor {
             return Ok(None);
         }
         let unavailable = |why| NativeCoverageV1::unsupported::<Self>("worker payment selected-parent archive", why);
+        let mut history = None;
         let (candidate, requires_relay) = if tx.payload[72] == 0 {
             let rules = match self.original_assignment_rules_v2(parent, state, funding.assignment, Some(&tx.payload[3..])) {
                 Ok(Some((rules, _, _))) => rules,
@@ -1403,7 +1435,9 @@ impl VirtualStateProcessor {
             let blue_score = self.headers_store.get_blue_score(parent).map_err(|_| unavailable("selected-parent header unavailable"))?;
             // Unaccepted spend preview, using the parent history clock and validation DAA.
             let point = PalwBlockContextV2 { block: parent, daa_score: daa, blue_score, subsidy: 0 };
-            (qualify_worker_payment_candidate_v2(state, &point, &backing, tx, amounts), backing.material().funding_relay.requires_relay())
+            let result = (qualify_worker_payment_candidate_v2(state, &point, &backing, tx, amounts), backing.material().funding_relay.requires_relay());
+            history = Some(backing);
+            result
         };
         match candidate {
             Ok(plan) => {
@@ -1427,6 +1461,9 @@ impl VirtualStateProcessor {
                         return Ok(None);
                     }
                 }
+                if let (Some(archives), Some(backing)) = (archives, history) {
+                    archives.retain(tx, backing)?;
+                }
                 Ok(Some(plan))
             }
             Err(PalwStateV2Error::NativeResource(why)) => Err(why),
@@ -1443,6 +1480,7 @@ impl VirtualStateProcessor {
         view: &impl UtxoView,
         daa: u64,
         locks: &PalwEscrowSpendLocksV1,
+        mut archives: Option<&mut PaymentArchives>,
     ) -> Result<
         (
             std::collections::HashMap<TransactionId, kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>,
@@ -1523,6 +1561,9 @@ impl VirtualStateProcessor {
                 && self.case_source_relay_archive_v2(parent, daa, state, backing.assignment().id(), tx, point.index)?.is_none()
             {
                 continue;
+            }
+            if let Some(archives) = archives.as_deref_mut() {
+                archives.retain(tx, backing)?;
             }
             let _ = index_payment(&mut spends, &mut owner, tx.id(), spend)?;
         }
@@ -1731,6 +1772,7 @@ impl VirtualStateProcessor {
             // keeps every shipped network byte-identical to the legacy own-body-only gate.
             // G14 lane escrow-rfc08: the funded-escrow half joins only when it holds a lock, so every network without one builds
             // exactly the filter it built before.
+            let mut archives = PaymentArchives::default();
             let (case_spends, _case_spends_lease) = self.prepare_case_source_spends_v2(
                 case_source_state,
                 selected_parent,
@@ -1738,6 +1780,7 @@ impl VirtualStateProcessor {
                 &composed_view,
                 pov_daa_score,
                 &ctx.palw_escrow_locks,
+                Some(&mut archives),
             )?;
             let mut worker_map_owner = None;
             let mut worker_spends = std::collections::HashMap::new();
@@ -1764,7 +1807,7 @@ impl VirtualStateProcessor {
                         continue;
                     };
                     if let Some(plan) =
-                        self.prepare_worker_payment_v2(state, selected_parent, tx, &amounts, pov_daa_score, &ctx.palw_escrow_locks)?
+                        self.prepare_worker_payment_v2(state, selected_parent, tx, &amounts, pov_daa_score, &ctx.palw_escrow_locks, Some(&mut archives))?
                     {
                         ctx.palw_assignment_settlements.hold_payload(&plan)?;
                         if let Some(previous) = index_payment(&mut worker_spends, &mut worker_map_owner, tx.id(), plan)? {
@@ -2073,6 +2116,13 @@ impl VirtualStateProcessor {
                     let filter = rooted.has_restrictions().then_some(BondSpendFilter {
                         worker_spends: Some(&worker_spends), case_spends: Some(&case_spends), ..rooted
                     });
+                    let archive = archives.by_id.remove(&validated_tx.tx.id());
+                    if (case_spends.contains_key(&validated_tx.tx.id())
+                        || (worker_spends.contains_key(&validated_tx.tx.id()) && validated_tx.tx.payload.get(72) == Some(&1)))
+                        && archive.is_none()
+                    {
+                        return Err(NativeCoverageV1::unsupported::<Self>("Case payment", "qualified archive lost before Full capture"));
+                    }
                     ctx.positive_native_carriers.capture(
                         self,
                         &transactions_owner,
@@ -2083,6 +2133,7 @@ impl VirtualStateProcessor {
                         &current,
                         registry,
                         filter,
+                        archive,
                     );
                 }
                 // G14 r5: what a qualified escrow settlement destroys (its scheduled burns) — withheld from the collectible fee
@@ -4927,11 +4978,11 @@ impl VirtualStateProcessor {
             if let Some((parent, state)) = case_source_parent {
                 if locks.positive_case.contains_key(&first.previous_outpoint) {
                     let (proofs, _lease) = self
-                        .prepare_case_source_spends_v2(Some(state), parent, std::slice::from_ref(tx), utxo_view, daa, locks)
+                        .prepare_case_source_spends_v2(Some(state), parent, std::slice::from_ref(tx), utxo_view, daa, locks, None)
                         .map_err(TxRuleError::LocalNativeCapacityUnavailable)?;
                     qualified = proofs.get(&tx.id()).map(|proof| proof.debit_v2());
                 } else {
-                    worker = self.prepare_worker_payment_v2(state, parent, tx, &amounts, daa, locks)
+                    worker = self.prepare_worker_payment_v2(state, parent, tx, &amounts, daa, locks, None)
                         .map_err(TxRuleError::LocalNativeCapacityUnavailable)?;
                 }
             }

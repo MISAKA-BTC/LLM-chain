@@ -146,18 +146,22 @@ pub fn verify_funding_relay_package_signatures_v2(
     payer_key: &[u8; PUBKEY_BYTES],
     maximum_requests: u64,
 ) -> Result<(), FundingRelayBodyErrorV2> {
+    let lease = funding_relay_signature_workspace_v2(maximum_requests)?;
+    verify_pair(&body.terms, payer_key, &body.purpose_signature, &body.relay_signature, || lease.materialized_v1())
+        .map_err(FundingRelayBodyErrorV2::Contract)
+}
+
+pub(crate) fn funding_relay_signature_workspace_v2(maximum_requests: u64) -> Result<NativeDemandLeaseV1, FundingRelayBodyErrorV2> {
     use crate::palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2;
     if maximum_requests == u64::MAX || SIGNATURE_WORKSPACE as u64 > maximum_requests {
         return Err(budget());
     }
-    let lease = reserve_native_pending_requests_v1(SIGNATURE_WORKSPACE as u64)?.ok_or_else(|| {
+    reserve_native_pending_requests_v1(SIGNATURE_WORKSPACE as u64)?.ok_or_else(|| {
         FundingRelayBodyErrorV2::Native(NativeCoverageV1::unsupported::<FundingRelaySignatureTemplateV2>(
             "relay signature template",
             "native owner is not armed",
         ))
-    })?;
-    verify_pair(&body.terms, payer_key, &body.purpose_signature, &body.relay_signature, || lease.materialized_v1())
-        .map_err(FundingRelayBodyErrorV2::Contract)
+    })
 }
 
 /// The aux151 reader has finished decoding both rows. Its already charged

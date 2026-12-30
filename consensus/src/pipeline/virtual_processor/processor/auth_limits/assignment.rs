@@ -544,8 +544,20 @@ mod tests {
     #[test]
     fn consumed_assignment_return_counts_both_walks_and_their_full_archived_inputs() {
         let ml = Scheme::MlDsa87.cost();
-        let signed = add(ml, Usage::default(), ml, 2 * case::INITIAL_CHECKS).unwrap();
-        assert!(add(ml, signed, ml, 2 * (1 + 2)).is_none());
+        let shared = case::payment_usage(ml, false, ml, ml).unwrap();
+        // Parent, three roles, both Result journals, Open, Expire,
+        // ordinary validation and independent Full capture.
+        let expiry = add(ml, shared, ml, 1).unwrap();
+        assert_eq!(ml.add_checked(expiry).unwrap(), ml.times(11).unwrap());
+        assert!(add(ml, expiry, ml, 7).is_some());
+        assert!(add(ml, expiry, ml, 8).is_none());
+        let relay = case::payment_usage(ml, true, ml, ml).unwrap();
+        let both = poster_reads(ml, relay, true, 1).unwrap();
+        let expired = add(ml, both, ml, 1).unwrap();
+        assert_eq!(ml.add_checked(expired).unwrap(), ml.times(15).unwrap());
+        assert!(add(ml, expired, ml, 3).is_some());
+        assert!(add(ml, expired, ml, 4).is_none());
+        assert!(case::payment_usage(ml, false, ml, ml.times(6).unwrap()).is_none());
     }
 
     #[test]

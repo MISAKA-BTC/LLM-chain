@@ -1441,7 +1441,7 @@ pub fn qualify_case_source_spend_v2(
     if supplied != assignment.id() || case != backing.pin().case {
         return Err(refuse("Case spend names a different Assignment or Case"));
     }
-    let (_, bundle, pin) = rooted_bundle(state, supplied)?;
+    let (_, bundle, pin) = backing.anchor().reopen(state, supplied)?;
     if pin != *backing.pin() {
         return Err(missing());
     }

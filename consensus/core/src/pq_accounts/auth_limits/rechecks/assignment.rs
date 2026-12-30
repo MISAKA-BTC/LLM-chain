@@ -12,7 +12,6 @@ use crate::{
 };
 use misaka_palw_positive_contract::{
     identity::Digest,
-    messages::ClaimStatus,
     native::{NativeRowKey, certification_subject},
     rows::{CaseRow, NativeRowBody, ResultRow},
 };
@@ -82,8 +81,8 @@ impl Rechecks {
         })
     }
 
-    // These selected counters cover both panel checks and the role for
-    // each witness, then frame, retained witness and role per packet.
+    // Minimum of two panel checks per witness, then frame and retained
+    // witness per packet. Initial role images match the authenticated Open.
     // Only fresh source requests advance rounds. Coalesced requests,
     // other witnesses' frames, rotated roles and larger original inputs
     // are not inferred from these counters. A saturated quote can reject
@@ -91,18 +90,18 @@ impl Rechecks {
     fn history(&self) -> io::Result<u64> {
         self.attempts
             .checked_add(self.frames)
-            .and_then(|n| n.checked_mul(3))
+            .and_then(|n| n.checked_mul(2))
             .and_then(|n| n.checked_add(self.rounds))
             .and_then(|n| n.checked_add(self.votes.checked_mul(self.worker_receipts)?))
             .ok_or_else(invalid)
     }
 
-    fn current(&self, kind: u8, passed: bool) -> io::Result<u64> {
+    fn current(&self, kind: u8) -> io::Result<u64> {
         let history = self.history()?;
         match kind {
             1 | 3..=6 => Ok(history),
             // The literal packet signature was charged by native_static.
-            2 => history.checked_add(2).ok_or_else(invalid), // retained witness + matching role
+            2 => history.checked_add(1).ok_or_else(invalid), // retained witness, joined role priced separately
             // check_session before insertion sees n votes, the next one
             // sees n+1. The current statement itself is in native_static.
             7 => self
@@ -111,16 +110,14 @@ impl Rechecks {
                 .and_then(|n| n.checked_add(2 * SESSION + BUNDLE + 1))
                 .and_then(|n| n.checked_add(history))
                 .ok_or_else(invalid),
-            // A successful or failed worker decision checks every vote.
-            // Only PositivePassed creates the session. Qualification and
-            // selected application each perform a fresh replay.
-            12 => history
-                .checked_add(self.votes)
-                .and_then(|n| n.checked_add(if passed { SESSION } else { 0 }))
-                .and_then(|n| n.checked_mul(2))
-                .ok_or_else(invalid),
             _ => Err(invalid()),
         }
+    }
+
+    // Per live replay. C never creates a fresh worker decision. A
+    // verifies every vote on a failed return as well as on a success.
+    fn worker_votes(&self, worker: bool) -> io::Result<u64> {
+        self.worker_receipts.checked_add(u64::from(worker)).and_then(|n| self.votes.checked_mul(n)).ok_or_else(invalid)
     }
 
     fn scheduled(&self, release: bool, sequence: u64) -> io::Result<u64> {
@@ -155,16 +152,21 @@ impl Block {
     /// archive pins and Full inputs. This is never a replay permit.
     pub fn assignment_case_rechecks_v2(state: &PalwChainStateV2, case: &CaseRow, result: &ResultRow, kind: u8) -> io::Result<u64> {
         let p = projection(state, certification_subject(&result.result))?;
-        Rechecks::selected(state, case, result, &p)?.current(kind, case.status == ClaimStatus::PositivePassed)
+        Rechecks::selected(state, case, result, &p)?.current(kind)
     }
 
     /// Worker decisions also run when the *literal* journal is walked.
     /// The caller prices all requests and attempts from their carriers,
     /// including coalesced requests absent from the aggregate counters.
-    pub fn assignment_worker_rechecks_v2(state: &PalwChainStateV2, case: &CaseRow, result: &ResultRow) -> io::Result<u64> {
+    pub fn assignment_worker_rechecks_v2(
+        state: &PalwChainStateV2,
+        case: &CaseRow,
+        result: &ResultRow,
+        worker: bool,
+    ) -> io::Result<u64> {
         let p = projection(state, certification_subject(&result.result))?;
         let selected = Rechecks::selected(state, case, result, &p)?;
-        selected.votes.checked_mul(selected.worker_receipts).ok_or_else(invalid)
+        selected.worker_votes(worker)
     }
 
     pub fn reserve_assignment_maturities_v2(&mut self, state: &PalwChainStateV2, daa: u64, live: usize) -> io::Result<()> {
@@ -226,19 +228,21 @@ mod tests {
     #[test]
     fn physical_votes_follow_each_session_and_each_retained_worker_decision() {
         let mut c = Rechecks { votes: 2, attempts: 1, frames: 2, rounds: 3, ..Default::default() };
-        assert_eq!(c.history().unwrap(), 12);
-        assert_eq!(c.current(2, false).unwrap(), 14);
-        assert_eq!(c.current(7, true).unwrap(), 12 + 14 + 2 + 3);
-        assert_eq!(c.current(12, false).unwrap(), 2 * (12 + 2));
-        assert_eq!(c.current(12, true).unwrap(), 2 * (12 + 2 + 6));
+        assert_eq!(c.history().unwrap(), 9);
+        assert_eq!(c.current(2).unwrap(), 10);
+        assert_eq!(c.current(7).unwrap(), 9 + 14 + 2 + 3);
+        assert_eq!(c.worker_votes(false).unwrap(), 0);
+        assert_eq!(c.worker_votes(true).unwrap(), 2);
         c.worker_receipts = 1;
-        assert_eq!(c.current(6, false).unwrap(), 14);
-        assert_eq!(c.current(7, true).unwrap(), 14 + 14 + 2 + 3);
-        assert_eq!(c.scheduled(false, 7).unwrap(), 22 + 6 + 14 + 2);
+        assert_eq!(c.worker_votes(false).unwrap(), 2);
+        assert_eq!(c.worker_votes(true).unwrap(), 4);
+        assert_eq!(c.current(6).unwrap(), 11);
+        assert_eq!(c.current(7).unwrap(), 11 + 14 + 2 + 3);
+        assert_eq!(c.scheduled(false, 7).unwrap(), 22 + 6 + 11 + 2);
         c.votes = u64::MAX;
-        assert!(c.current(7, true).is_err());
+        assert!(c.current(7).is_err());
         c.votes = 0;
-        assert_eq!(c.current(7, true).unwrap(), 12 + 14 + 1);
+        assert_eq!(c.current(7).unwrap(), 9 + 14 + 1);
         assert!(c.scheduled(false, 0).is_err());
         assert!(c.scheduled(true, u64::MAX).is_err());
         c.rounds = u64::MAX;

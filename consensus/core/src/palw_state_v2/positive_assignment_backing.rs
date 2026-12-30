@@ -149,7 +149,8 @@ pub struct NativeCommittedAssignedCaseV2 {
     material: AssignmentAdmissionMaterialV2,
     open_raw: Vec<u8>,
     open_carriage: NativeAcceptedCaseCarriageV2,
-    pin: CaseJournalPinV2,
+    anchor: Box<AssignedCaseAnchorV2>,
+    signatures: super::positive_assignment_case::OriginalSignaturesV2,
     records: Vec<NativeCommittedCaseRecordV2>,
     assignment_records: Vec<NativeCommittedAssignmentRecordV2>,
     _records_lease: NativeDemandLeaseV1,
@@ -164,7 +165,7 @@ impl NativeCommittedAssignedCaseV2 {
         material: AssignmentAdmissionMaterialV2,
         open_raw: Vec<u8>,
         open_carriage: NativeAcceptedCaseCarriageV2,
-        pin: CaseJournalPinV2,
+        anchor: Box<AssignedCaseAnchorV2>,
         records: Vec<NativeCommittedCaseRecordV2>,
         assignment_records: Vec<NativeCommittedAssignmentRecordV2>,
         records_lease: NativeDemandLeaseV1,
@@ -177,7 +178,8 @@ impl NativeCommittedAssignedCaseV2 {
             material,
             open_raw,
             open_carriage,
-            pin,
+            anchor,
+            signatures: Default::default(),
             records,
             assignment_records,
             _records_lease: records_lease,
@@ -203,7 +205,13 @@ impl NativeCommittedAssignedCaseV2 {
         &self.open_carriage
     }
     pub fn pin(&self) -> &CaseJournalPinV2 {
-        &self.pin
+        self.anchor.pin()
+    }
+    pub(super) fn signatures(&self) -> &super::positive_assignment_case::OriginalSignaturesV2 {
+        &self.signatures
+    }
+    pub(super) fn anchor(&self) -> &AssignedCaseAnchorV2 {
+        &self.anchor
     }
     pub fn records(&self) -> &[NativeCommittedCaseRecordV2] {
         &self.records
@@ -256,14 +264,15 @@ impl NativeHeapV1 for NativeCommittedAssignedCaseV2 {
             material,
             open_raw,
             open_carriage,
-            pin: _,
+            anchor: _,
+            signatures: _,
             records,
             assignment_records,
             _records_lease: _,
             _open_lease: _,
         } = self;
-        assignment
-            .native_heap_v1(path)
+        NativeCoverageV1::Bounded { bytes: size_of::<AssignedCaseAnchorV2>() as u64 }
+            .add::<Self>(assignment.native_heap_v1(path), path)
             .add::<Self>(material.native_heap_v1(path), path)
             .add::<Self>(open_raw.native_heap_v1(path), path)
             .add::<Self>(open_carriage.native_heap_v1(path), path)

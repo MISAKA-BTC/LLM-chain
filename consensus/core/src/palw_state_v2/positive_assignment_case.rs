@@ -150,6 +150,24 @@ fn same_bind_signatures(
 }
 
 impl AssignedCaseAnchorV2 {
+    pub(super) fn pin(&self) -> &CaseJournalPinV2 {
+        &self.pin
+    }
+
+    // Re-read the actual state at each use. The signature preimages and
+    // head must match, but fees, funding, liability and role checks still
+    // belong to the consumer running at this prefix.
+    fn reopen(&self, state: &PalwChainStateV2, id: AssignmentId) -> Result<(AssignmentRow, Self, CaseJournalPinV2), PalwStateV2Error> {
+        if id != self.id {
+            return Err(refuse("foreign Assignment archive"));
+        }
+        let (a, bundle, pin) = linked_bundle(state, id, Some(&self.bundle))?;
+        if pin != self.pin {
+            return Err(missing());
+        }
+        Ok((a, Self { id, pin, bundle }, pin))
+    }
+
     pub fn subject(&self) -> (AssignmentId, CaseJournalPinV2) {
         (self.id, self.pin)
     }
@@ -293,6 +311,7 @@ impl AssignedSourceJournalReserveV2 {
 /// together. Source charges and Gate C votes have separate replay owners.
 struct NativeAssignedCourtV2 {
     original_service: super::positive_assignment::inventory::OriginalServiceV2,
+    original_prover: misaka_palw_positive_contract::assignment::rows::AssignmentRoleRow,
     prepared: PreparedCheck,
     record_limits: crate::palw_positive_contract_v2::record::RecordLimits,
     authority: NativeAssignedPanelAuthorityV2,
@@ -415,6 +434,7 @@ pub(super) struct NativeAssignedCaseSessionV2<'a> {
     context: PalwBlockContextV2,
     assignment: AssignmentId,
     result: &'a MinerResultCommit,
+    payment: Option<&'a AssignedCaseAnchorV2>,
     case: CaseRow,
     head: JournalHeadRow,
     policy: &'a PalwSecurityCertificationPolicyV1,
@@ -432,7 +452,10 @@ impl NativeAssignedCaseSessionV2<'_> {
         if state.state_root() != self.root || *ctx != self.context {
             return Err(refuse("stale native Case session"));
         }
-        let (a, bundle, pin) = rooted_bundle(state, self.assignment)?;
+        let (a, bundle, pin) = match self.payment {
+            Some(original) => original.reopen(state, self.assignment)?,
+            None => rooted_bundle(state, self.assignment)?,
+        };
         if bundle.result.result != *self.result
             || bundle.case != self.case
             || pin.head != self.head
@@ -621,7 +644,21 @@ impl NativeAssignedCourtV2 {
         ctx: &PalwBlockContextV2,
         backing: &'a NativeCommittedAssignedCaseV2,
     ) -> Result<NativeAssignedCaseSessionV2<'a>, PalwStateV2Error> {
-        let (a, bundle, pin) = rooted_bundle(state, backing.assignment().id())?;
+        self.session_from_history(state, ctx, backing, None)
+    }
+
+    fn session_from_history<'a>(
+        &'a self,
+        state: &PalwChainStateV2,
+        ctx: &PalwBlockContextV2,
+        backing: &'a NativeCommittedAssignedCaseV2,
+        payment: Option<&'a AssignedCaseAnchorV2>,
+    ) -> Result<NativeAssignedCaseSessionV2<'a>, PalwStateV2Error> {
+        let id = backing.assignment().id();
+        let (a, bundle, pin) = match payment {
+            Some(original) => original.reopen(state, id)?,
+            None => rooted_bundle(state, id)?,
+        };
         let admission = backing.material();
         admission.check_row(&a).map_err(refuse)?;
         if &a != backing.assignment()
@@ -665,6 +702,7 @@ impl NativeAssignedCourtV2 {
             context: *ctx,
             assignment: a.id(),
             result: self.court.result(),
+            payment,
             case: bundle.case,
             head: pin.head,
             policy: &admission.certification_policy,
@@ -770,6 +808,16 @@ enum AssignedProverUseV2 {
     SourceRequest,
 }
 
+fn same_initial_prover(
+    a: &AssignmentRow,
+    original: &misaka_palw_positive_contract::assignment::rows::AssignmentRoleRow,
+    current: &misaka_palw_positive_contract::assignment::rows::AssignmentRoleRow,
+) -> bool {
+    let mut expected = original.clone();
+    expected.retired = current.retired;
+    expected == *current && expected.assignment == a.id() && expected.bundle == a.bundle.id() && expected.origin == a.origin
+}
+
 /// Resolve the literal original or accepted funded op13 role in the ACTUAL
 /// prefix. Historical replay calls with carriage.prefix_state(), never a later
 /// state, and a retired actor cannot buy a replacement global Court budget.
@@ -780,6 +828,7 @@ fn find_prover_step(
     author: PrincipalId,
     origin: AcceptedOrigin,
     purpose: AssignedProverUseV2,
+    original: &misaka_palw_positive_contract::assignment::rows::AssignmentRoleRow,
 ) -> Result<Option<NativeAssignedPanelStepV2>, PalwStateV2Error> {
     use misaka_palw_positive_contract::assignment::{AssignmentRoleV2, rows::AssignmentRoleAuthorizationV2};
     use misaka_palw_positive_contract::rows::NativeRowValue;
@@ -822,7 +871,16 @@ fn find_prover_step(
         if misaka_palw_positive_contract::identity::principal(&role.key) != author {
             continue;
         }
-        role.authenticate(a).map_err(refuse)?;
+        if role.bond == a.bundle.terms.prover {
+            // The selected Open verified all three signatures. Require
+            // exactly that signed image at this event, including the key,
+            // reservation, admission and lease. Only retirement may differ.
+            if !same_initial_prover(a, original, &role) {
+                return Err(refuse("changed original prover at Case event"));
+            }
+        } else {
+            role.authenticate(a).map_err(refuse)?;
+        }
         if !assignment_tx_precedes_v2(role.origin, origin) {
             return Err(refuse("role begins after the actual event prefix"));
         }
@@ -968,8 +1026,16 @@ impl NativeAssignedCourtV2 {
                     current.usage.witness_attempts,
                 )
                 .map_err(refuse)?;
-                let step = find_prover_step(state, assignment, material, witness.author, origin, AssignedProverUseV2::Witness)?
-                    .ok_or_else(missing)?;
+                let step = find_prover_step(
+                    state,
+                    assignment,
+                    material,
+                    witness.author,
+                    origin,
+                    AssignedProverUseV2::Witness,
+                    &self.original_prover,
+                )?
+                .ok_or_else(missing)?;
                 let limits = self.record_limits;
                 let record = preflight_witness_record_v2(self.court.result(), body, limits.max_record_bytes).map_err(refuse)?;
                 let usage = step
@@ -1008,8 +1074,16 @@ impl NativeAssignedCourtV2 {
                     return Err(refuse("actual witness row"));
                 };
                 witness.witness.authenticate(self.court.result(), &witness.panel_key, &witness.panel_signature).map_err(refuse)?;
-                let step = find_prover_step(state, assignment, material, witness.witness.author, origin, AssignedProverUseV2::Frame)?
-                    .ok_or_else(missing)?;
+                let step = find_prover_step(
+                    state,
+                    assignment,
+                    material,
+                    witness.witness.author,
+                    origin,
+                    AssignedProverUseV2::Frame,
+                    &self.original_prover,
+                )?
+                .ok_or_else(missing)?;
                 if step.key != witness.panel_key
                     || witness.witness.id() != active.witness
                     || witness.witness.author != active.author
@@ -1268,12 +1342,16 @@ impl CaseJournalSourceV2 for NativeAssignedArchiveV2<'_> {
 // The selected binding may add exactly one field to the pair from the
 // funding transaction's executed prefix. Each account checks its own
 // purpose, reservation and horizon before sharing signature verification.
+enum RelayOrigin<'a> {
+    Poster(&'a PalwChainStateV2),
+    InitialCase(&'a NativeCommittedAssignedCaseV2),
+}
+
 #[inline(never)]
 fn check_recovered_relay_v2(
     state: &PalwChainStateV2,
-    bind_prefix: &PalwChainStateV2,
+    origin: RelayOrigin<'_>,
     funding: misaka_palw_positive_contract::rows::NativeOutpoint,
-    purpose: misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2,
     (maximum_heap, maximum_work): (u64, u64),
     schedule: &crate::palw_positive_assignment_resources_v2::AssignmentWorkScheduleV2,
     check: impl FnOnce(
@@ -1299,6 +1377,19 @@ fn check_recovered_relay_v2(
     let scratch = quote.bytes_v1();
     let signature_heap = maximum_heap.checked_sub(scratch).ok_or_else(unavailable)?;
     let lease = reserve_native_pending_requests_v1(scratch).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(unavailable)?;
+    // C is always read from this archive's immutable first carriage.
+    // Never share an R2 or the Poster registration via this slot.
+    use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2;
+    let (purpose, bind_prefix, original) = match origin {
+        RelayOrigin::Poster(prefix) => (RelayFundingPurposeV2::PosterA, prefix, None),
+        RelayOrigin::InitialCase(backing) => {
+            if funding != backing.anchor().funding.original_outpoint {
+                return Err(refuse("foreign Case relay original"));
+            }
+            let bind = backing.records().first().ok_or_else(missing)?.carriage();
+            (RelayFundingPurposeV2::CaseC, bind.prefix_state().map_err(|_| missing())?, Some(&backing.signatures().case_relay))
+        }
+    };
     let authorization = NativeRowKey::FundingRelayAuthorization { funding, purpose };
     let custody = NativeRowKey::FundingRelayCustody { funding, purpose };
     let NativeRowBody::FundingRelayAuthorization(auth) = required(bind_prefix, authorization)? else {
@@ -1339,12 +1430,21 @@ fn check_recovered_relay_v2(
         misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA => unavailable(),
         _ => refuse("Case relay replay work cap"),
     })?;
-    verify_funding_relay_package_signatures_v2(&body, &auth.payer_key, signature_heap.min(auth.quote.usage.heap_bytes)).map_err(
-        |why| match why {
-            FundingRelayBodyErrorV2::Native(why) => PalwStateV2Error::NativeResource(why),
-            FundingRelayBodyErrorV2::Contract(why) => refuse(why),
-        },
-    )?;
+    let maximum = signature_heap.min(auth.quote.usage.heap_bytes);
+    let fault = |why| match why {
+        FundingRelayBodyErrorV2::Native(why) => PalwStateV2Error::NativeResource(why),
+        FundingRelayBodyErrorV2::Contract(why) => refuse(why),
+    };
+    // Always compare both selected rows with the immutable pending pair
+    // above. Keep the full work and workspace limits on every pass.
+    if original.and_then(|slot| slot.get()) == Some(&funding) {
+        drop(crate::palw_positive_funding_relay_v2::funding_relay_signature_workspace_v2(maximum).map_err(fault)?);
+    } else {
+        verify_funding_relay_package_signatures_v2(&body, &auth.payer_key, maximum).map_err(fault)?;
+        if let Some(slot) = original {
+            let _ = slot.set(funding);
+        }
+    }
     Ok(remaining_work)
 }
 
@@ -1352,46 +1452,51 @@ fn check_recovered_relay_v2(
 /// the current account. The pending pair comes from the committed F prefix.
 fn check_recovered_case_relay_v2(
     state: &PalwChainStateV2,
-    bind_prefix: &PalwChainStateV2,
+    backing: &NativeCommittedAssignedCaseV2,
     assignment: &AssignmentRow,
     bundle: &PositiveRowBundleV2,
     minimum_service_cutoff: u64,
     (maximum_heap, maximum_work): (u64, u64),
     schedule: &crate::palw_positive_assignment_resources_v2::AssignmentWorkScheduleV2,
 ) -> Result<u64, PalwStateV2Error> {
-    use misaka_palw_positive_contract::assignment::{
-        funding_relay::RelayFundingPurposeV2::CaseC, funding_relay_rows::FundingRelayBindingV2,
-    };
+    use misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayBindingV2;
     let account = &bundle.funding;
     let funding = account.original_outpoint;
-    check_recovered_relay_v2(state, bind_prefix, funding, CaseC, (maximum_heap, maximum_work), schedule, |auth, current| {
-        current.check_pair(auth).map_err(refuse)?;
-        if current.binding
-            != Some(FundingRelayBindingV2 {
-                origin: account.funding_origin,
-                original_funding: funding,
-                predecessor: None,
-                original_contract: account.consent.id().0,
-                reservation: bundle.case.reservation,
-            })
-            || auth.payer_key != account.payer_key
-            || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
-                current.retention_until_daa,
-                auth.policy.rollback_margin_daa,
-                assignment.source_consent.budget.retention_until,
-                Some(minimum_service_cutoff),
+    check_recovered_relay_v2(
+        state,
+        RelayOrigin::InitialCase(backing),
+        funding,
+        (maximum_heap, maximum_work),
+        schedule,
+        |auth, current| {
+            current.check_pair(auth).map_err(refuse)?;
+            if current.binding
+                != Some(FundingRelayBindingV2 {
+                    origin: account.funding_origin,
+                    original_funding: funding,
+                    predecessor: None,
+                    original_contract: account.consent.id().0,
+                    reservation: bundle.case.reservation,
+                })
+                || auth.payer_key != account.payer_key
+                || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
+                    current.retention_until_daa,
+                    auth.policy.rollback_margin_daa,
+                    assignment.source_consent.budget.retention_until,
+                    Some(minimum_service_cutoff),
+                )
+            {
+                return Err(refuse("recovered Case relay differs from the original binding or service horizon"));
+            }
+            crate::palw_positive_assignment_funds_v2::check_bound_initial_case_relay_v2(
+                auth,
+                assignment,
+                bundle.result.result.id(),
+                account,
             )
-        {
-            return Err(refuse("recovered Case relay differs from the original binding or service horizon"));
-        }
-        crate::palw_positive_assignment_funds_v2::check_bound_initial_case_relay_v2(
-            auth,
-            assignment,
-            bundle.result.result.id(),
-            account,
-        )
-        .map_err(refuse)
-    })
+            .map_err(refuse)
+        },
+    )
 }
 
 impl AssignmentAdmissionMaterialV2 {
@@ -1405,7 +1510,6 @@ impl AssignmentAdmissionMaterialV2 {
         creator: &NativeAcceptedCaseCarriageV2,
         (heap, work): (u64, u64),
     ) -> Result<u64, PalwStateV2Error> {
-        use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA;
         if !self.funding_relay.requires_relay() {
             return Ok(work);
         }
@@ -1430,13 +1534,23 @@ impl AssignmentAdmissionMaterialV2 {
         } else {
             (None, work)
         };
-        check_recovered_relay_v2(state, prefix, funding, PosterA, (heap, work), schedule, |auth, custody| {
+        check_recovered_relay_v2(state, RelayOrigin::Poster(prefix), funding, (heap, work), schedule, |auth, custody| {
             if !poster_package(assignment, current, before.as_ref(), auth, custody).map_err(refuse)? {
                 return Err(refuse("poster cursor has only pending custody"));
             }
             Ok(())
         })
     }
+}
+
+// The original op8 roles and pre-Bind C pair are immutable. This has no public
+// writer, is not serialized, and is dropped with its immutable archive.
+// Every read below derives the job and checks the original keys, terms
+// and prefix from that same archive. Never retain a Court or spend verdict.
+#[derive(Default)]
+pub(super) struct OriginalSignaturesV2 {
+    roles: std::sync::OnceLock<Result<(), crate::palw_positive_assignment_v2::AssignmentBindingErrorV2>>,
+    case_relay: std::sync::OnceLock<misaka_palw_positive_contract::rows::NativeOutpoint>,
 }
 
 /// Authenticate the same initial checker that a cold Case replay will use.
@@ -1593,7 +1707,10 @@ fn prepare_initial_case_checker_v2(
     let resources = reserved.resources();
     let binding = resources.binding();
     material.job.check_native(binding.job()).map_err(refuse)?;
-    binding.authenticate_bundle_roles(open_prefix, signed, signatures).map_err(refuse)?;
+    // signed, signatures and open_prefix come exclusively from the sealed
+    // carriage above. No current-state argument participates in this check.
+    (*backing.signatures().roles.get_or_init(|| binding.authenticate_bundle_roles(open_prefix, signed, signatures)))
+        .map_err(refuse)?;
     // Rejoin the original A lock as well as C. Only the prover may
     // retire between Open and replay. No replacement acquires this payee.
     // Six role and bond lookups, two nonce reads and the selected A.
@@ -1619,7 +1736,7 @@ fn prepare_initial_case_checker_v2(
         &material.money,
     )
     .map_err(refuse)?;
-    let original_service =
+    let (original_service, original_prover) =
         super::positive_assignment::inventory::selected_service_v2(state, open_prefix, row, &funding, signatures.as_flattened())?;
     binding.check_result(&payload.result).map_err(refuse)?;
     if material.source != AssignmentSourceQuoteDescriptorV2::from(resources.source_quote())
@@ -1657,7 +1774,7 @@ fn prepare_initial_case_checker_v2(
     if material.funding_relay.requires_relay() {
         remaining_work = check_recovered_case_relay_v2(
             state,
-            bind_prefix,
+            backing,
             row,
             bundle,
             horizon.retention_until_daa,
@@ -1741,6 +1858,7 @@ fn prepare_initial_case_checker_v2(
     lease.materialized_v1();
     Ok(NativeAssignedCourtV2 {
         original_service,
+        original_prover,
         prepared,
         record_limits,
         authority,
@@ -2065,9 +2183,15 @@ impl NativeAssignedCourtV2 {
         let role_work =
             schedule.court_operation_work(1, u64::from(material.assignment_policy.max_role_candidates), 0, 0).map_err(refuse)?;
         self.remaining_work = self.remaining_work.checked_sub(role_work).ok_or_else(|| refuse("source role lookup work"))?;
-        let key = if let Some(step) =
-            find_prover_step(state, assignment, material, *requester, origin, AssignedProverUseV2::SourceRequest)?
-        {
+        let key = if let Some(step) = find_prover_step(
+            state,
+            assignment,
+            material,
+            *requester,
+            origin,
+            AssignedProverUseV2::SourceRequest,
+            &self.original_prover,
+        )? {
             step.key
         } else {
             let roster = original_verifier_roster_v2(backing, &mut self.remaining_work)?;
@@ -2571,7 +2695,7 @@ pub fn qualify_worker_payment_candidate_v2(
     let PositiveAssignmentNativeOperationV2::SettleAssignment { assignment, case: Some(case), receipts } = body.operation else {
         return Err(refuse("worker candidate lacks its exact Assignment and Case"));
     };
-    let (row, bundle, pin) = rooted_bundle(state, assignment)?;
+    let (row, bundle, pin) = backing.anchor().reopen(state, assignment)?;
     if &row != original || &pin != backing.pin() || pin.case != case {
         return Err(refuse("worker candidate archive does not match the settlement subject"));
     }
@@ -2589,8 +2713,9 @@ fn checked_worker(
     debit: Option<AcceptedOrigin>,
 ) -> Result<Option<crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDueV2>, PalwStateV2Error> {
     use misaka_palw_positive_contract::messages::ClaimStatus;
-    let session =
-        (bundle.case.status == ClaimStatus::PositivePassed).then(|| machine.certification_session(state, ctx, backing)).transpose()?;
+    let session = (bundle.case.status == ClaimStatus::PositivePassed)
+        .then(|| machine.session_from_history(state, ctx, backing, Some(backing.anchor())))
+        .transpose()?;
     super::positive_assignment_certification::worker_due_v2(state, ctx, backing, bundle, receipt, session.as_ref(), debit)
 }
 
@@ -2608,7 +2733,7 @@ fn qualify_checked_worker_payment_v2(
     debit: Option<AcceptedOrigin>,
 ) -> Result<crate::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2, PalwStateV2Error> {
     use crate::palw_positive_assignment_funds_v2::{AssignmentSpendAuthorizationV2, qualify_assignment_spend_v2};
-    let (a, bundle, pin) = rooted_bundle(state, id)?;
+    let (a, bundle, pin) = backing.anchor().reopen(state, id)?;
     let receipt = machine.accepted_finish.ok_or_else(|| refuse("missing accepted terminal"))?;
     // A later C payment can advance the journal without changing the
     // accepted terminal. Replay pins both its actual frame and the new tip.
@@ -2897,7 +3022,11 @@ impl TransitionBuilder<'_> {
         if backing.parent() != action.selected_parent() || case != pin.case || expected_result.is_some_and(|id| id != pin.result) {
             return Err(refuse("Case follow-up differs from its selected-parent archive subject"));
         }
-        let (_, bundle, current) = rooted_bundle(&self.state, assignment)?;
+        let (_, bundle, current) = if action.transaction().payload.get(7) == Some(&12) {
+            backing.anchor().reopen(&self.state, assignment)?
+        } else {
+            rooted_bundle(&self.state, assignment)?
+        };
         if current != pin {
             // A preceding operation in this block can advance the head. Its
             // unpublished material must be replayed before this operation.
@@ -3203,6 +3332,91 @@ mod tests {
             }
             assert!(!same_bind_signatures(&b, &p, &worker, &source, clock), "changed input {n}");
         }
+    }
+
+    #[test]
+    fn payment_replay_compares_the_original_prover_at_each_prefix_even_after_rotation() {
+        use misaka_palw_positive_contract::{assignment::AssignmentRoleV2, identity::SIGNATURE_BYTES};
+        let (a, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
+        let mut original = super::super::positive_assignment::inventory::role_image(
+            &a,
+            AssignmentRoleV2::Prover,
+            &[8; PUBKEY_BYTES],
+            &[9; SIGNATURE_BYTES],
+        )
+        .unwrap();
+        let active = original.clone();
+        original.retired = true;
+        assert!(same_initial_prover(&a, &original, &active));
+        for i in 0..7 {
+            let mut changed = active.clone();
+            match i {
+                0 => changed.key[0] ^= 1,
+                1 => changed.signature[0] ^= 1,
+                2 => changed.origin.accepted_daa ^= 1,
+                3 => changed.bond.index ^= 1,
+                4 => changed.admission.digest.0[0] ^= 1,
+                5 => changed.lease.digest.0[0] ^= 1,
+                _ => changed.funding = Some(a.admission_material),
+            }
+            assert!(!same_initial_prover(&a, &original, &changed));
+        }
+    }
+
+    #[test]
+    fn payment_anchor_reopens_only_its_signed_rows_and_exact_journal_head() {
+        use misaka_palw_positive_contract::{assignment::rows::AssignmentUseRow, native::KERNEL_AUX_TABLE, rows::NativeRowValue};
+        let (index, mut result, case, funding, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let (mut a, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
+        let id = a.id();
+        a.status = AssignmentStatusV2::Consumed { case: case.case, result: case.result };
+        result.role_assignment = AcceptedMaterial { origin: a.origin, digest: id.0 };
+        result.dependencies = a.dependencies;
+        let used = AssignmentUseRow {
+            assignment: id,
+            case: case.case,
+            result: case.result,
+            origin: result.origin,
+            binding: AcceptedMaterial { origin: result.origin, digest: Digest([33; 64]) },
+        };
+        let mut head = JournalHeadRow {
+            case: case.case,
+            sequence: 15,
+            previous: Digest([95; 64]),
+            head: Digest([96; 64]),
+            history: AcceptedMaterial { origin: case.last_event, digest: Digest([97; 64]) },
+        };
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(crate::palw_positive_rows_v2::tests::empty_route());
+        let put = |state: &mut PalwChainStateV2, body: NativeRowBody| {
+            let key = (KERNEL_AUX_TABLE, body.key().encode());
+            state.kernel_route.as_mut().unwrap().aux.insert(key, NativeRowValue::new(body).unwrap().encode().unwrap());
+        };
+        for body in [
+            NativeRowBody::ClaimIndex(index),
+            NativeRowBody::Result(result),
+            NativeRowBody::Case(case),
+            NativeRowBody::Funding(funding.clone()),
+            NativeRowBody::Assignment(a),
+            NativeRowBody::AssignmentUse(used),
+            NativeRowBody::JournalHead(head),
+        ] {
+            put(&mut state, body);
+        }
+        let anchor = state.assigned_case_anchor_v2(case.case, Some(case.result)).unwrap().unwrap();
+        assert!(anchor.reopen(&state, id).is_ok());
+        head.head.0[0] ^= 1;
+        put(&mut state, NativeRowBody::JournalHead(head));
+        assert!(anchor.reopen(&state, id).is_err());
+        put(&mut state, NativeRowBody::JournalHead(anchor.pin().head));
+        let mut wrong = funding.clone();
+        wrong.payer_signature[0] ^= 1;
+        put(&mut state, NativeRowBody::Funding(wrong));
+        assert!(anchor.reopen(&state, id).is_err());
+        put(&mut state, NativeRowBody::Funding(funding));
+        assert!(anchor.reopen(&state, id).is_ok());
+        state.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, NativeRowKey::AssignmentUse(id).encode()));
+        assert!(anchor.reopen(&state, id).is_err());
     }
 
     #[test]
