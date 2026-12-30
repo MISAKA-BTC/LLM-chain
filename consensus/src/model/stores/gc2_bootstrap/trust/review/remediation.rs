@@ -346,7 +346,13 @@ pub(super) fn recheck<'a>(
             // The corrected file must replace it on the independently pinned
             // channel, not just on the operator's candidate path.
             let bytes = item.original.check(&guard.evidence.join(item.name))?;
-            let cause = check_local_cause(guard.manifest, item.name, &bytes)?;
+            let cause = if item.name.starts_with(super::super::persistence::FAULT) {
+                let receipt = super::super::persistence::check_fault(guard.manifest, item.name, &bytes)?;
+                handoff::retained_fault(params, reader, cut.tip, receipt)
+                    .inspect_err(|_| guard.reviewing(Progress::SelectedHistory))?
+            } else {
+                check_local_cause(guard.manifest, item.name, &bytes)?
+            };
             if guard.stopped_origin(target)? != target {
                 return Err(super::super::unavailable("local distribution still points to the former generation"));
             }

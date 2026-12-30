@@ -421,9 +421,19 @@ fn read_stopped_fault(
     Ok(Some((cut, fault)))
 }
 
-// A corrected tip alone cannot supply an old incident. Open the actual
-// accepting block on the same selected route and compare its immutable
-// first receipt before trying to open the predecessor's pinned intent.
+// An orphaned receipt remains a local veto. Do not attribute it to a
+// different selection, or turn an unavailable ancestry read into a reorg.
+pub(super) fn retained_fault(params: &Params, reader: Reader<'_>, tip: Hash64, expected: Gc2FaultReceipt) -> io::Result<LocalCause> {
+    let block = expected.accepting_block();
+    if block == tip || reader.ancestor(block, tip)? {
+        pinned_fault_at_acceptance(params, reader, tip, block, expected)?;
+    }
+    Ok(LocalCause::ConsensusFault)
+}
+
+// A corrected tip alone cannot supply an old incident. Reopen both sides
+// of the selected decision for a complete original or a pinned interrupted
+// save. Each route may wait independently and retains no partial result.
 fn pinned_fault_at_acceptance(
     params: &Params,
     reader: Reader<'_>,
@@ -435,24 +445,45 @@ fn pinned_fault_at_acceptance(
         return Err(trust::unavailable("selected Court fault has another acceptance point"));
     }
     reader.read_route(|native| {
-        let mut visited = false;
-        let mut matched = false;
-        native.palw_tb1_read_schedule_state(tip, block, &mut |state| {
-            matched = false;
-            if std::mem::replace(&mut visited, true)
-                || state.last_point().map(|p| (p.block, p.daa_score)) != Some((block, expected.accepted_daa()))
-            {
-                return Err(invalid("wrong or repeated Court fault acceptance point"));
+        read_state_once(native, tip, block, |state| {
+            if state.last_point().map(|p| (p.block, p.daa_score)) != Some((block, expected.accepted_daa())) {
+                return Err(invalid("wrong Court fault acceptance point"));
             }
             state.check_gc2_configured_state(params).map_err(invalid)?;
             if state.gc2_consensus_fault_receipt(expected.profile())? != Some(expected) {
                 return Err(invalid("Court fault changed since its original acceptance"));
             }
+            Ok(())
+        })?
+        .ok_or_else(|| trust::unavailable("missing Court fault acceptance history"))
+    })?;
+    fault_parent(params, reader, tip, expected)
+}
+
+fn fault_parent(params: &Params, reader: Reader<'_>, tip: Hash64, expected: Gc2FaultReceipt) -> io::Result<()> {
+    reader.read_route(|native| {
+        let mut visited = false;
+        let mut matched = false;
+        native.palw_gc2_read_parent_state_v1(tip, expected.accepting_block(), &mut |state| {
+            matched = false;
+            if std::mem::replace(&mut visited, true)
+                || state.last_point().is_none_or(|p| p.block != expected.accepting_parent() || p.daa_score > expected.accepted_daa())
+            {
+                return Err(invalid("wrong or repeated Court fault parent"));
+            }
+            state.check_gc2_configured_state(params).map_err(invalid)?;
+            // The native fold binds the first fault to a certificate
+            // already selected before the refutation, never to a later one.
+            if state.gc2_selected_certification_receipt(expected.work())?.as_ref() != Some(expected.certification())
+                || state.gc2_consensus_fault_receipt(expected.profile())?.is_some()
+            {
+                return Err(invalid("Court fault differs from the original parent certification or first fault"));
+            }
             matched = true;
             Ok(())
         })?;
         if !matched {
-            return Err(trust::unavailable("missing Court fault acceptance history"));
+            return Err(trust::unavailable("missing Court fault parent history"));
         }
         Ok(())
     })
@@ -852,6 +883,62 @@ mod tests {
         assert_eq!(attempt(tip, true), io::ErrorKind::WouldBlock);
         assert_eq!(attempt(receipt.accepting_block(), false), io::ErrorKind::WouldBlock);
         assert_eq!(attempt(receipt.accepting_block(), true), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn retained_fault_reopens_selected_acceptance_and_preserves_a_displaced_stop() {
+        use kaspa_consensus_core::config::params::MAINNET_PARAMS;
+        struct History {
+            selected: Option<bool>,
+            wrong_state: bool,
+        }
+        impl ConsensusApi for History {
+            fn palw_gc2_checked_ancestor_v1(&self, low: Hash64, high: Hash64) -> io::Result<bool> {
+                assert_eq!((low, high), (Hash64::from_u64_word(70), Hash64::from_u64_word(80)));
+                self.selected.ok_or(io::ErrorKind::WouldBlock.into())
+            }
+            fn palw_tb1_read_schedule_state(
+                &self,
+                tip: Hash64,
+                block: Hash64,
+                visit: &mut dyn FnMut(&PalwChainStateV2) -> io::Result<()>,
+            ) -> io::Result<()> {
+                assert_eq!(self.selected, Some(true));
+                assert_eq!((tip, block), (Hash64::from_u64_word(80), Hash64::from_u64_word(70)));
+                if self.wrong_state {
+                    visit(&PalwChainStateV2::genesis())?;
+                }
+                Ok(())
+            }
+            fn palw_gc2_read_parent_state_v1(
+                &self,
+                tip: Hash64,
+                child: Hash64,
+                visit: &mut dyn FnMut(&PalwChainStateV2) -> io::Result<()>,
+            ) -> io::Result<()> {
+                assert_eq!((tip, child), (Hash64::from_u64_word(80), Hash64::from_u64_word(70)));
+                if self.wrong_state {
+                    visit(&PalwChainStateV2::genesis())?;
+                }
+                Ok(())
+            }
+        }
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let old = local(dir.path()).manifest;
+        let receipt = trust::persistence::fault_fixture(old, 70);
+        let name = format!("{}{}", trust::persistence::FAULT, receipt.accepting_block());
+        let raw = borsh::to_vec(&(old, receipt)).unwrap();
+        let retained = trust::persistence::check_fault(old, &name, &raw).unwrap();
+        let tip = Hash64::from_u64_word(80);
+        let review =
+            |selected, wrong_state| retained_fault(&MAINNET_PARAMS, Reader::Online(&History { selected, wrong_state }), tip, retained);
+        assert_eq!(review(Some(false), true).unwrap(), LocalCause::ConsensusFault);
+        assert_eq!(review(None, false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        for (wrong_state, kind) in [(false, io::ErrorKind::WouldBlock), (true, io::ErrorKind::InvalidData)] {
+            assert_eq!(review(Some(true), wrong_state).unwrap_err().kind(), kind);
+            let history = History { selected: Some(true), wrong_state };
+            assert_eq!(fault_parent(&MAINNET_PARAMS, Reader::Online(&history), tip, retained).unwrap_err().kind(), kind);
+        }
     }
 
     #[test]

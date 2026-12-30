@@ -9,7 +9,7 @@ pub(in super::super) const FAULT: &str = "selected-fault-v1-";
 
 // A profile has one immutable first fault on each selected history. Use
 // its accepting block, not the changing ledger tip, to retain that cause.
-pub(in super::super) fn check_fault(pin: ManifestV1, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(in super::super) fn check_fault(pin: ManifestV1, name: &str, bytes: &[u8]) -> io::Result<Gc2FaultReceipt> {
     if bytes.len() > 4096 {
         return Err(invalid("oversized retained Court fault"));
     }
@@ -22,7 +22,7 @@ pub(in super::super) fn check_fault(pin: ManifestV1, name: &str, bytes: &[u8]) -
     {
         return Err(invalid("retained Court fault differs from its stopped issuer or acceptance"));
     }
-    Ok(())
+    Ok(receipt)
 }
 
 impl Guard {
