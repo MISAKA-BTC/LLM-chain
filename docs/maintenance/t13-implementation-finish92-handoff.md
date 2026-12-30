@@ -1632,3 +1632,28 @@ LLMarket Rust 25ファイル +1049/−152、新規回帰13件と既存回帰拡�
 仕様枝 `6261f0c428`。第182回までの直接付与を維持。対象版の受理時Job、Ticket、Bond、登録受取先を照合し、自然受賞と成熟、責任解除、内部購入が揃った後だけWalletに加算する。旧Bond口座と分け、ML-DSA-87のnative市場で中間移転なしに売却する。回帰 `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`direct_position_shows_the_original_recipient_without_selecting_a_legacy_balance`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell`。D07のFalconは維持。
 
 LLMarket Rust 20ファイル +1018/−153、新規回帰11件と既存回帰拡張。Studioの変更なし。LLMarket統合先 `8fb7ba0493`、Studio `44faee8`、復旧枝 `84193b6da2` と仕様枝を含む仮マージで競合なし。累積の構文確認はLLMarket Rust 865（関数内断片1件含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。[合成API](t13-recovery-closure-api.md)は必要予約額に届かず8件ともプレビューのみ。採用・課金なし。型検査、ビルド、回帰実行、実動検証、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、資金操作、配備、pushなし。
+
+<a id="handoff184"></a>
+## 第184回　退任時のJ口、未消費の終了と復元
+
+第183回 `cc621f5f4d` からの差分。T13新規Genesis。[全46項目の追加確認](t13-recovery-closure-drill.md#funds184)。99行の内訳は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。独立監査、資源実測、性能は①。要修正19行の親課題を以下に記す。
+
+### R01・02・20〜25・30
+
+- `bafe14242b`。保存・公開読取の全件検査で初期3役の署名検査を合計8回から3回、各Joinを2回から1回に集約。役務行の本人署名と、A・各Jに複製した鍵と署名の完全一致が必要。退任可能なのはproverだけ。保存順で担当を選ばない。回帰 `restore_authenticates_each_role_once_and_checks_both_funding_copies`。片方の書換えと両方の同じ不正署名、署名原本欠落をそれぞれ拒否。
+- `879ad5f6ec`。保存済みの交代を読み直すとき、Assignment・退任・後任・本人原資・Join frameとheadを一括照合。退任で変わるのは退任状態だけ。再適用・巻戻しでは元のCase、Use、当時の残量・期限・本人署名を再照合。旧履歴から新版への切替なし。回帰 `join_replay_preserves_retired_duties_and_requires_the_entire_signed_transition`。
+- 同コミットで受付、返金、復元の未消費終了判定を共通化。結果期限より前だけ取消、期限以上なら失効。実際の取消はさらに元の署名期限とposter・workerの両署名が必要。直前の記録がなければ受理履歴を再取得するまで支払保留。回帰 `unused_close_replays_only_on_its_original_side_of_the_result_cutoff`、`only_original_close_can_return_unused_success_leg_at_cutoff`、`expired_poster_refund_replays_both_legs_and_the_same_selected_cursor`、`unused_refund_replays_the_same_selected_close_across_undo_and_replacement`。
+- §11の新規Open・Joinに必要な直前担当と次ordinalへの署名、固定目録・確認履行の認証原本はr1に存在しない。署名形式や未割当搬送を創作せず、既存の履歴読取と新規受付を区別。役務交代の新規受付と全額精算は未完。
+
+### R07・09・10・13・14・26
+
+`1dde2edefe`。GC2の支払照会で、保管義務と再編保護が終了して資料を正規解放した後は、既存の履歴本文から原署名と受理位置を再照合。Lと期限、保管義務、期限行、残片を照合し、現役の共有EXECを優先。現役保管の破損や読取エラーを迂回せず、履歴未取得なら保留。起動・IBDの保管検査は維持。回帰 `payment_history_waits_for_actual_material_release_and_never_masks_a_partial_opening`、`archived_payment_sources_resume_only_after_release_and_preserve_shared_exec`。提供者別の保管履行・失権を確定する署名原本と実精算は残る。
+
+### R03・04とR05・17
+
+- `8da65d8fdd`。T13のSCHEDULEで、親の登録検査を初回の子で再利用する。選択点、アンカー、契約、全登録列、在庫、予約、鍵順を照合する。未判定の最終凍結も保存状態から再認証。親で登録8署名以上と支払、子で全16 ReadyとVSS最大2件が既存上限に収まる構成。3件以上や再送、旧契約、未確定の作成時には保証がなく、発効前の全構成の検査は保留を維持。TFO2履歴付き4役、旧CALLも未完。回帰 `first_child_enrollment_requires_original_inventory_and_paid_freeze_coordinates`、`enrollment_reuse_binds_the_entire_selected_packet_sequence`、`cold_qualification_binds_the_original_seal_after_ring_rotation`、`fee_preview_skips_full_ready_and_failed_enrollment_copies_before_selecting_a_sibling`、`schedule_first_child_cannot_split_its_two_roster_reads_and_ready_quorum`。
+- `241809cf01`。復旧writerが初回発行前の選択再読でメモリ・容量不足となった場合、未発行かつ保全確認済みなら署名・支払を許さず原期限で再試行。稼働中や保全喪失・選択変更による停止は維持。回帰 `cold_writer_waits_for_a_fresh_selected_read_without_granting_either_lease`、`cold_writer_never_treats_a_changed_selection_or_lost_original_as_resource_pressure`。全writer復帰に必要な承認、版別読取器、原因別の解除条件と既払原本は残る。
+
+### 統合
+
+Wallet直接付与、旧Bond残高、native市場、D07のFalconの検証手順は第183回を継続。LLMarket Rust 27ファイル +1179/−163、新規回帰9件と既存回帰拡張。Studioの変更なし。LLMarket統合先 `8fb7ba0493`、Studio `44faee8`、復旧枝 `84193b6da2` と仕様枝を含む仮マージで競合なし。累積の構文確認はLLMarket Rust 868（関数内断片1件含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。[合成API](t13-recovery-closure-api.md)は必要予約額に届かず8件ともプレビューのみ。採用・課金なし。型検査、ビルド、回帰実行、実動検証、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、資金操作、配備、pushなし。
