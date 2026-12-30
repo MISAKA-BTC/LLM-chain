@@ -62,16 +62,22 @@ pub(in crate::palw_state_v2) fn check_recovery_prefix(state: &State, rows: &[Ent
         return Err(WRONG);
     }
 
-    // These five counters are journaled individually and form a lower
-    // bound on committed_at. No scan and no mid-edge use of accuser
-    // indices rebuilt only after replay. Source::collectible is a separate
+    // These journaled counters form a lower bound on committed_at.
+    // The kernel ledger row is net of deposits and signer locks. Read
+    // it once at the actual debit, without consulting derived accuser
+    // indices rebuilt after replay. Source::collectible is a separate
     // bound. Adding its reserved amount here would double count.
-    let committed = state
-        .reserved_exposure(bond)
-        .saturating_add(state.registration_exposure(bond))
-        .saturating_add(u128::from(state.tb1_holder_balance(*bond)?))
-        .saturating_add(u128::from(qf1::balance(state, *bond)?))
-        .saturating_add(u128::from(panel::balance(state, *bond)?));
+    let committed = [
+        state.reserved_exposure(bond),
+        state.registration_exposure(bond),
+        u128::from(route.checked_ledger_reserved_of(bond).map_err(mismatch)?),
+        u128::from(state.tb1_holder_balance(*bond)?),
+        u128::from(qf1::balance(state, *bond)?),
+        u128::from(panel::balance(state, *bond)?),
+    ]
+    .into_iter()
+    .try_fold(0u128, u128::checked_add)
+    .ok_or(WRONG)?;
     let others = committed.saturating_sub(u128::from(lot.remaining));
     if u128::from(backing.collateral).saturating_sub(others) < u128::from(mark.collected) {
         return Err(WRONG);
@@ -387,6 +393,31 @@ mod tests {
             apply_delta_entry(&mut state, &other, false).unwrap();
             assert!(check_recovery_prefix(&state, rows).is_err());
         }
+    }
+
+    #[test]
+    fn recovery_reopens_kernel_reservations_at_the_debit_and_never_counts_unreadable_rows_as_free() {
+        use crate::{
+            palw_kernel_route_v1::palw_kernel_bond_id_v1,
+            palw_state_v2::{apply_delta_entry, bmr1::Duty},
+        };
+        use misaka_palw_kernel::{ledger::BondRowV1, rows::TABLE_BONDS_V1};
+        let c = observed(debit()).unwrap();
+        let delta = mixed(c, Purpose::Mining, 43);
+        let rows = &delta.entries[1..7];
+        let mut state = before_slash(rows, Duty::Qf1Miner, debit().claim);
+        state.reserved_exposure.insert(c.funding, 30);
+        let key = borsh::to_vec(&palw_kernel_bond_id_v1(&c.funding)).unwrap();
+        let value = BondRowV1 { collateral: 13, reserved: 1, exit_requested: None };
+        let other =
+            Entry::KernelRouteRow { table: TABLE_BONDS_V1, key: key.clone(), old: None, new: Some(borsh::to_vec(&value).unwrap()) };
+        check_recovery_prefix(&state, rows).unwrap();
+        apply_delta_entry(&mut state, &other, false).unwrap();
+        assert!(check_recovery_prefix(&state, rows).is_err());
+        apply_delta_entry(&mut state, &other, true).unwrap();
+        check_recovery_prefix(&state, rows).unwrap();
+        state.kernel_route.as_mut().unwrap().rows.insert((TABLE_BONDS_V1, key), vec![0]);
+        assert!(check_recovery_prefix(&state, rows).is_err());
     }
 
     #[test]

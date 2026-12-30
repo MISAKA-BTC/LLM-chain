@@ -1358,12 +1358,15 @@ impl PalwKernelRouteStateV1 {
     /// What the kernel LEDGER has reserved against a V2 bond (its `BondRowV1::reserved`). The ledger is synced net of everything
     /// else the bond backs — the chunk deposits included — so a deposit is never also a claim's collateral.
     pub fn ledger_reserved_of(&self, bond: &PalwBondKeyV2) -> u64 {
-        let key = borsh::to_vec(&palw_kernel_bond_id_v1(bond)).expect("a digest serializes");
-        self.rows
-            .get(&(misaka_palw_kernel::rows::TABLE_BONDS_V1, key))
-            .and_then(|b| borsh::from_slice::<misaka_palw_kernel::ledger::BondRowV1>(b).ok())
-            .map(|b| b.reserved)
-            .unwrap_or(0)
+        self.checked_ledger_reserved_of(bond).unwrap_or(0)
+    }
+
+    /// Recovery must distinguish a bond with no kernel reservations from
+    /// a retained ledger row whose reservation cannot be read.
+    pub(crate) fn checked_ledger_reserved_of(&self, bond: &PalwBondKeyV2) -> std::io::Result<u64> {
+        let key = borsh::to_vec(&palw_kernel_bond_id_v1(bond))?;
+        let Some(raw) = self.rows.get(&(misaka_palw_kernel::rows::TABLE_BONDS_V1, key)) else { return Ok(0) };
+        Ok(borsh::from_slice::<misaka_palw_kernel::ledger::BondRowV1>(raw)?.reserved)
     }
 }
 
