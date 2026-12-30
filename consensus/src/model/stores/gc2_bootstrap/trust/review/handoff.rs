@@ -716,7 +716,7 @@ pub(crate) fn adopt(
     if !resuming {
         // After commitment the live management clock belongs to the new
         // generation. pending_history checks the retired predecessor then.
-        old.bind_stopped_time(before)?;
+        old.bind_predecessor_clock(before, super::super::super::freshness::now_ms()?)?;
         // Finish only an independently identified, complete interrupted
         // save before freezing the read-only inspection. Never rewrite
         // an original, especially after the handoff batch has committed.
@@ -783,11 +783,13 @@ pub(crate) fn adopt(
                 return Err(invalid("recovery requires the unmodified stopped owner"));
             }
             old.verify_local_issuer(props, old.manifest)?;
-            old.bind_stopped_time(props)?;
             old.save_prior(props)?;
             let raw = borsh::to_vec(&target)?;
             let record = receipt(input, old.manifest, target, props, &old.evidence, &staged)?;
             let now = super::super::super::freshness::now_ms()?;
+            // The original head and its clocks are still present. Compare
+            // the very UTC value about to replace the old observation.
+            old.bind_predecessor_clock(props, now)?;
             old.reviewed_time(target, authenticated, now, approved.original_end_ms.min(end))?;
             props.insert(HANDOFF.to_vec(), record);
             props.insert(OBSERVED.to_vec(), now.to_le_bytes().to_vec());

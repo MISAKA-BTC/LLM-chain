@@ -196,10 +196,22 @@ fn check_saved<'a>(
 }
 
 impl Guard {
+    // A first recovery has no retired handoff to authenticate the old
+    // observation. It also runs before the factory's ordinary restart
+    // check. Never overwrite a missing or future UTC with the new one.
+    // The predecessor had to be fresh when adopted, not today.
+    pub(super) fn bind_predecessor_clock(&self, props: &Properties, now: u64) -> io::Result<()> {
+        let end = self.history.last().filter(|a| a.target == self.manifest).map_or(u64::MAX, |a| a.original_end_ms);
+        if committed_time(props, self.manifest, end)? > now {
+            return Err(trust::unavailable("recovery UTC predates the stopped issuer's recorded adoption"));
+        }
+        self.bind_stopped_time(props)
+    }
+
     // Keep the stopped owner's original protected timestamp for comparison
     // only. Never transfer it to the corrected owner or advance the local
     // UTC observation because the historical image was read again.
-    pub(super) fn bind_stopped_time(&self, props: &Properties) -> io::Result<()> {
+    fn bind_stopped_time(&self, props: &Properties) -> io::Result<()> {
         let protected = time(props, PROTECTED)?;
         if !self.is_held() || successor::head(props)? != self.manifest || protected > self.manifest.issued_ms {
             return Err(invalid("protected time belongs to another stopped recovery owner"));
@@ -297,6 +309,39 @@ mod tests {
         assert_eq!(committed_time(&props, later, u64::MAX).unwrap(), deadline);
         props.remove(OBSERVED);
         assert!(committed_time(&props, later, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn first_handoff_cannot_erase_a_missing_expired_or_future_predecessor_observation() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let old = local(dir.path());
+        old.seal(true).unwrap();
+        old.publish_companion().unwrap();
+        old.stop_conflict(old.manifest, ManifestV1 { expires_ms: 19, ..old.manifest }).unwrap();
+        let mut props = Properties::new();
+        let accepted = old.manifest.issued_ms + 1;
+        set_head(&mut props, old.manifest, accepted);
+        let later = old.manifest.expires_ms + 1;
+        let initial = old.clock.lock().unwrap().high_water;
+        for stamp in [0, old.manifest.issued_ms - 1, old.manifest.expires_ms] {
+            props.insert(OBSERVED.to_vec(), stamp.to_le_bytes().to_vec());
+            assert!(old.bind_predecessor_clock(&props, later).is_err());
+        }
+        props.remove(OBSERVED);
+        assert!(old.bind_predecessor_clock(&props, later).is_err());
+        props.insert(OBSERVED.to_vec(), vec![1; 7]);
+        assert!(old.bind_predecessor_clock(&props, later).is_err());
+        set_head(&mut props, old.manifest, accepted);
+        assert_eq!(old.bind_predecessor_clock(&props, accepted - 1).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(old.clock.lock().unwrap().authenticated.is_none());
+        // Replaying after expiry is allowed. A rollback between replay
+        // and the actual management write must still veto that write.
+        old.bind_predecessor_clock(&props, later).unwrap();
+        assert!(old.bind_predecessor_clock(&props, accepted - 1).is_err());
+        old.bind_predecessor_clock(&props, accepted).unwrap();
+        old.check_predecessor_time(9).unwrap();
+        assert_eq!(old.clock.lock().unwrap().high_water, initial);
+        assert!(old.is_held() && old.permit().is_err());
     }
 
     #[test]
