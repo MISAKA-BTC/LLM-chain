@@ -68,11 +68,22 @@ impl PalwChainStateV2 {
             && source.daa_score < lease.original_service_until_exclusive_daa)
     }
 
-    // G1 used the selected recovery, not a predecessor certificate.
-    // Read its original ROLE round even after CURRENT has advanced. Fresh
-    // intake still goes through initial::accepts_job on the selected parent.
-    fn retained_initial_job_source(&self, duty: &FastCycleLeaseReceipt, source: &PalwBlockContextV2) -> io::Result<bool> {
+    // Reopen the original direct start or legacy recovery even after
+    // CURRENT advances. The Job snapshot, not today's tip, dates the seats.
+    pub(in crate::palw_state_v2) fn retained_initial_job_source(
+        &self,
+        duty: &FastCycleLeaseReceipt,
+        source: &PalwBlockContextV2,
+    ) -> io::Result<bool> {
         let lease = &duty.lease;
+        if let Some(start) = self.tb1_common_direct_start()? {
+            if !activated_at_source(start.block, start.blue, start.daa, source)
+                || start.seats.iter().zip(&duty.seats).any(|(s, pair)| (s.operator, s.bond) != *pair)
+            {
+                return Ok(false);
+            }
+            return crate::palw_tb1::publication::initial::direct_job(self, &start, lease, source.daa_score);
+        }
         let recovery = self.tb1_common_initial_recovery()?.ok_or(io::ErrorKind::WouldBlock)?;
         let terms = &recovery.terms;
         let service = &terms.terms;

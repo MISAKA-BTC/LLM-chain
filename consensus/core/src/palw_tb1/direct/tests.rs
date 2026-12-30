@@ -281,6 +281,7 @@ fn assert_active(state: &PalwChainStateV2, f: &Fixture) {
     use crate::palw_fast_final600::{cycle::CycleLeaseV1, permit::owner_key_commitment};
     let mut lease = crate::palw_state_v2::fast_cycle::tests::fixture().2.receipt().lease;
     lease.version = CycleLeaseV1::RESIDENT;
+    lease.network = s.network;
     lease.role_assignment = s.assignment;
     lease.role_epoch = 1;
     lease.source_anchor = s.block;
@@ -289,6 +290,32 @@ fn assert_active(state: &PalwChainStateV2, f: &Fixture) {
     lease.original_evidence_until_exclusive_daa = s.evidence_until_exclusive;
     lease.seal_intents();
     assert!(state.fast_job_authority_active(&lease).unwrap());
+    let mut accepted = crate::palw_state_v2::fast_cycle::tests::fixture().2.receipt().clone();
+    accepted.lease = lease;
+    accepted.seats = duty.seats;
+    let source = point(s.blue);
+    assert!(state.retained_initial_job_source(&accepted, &source).unwrap());
+    // Moving CURRENT prevents fresh work, but cannot change G1's
+    // original assignment, ordered seats, source clock or network.
+    let mut later = state.clone();
+    let current = crate::palw_tb1::common_role::handover::CURRENT.to_vec();
+    later.kernel_route.as_mut().unwrap().aux.insert((TABLE, current), borsh::to_vec(&h(501)).unwrap());
+    assert!(!later.fast_job_authority_active(&lease).unwrap());
+    let check = |at| later.retained_initial_job_source(&accepted, &at).unwrap();
+    assert!(check(source));
+    assert!(check(point(s.blue + 4)));
+    assert!(!check(PalwBlockContextV2 { block: h(888), ..source }));
+    assert!(!check(PalwBlockContextV2 { daa_score: s.daa + 1, ..source }));
+    assert!(!check(PalwBlockContextV2 { daa_score: s.service_until_exclusive, ..point(s.blue + 4) }));
+    let mut changed = accepted.clone();
+    changed.seats.swap(0, 1);
+    assert!(!later.retained_initial_job_source(&changed, &source).unwrap());
+    changed = accepted.clone();
+    changed.lease.network = h(999);
+    assert!(!later.retained_initial_job_source(&changed, &source).unwrap());
+    changed = accepted.clone();
+    changed.lease.operational_keys.swap(0, 1);
+    assert!(!later.retained_initial_job_source(&changed, &source).unwrap());
     let stale = CycleLeaseV1 { source_anchor: s.parent, ..lease };
     assert!(!state.fast_job_authority_active(&stale).unwrap());
     lease.operational_keys.swap(0, 1);
