@@ -582,7 +582,17 @@ mod tests {
             let q = price(&a, before);
             let after = q.after;
             let start = b.entries.len();
+            let before_fill = b.state.clone();
             commit_fill(&mut b, h(22), &mut a, q, Some(credit)).unwrap();
+            // No award/issuance sidecar has been posted by this component
+            // fixture. None of its LP, pool or Wallet cuts is publishable.
+            let incomplete = PalwStateDeltaV2 {
+                point: PalwBlockContextV2 { block: h(22), daa_score: 22, blue_score: 22, subsidy: 0 },
+                entries: b.entries[start..].to_vec(),
+            };
+            for cut in 1..=incomplete.entries.len() {
+                assert!(crate::palw_state_v2::apply_delta_prefix_v2(&before_fill, &incomplete, cut, &params).is_err());
+            }
             assert_eq!((a.gross_atoms, a.lp_atoms, a.miner_atoms), (4, 1, 3));
             assert_eq!(b.entries.len(), start + 3);
             let check = |entries: &[PalwDeltaEntryV2], target| permanent::check_credit(entries, start, &a, before, after, target);
@@ -892,6 +902,19 @@ mod tests {
         install_market(&mut b, claim, at.block, &mut paid, price(&pending, live)).unwrap();
         b.write_kernel_row_encoded_v1(TABLE, &receipt, Some(&paid)).unwrap();
         permanent::check_replay(&b.state, at, &b.entries).unwrap();
+        // The restored prefix must be before the LP or after the
+        // matching purchase receipt. An unapplied suffix cannot repair
+        // a partial credit, nor invalidate a complete earlier purchase.
+        let mut delta = PalwStateDeltaV2 { point: at, entries: b.entries.clone() };
+        let end = delta.entries.len();
+        delta.entries.push(delta.entries[0].clone());
+        let prefix = |n| crate::palw_state_v2::apply_delta_prefix_v2(&parent, &delta, n, &params);
+        assert_eq!(prefix(0).unwrap().state_root(), parent.state_root());
+        for cut in 1..end {
+            assert!(prefix(cut).is_err(), "split LP and purchase receipt at {cut}");
+        }
+        assert_eq!(prefix(end).unwrap().state_root(), b.state.state_root());
+        assert!(prefix(end + 1).is_err());
         // The same two row sets in the wrong order cannot restore the
         // release. A second complete pair must not reset the source either.
         let mut early = b.entries.clone();

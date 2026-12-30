@@ -24689,6 +24689,10 @@ pub(crate) fn apply_delta_prefix_v2(
         moe3_award::permanent::check_fill_backing(&state, &entries[index..])?;
         apply_delta_entry(&mut state, entry, false)?;
     }
+    // A retained native boundary must not split an internal purchase.
+    // Resolve the accepted owner from this prefix, including its issuance
+    // sidecar and receipt. No subsequent row may complete the credit.
+    moe3_award::permanent::check_replay(&state, delta.point, entries)?;
     // A booking is one atomic kernel row. Do not expose an unchecked
     // replacement through a retained prefix or inspect its unapplied suffix.
     qf1_terminal_court::restart_receipts::check_start(&state, delta.point, entries)?;
