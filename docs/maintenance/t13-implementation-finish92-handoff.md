@@ -2815,3 +2815,14 @@ b4ab748938からRust 16ファイル +663/−51、新規回帰6件。DB、署名�
 ba5f654015からRust 17ファイル +578/−69。LLMarket Rust 1065、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio 867deae Rust 30、TS/TSX 30とmessages.protoの構文確認。合成API9件は予算不足でプレビューのみ。AGENTS.mdの既存変更を保全。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は新契約の署名目録・閉鎖・再提示・Full受付、R06系5件は保存下限前の実入金・既払帰属と提供者別の全期間履行・失権、R05系2件は独立配布・承認・既払原本・審査済み再計算と原因別解除が残る。①が型検査、ビルド、[対象回帰と全46項目](t13-recovery-closure-drill.md#funds236)、R19・R63・R66を判定。公開署名、資金操作、配備、push、公開発効なし。
+
+<a id="handoff237"></a>
+## 第237回　復元時の署名と本人上限、役務残高の共通検査
+
+- 536f6331eb・48922c9e04。復元時にWitnessの受付順と担当を再構成し、記録と署名付き提出量を全試行で当初の本人枠から差し引く。P認証票は上限付きの既存読取を再利用し、元の作業単価で検査量を確保して物理票ごとに署名を照合する。検査片は課金棄却でも試行開始時のPanel鍵を使う。名簿・祖先・担保・演算結果は引き続き選択履歴の認証を要する。新規は `assigned_submission_bytes_stay_with_the_opening_even_after_retirement`、`assigned_retry_consumes_remaining_record_and_signed_packet_allowance`、`retained_packet_rechecks_the_opening_key_and_signature_even_without_a_receipt`。既存は `p_terminal_case_requires_its_exact_result_scope_and_liability`、`replay_uses_the_witness_predecessor_on_both_sides_of_a_role_change`、`retained_exact_frame_reopens_the_packet_before_finish_and_rejects_missing_or_changed_bytes`、`rejected_frame_keeps_its_charge_without_a_receipt_and_expiry_keeps_the_retired_origin`。
+- aa01499fbf・842da8b974。GC2のFirstは裁定の有無を問わず寄与取引から元入力を照合する。T13で通常のFirstは採択基準点より後にあり、配信用保存点の前進とは別に原履歴を保持する。解放後も未公開の不成功案件はOriginalの親まで戻す。通常の役務残高を導出する際は既存の正規partと受取先・保管按分・返金の再計算を使い、重複する按分を削除。不成功の検査でも同じ照合済み残高とDepositAtCutを使い、途中・解放後の別計算と保管者数分の繰返しを削除。新規は `retired_first_recovers_only_the_dedicated_input_at_the_committed_contributor_position`、`released_unpublished_failure_rewinds_the_original_edge_without_opening_the_floor`、`native_failure_keeps_the_storage_share_even_when_an_extra_refund_would_balance`。既存は `retired_first_uses_only_output_zero_and_an_actually_disclosed_input`、`dedicated_service_cannot_appear_again_as_general_refund_or_payment`、`failure_requires_exact_prior_drains_and_preserves_unproved_storage_at_source`、`publication_miss_during_g14_upload_carries_only_the_remaining_deposit`。
+- 0ded7e6bb0。独立審査と復帰で期間途中の当初予約を未払の原本と照合。新規は `reviewed_reservations_reopen_the_original_unpaid_state_only_on_retained_edges`、既存は `only_retained_intermediate_signatures_need_an_additional_reader_and_missing_history_holds`。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件はRFC-0010 §11.1の明示適用、交代順と直前席を拘束する署名目録、再提示・閉鎖・Fullの通常受付が残る。r1に新規権限を付与しない。R06系5件は保管者別の全期間履行、失権・供給障害の認証原本、外部原資と未発行枠を含む同時精算が残る。GC2CRT03のPublish・First・Nextだけで失権を認定しない。R05系2件は独立配布・承認・既払原本と審査済み再計算の接続、原因別の解除が残る。
+
+f6d2ccfd17からRust 21ファイル +665/−238。構文確認はLLMarket Rust 1065、Python 116、TOML 7、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30。AGENTS.mdの既存差分を保全。[合成API](t13-recovery-closure-api.md)は共通予算の予約不足で9件ともプレビューのみ。①は型検査、ビルド、[回帰・全46項目](t13-recovery-closure-drill.md#funds237)、R19・R63・R66を別判定する。native市場と既存EVMの条件は維持。公開署名・資金操作・配備・push・発効なし。
