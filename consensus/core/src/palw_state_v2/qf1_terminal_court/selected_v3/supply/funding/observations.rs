@@ -1,0 +1,200 @@
+//! The ordinary QF1 supplier fold can retain one empty original turn and
+//! optionally its two available response inputs. A retry, a skipped DAA
+//! or a missing observation never establishes performance or default.
+use super::*;
+use crate::palw_state_v2::qf1_terminal_court::{
+    MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_TURN_DUE, REQUEST_TURN,
+};
+
+const TAGS: [&[u8; 8]; 3] = [MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_FUNDED_BLOCK];
+
+fn scoped(tag: &[u8; 8], claim: Hash64, actor: Hash64) -> Vec<u8> {
+    [tag.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat()
+}
+
+// The empty observation can be unfunded. A funded observation always
+// records both values and their ordered input pair on the very same edge.
+fn read_turn(
+    route: &Route,
+    claim: Hash64,
+    actor: Hash64,
+    requested: Observed,
+    end: u64,
+    reply: Option<Observed>,
+    grant: SupplierFunding,
+) -> io::Result<Option<(Hash64, u64, Option<Pair>)>> {
+    let empty: Option<(Hash64, u64)> = get(route, scoped(MATERIAL_EMPTY_BLOCK, claim, actor))?;
+    let inputs: Option<(Hash64, Pair)> = get(route, scoped(MATERIAL_FUNDED_INPUTS, claim, actor))?;
+    let values: Option<(Hash64, u64, u64)> = get(route, scoped(MATERIAL_FUNDED_BLOCK, claim, actor))?;
+    let turn: Option<(u64, u64)> = get(route, scoped(REQUEST_TURN, claim, actor))?;
+    if turn.is_some_and(|(assigned, last)| assigned <= requested.daa || assigned > last || last >= end) {
+        return Err(invalid());
+    }
+    let Some((block, daa)) = empty else {
+        return if inputs.is_none() && values.is_none() { Ok(None) } else { Err(invalid()) };
+    };
+    if turn.is_none_or(|(assigned, _)| assigned != daa)
+        || block == Hash64::default()
+        || block == requested.block
+        || reply.is_some_and(|at| at.daa < daa || at.block == block)
+        || route.aux.contains_key(&(TABLE, public_key(MATERIAL_PAYMENT, block)))
+        || route.aux.contains_key(&(TABLE, public_key(REFERENCE_PAYMENT, block)))
+    {
+        return Err(invalid());
+    }
+    let pair = match (inputs, values) {
+        (None, None) => None,
+        (Some((from, pair)), Some((at, main, reference)))
+            if from == block && at == block && pair[0] != pair[1] && main > grant.fees[0] && reference > grant.fees[1] =>
+        {
+            Some(pair)
+        }
+        _ => return Err(invalid()),
+    };
+    Ok(Some((block, daa, pair)))
+}
+
+// A quiet turn cannot rotate response change or consume the allowance.
+// Compare at its own edge only: the current owner after a later payment
+// or release is not the historical one.
+fn check_pair(route: &Route, claim: Hash64, grant: SupplierFunding, pair: Pair) -> io::Result<()> {
+    let current = get::<Pair>(route, public_key(SUPPLIER_CHANGE, claim))?.unwrap_or(grant.inputs);
+    let available: u64 = get(route, public_key(SUPPLIER_FEE_REMAINING, claim))?.ok_or_else(invalid)?;
+    if current != pair || grant.total_fee().is_none_or(|fee| fee > available) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+// A later change may already have replaced this pair. A non-original
+// input must be output zero of the same supplier's accepted, two-legged
+// response. Empty opportunities are never linked to third-party payments.
+fn check_history(account: &Account, payer: Hash64, grant: SupplierFunding, pair: Pair, daa: u64) -> io::Result<()> {
+    if pair.iter().any(|p| account.by_input(*p).is_some_and(|(_, spend)| spend.daa < daa)) {
+        return Err(invalid());
+    }
+    if pair == grant.inputs {
+        return Ok(());
+    }
+    if pair.iter().any(|p| p.index != 0) {
+        return Err(invalid());
+    }
+    let [Some(main), Some(reference)] = pair.map(|p| account.receipts.charges.get(&p.transaction_id)) else {
+        return Err(invalid());
+    };
+    if main.daa > daa || !response_handoff(grant, payer, *main, *reference) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(super) fn check(
+    route: &Route,
+    claim: Hash64,
+    grant: SupplierFunding,
+    account: &Account,
+    payer: Hash64,
+    point: Option<Observed>,
+) -> io::Result<()> {
+    if point.is_none() {
+        // A cold snapshot has no creation edge. Check the reverse index
+        // before accepting any observation without a retained duty.
+        for tag in TAGS {
+            let prefix = public_key(tag, claim);
+            for ((_, key), _) in
+                route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix))
+            {
+                let actor = Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_| invalid())?);
+                if !account.receipts.duties.contains_key(&actor) {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+    for (&actor, duty) in &account.receipts.duties {
+        let Some((block, daa, pair)) = read_turn(route, claim, actor, duty.requested, duty.deadline_exclusive_daa, duty.reply, grant)?
+        else {
+            continue;
+        };
+        if let Some(pair) = pair {
+            check_history(account, payer, grant, pair, daa)?;
+        }
+        if let Some(at) = point {
+            if at.daa < daa || block == at.block && daa != at.daa {
+                return Err(invalid());
+            }
+            if block == at.block
+                && let Some(pair) = pair
+            {
+                check_pair(route, claim, grant, pair)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct Edge {
+    owner: Option<(Hash64, Hash64)>,
+    seen: [bool; 3],
+}
+
+impl Edge {
+    pub(super) fn observe(&mut self, route: &Route, k: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> io::Result<()> {
+        if k.len() != 136 {
+            return Ok(());
+        }
+        let Some(i) = TAGS.iter().position(|tag| k.starts_with(*tag)) else { return Ok(()) };
+        let claim = Hash64::from_bytes(k[8..72].try_into().map_err(|_| invalid())?);
+        if !route.aux.contains_key(&(TABLE, key(RESPONSE, claim))) {
+            return Ok(());
+        }
+        let actor = Hash64::from_bytes(k[72..].try_into().map_err(|_| invalid())?);
+        if old.is_some()
+            || new.is_none()
+            || new != route.aux.get(&(TABLE, k.to_vec())).map(Vec::as_slice)
+            || self.owner.replace((claim, actor)).is_some_and(|prior| prior != (claim, actor))
+            || std::mem::replace(&mut self.seen[i], true)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(self, route: &Route, delta: &PalwStateDeltaV2) -> io::Result<()> {
+        let Some((claim, actor)) = self.owner else { return Ok(()) };
+        let duty: Duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
+        let (_, _, _, grant): Frozen = read(route, RESPONSE, claim)?.ok_or_else(invalid)?;
+        let (block, daa, pair) =
+            read_turn(route, claim, actor, duty.request, duty.deadline, duty.reply.map(|v| v.0), grant)?.ok_or_else(invalid)?;
+        if self.seen != [true, pair.is_some(), pair.is_some()]
+            || (block, daa) != (delta.point.block, delta.point.daa_score)
+            || duty.reply.is_some()
+        {
+            return Err(invalid());
+        }
+        // The initial due owner is the untagged pair. A retry carries
+        // a third field; decoding it as an original must fail.
+        let due = [MATERIAL_TURN_DUE.as_slice(), &daa.to_be_bytes()].concat();
+        let mut removed = false;
+        for entry in &delta.entries {
+            let Entry::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
+            if key == &due {
+                if removed
+                    || new.is_some()
+                    || borsh::from_slice::<(Hash64, Hash64)>(old.as_deref().ok_or_else(invalid)?)? != (claim, actor)
+                {
+                    return Err(invalid());
+                }
+                removed = true;
+            }
+        }
+        if !removed {
+            return Err(invalid());
+        }
+        if let Some(pair) = pair {
+            check_pair(route, claim, grant, pair)?;
+        }
+        Ok(())
+    }
+}

@@ -153,6 +153,15 @@ fn charge_failure(balances: &mut [u64; 2], cut: (u64, Hash64), block: (u64, Hash
     Ok(())
 }
 
+// A retained empty service observation describes the original turn only.
+// Both the request and a later answer can be in the same clock plateau.
+fn check_empty_turn(request: u64, empty: u64, reply: Option<u64>, free: bool) -> io::Result<()> {
+    if !free || empty <= request || reply.is_some_and(|b| b <= empty) {
+        return Err(invalid("Court supplier turn differs from selected request, empty block or answer"));
+    }
+    Ok(())
+}
+
 fn check_material_totals(
     account: &MaterialAccount,
     remaining: Option<[u64; 2]>,
@@ -427,6 +436,20 @@ impl<'a> History<'a> {
         }
         check_material_totals(account, failure.map(|(_, remaining)| remaining), charges, requests, replies)?;
         check_material_order(row.original, origin, row.locked, account, |at| self.position(at, row.original.daa, through))?;
+        // The native writer records a turn only for a selected coinbase-only
+        // block with empty extra data. Never infer a charge from that block.
+        for (&actor, duty) in &account.duties {
+            let Some((block, daa)) = state.qf1_material_empty_block(row.claim, actor) else { continue };
+            let body = self.vp.restored_body_v1(block)?;
+            let blue = self.selected.court_event(block, daa, None)?;
+            check_event(row.original.daa, through, daa, Some(blue), body.header.daa_score, body.header.blue_score)?;
+            let score = |p: CourtPointV3| self.vp.headers_store.get_blue_score(p.block).map_err(reader_store_io_error);
+            let free = body.transactions.len() == 1
+                && body.transactions[0].is_coinbase()
+                && kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&body.transactions[0].payload)
+                    .is_some_and(|extra| extra.is_empty());
+            check_empty_turn(score(duty.requested)?, blue, duty.reply.map(score).transpose()?, free)?;
+        }
         if let Some((decision, _)) = row.adverse
             && self.cash.include_reporters(state, row.claim, decision)?
         {
@@ -696,6 +719,16 @@ mod tests {
             Ok(12)
         })
         .unwrap();
+    }
+
+    #[test]
+    fn supplier_turn_observation_requires_an_empty_selected_block_before_the_actual_reply() {
+        check_empty_turn(30, 32, Some(33), true).unwrap();
+        check_empty_turn(30, 32, None, true).unwrap();
+        assert!(check_empty_turn(30, 30, None, true).is_err());
+        assert!(check_empty_turn(30, 32, Some(31), true).is_err());
+        assert!(check_empty_turn(30, 32, Some(32), true).is_err());
+        assert!(check_empty_turn(30, 32, Some(33), false).is_err());
     }
 
     #[test]

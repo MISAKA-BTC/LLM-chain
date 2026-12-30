@@ -214,7 +214,7 @@ pub(super) fn observe(
             builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&next))?;
         }
     }
-    account.finish(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row).map_err(mismatch)?;
+    account.finish(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, Some(now)).map_err(mismatch)?;
     spent.edge(&account.receipts, now, row.original).map_err(origin::failure)?;
     // Missing local working space to re-open a journal is retryable.
     liability::current(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, limits, Some(now), &mut account.receipts)
@@ -233,7 +233,7 @@ pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limit
         }
         account.record(actor, duty)?;
     }
-    account.finish(route, row)?;
+    account.finish(route, row, None)?;
     spent.append(&account.receipts)?;
     liability::current(route, row, limits, None, &mut account.receipts)?;
     Ok((account.receipts.duties.len(), account.receipts.responses.ok_or_else(invalid)?.held))
@@ -291,7 +291,7 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
                 return Err(invalid());
             }
         }
-        account.finish(route, &row)?;
+        account.finish(route, &row, Some(now))?;
         spent.edge(&account.receipts, now, row.original)?;
         let bounds = match limits {
             Some(l) => l,
@@ -361,7 +361,7 @@ impl State {
             }
             account.record(actor, duty)?;
         }
-        account.finish(route, &row)?;
+        account.finish(route, &row, Some(now))?;
         liability::current(route, &row, limits, Some(now), &mut account.receipts)?;
         if row.locked.is_some() {
             // Preserve the independent retained signature and grant check

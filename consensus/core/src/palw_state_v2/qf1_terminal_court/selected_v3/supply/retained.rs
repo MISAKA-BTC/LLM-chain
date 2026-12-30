@@ -12,7 +12,30 @@ use crate::{
     },
 };
 
+// Reopen a recorded opportunity in the coordinate order of the actual
+// paid request. A public request may have no attributable turn at all.
+// Never rerun the scheduler against today's competing reservations.
+fn check_slot(
+    requested: u64,
+    end: u64,
+    remaining: usize,
+    interval: u64,
+    delay: Option<u64>,
+    (assigned, through): (u64, u64),
+) -> io::Result<()> {
+    let start = crate::palw_state_v2::qf1_terminal_court::supplier_batch_start(end, interval, remaining).ok_or_else(invalid)?;
+    if start <= requested
+        || start.checked_add(interval).and_then(|n| n.checked_sub(1)) != Some(through)
+        || assigned < start
+        || delay.map_or(assigned != start, |d| assigned.checked_add(d).is_none_or(|n| n > through))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn request(
+    state: &State,
     claim: Hash64,
     at: Observed,
     packet: &[u8],
@@ -20,8 +43,18 @@ fn request(
 ) -> io::Result<usize> {
     let positions = PublicOpening::read_retained_batch(claim, packet).ok_or_else(invalid)?;
     let mut end = None;
-    for &pos in &positions {
-        let (requested, deadline) = check(pos.key(claim), pos)?;
+    for (i, &pos) in positions.iter().enumerate() {
+        let actor = pos.key(claim);
+        let (requested, deadline) = check(actor, pos)?;
+        if let Some(turn) = state.qf1_material_request_turn(claim, actor) {
+            let (interval, _, covered) = state.material_service_terms(claim).ok_or_else(invalid)?;
+            let delay = if covered.is_some() {
+                Some(state.qf1_supplier_funding(claim).ok_or_else(invalid)?.attribution.inclusion_delay_daa)
+            } else {
+                None
+            };
+            check_slot(at.daa, deadline, positions.len() - i, interval, delay, turn)?;
+        }
         // The native writer assigns one exclusive end to this whole batch.
         // Do not recompute it using today's queue or available slack.
         if requested != at || deadline <= at.daa || end.replace(deadline).is_some_and(|old| old != deadline) {
@@ -87,11 +120,11 @@ impl court::MaterialAccount {
             return Ok(0);
         }
         check_request_marker(state, selected, at, chain, body, packet)?;
-        self.post_custody_request(selected.claim, at, packet)
+        self.post_custody_request(state, selected.claim, at, packet)
     }
 
-    fn post_custody_request(&self, claim: Hash64, at: Observed, packet: &[u8]) -> io::Result<usize> {
-        request(claim, at, packet, |actor, _| {
+    fn post_custody_request(&self, state: &State, claim: Hash64, at: Observed, packet: &[u8]) -> io::Result<usize> {
+        request(state, claim, at, packet, |actor, _| {
             let duty = self.duties.get(&actor).ok_or_else(invalid)?;
             Ok((duty.requested, duty.deadline_exclusive_daa))
         })
@@ -111,7 +144,7 @@ impl court::MaterialAccount {
         let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
         original.request_terms(selected.original.block, claim).ok_or_else(invalid)?;
         check_request_marker(state, selected, at, chain, body, packet)?;
-        request(claim, at, packet, |actor, pos| {
+        request(state, claim, at, packet, |actor, pos| {
             let duty = self.duties.get(&actor).ok_or_else(invalid)?;
             let case: PanelMaterialCase = get(route, material_key(claim, actor))?.ok_or_else(invalid)?;
             let expected = original
@@ -168,6 +201,21 @@ mod tests {
     use crate::palw_qf1::TreeKind;
 
     #[test]
+    fn paid_batch_cannot_move_the_original_supplier_turn_to_a_sibling_coordinate_or_retry() {
+        // The two coordinates own [11, 15] and [16, 20]. A covered
+        // assignment can move within its own range with room for inclusion.
+        check_slot(10, 21, 2, 5, Some(2), (13, 15)).unwrap();
+        check_slot(10, 21, 1, 5, Some(2), (16, 20)).unwrap();
+        assert!(check_slot(10, 21, 2, 5, Some(2), (16, 20)).is_err());
+        assert!(check_slot(10, 21, 1, 5, Some(2), (15, 20)).is_err());
+        assert!(check_slot(10, 21, 2, 5, Some(2), (14, 15)).is_err());
+        assert!(check_slot(11, 21, 2, 5, Some(2), (12, 15)).is_err());
+        check_slot(10, 21, 2, 5, None, (11, 15)).unwrap();
+        assert!(check_slot(10, 21, 2, 5, None, (12, 15)).is_err());
+        assert!(check_slot(10, 21, 2, u64::MAX, None, (11, 15)).is_err());
+    }
+
+    #[test]
     fn post_custody_payment_requires_the_exact_request_generation_and_each_paid_coordinate() {
         let h = Hash64::from_u64_word;
         let claim = h(2);
@@ -175,7 +223,8 @@ mod tests {
         let other = Observed { block: h(4), ..at };
         let pair = [1, 2].map(|index| PublicOpening { tree: TreeKind::Trace, index, tile: None });
         let bytes = PublicOpening::retained_batch(claim, &pair).unwrap();
-        let check = |account: &court::MaterialAccount| account.post_custody_request(claim, at, &bytes);
+        let state = State::genesis();
+        let check = |account: &court::MaterialAccount| account.post_custody_request(&state, claim, at, &bytes);
         let duty = court::MaterialDuty {
             offence: h(5),
             bond: PalwBondKeyV2(TransactionOutpoint::new(h(6), 0)),
@@ -195,8 +244,8 @@ mod tests {
         assert!(check(&account).is_err());
         account.duties.insert(second, duty);
         assert_eq!(check(&account).unwrap(), 2);
-        assert!(account.post_custody_request(h(8), at, &bytes).is_err());
-        assert!(account.post_custody_request(claim, other, &bytes).is_err());
+        assert!(account.post_custody_request(&state, h(8), at, &bytes).is_err());
+        assert!(account.post_custody_request(&state, claim, other, &bytes).is_err());
     }
 
     #[test]
@@ -208,7 +257,7 @@ mod tests {
         for pair in [[pos(1), pos(2)], [pos(1), pos(4)]] {
             let packet = PublicOpening::retained_batch(claim, &pair).unwrap();
             let read = |second: Option<(Observed, u64)>, bytes: &[u8]| {
-                request(claim, at, bytes, |key, p| {
+                request(&State::genesis(), claim, at, bytes, |key, p| {
                     if p == pair[0] && key == pair[0].key(claim) {
                         Ok((at, 8))
                     } else if p == pair[1] && key == pair[1].key(claim) {
@@ -225,7 +274,7 @@ mod tests {
             assert!(read(Some((at, 8)), &PublicOpening::retained_batch(claim, &[pos(1), pos(3)]).unwrap()).is_err());
             assert!(read(Some((at, 8)), &PublicOpening::retained_batch(h(7), &pair).unwrap()).is_err());
             assert!(read(Some((at, 8)), &pos(1).supplied_packet(claim, &[0, 1, 7]).unwrap()).is_err());
-            assert!(request(claim, at, &packet, |_, _| Ok((at, at.daa))).is_err());
+            assert!(request(&State::genesis(), claim, at, &packet, |_, _| Ok((at, at.daa))).is_err());
         }
     }
 }

@@ -119,10 +119,12 @@ pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_edge(
     if rows(route, RESPONSE).next().is_none() {
         return Ok(());
     }
+    let mut turn = observations::Edge::default();
     let mut changes = BTreeMap::<Hash64, Changes<'_>>::new();
     for entry in &delta.entries {
         let Entry::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         let (old, new) = (old.as_deref(), new.as_deref());
+        turn.observe(route, k, old, new)?;
         if k.starts_with(SUPPLIER_INPUT_OWNER) {
             for (insert, raw) in [(false, old), (true, new)] {
                 let Some(raw) = raw else { continue };
@@ -169,6 +171,7 @@ pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_edge(
             }
         }
     }
+    turn.finish(route, delta)?;
     for (claim, edge) in changes {
         let row: Selected = read(route, CLAIM, claim)?.ok_or_else(invalid)?;
         if row.claim != claim {
@@ -180,7 +183,7 @@ pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_edge(
             let duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
             account.record(actor, duty)?;
         }
-        account.finish(route, &row)?;
+        account.finish(route, &row, None)?;
         let after = account.receipts.responses.ok_or_else(invalid)?;
         let (_, _, terms, grant): Frozen = read(route, RESPONSE, claim)?.ok_or_else(invalid)?;
         let before = if row.original.block == delta.point.block {

@@ -7,6 +7,7 @@ use super::*;
 use crate::palw_tb1::winner_clock::Deadlines;
 
 mod edges;
+mod observations;
 pub(super) use edges::visit_held;
 pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) use edges::{check_edge, check_owner_count};
 
@@ -113,6 +114,16 @@ fn original(route: &Route, row: &Selected) -> io::Result<(Frozen, Hash64, bool, 
     Ok(((block, key, terms, grant), offence, held, turns))
 }
 
+// Same eligibility for advancing an assignment and reopening the pair
+// observed in an older, still outstanding service interval.
+fn response_handoff(grant: SupplierFunding, payer: Hash64, main: court::MaterialCharge, reference: court::MaterialCharge) -> bool {
+    grant.reuse_response_change
+        && !main.reference
+        && reference.reference
+        && (main.block, main.daa, main.ms) == (reference.block, reference.daa, reference.ms)
+        && [main, reference].iter().enumerate().all(|(i, p)| p.response && p.payer == payer && p.amount <= grant.fees[i])
+}
+
 impl Account {
     fn by_input(&self, input: TransactionOutpoint) -> Option<(Hash64, court::MaterialCharge)> {
         let tx = *self.inputs.get(&PalwBondKeyV2(input))?;
@@ -186,14 +197,7 @@ impl Account {
         let mut last: Option<Observed> = None;
         let mut remaining = self.inputs.len();
         while let [Some((a, main)), Some((b, reference))] = inputs.map(|input| self.by_input(input)) {
-            if Some(main.block) == omit
-                || Some(reference.block) == omit
-                || !grant.reuse_response_change
-                || main.reference
-                || !reference.reference
-                || (main.block, main.daa, main.ms) != (reference.block, reference.daa, reference.ms)
-                || [main, reference].iter().enumerate().any(|(i, p)| !p.response || p.payer != payer || p.amount > grant.fees[i])
-            {
+            if Some(main.block) == omit || Some(reference.block) == omit || !response_handoff(grant, payer, main, reference) {
                 break;
             }
             let at = Observed { block: main.block, daa: main.daa, ms: main.ms };
@@ -238,7 +242,7 @@ fn current(route: &Route, claim: Hash64, info: court::ResponseFunding) -> io::Re
 }
 
 impl Account {
-    pub(super) fn finish(&mut self, route: &Route, row: &Selected) -> io::Result<()> {
+    pub(super) fn finish(&mut self, route: &Route, row: &Selected, now: Option<Observed>) -> io::Result<()> {
         let ((_, key, terms, grant), offence, held, turns) = original(route, row)?;
         let payer = kaspa_hashes::blake2b_512_address_payload(&key);
         if self.receipts.duties.len() as u64 > turns
@@ -252,6 +256,7 @@ impl Account {
         if !held && self.receipts.pending() {
             return Err(invalid());
         }
+        observations::check(route, row.claim, grant, self, payer, now)?;
         let info = self.derive(payer, terms, grant, held)?;
         for point in info.original.into_iter().chain(info.current).chain(self.inputs.keys().map(|k| k.0)) {
             separate(route, row.reservation, point)?;

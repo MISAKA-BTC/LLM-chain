@@ -233,3 +233,109 @@ fn material_change_chain_rejects_missing_outputs_and_disconnected_cycles() {
     cycle.record_fees(at(16), reply(40, 30, 99), true).unwrap();
     assert!(cycle.derive(h(2), terms, grant, false).is_err());
 }
+
+#[test]
+fn supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_reorg() {
+    use crate::palw_state_v2::qf1_terminal_court::{
+        MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_TURN_DUE, REQUEST_TURN,
+    };
+    let claim = h(70);
+    let actor = h(71);
+    let now = at(72);
+    let origin = frozen();
+    let (_, _, terms, grant) = origin;
+    let duty = Duty {
+        owner: (h(74), terms.bond, terms.lot),
+        deadline: 106,
+        request: Observed { daa: 95, ..at(73) },
+        paid: reply(35, 37, 9),
+        reply: None,
+        inconclusive: None,
+    };
+    let mut account = Account::default();
+    account.record(actor, duty).unwrap();
+    let mut r = route();
+    let scoped = |tag: &[u8; 8]| [tag.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
+    let allowance = public_key(SUPPLIER_FEE_REMAINING, claim);
+    let marker = scoped(REQUEST_TURN);
+    for (k, v) in [
+        (key(RESPONSE, claim), borsh::to_vec(&origin).unwrap()),
+        (index(claim, actor), borsh::to_vec(&duty).unwrap()),
+        (marker.clone(), borsh::to_vec(&(100u64, 105u64)).unwrap()),
+        (allowance.clone(), borsh::to_vec(&11u64).unwrap()),
+    ] {
+        r.aux.insert((TABLE, k), v);
+    }
+    let mut edge =
+        PalwStateDeltaV2 { point: Point { block: now.block, daa_score: now.daa, blue_score: 234, subsidy: 0 }, entries: vec![] };
+    let due = Entry::KernelRouteRow {
+        table: TABLE,
+        key: [MATERIAL_TURN_DUE.as_slice(), &now.daa.to_be_bytes()].concat(),
+        old: Some(borsh::to_vec(&(claim, actor)).unwrap()),
+        new: None,
+    };
+    let check = |r: &Route, at| observations::check(r, claim, grant, &account, h(2), Some(at));
+    // An unused assignment or a genuinely unfunded empty observation
+    // cannot create a supplier debit or a missing two-input obligation.
+    check(&r, now).unwrap();
+    r.aux.remove(&(TABLE, marker.clone()));
+    check(&r, now).unwrap();
+    r.aux.insert((TABLE, marker.clone()), borsh::to_vec(&(100u64, 106u64)).unwrap());
+    assert!(check(&r, now).is_err());
+    r.aux.insert((TABLE, marker.clone()), borsh::to_vec(&(100u64, 105u64)).unwrap());
+    let append = |r: &mut Route, edge: &mut PalwStateDeltaV2, tag, bytes: Vec<u8>| {
+        let key = scoped(tag);
+        r.aux.insert((TABLE, key.clone()), bytes.clone());
+        edge.entries.push(Entry::KernelRouteRow { table: TABLE, key, old: None, new: Some(bytes) });
+    };
+    append(&mut r, &mut edge, MATERIAL_EMPTY_BLOCK, borsh::to_vec(&(now.block, now.daa)).unwrap());
+    check(&r, now).unwrap();
+    assert!(check_edge(&r, &edge).is_err());
+    edge.entries.push(due.clone());
+    check_edge(&r, &edge).unwrap();
+    edge.entries.pop();
+    append(&mut r, &mut edge, MATERIAL_FUNDED_INPUTS, borsh::to_vec(&(now.block, grant.inputs)).unwrap());
+    assert!(check(&r, now).is_err());
+    append(&mut r, &mut edge, MATERIAL_FUNDED_BLOCK, borsh::to_vec(&(now.block, 8u64, 5u64)).unwrap());
+    edge.entries.push(due);
+    check_edge(&r, &edge).unwrap();
+    for i in 0..4 {
+        let mut changed = edge.clone();
+        changed.entries.remove(i);
+        assert!(check_edge(&r, &changed).is_err());
+    }
+    let mut retry = edge.clone();
+    if let Entry::KernelRouteRow { old, .. } = &mut retry.entries[3] {
+        *old = Some(borsh::to_vec(&((claim, actor), true)).unwrap());
+    }
+    assert!(check_edge(&r, &retry).is_err());
+    let mut moved = edge.clone();
+    moved.point.block = h(99);
+    assert!(check_edge(&r, &moved).is_err());
+    let change = (TABLE, public_key(SUPPLIER_CHANGE, claim));
+    r.aux.insert(change.clone(), borsh::to_vec(&inputs(50)).unwrap());
+    assert!(check_edge(&r, &edge).is_err());
+    assert!(check(&r, now).is_err());
+    check(&r, at(80)).unwrap(); // A later handoff is not the observation edge.
+    r.aux.remove(&change);
+    r.aux.insert((TABLE, allowance.clone()), borsh::to_vec(&10u64).unwrap());
+    assert!(check_edge(&r, &edge).is_err());
+    r.aux.insert((TABLE, allowance), borsh::to_vec(&11u64).unwrap());
+    r.aux.insert((TABLE, marker.clone()), borsh::to_vec(&(101u64, 105u64)).unwrap());
+    assert!(check(&r, now).is_err());
+    r.aux.insert((TABLE, marker), borsh::to_vec(&(100u64, 105u64)).unwrap());
+    check_edge(&r, &edge).unwrap();
+    observations::check(&r, claim, grant, &account, h(2), None).unwrap();
+    assert!(observations::check(&r, claim, grant, &Account::default(), h(2), None).is_err());
+    let funded = (TABLE, scoped(MATERIAL_FUNDED_INPUTS));
+    r.aux.insert(funded, borsh::to_vec(&(now.block, inputs(52))).unwrap());
+    assert!(check(&r, at(80)).is_err());
+    account.record_fees(Observed { daa: 99, ..at(75) }, reply(7, 52, 2), true).unwrap();
+    let check = |r: &Route, at| observations::check(r, claim, grant, &account, h(2), Some(at));
+    check(&r, at(80)).unwrap();
+    assert!(observations::check(&r, claim, grant, &account, h(99), None).is_err());
+    for invalid in [(h(80), 8u64, 5u64), (now.block, 7, 5), (now.block, 8, 4)] {
+        r.aux.insert((TABLE, scoped(MATERIAL_FUNDED_BLOCK)), borsh::to_vec(&invalid).unwrap());
+        assert!(check(&r, at(80)).is_err());
+    }
+}
