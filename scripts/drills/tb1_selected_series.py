@@ -359,7 +359,8 @@ def _resident_read(peer, scope, tip, first, count, start, check, reader=None):
     body = dict(cycles=cycles,claims=claims,blocks=blocks,tip=tip,points=headers,
                 nativePostStateRoot=root,activation=activation)
     if reader:
-        body['carriage'] = reader.collect(peer, pin, tip['block'], full, check)
+        body['carriage'] = reader.collect(peer, pin, tip['block'], full, check,
+                                          activations=(start,cycles[0]['lease']['acceptedBlock']))
         require(identity(peer) == pin and selected(peer,tip['block']) == tip, 'changed W11 checkpoint or import')
     return pin['peer'],dict(importEpoch=pin['importEpoch'],selectedSha256=native_digest(body)),body
 

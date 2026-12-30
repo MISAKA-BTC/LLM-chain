@@ -46,6 +46,19 @@ class Rules(TestCase):
         else:
             self.native['directSupply']['market1']=market
 
+    def test_before_fleet_requires_bare_native_capacity(self):
+        self.capacity(None)
+        with self.assertRaisesRegex(ValueError,'partition.*293088.*35504.*257584'):
+            preflight.require_genesis_capacity(self.native)
+        self.native.pop('tb1CarriageCapacity')
+        with self.assertRaisesRegex(ValueError,'readback unavailable'):
+            preflight.require_genesis_capacity(self.native)
+        self.native,self.plan = fixture()
+        self.r = provision(self.native)
+        self.capacity(True)
+        with self.assertRaisesRegex(ValueError,'expected bare'):
+            preflight.require_genesis_capacity(self.native)
+
     def test_genesis_only_proves_fixed_split_deficit_before_minimal(self):
         self.capacity(None)
         report=preflight.initial_supply(self.native)
@@ -108,6 +121,23 @@ class Rules(TestCase):
             self.assertEqual(cap['transient']['deficit'],257584)
             self.assertIs(cap['listing']['selected'],selected)
             self.assertEqual(cap['listing'].get('minimumDeficit'),256564576 if selected else None)
+
+            self.assertEqual(cap['preparation'],dict(paidPair=1223392,limit=5000000,
+                minimum=262787968 if selected else 1223392,minimumDeficit=257787968 if selected else 0))
+
+    def test_w11_lease_resource_lower_bounds_before_authorization(self):
+        self.capacity(False)
+        # Even the exact unsigned payload omits the control proof and UTXOs.
+        axes = [56019,181236,13,71000,70000,2000000]
+        c.require_lease_resources(self.native,axes)
+        for i, bad in enumerate([56018,181235,12,56362,56361,1223392]):
+            with self.subTest(axis=i),self.assertRaisesRegex(ValueError,'requires at least'):
+                c.require_lease_resources(self.native,axes[:i]+[bad]+axes[i+1:])
+        self.capacity(True)
+        with self.assertRaisesRegex(ValueError,'retained requires at least 262787969'):
+            c.require_lease_resources(self.native,axes)
+        with self.assertRaisesRegex(ValueError,'257787968 bytes before receipts'):
+            preflight.require_supply(self.native)
 
     def test_native_profile_limits_and_derived_deficit_are_checked(self):
         self.capacity(True)
@@ -224,6 +254,8 @@ class History(TestCase):
                                timeVotes=[dict(seat=q,timeMs=clock+11) for q in range(3)])
                 if stage=='execFreeze':
                     carrier['transactions'].append(h(13000+i))
+                carrier['available'].update(io=80000,transport=80000,retained=20000)
+                carrier['spent'].update(io=70100,transport=70000,retained=18543,signatures=13,verification=13)
                 carrier['childAcceptance']=[dict(transactionId=tx,index=k+1)
                                             for k,tx in enumerate(carrier['transactions'])]
             self.rows.append(dict(edge=i,block=block,parent=parent['block'],stateRoot=h(12000+i),
@@ -380,6 +412,16 @@ class History(TestCase):
                 report = self.measure()
                 self.assertNotIn('positions',report)
                 self.assertIn(axis if axis!='realMs' else 'elapsed',report['firstShortage']['reason'])
+
+    def test_control_history_prices_storage_and_the_complete_signed_lease(self):
+        carrier = self.rows[8]['carrier']
+        self.assertEqual(carrier['purpose'],'lease')
+        for change in (dict(signatures=12,verification=12),dict(transport=56361),dict(retained=18542)):
+            with patch.dict(carrier['spent'],change):
+                self.assertIn('unfunded control receipt',self.measure()['firstShortage']['reason'])
+        with patch.dict(carrier['available'],storageMass=4):
+            gap = self.measure()['firstShortage']
+            self.assertEqual((gap['reason'],gap['required'],gap['remaining']),('storageMass',5,4))
 
     def test_first_capacity_deficit_reports_required_remaining_and_original_cut(self):
         self.rows[1]['carrier']['available']['stock']=3

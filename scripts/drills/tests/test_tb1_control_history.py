@@ -62,20 +62,22 @@ class Chain:
             original = self.call('getBlock',dict(hash=carrier))['block']
             child = self.call('getBlock',dict(hash=subject))['block']['header']
             header = original['header']
-            seat = i%4
+            first = 0 if i<=3 else 4 if i==5 else 6
+            seat = (i-first)%4
             stamp = header['timestamp']
             state = dict(rulesId=scope['carriage']['rulesId'],carrier=carrier,parent=self.path[i-1],
                          accepting=subject,parentStateRoot=header['palwStateRoot'],daa=header['daaScore'],
                          blue=header['blueScore'],acceptingBlue=child['blueScore'],acceptingDaa=child['daaScore'],
-                         acceptingClockMs=stamp+5,term=h(1),authority=h(71),reservation=h(56),
+                         acceptingClockMs=stamp+5,term=h(1),authority=h(51 if i<=3 else 71 if i==5 else 90),
+                         reservation=h(56 if i<=5 else 72),
                          transactions=original['verboseData']['transactionIds'][1:],purpose=purpose,
                          original=h(3000+i),fees=h(4000+i),validationReceipt=h(5000+i),
-                         slot=i,firstSlot=0,endSlot=5000,stampMs=stamp,operator=h(101+seat),
+                         slot=i,firstSlot=first,endSlot=5000,stampMs=stamp,operator=h(101+seat),
                          seat=seat,activeMask=15,deadlineDaa=80,deadlineMs=90000,
                          round=None if purpose in control.INITIAL else h(207 if purpose=='panelCertificate' else 205),
                          timeVotes=[dict(seat=k,timeMs=stamp+1) for k in range(3)],
                          spent=dict(feeSompi=20,computeMass=200,transientMass=300,signatures=13,verification=13,
-                                    io=20100,transport=20000,retained=18543,storageMass=0))
+                                    io=70100,transport=70000,retained=18543,storageMass=0))
             state.update(self.modified.get(carrier,{}))
             extra = dict(accepting=subject)
         else:
@@ -99,13 +101,16 @@ class ControlHistory(TestCase):
         wire = b'MSKPDW11'+bytes(paid.WIRE_SIZE-8)+self.suffix
         self.rule = control.contract(wire,sha256(wire).hexdigest(),h(800),0,self.seats)
         self.scope['carriage'] = self.rule
+        self.resident['resident']['initialAuthority'] = h(71)
+        for cycle in self.body['cycles']:
+            cycle['lease'].update(coverageUntilMs='30000000',capacityReservation=h(72))
         self.peers = [Chain(p,self.scope,self.body) for p in self.scope['peers']]
         self.peer = self.peers[0]
         self.pin = identity(self.peer)
         self.reader = control.Reader(self.pin,self.rule)
 
     def capture(self):
-        return self.reader.collect(self.peer,self.pin,self.peer.path[-1],self.peer.path,lambda:None)
+        return self.reader.collect(self.peer,self.pin,self.peer.path[-1],self.peer.path,lambda:None,activations=(h(1000),h(1002)))
 
     def verify(self, trace):
         self.body['carriage'] = trace
@@ -177,6 +182,30 @@ class ControlHistory(TestCase):
             with patch.object(self.peer,'call',return_value=dict(addedChainBlockHashes=page,removedChainBlockHashes=[])):
                 with self.assertRaises(ValueError):
                     control.path(self.peer,h(5),h(1019),lambda:None)
+
+    def test_rotation_starts_after_selected_activation_even_on_ordinary_blocks(self):
+        self.peer.controls.pop(h(1000))
+        self.peer.controls.pop(h(1002))
+        trace = self.capture()
+        self.assertEqual(trace['activationStamps'],{h(1000):13010,h(1002):15010})
+        self.assertEqual(len(self.verify(trace)),2)
+        trace['activationStamps'][h(1002)] = 14010
+        with self.assertRaisesRegex(ValueError,'rotation'):
+            self.verify(trace)
+        self.assertEqual(control._after_activation(self.rule,9999),0)
+        self.assertEqual(control._after_activation(self.rule,10000),1)
+        self.assertEqual(control._after_activation(self.rule,10999),1)
+        self.assertEqual(control._after_activation(self.rule,11000),2)
+
+    def test_matching_rotation_modulo_four_cannot_reauthorize_a_different_interval(self):
+        for index,change in [(0,dict(authority=h(70))),(1,dict(activeMask=14)),
+                (2,dict(firstSlot=0)),(2,dict(authority=h(72))),(2,dict(reservation=h(78))),
+                (3,dict(firstSlot=2)),(3,dict(endSlot=4999)),(4,dict(authority=h(91))),
+                (5,dict(reservation=h(73)))]:
+            trace = deepcopy(self.capture())
+            trace['controls'][index]['state'].update(change)
+            with self.subTest(index=index,change=change),self.assertRaises(ValueError):
+                self.verify(trace)
 
     def test_control_is_bound_to_native_certificate_and_round(self):
         for index,change in [(3,dict(round=h(207))), (4,dict(round=h(305))),

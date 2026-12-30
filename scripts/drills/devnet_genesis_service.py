@@ -261,7 +261,7 @@ def native_series(history, start, resident, scope, peers, count):
     direct_order(finals,blocks,head['assignment'])
     if 'carriage' in scope or 'carriage' in body:
         from tb1_control_history import verify as verify_carriage
-        verify_carriage(scope,body,head,finals)
+        verify_carriage(scope,body,head,finals,grant)
     return finals
 
 

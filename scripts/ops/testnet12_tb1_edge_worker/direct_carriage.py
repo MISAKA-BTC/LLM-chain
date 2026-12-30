@@ -25,13 +25,21 @@ CONTROL = ('registration','start','lease','vss','jointReady','execFreeze','execS
            'execShares','execCertificate','panelStable','panelShares','panelCertificate')
 STAGES = ('jointReady','job','queueFreeze','execFreeze','execStable','execShares','execCertificate',
           'claim','panelFreeze','panelStable','panelShares','panelCertificate','g14','final')
-BUDGET = ('computeMass','transientMass','verification','io','transport','retained','signatures','stock','feeSompi')
+BUDGET = ('computeMass','transientMass','storageMass','verification','io','transport','retained','signatures','stock','feeSompi')
 
 
 def rules_id(rule,interval):
     raw = CARRIAGE.pack(rule['version'],rule['originMs'],interval,rule['slotLimit'],*rule['order'],
                         rule['faults'],rule['quorum'],*(rule[k] for k in DELAYS))
     return sha3_512(CARRIAGE_DOMAIN+raw).hexdigest()
+
+
+# fast_cycle_vss and fast_vss::transition::independent_stock_floor.
+# This covers one independent EXEC/PANEL pair. The selected writer prices
+# receipts, indexes, service lots and any additional active preparations.
+_PUBLIC = 8 + 2*64 + 2*4 + 1 + 4 + 4*66 + control_history.SIGNATURE_BYTES
+_READY = 8 + 4 + 64 + 2*4 + 2*64 + control_history.SIGNATURE_BYTES
+PAIR_STOCK = 2*(80*(_PUBLIC+1024) + 16*(_READY+1024)) + 65_536
 
 
 def profile_bounds(native):
@@ -77,7 +85,7 @@ def profile_bounds(native):
     # not add stock to mass, or charge a listing lane to a bare Genesis.
     listing = dict(selected=market)
     required = unsigned(view['listingLane'])
-    require(required == 261_564_576, 'different native listing lane')
+    require(required == 39*(5*PAIR_STOCK + 9*65_536), 'different native listing lane')
     if market is True:
         limit = min(view['retainedStage'],schedule[5]) if schedule is not None else view['retainedStage']
         require(required>0 and unsigned(view['listingDeficit'])==max(0,required-limit),
@@ -85,10 +93,31 @@ def profile_bounds(native):
         listing.update(required=required,limit=limit,minimumDeficit=view['listingDeficit'])
     else:
         require(view['listingDeficit'] is None, 'unselected market cannot spend a TB1 stock reservation')
-    result = dict(available=True,compute=compute,transient=transient,listing=listing,launchAuthorized=False,
+    # fast_cycle::market_preparation_fits charges the first paid pair in
+    # addition to every listing lane. One lane is a necessary lower bound.
+    stock = PAIR_STOCK + (required if market is True else 0)
+    limit = view['retainedStage'] if schedule is None else min(schedule[5],view['retainedStage'])
+    preparation = dict(paidPair=PAIR_STOCK,minimum=stock,limit=limit,minimumDeficit=max(0,stock-limit))
+    result = dict(available=True,compute=compute,transient=transient,listing=listing,preparation=preparation,launchAuthorized=False,
                   resume='re-evaluate the native fixed partition and signed duties under an adopted compatible profile')
     result['firstCapacityShortage'] = _first_capacity_shortage(result)
     return result
+
+
+def require_lease_resources(native, resources):
+    """Necessary floors only. The native admission prices the complete UTXOs."""
+    cap = profile_bounds(native)
+    require(cap['available'] and type(resources) is list and len(resources)==6,
+            'missing W11 lease resources or native prices')
+    # Inputs, outputs and transaction framing always add bytes beyond the
+    # payload and header. No inferred fee, storage mass or available UTXO.
+    transport = control_history.PROOF_BYTES + control_history.LEASE_PAYLOAD + 1
+    floors = (cap['compute']['lease'],cap['transient']['lease'],
+              control_history.minimum_signatures('lease',1),transport+1,transport,
+              cap['preparation']['minimum']+1)
+    for key, n, floor in zip(('computeMass','transientMass','verification','io','transport','retained'),
+                             resources,floors,strict=True):
+        require(unsigned(n)>=floor, f'W11 lease {key} requires at least {floor}, authorized {n}')
 
 
 def _first_capacity_shortage(capacity):
@@ -289,6 +318,7 @@ def _route(rows,rule,tip):
                         and carrier['childAcceptance']==[dict(transactionId=tx,index=k+1)
                             for k,tx in enumerate(carrier['transactions'])],
                         'empty or ineligible control carrier')
+                control_history.check_charge(purpose,len(packet),carrier['spent'])
                 slots = _slot(rule,carrier,parent,row,slots)
                 require((carrier['round'] is None if purpose in ('registration','start','lease')
                          else hash64(carrier['round'])), 'wrong control round scope')

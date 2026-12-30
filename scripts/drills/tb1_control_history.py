@@ -15,6 +15,30 @@ INITIAL = ('registration', 'start', 'lease')
 NEXT = ('handover', 'nextLease', 'recovery')
 
 
+SIGNATURE_BYTES = 4627
+PROOF_BYTES = 8 + 3*(1+8+SIGNATURE_BYTES) + SIGNATURE_BYTES
+# CycleLeaseV1::PAYLOAD_BYTES includes four owner and four worker signatures.
+LEASE_PAYLOAD = 8 + 2 + 10*64 + (7+6+6)*8 + 8*SIGNATURE_BYTES
+EMBEDDED = {'registration':7,'lease':8,'nextLease':8,'vss':1,'jointReady':1,
+            'execShares':1,'panelShares':1,'execStable':3,'panelStable':3}
+
+
+def minimum_signatures(purpose, count):
+    # Producer, three time votes, at least one paid input per transaction.
+    return 4 + count + EMBEDDED.get(purpose,0)
+
+
+def check_charge(purpose, count, charge):
+    """Common lower bounds for the journal and eight-node selected replay."""
+    payload = LEASE_PAYLOAD if purpose in ('lease','nextLease') else 0
+    require(unsigned(charge['feeSompi']) >= count and unsigned(charge['computeMass']) > 0
+            and unsigned(charge['transientMass']) > 0 and unsigned(charge['storageMass']) >= 0
+            and unsigned(charge['io']) > unsigned(charge['transport']) > PROOF_BYTES + payload
+            and unsigned(charge['retained']) == PROOF_BYTES
+            and unsigned(charge['signatures']) == unsigned(charge['verification'])
+            >= minimum_signatures(purpose,count), 'unfunded control receipt')
+
+
 def contract(wire, pin, profile, activation, seats):
     """Only the pinned wire can request the additional W11 history."""
     require(direct_wire(wire) and sha256(wire).hexdigest() == pin, 'different direct Genesis input')
@@ -71,7 +95,8 @@ def _header(peer, block, parent, rule):
     algo = unsigned(h['powAlgoId'], 8)
     require(h['hash'] == v['hash'] == block and v['isChainBlock'] is True and v['isHeaderOnly'] is False
             and v['selectedParentHash'] == parent and algo not in NON_POSITION, 'missing selected position')
-    row = dict(algo=algo, daa=unsigned(h['daaScore']), blue=unsigned(h['blueScore']))
+    row = dict(algo=algo, daa=unsigned(h['daaScore']), blue=unsigned(h['blueScore']),
+               stamp=unsigned(h['timestamp']))
     if unsigned(h['version'], 16) == 3:
         gc2 = h['gc2Extension']
         require(gc2['contractId'] == rule['profile'] and gc2['securityParent'] == parent,
@@ -83,7 +108,7 @@ def _header(peer, block, parent, rule):
         ids = v['transactionIds']
         require(type(ids) is list and len(ids) in (2, 3) and len(set(map(hash64, ids))) == len(ids),
                 'missing or duplicated paid control transactions')
-        row.update(stamp=unsigned(h['timestamp']), root=hash64(h['palwStateRoot']), transactions=ids[1:])
+        row.update(root=hash64(h['palwStateRoot']), transactions=ids[1:])
     return row
 
 
@@ -95,7 +120,7 @@ class Reader:
         self.headers = []
         self.receipts = {}
 
-    def collect(self, peer, pin, tip, blocks, guard):
+    def collect(self, peer, pin, tip, blocks, guard, *, activations=()):
         require(pin == self.pin and blocks[0] == pin['genesis'] and blocks[-1] == tip,
                 'different control reader or import epoch')
         # A changed child invalidates its parent's receipt too. Keep only
@@ -115,7 +140,11 @@ class Reader:
             if row['algo'] == CONTROL and i not in self.receipts:
                 guard()
                 self.receipts[i] = read_receipt(peer, pin, tip, blocks[i+1])
-        return dict(prefix=blocks, algorithms=[h['algo'] for h in self.headers],
+        # Ordinary blocks may activate a duty too. Retain their actual
+        # header timestamps without treating them as control receipts.
+        stamps = {b:h['stamp'] for b,h in zip(blocks[1:],self.headers,strict=True) if b in activations}
+        require(set(stamps)==set(activations), 'missing selected activation header')
+        return dict(prefix=blocks, algorithms=[h['algo'] for h in self.headers], activationStamps=stamps,
                     controls=[dict(edge=i, header=self.headers[i-1], child=self.headers[i],
                                    state=self.receipts[i]) for i in sorted(self.receipts)])
 
@@ -171,7 +200,18 @@ class Consumption:
         self.txs.update(packet)
 
 
-def verify(scope, body, head, finals):
+def _after_activation(rule, stamp):
+    # carriage_block::duty::range starts rotation after the selected
+    # activation slot. A pre-origin activation leaves slot zero intact.
+    require(unsigned(stamp)>0, 'missing activation timestamp')
+    if stamp < rule['originMs']:
+        return 0
+    first = 1 + (stamp-rule['originMs'])//rule['intervalMs']
+    require(first < rule['slotLimit'], 'no eligible slot after activation')
+    return first
+
+
+def verify(scope, body, head, finals, grant):
     rule = scope.get('carriage')
     require(('carriage' in body) == ('carriage' in scope), 'missing or unexpected control history')
     if rule is None:
@@ -202,7 +242,17 @@ def verify(scope, body, head, finals):
     reverse = {pair:block for block,pair in anchors.items()}
     spent = Consumption()
     start_edge = path.index(head['parent'])
-    lease_block = body['cycles'][0]['lease']['acceptedBlock']
+    lease = body['cycles'][0]['lease']
+    lease_block = lease['acceptedBlock']
+    require(all(c['lease']==lease for c in body['cycles'])
+            and lease_block in path[start_edge+1:-1], 'inconsistent first resident activation')
+    coverage = lease['coverageUntilMs']
+    require(type(coverage) is str and 0<len(coverage)<=20 and coverage.isascii() and coverage.isdecimal()
+            and str(unsigned(int(coverage))) == coverage, 'invalid native coverage')
+    until = min(int(coverage)-rule['originMs'],rule['slotLimit']*rule['intervalMs'])
+    stamps = trace['activationStamps']
+    require(set(stamps)=={head['parent'],lease_block}, 'different selected activation blocks')
+    lease_edge = path.index(lease_block)
     last = -1
     for row in trace['controls']:
         i, h, child, s = row['edge'], row['header'], row['child'], row['state']
@@ -231,19 +281,27 @@ def verify(scope, body, head, finals):
         if s['round'] in rounds:
             require(initial and (purpose in ('vss','jointReady') or purpose.startswith(rounds[s['round']])),
                     'control belongs to a different term or purpose')
-        if purpose in ('lease','nextLease'):
+        if path[i] in stamps:
+            require(unsigned(stamps[path[i]])==h['stamp'], 'activation header timestamp differs')
+        if purpose in INITIAL:
+            require(unsigned(s['activeMask'],4)==15 and unsigned(s['endSlot'])==rule['slotLimit'],
+                    'incomplete initial committee or different calendar')
+            if purpose == 'lease':
+                require(i>start_edge and s['authority']==hash64(grant['initialAuthority'])
+                        and s['reservation']==head['reservations']
+                        and unsigned(s['firstSlot'])==_after_activation(rule,stamps[head['parent']]),
+                        'wrong first lease authority or rotation')
+            else:
+                require(s['authority']==head['configuration'] and unsigned(s['firstSlot'])==0,
+                        'wrong Genesis authority or rotation')
+        if purpose=='nextLease':
             require(s['activeMask'] == 15, 'missing service seat before Lease')
-        # Match carriage_block::budget::meter. Fees are charged per transaction,
-        # storage mass is contextual, and retained header bytes are not TX mass.
-        charge = s['spent']
-        embedded = {'registration':7,'lease':8,'nextLease':8,'vss':1,'jointReady':1,
-                    'execShares':1,'panelShares':1,'execStable':3,'panelStable':3}
-        count = len(s['transactions'])
-        require(unsigned(charge['feeSompi']) >= count and unsigned(charge['computeMass']) > 0
-                and unsigned(charge['transientMass']) > 0 and unsigned(charge['storageMass']) >= 0
-                and unsigned(charge['io']) > unsigned(charge['transport']) > unsigned(charge['retained'])
-                == 8 + 3*(1+8+4627) + 4627
-                and unsigned(charge['signatures']) == unsigned(charge['verification'])
-                >= 4 + count + embedded.get(purpose,0), 'unfunded control receipt')
+        if purpose in CYCLE and (s['round'] in rounds or s['authority']==lease['id']):
+            require(i>lease_edge and initial and s['authority']==lease['id']
+                    and s['reservation']==hash64(lease['capacityReservation'])
+                    and unsigned(s['firstSlot'])==_after_activation(rule,stamps[lease_block])
+                    and unsigned(s['endSlot'])==(until+rule['intervalMs']-1)//rule['intervalMs'],
+                    'wrong resident lease, reservation or rotation')
+        check_charge(purpose, len(s['transactions']), s['spent'])
         last = slot(rule, s, last, initial=initial)
         spent.add(s, s['term'])

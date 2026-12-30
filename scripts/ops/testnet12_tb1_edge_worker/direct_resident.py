@@ -143,6 +143,9 @@ def _limits(plan, service, candidate, fixed):
 
 
 def _projection(plan, service, native, fixed):
+    if 'tb1CarriageRulesId' in native:
+        from .direct_carriage import require_lease_resources
+        require_lease_resources(native,plan['lease'].get('resources'))
     projection = direct_preflight.compare(native,service,fixed=fixed)
     candidate = projection['candidates'][unsigned(plan['candidateIndex'])]
     require(candidate['projected'] is True
@@ -217,7 +220,8 @@ def _preview(cli, seat, stage, terms):
     info = _call(cli,seat,'inspect','--kind','native-lease','--input',out)
     ident = _receipt(info,'native-lease',False)
     data = _document(_read(out))
-    require(data == info['terms'] and all(data[k] == v for k,v in terms.items()), 'altered lease preview')
+    require(canonical(data) == canonical(info['terms'])
+            and all(canonical(data[k]) == canonical(v) for k,v in terms.items()), 'altered lease preview')
     return ident,data['derived_lease']
 
 
@@ -269,6 +273,28 @@ def _grant(cli, guard, seat, stage, kind, terms, keys, *, offer=None, public=Non
     return expected,packet
 
 
+def _agreed_lease(previews, leases, first, end):
+    """Check the four unsigned native bodies before the first owner signs."""
+    require(len(previews) == len(leases) == 4, 'missing resident lease preview')
+    lease_id, lease = leases[0]
+    hash64(lease_id)
+    for preview, (ident, body) in zip(previews,leases,strict=True):
+        origin, policy = preview['source'], preview['policy']
+        expected = dict(version=3, network=preview['profile']['network'], profile=policy['profile'],
+                        first_sequence=first, end_sequence_exclusive=end,
+                        funding_intent=hash64(lease['funding_intent']),
+                        capacity_reservation=hash64(lease['capacity_reservation']))
+        for key in ('source_anchor','role_assignment','role_epoch','operational_keys',
+                    'original_service_until_exclusive_daa','original_evidence_until_exclusive_daa'):
+            expected[key] = origin[key]
+        for key in ('resources','phases','per_seat_exposure_sompi','coverage_until_ms'):
+            expected[key] = policy[key]
+        require(ident == lease_id and unsigned(origin['role_epoch']) == 1
+                and canonical(expected) == canonical(body) == canonical(lease),
+                'native lease differs from selected source or approved resources')
+    return lease_id, lease
+
+
 def _install(cli, guard, roots, plan, previews, context, first, end, view):
     from .direct_holder import authorize
     pending, leases, workers, identities = [], [], [], []
@@ -283,14 +309,7 @@ def _install(cli, guard, roots, plan, previews, context, first, end, view):
                         and sha256(packet).digest() == _read(stage/(kind+'.verified'),32),
                         'installed authority differs from original approval')
         leases.append(_preview(cli,i,stage,preview))
-    lease_id, lease = leases[0]
-    require(all(row == leases[0] for row in leases)
-            and lease['version'] == 3 and lease['role_epoch'] == 1
-            and lease['source_anchor'] == previews[0]['source']['source_anchor']
-            and lease['role_assignment'] == previews[0]['source']['role_assignment']
-            and (lease['first_sequence'],lease['end_sequence_exclusive']) == (first,end)
-            and hash64(lease['funding_intent']) and hash64(lease['capacity_reservation']),
-            'four native lease derivations do not agree')
+    lease_id, lease = _agreed_lease(previews, leases, first, end)
     worker = plan['worker']
     require(worker['first_sequence'] <= first < end <= worker['end_sequence_exclusive']
             and worker['not_before_daa'] <= plan['lease']['not_before_daa']

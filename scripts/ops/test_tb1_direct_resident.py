@@ -61,6 +61,31 @@ class InitialResident(TestCase):
         self.root = Path(self.tmp.name).resolve()
         self.plan,self.service,self.fixed,self.materials = fixture()
 
+    def test_unanimous_native_preview_must_match_authorized_terms_before_signing(self):
+        origin = dict(source_anchor=h(12),role_assignment=h(13),role_epoch=1,
+                      operational_keys=[h(k) for k in range(14,18)],
+                      original_service_until_exclusive_daa=10,original_evidence_until_exclusive_daa=12)
+        policy = dict(profile=h(2),resources=[56019,181236,8,37818,37818,2000000],
+                      phases=dict(lead_ms=1200000),per_seat_exposure_sompi=5,coverage_until_ms=99)
+        previews = [dict(profile=dict(network=h(1)),source=origin,policy=dict(policy,owner=h(40+i)))
+                    for i in range(4)]
+        lease = dict(**origin,**policy,version=3,network=h(1),first_sequence=4,end_sequence_exclusive=7,
+                     funding_intent=h(8),capacity_reservation=h(9))
+        pair = (h(10),lease)
+        self.assertEqual(r._agreed_lease(previews,[pair]*4,4,7),pair)
+        for key, value in dict(resources=policy['resources'][:-1]+[1],phases={},role_epoch=True,
+                original_service_until_exclusive_daa=11, original_evidence_until_exclusive_daa=13,
+                per_seat_exposure_sompi=6,coverage_until_ms=100,operational_keys=origin['operational_keys'][::-1],
+                network=h(7),profile=h(3),other=0).items():
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                r._agreed_lease(previews,[(pair[0],dict(lease,**{key:value}))]*4,4,7)
+        for bad in ([pair]*3,[pair]*3+[(h(11),lease)],[pair]*3+[(pair[0],dict(lease,funding_intent=h(99)))]):
+            with self.assertRaises(ValueError):
+                r._agreed_lease(previews,bad,4,7)
+        previews[-1]['policy']['coverage_until_ms'] = 100
+        with self.assertRaises(ValueError):
+            r._agreed_lease(previews,[pair]*4,4,7)
+
     def test_tip_post_state_is_not_the_committed_parent(self):
         cli = Mock()
         view = dict(block=h(8),stateRoot=h(7),daa=5,genesis=h(1),consensusParamsId='1'*64,consensusScheduleId='2'*64)

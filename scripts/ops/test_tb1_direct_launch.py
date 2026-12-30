@@ -51,6 +51,24 @@ class DirectLaunch(unittest.TestCase):
             self.inputs[role] = put(path, (role+" "+commit).encode())
             path.chmod(0o700)
 
+    def test_w11_without_capacity_never_builds_predecessor_specs(self):
+        root = self.home/"w11"
+        root.mkdir(mode=0o700)
+        terms = self.home/"w11.json"
+        put(terms, dict(plan(), carriage=dict(version=1,originMs=10000,intervalMs=2000,slotLimit=48000,
+            order=[2,0,1,3],faults=1,quorum=3,skewMs=10,signatureMs=35,propagationMs=50,verificationMs=20)))
+        with patch.object(base,"check_genesis_openssl",return_value="fixture"), patch.object(base,"_derive_public_key",public):
+            base.prepare_direct(root,terms)
+        put(root/"economics.json",w.local.ECONOMICS.read_bytes())
+        native = dict(self.inputs["native"], **json.loads((root/direct.SUMMARY).read_bytes()))
+        native.update(directRegistration=direct.AUTH_DEPTH,deferredAwardProfile=True,shortCourtProfile=False,
+                      v5Registration=dict(fromDaa=16,postFinalPolicy=dict(deferred_award={})))
+        with patch.object(w,"fleet") as fleet, patch.object(w,"check_custody") as keys:
+            with self.assertRaisesRegex(ValueError,"readback unavailable"):
+                w.prepare(root,**dict(self.inputs,native=native))
+            keys.assert_not_called()
+            fleet.assert_not_called()
+
     def test_ordinary_first_eight_indexed_archives_and_one_treasury_heartbeat(self):
         result = w.prepare(self.root, **self.inputs)
         self.assertEqual(result["launch"]["clock"], {"mode": "wall"})

@@ -151,6 +151,10 @@ def prepare(root, *, source_commit, node_binary, cli_binary, native, port_base):
                                              "initialP2Candidate", "fourDbBootstrapInventory", "falconTrial", "nativePqTrial"))
             and [s["bond"]["index"] for s in fixed["registrations"]] == list(range(4)),
             "not the original pinned W10 predecessor")
+    if len(wire) == MAX_WIRE:
+        # No installed supply yet. seal_paid still checks actual supply later.
+        from .direct_preflight import require_genesis_capacity
+        require_genesis_capacity(native)
     check_custody(root)
     # No CLI address override, private permit, source producer or time controls.
     treasury = local.dev_address(wire[10644:10644+2592])

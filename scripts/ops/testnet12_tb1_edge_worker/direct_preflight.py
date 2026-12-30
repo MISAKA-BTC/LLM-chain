@@ -75,6 +75,40 @@ def initial_supply(native, plan=None):
     return result
 
 
+def _capacity_reason(capacity):
+    missing = ''
+    if capacity['available']:
+        first = capacity['firstCapacityShortage']
+        if first:
+            missing += f", first capacity shortage at {first['stage']}"
+            for axis, cost in first['axes'].items():
+                missing += f", {axis} requires {cost['required']} with {cost['remaining']} available"
+        for axis in ('transient','compute'):
+            bound = capacity[axis]
+            missing += (f", {axis} Mass requires SCHEDULE >= {bound['scheduleMinimum']} "
+                        f"and <= {bound['scheduleMaximum']} (deficit {bound['deficit']})")
+        if capacity['listing']['selected'] is True:
+            missing += f", listing stock deficit >= {capacity['listing']['minimumDeficit']} bytes"
+        stock = capacity['preparation']
+        if stock['minimumDeficit']:
+            missing += (f", preparation stock requires >= {stock['minimum']} with {stock['limit']} available"
+                        f" (deficit >= {stock['minimumDeficit']} bytes before receipts and indexes)")
+    else:
+        missing += ', '+capacity['reason']
+    return missing
+
+
+def require_genesis_capacity(native):
+    """Reject an impossible W11 before building the predecessor fleet."""
+    from .direct_carriage import profile_bounds
+    capacity = profile_bounds(native)
+    require('directSupply' not in native and (not capacity['available']
+            or native['tb1CarriageCapacity']['schedule'] is None
+            and capacity['listing']['selected'] is None), 'expected bare W11 capacity')
+    if not capacity['available'] or capacity['firstCapacityShortage']:
+        raise ValueError('W11 Genesis cannot reserve initial service' + _capacity_reason(capacity))
+
+
 def require_supply(native, plan=None):
     supply = initial_supply(native,plan)
     missing = ', '.join(f"{k}={w['additionalPositions']}" for k,w in supply['windows'].items()
@@ -82,21 +116,7 @@ def require_supply(native, plan=None):
     if 'carriage' in supply:
         missing += ', no authenticated prospective TB1 control and ordinary supply'
     if 'capacity' in supply:
-        capacity = supply['capacity']
-        if capacity['available']:
-            first = capacity['firstCapacityShortage']
-            if first:
-                missing += f", first capacity shortage at {first['stage']}"
-                for axis, cost in first['axes'].items():
-                    missing += f", {axis} requires {cost['required']} with {cost['remaining']} available"
-            for axis in ('transient','compute'):
-                bound = capacity[axis]
-                missing += (f", {axis} Mass requires SCHEDULE >= {bound['scheduleMinimum']} "
-                            f"and <= {bound['scheduleMaximum']} (deficit {bound['deficit']})")
-            if capacity['listing']['selected'] is True:
-                missing += f", listing stock deficit >= {capacity['listing']['minimumDeficit']} bytes"
-        else:
-            missing += ', '+capacity['reason']
+        missing += _capacity_reason(supply['capacity'])
     if not supply['windows']:
         missing = supply['reason']+missing
     require(supply['sufficient'], 'uncovered pre-Final selected positions: '+missing)
