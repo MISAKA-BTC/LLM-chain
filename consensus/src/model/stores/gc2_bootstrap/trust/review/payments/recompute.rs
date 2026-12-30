@@ -58,9 +58,9 @@ impl<'a> Changes<'a> {
 
 pub(super) struct Projection<'a> {
     pub(super) changes: BTreeMap<usize, Changes<'a>>,
-    // Old, corrected and exported balances. These are V2-only and do
-    // not incorporate V1 reservations or the ordered coinbase drain.
-    pub(super) balances: [ReplayTotals; 3],
+    // Old, corrected and exported external obligations. Coinbase drains
+    // remain independent and ordered in the direct edges.
+    pub(super) balances: [Balances; 3],
 }
 
 pub(super) struct History<'a> {
@@ -68,7 +68,7 @@ pub(super) struct History<'a> {
     pub(super) prior: v2::Prefix,
     pub(super) edges: &'a [Edge<'a>],
     pub(super) changes: BTreeMap<usize, Changes<'a>>,
-    pub(super) balances: [ReplayTotals; 3],
+    pub(super) balances: [Balances; 3],
 }
 
 #[derive(Default)]
@@ -78,7 +78,7 @@ struct Book<'a> {
     // takes effect when the accepting edge is reached.
     reservations: BTreeMap<Hash64, (Reservation<'a>, Option<&'a v2::Payment>)>,
     spent: Spent,
-    totals: ReplayTotals,
+    totals: Balances,
 }
 
 // One set per selected review, never a global cache. The accepting edge
@@ -117,6 +117,7 @@ impl<'a> Book<'a> {
         if self.legacy.insert(row.request.id()?, row).is_some() {
             return Err(invalid("replayed V1 reservation twice"));
         }
+        self.totals.legacy = self.totals.legacy.with_lock(row)?;
         Ok(())
     }
 
@@ -124,7 +125,7 @@ impl<'a> Book<'a> {
         if self.reservations.insert(row.0.request.id()?, (row, None)).is_some() {
             return Err(invalid("replayed V2 reservation twice"));
         }
-        self.totals = self.totals.with_event(&row.unpaid())?;
+        self.totals.payouts = self.totals.payouts.with_event(&row.unpaid())?;
         Ok(())
     }
 
@@ -135,7 +136,7 @@ impl<'a> Book<'a> {
             return Err(invalid("replayed external payment changed or already settled its lock"));
         }
         self.spent.consume(locked.0.intent_tx, receipt)?;
-        self.totals = self.totals.with_event(row)?;
+        self.totals.payouts = self.totals.payouts.with_event(row)?;
         *paid = Some(receipt);
         Ok(receipt.daa)
     }
@@ -318,7 +319,9 @@ fn recompute_carries_prior_payments_once_and_replays_each_later_settlement_befor
             corrected_external: External { locks: &[], payouts: &middle },
             exported_external: Some((cut.block, External { locks: &legacy, payouts: &end })),
             verifier: Some(|_, _, _, history, _, _, _| {
-                let balances = history.balances.map(|b| (b.rows(), b.pending(), b.held(), b.paid(), b.fees()));
+                let legacy = history.balances.map(|b| (b.legacy.pending(), b.legacy.held()));
+                assert_eq!(legacy, [(0, 0), (0, 0), (1, 100)]);
+                let balances = history.balances.map(|b| b.payouts).map(|b| (b.rows(), b.pending(), b.held(), b.paid(), b.fees()));
                 assert_eq!(balances, [(1, 0, 0, 100, 3), (2, 1, 100, 100, 5), (2, 0, 0, 200, 6)]);
                 assert_eq!(history.edges.len(), 3);
                 assert_eq!(history.changes.len(), 2);
@@ -395,4 +398,65 @@ fn replay_requires_one_daa_per_block_and_keeps_payment_clocks_ordered_across_emp
     inspect(h(23), cut.daa + 1, false);
     inspect(cut.block, cut.daa - 1, false);
     inspect(cut.block, cut.daa, true);
+}
+
+#[cfg(test)]
+#[test]
+fn a_v2_payment_does_not_release_an_equal_inherited_v1_hold() {
+    use super::super::super::tests::local;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let old = ManifestV1 { daa: lock.daa - 1, ..local(dir.path()).manifest };
+    let target = ManifestV1 { generation: 2, previous: old.digest().unwrap(), block: lock.block, daa: lock.daa, ..old };
+    let cut = PaymentCut { daa: receipt.daa, ..PaymentCut::at(target.block, receipt.block) };
+    let legacy = v1::LockRow {
+        request: v1::Request { source: h(63), ..legacy_fixture(lock).request },
+        source_tx: h(61),
+        intent_tx: h(62),
+        block: old.block,
+        daa: old.daa,
+    };
+    let paid = v2::LockRow { paid: Some(receipt), ..lock };
+    let initial = External { locks: &[legacy], payouts: &[] };
+    let edges = [
+        Edge { parent: old.block, block: target.block, coinbase: h(40), drain: &[] },
+        Edge { parent: target.block, block: receipt.prefix.block, coinbase: h(41), drain: &[] },
+        Edge { parent: receipt.prefix.block, block: receipt.block, coinbase: h(42), drain: &[] },
+    ];
+    let opening = Opening {
+        key: Binding {
+            old: old.digest().unwrap(),
+            corrected: target.digest().unwrap(),
+            record_sha256: "review",
+            generation_sha256: "export",
+            commitment: h(50),
+        },
+        payments: &edges,
+        prior_external: initial,
+        corrected_external: External { payouts: &[lock], ..initial },
+        exported_external: Some((cut.block, External { payouts: &[paid], ..initial })),
+        verifier: Some(|_, _, _, history, _, _, _| {
+            for point in history.balances {
+                assert_eq!((point.legacy.pending(), point.legacy.held()), (1, 100));
+            }
+            assert_eq!(history.balances.map(|p| p.payouts.held()), [0, 100, 0]);
+            assert_eq!(history.balances.map(|p| p.payouts.paid()), [0, 0, 100]);
+            Ok(Hash64::from_u64_word(50))
+        }),
+    };
+    let old_holds = ReplayHolds::default().with_lock(&legacy).unwrap();
+    let reserved = ReplayTotals::default().with_event(&lock).unwrap();
+    let observed = [ReplayTotals::default(), reserved, reserved.with_event(&paid).unwrap()]
+        .map(|payouts| Balances { legacy: old_holds, payouts });
+    assert_eq!(opening.recompute_observed(old, h(16), target, cut, observed).unwrap(), 3);
+    let reject = Opening { verifier: Some(|_, _, _, _, _, _, _| panic!("must not attest an erased legacy hold")), ..opening };
+    for index in 0..3 {
+        let mut wrong = observed;
+        wrong[index].legacy = ReplayHolds::default();
+        assert!(reject.recompute_observed(old, h(16), target, cut, wrong).is_err());
+    }
+    let mut reclassified = observed;
+    reclassified[0] = Balances { legacy: ReplayHolds::default(), payouts: reserved };
+    assert!(reject.recompute_observed(old, h(16), target, cut, reclassified).is_err());
 }

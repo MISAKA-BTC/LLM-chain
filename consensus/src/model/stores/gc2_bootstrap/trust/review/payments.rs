@@ -6,10 +6,20 @@ mod live;
 mod protected;
 mod recompute;
 mod replay;
-use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwPayoutV2, external_payout::ReplayTotals};
+use kaspa_consensus_core::palw_state_v2::{
+    PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwPayoutV2, external_lock::ReplayHolds, external_payout::ReplayTotals,
+};
 pub(super) use live::Live;
 pub(super) use replay::Recomputed;
 use std::collections::BTreeMap;
+
+// The V1 principal is an outstanding hold for the life of MXLOCK01.
+// V2 receipts and fees can only change the separate MXLOCK02 balance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Balances {
+    legacy: ReplayHolds,
+    payouts: ReplayTotals,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Edge<'a> {
@@ -254,11 +264,12 @@ impl<'a> Opening<'a> {
     #[cfg(test)]
     fn recompute(self, old: ManifestV1, prior_root: Hash64, corrected: ManifestV1, export: PaymentCut) -> io::Result<usize> {
         let snapshot = |view: External<'_>| {
-            let mut total = ReplayTotals::default();
+            let mut total = Balances::default();
+            total.legacy = view.locks.iter().try_fold(total.legacy, ReplayHolds::with_lock)?;
             for row in view.payouts {
-                total = total.with_event(&v2::LockRow { paid: None, ..*row })?;
+                total.payouts = total.payouts.with_event(&v2::LockRow { paid: None, ..*row })?;
                 if row.paid.is_some() {
-                    total = total.with_event(row)?;
+                    total.payouts = total.payouts.with_event(row)?;
                 }
             }
             Ok::<_, io::Error>(total)
@@ -274,13 +285,13 @@ impl<'a> Opening<'a> {
         prior_root: Hash64,
         corrected: ManifestV1,
         export: PaymentCut,
-        observed: [ReplayTotals; 3],
+        observed: [Balances; 3],
     ) -> io::Result<usize> {
         // Rebuild from this selected replay, never from a cached preflight.
         let compute = self.require_verifier()?;
         let (paid, recompute::Projection { changes, balances }) = self.reconstruct(old, corrected, export)?;
         if balances != observed {
-            return Err(invalid("replayed V2 obligations differ from original payout balances"));
+            return Err(invalid("replayed obligations differ from original V1 holds or V2 payout balances"));
         }
         let prior = v2::Prefix { block: old.block, root: prior_root };
         let roots = export.roots();
