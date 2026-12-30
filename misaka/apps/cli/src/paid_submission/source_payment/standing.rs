@@ -8,6 +8,8 @@ use super::*;
 struct Unit {
     request: Hash64,
     unit: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<SourceScopeV2>,
     max_amount: u64,
     fee_input: Point,
     registration_input: Point,
@@ -40,6 +42,7 @@ struct Series {
 pub(crate) fn series_template(
     o: &Observation,
     c: &PaymentCandidate,
+    scope: SourceScopeV2,
     plan: &CaseRelayPlan,
     registration_input: Point,
     max_registration_fee: u64,
@@ -63,6 +66,7 @@ pub(crate) fn series_template(
         units: vec![Unit {
             request: o.query.request,
             unit: o.query.unit,
+            scope: Some(scope),
             max_amount: c.amount,
             fee_input,
             registration_input,
@@ -77,6 +81,13 @@ pub(crate) fn series_template(
 
 fn invalid() -> CliError {
     error("Case series differs from the approved scope, original coins or finite limits")
+}
+
+// Requests can overlap. Scope comes from the first accepted duty, never
+// from a request ID alone. Old series use one unqualified number space.
+type UnitKey = (Option<(SourceScopeKindV2, [u8; 64])>, u64);
+fn unit_key(scope: Option<SourceScopeV2>, unit: u64) -> UnitKey {
+    (scope.map(|s| (s.kind, s.source.as_bytes())), unit)
 }
 
 impl Series {
@@ -108,8 +119,11 @@ impl Series {
         }
         let mut principal = self.max_principal;
         let mut fees = self.max_fees;
+        let mut queries = std::collections::BTreeSet::new();
         for item in &self.units {
-            if !units.insert(item.unit)
+            if item.scope.is_some() != self.units[0].scope.is_some()
+                || !units.insert(unit_key(item.scope, item.unit))
+                || !queries.insert((item.request.as_bytes(), item.unit))
                 || item.request == Hash64::default()
                 || item.max_amount == 0
                 || item.external_fee == 0
@@ -136,7 +150,7 @@ impl Series {
 
     fn item(&self, o: &Observation) -> Result<&Unit, CliError> {
         let s = o.status.as_ref().map_err(|_| held())?;
-        let item = self.units.iter().find(|u| u.unit == o.query.unit).ok_or_else(invalid)?;
+        let item = self.units.iter().find(|u| u.request == o.query.request && u.unit == o.query.unit).ok_or_else(invalid)?;
         if self.genesis != o.genesis
             || self.result != o.query.result
             || self.assignment != s.assignment
@@ -144,7 +158,6 @@ impl Series {
             || self.original != s.original
             || self.recipient != s.recipient
             || self.schedule != s.schedule
-            || item.request != o.query.request
             || s.accounting().map_err(error)?.unit > item.max_amount
         {
             return Err(invalid());
@@ -155,7 +168,8 @@ impl Series {
     fn check_member(&self, o: &Observation, cursor: Point, g: &Grant) -> CliResult {
         let item = self.item(o)?;
         g.check(o)?;
-        if g.debit != cursor
+        if g.scope != item.scope
+            || g.debit != cursor
             || g.fee_input != item.fee_input
             || g.registration_input != item.registration_input
             || g.external_fee != item.external_fee
@@ -187,7 +201,10 @@ impl Series {
         wallet::ordinary_locks::check_node(node, None, [item.fee_input, item.registration_input]).await?;
         let client = &node.client;
         let params = &node.params;
-        let c = selected_source_candidate(client, params, o).await.map_err(error)?.ok_or_else(held)?;
+        let (c, scope) = selected_scoped_source_candidate(client, params, o).await.map_err(error)?.ok_or_else(held)?;
+        if item.scope.is_some_and(|expected| expected != scope) {
+            return Err(invalid());
+        }
         let mut plan =
             Box::pin(c.plan_pinned_payer_relay(client, params, o, item.external_fee, item.max_metadata_fee, item.fee_input))
                 .await
@@ -219,6 +236,7 @@ impl Series {
             request: item.request,
             result: self.result,
             unit: item.unit,
+            scope: item.scope,
             duty,
             response,
             debit: cursor,
@@ -241,15 +259,15 @@ impl Series {
 #[derive(Default)]
 struct Prefix {
     publication: Option<(Hash64, Hash64, u64, u64)>,
-    seen: std::collections::BTreeSet<u64>,
+    seen: std::collections::BTreeSet<UnitKey>,
 }
 
 impl Prefix {
-    fn observe(&mut self, o: &Observation) -> CliResult {
+    fn observe(&mut self, o: &Observation, scope: Option<SourceScopeV2>) -> CliResult {
         let s = o.status.as_ref().map_err(|_| held())?;
-        self.accept((s.state_root, s.accepted_prefix, s.generation, s.import_epoch), o.query.unit)
+        self.accept((s.state_root, s.accepted_prefix, s.generation, s.import_epoch), unit_key(scope, o.query.unit))
     }
-    fn accept(&mut self, stamp: (Hash64, Hash64, u64, u64), unit: u64) -> CliResult {
+    fn accept(&mut self, stamp: (Hash64, Hash64, u64, u64), unit: UnitKey) -> CliResult {
         if self.publication.is_some_and(|p| p != stamp) || !self.seen.insert(unit) {
             return Err(held());
         }
@@ -368,7 +386,7 @@ async fn tick(
             return Ok(Progress { state, paid: index, spend: Some(g.spend_id) });
         }
         pass.observe(&o);
-        prefix.observe(&o)?;
+        prefix.observe(&o, g.scope)?;
         if epoch.is_some_and(|e| o.status.as_ref().map_or(true, |s| s.import_epoch != e)) {
             return Err(held());
         }
@@ -426,7 +444,7 @@ async fn tick(
         return Ok(Progress { state: "awaitingFirstResponse", paid, spend: None });
     };
     pass.observe(&o);
-    prefix.observe(&o)?;
+    prefix.observe(&o, series.item(&o)?.scope)?;
     if o.query.selected_parent != selected_parent || epoch.is_some_and(|e| o.status.as_ref().map_or(true, |s| s.import_epoch != e)) {
         return Err(held());
     }
@@ -434,6 +452,7 @@ async fn tick(
         return Err(held());
     }
     let g = Box::pin(series.derive(node, &o, cursor)).await?;
+    pass.record(g.preflight_unit())?;
     let spend = Some(g.spend_id);
     if !args.submit {
         return Ok(Progress { state: "nextUnitQuoted", paid, spend });
@@ -519,6 +538,7 @@ mod tests {
             .map(|i| Unit {
                 request: h(9),
                 unit: i,
+                scope: None,
                 max_amount: 40,
                 fee_input: point(10 + i * 2),
                 registration_input: point(11 + i * 2),
@@ -583,6 +603,34 @@ mod tests {
     }
 
     #[test]
+    fn case_series_separates_distinct_sources_but_never_uses_an_overlapping_range_twice() {
+        let mut s = series();
+        let h = Hash64::from_u64_word;
+        let legacy = serde_json::to_value(&s).unwrap();
+        assert!(legacy["units"][0].get("scope").is_none());
+        let a = SourceScopeV2 { kind: SourceScopeKindV2::Input, source: h(23) };
+        let b = SourceScopeV2 { kind: SourceScopeKindV2::ArtifactInventory, ..a };
+        s.units[0].scope = Some(a);
+        assert!(s.validate().is_err()); // no mixed legacy and scoped grant
+        s.units[1].unit = 0;
+        s.units[1].scope = Some(b);
+        assert!(s.validate().is_err()); // one query cannot select two sources
+        s.units[1].request = h(22);
+        s.validate().unwrap();
+        let saved: Series = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert_eq!(digest(&saved).unwrap(), digest(&s).unwrap());
+        let mut prefix = Prefix::default();
+        let stamp = (h(1), h(2), 3, 4);
+        prefix.accept(stamp, unit_key(Some(a), 0)).unwrap();
+        prefix.accept(stamp, unit_key(Some(b), 0)).unwrap();
+        assert!(prefix.accept(stamp, unit_key(Some(a), 0)).is_err());
+        s.units[1].scope = Some(a);
+        assert!(s.validate().is_err());
+        s.units[1].scope = Some(SourceScopeV2 { source: h(24), ..a });
+        s.validate().unwrap();
+    }
+
+    #[test]
     fn case_series_rejects_overlapping_requests_and_any_shared_external_coin() {
         let mut s = series();
         s.units[1].request = Hash64::from_u64_word(19);
@@ -600,12 +648,12 @@ mod tests {
         let h = Hash64::from_u64_word;
         let mut prefix = Prefix::default();
         let stamp = (h(1), h(2), 3, 4);
-        prefix.accept(stamp, 7).unwrap();
-        assert!(prefix.accept(stamp, 7).is_err());
+        prefix.accept(stamp, unit_key(None, 7)).unwrap();
+        assert!(prefix.accept(stamp, unit_key(None, 7)).is_err());
         for changed in [(h(9), h(2), 3, 4), (h(1), h(9), 3, 4), (h(1), h(2), 5, 4), (h(1), h(2), 3, 5)] {
-            assert!(prefix.accept(changed, 8).is_err());
+            assert!(prefix.accept(changed, unit_key(None, 8)).is_err());
         }
-        prefix.accept(stamp, 8).unwrap();
+        prefix.accept(stamp, unit_key(None, 8)).unwrap();
     }
 
     #[test]
@@ -632,6 +680,7 @@ mod tests {
             request: h(9),
             result: s.result,
             unit: 0,
+            scope: None,
             duty: receipt(1),
             response: receipt(2),
             debit: s.initial,
@@ -646,6 +695,19 @@ mod tests {
             spend_id: h(21),
             terms_id: h(22),
         };
+        assert!(serde_json::to_value(&g).unwrap().get("scope").is_none());
+        let legacy = digest(&("case-payment-v2", g.genesis, g.assignment, g.result, g.unit)).unwrap();
+        assert_eq!(g.operation().unwrap(), legacy);
+        let scope = SourceScopeV2 { kind: SourceScopeKindV2::Input, source: h(33) };
+        g.scope = Some(scope);
+        g.match_scope(scope).unwrap();
+        assert!(g.match_scope(SourceScopeV2 { source: h(34), ..scope }).is_err());
+        let first = g.operation().unwrap();
+        assert_ne!(first, legacy);
+        g.request = h(10);
+        assert_eq!(g.operation().unwrap(), first);
+        g.scope = None;
+        g.request = h(9);
         freeze(&root, &journal, binding, 0, &g).unwrap();
         let again = Journal::resume(&dir, binding).unwrap();
         let saved = members(&root, Some(&again), binding, 2).unwrap();

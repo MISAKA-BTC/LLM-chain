@@ -8,6 +8,22 @@ use crate::{BlockHash, Hash64};
 use misaka_palw_positive_contract::messages::{AggregateBudget, MinerDataStatus, MinerResultCommit, SourceRequest};
 pub use relay::{CASE_RELAY_PAGE_BYTES_V2, CASE_RELAY_READ_BYTES_V2, CaseRelayInputsV2, CaseRelayPageV2, CaseRelayPairV2};
 
+/// Local payment identity from the accepted request, not an additional
+/// consensus field. Unit numbers start at zero independently for each source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceScopeV2 {
+    pub kind: SourceScopeKindV2,
+    pub source: Hash64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SourceScopeKindV2 {
+    ArtifactInventory,
+    Input,
+}
+
 /// Native-resolved snapshot identity; not a peer's branch label or a credit
 /// token. Generation comes from the actual native/import owner, not a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

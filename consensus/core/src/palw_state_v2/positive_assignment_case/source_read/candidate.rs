@@ -3,6 +3,7 @@
 use super::*;
 use crate::{
     palw_positive_court_v2::coordinator::assignment_body::{PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2},
+    palw_positive_source_read_v2::{SourceScopeKindV2, SourceScopeV2},
     palw_positive_source_v2::history::{request_body_data, response_body_data},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
@@ -22,10 +23,23 @@ impl PositiveSourcePaymentV2 {
     /// original role signature must still be authenticated by the caller
     /// and native replay respectively. No authority follows from parsing.
     pub fn source_duty_for_unit_v2(case: Hash64, tx: &Transaction, unit: u64, catalog_units: u64) -> Option<Hash64> {
+        Self::source_scope_for_unit_v2(case, tx, unit, catalog_units).map(|(id, _)| id)
+    }
+
+    /// As above, retaining the original kind and source independently of
+    /// the request range and any requester. The response must cite this ID.
+    pub fn source_scope_for_unit_v2(case: Hash64, tx: &Transaction, unit: u64, catalog_units: u64) -> Option<(Hash64, SourceScopeV2)> {
+        use misaka_palw_positive_contract::messages::SourceKind;
         let request = request_body_data(literal_source_body(tx)?).ok()?;
         request.validate(catalog_units).ok()?;
-        (request.case.0.0 == case.as_bytes() && (request.first..request.end).contains(&unit))
-            .then(|| Hash64::from_bytes(request.id().0.0))
+        if request.case.0.0 != case.as_bytes() || !(request.first..request.end).contains(&unit) {
+            return None;
+        }
+        let kind = match request.kind {
+            SourceKind::ArtifactInventory => SourceScopeKindV2::ArtifactInventory,
+            SourceKind::Input => SourceScopeKindV2::Input,
+        };
+        Some((Hash64::from_bytes(request.id().0.0), SourceScopeV2 { kind, source: Hash64::from_bytes(request.source.0) }))
     }
 
     pub fn source_response_duty_v2(case: Hash64, tx: &Transaction) -> Option<Hash64> {
@@ -117,7 +131,13 @@ mod tests {
         assert_eq!(read(&first, 2), Some(id));
         assert_eq!(read(&first, 6), None);
         assert_eq!(read(&first, 1), None);
-        assert_ne!(read(&duty(SourceRequest { first: 1, ..original }), 2).unwrap(), id);
+        let scope = |req| PositiveSourcePaymentV2::source_scope_for_unit_v2(h(2), &duty(req), 2, 8).unwrap();
+        let (other_id, same) = scope(SourceRequest { first: 1, ..original });
+        assert_ne!(other_id, id);
+        assert_eq!(scope(original), (id, same));
+        assert_eq!(same, SourceScopeV2 { kind: SourceScopeKindV2::Input, source: h(4) });
+        assert_ne!(scope(SourceRequest { kind: SourceKind::ArtifactInventory, ..original }).1, same);
+        assert_ne!(scope(SourceRequest { source: Digest(h(10).as_bytes()), ..original }).1, same);
         assert_eq!(read(&response, 2), None);
         assert_eq!(PositiveSourcePaymentV2::source_response_duty_v2(h(3), &response), None);
         assert_eq!(PositiveSourcePaymentV2::source_duty_for_unit_v2(h(2), &first, 2, 5), None);

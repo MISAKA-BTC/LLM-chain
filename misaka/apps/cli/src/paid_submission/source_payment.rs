@@ -1,5 +1,6 @@
 //! A private grant covers one selected response, its op14 and one partial
 //! op12. The ordinary wallet's shared book survives an outbox rollback.
+mod scope;
 mod standing;
 use super::{
     error, grant_inventory as inventory,
@@ -61,6 +62,8 @@ struct Grant {
     request: Hash64,
     result: Hash64,
     unit: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<SourceScopeV2>,
     duty: Receipt,
     response: Receipt,
     debit: Point,
@@ -114,9 +117,20 @@ impl Grant {
         }
         Ok(())
     }
-    fn operation(&self) -> Result<Hash64, CliError> {
-        // A second request covering the same unit cannot buy it again.
+    fn legacy_operation(&self) -> Result<Hash64, CliError> {
         digest(&("case-payment-v2", self.genesis, self.assignment, self.result, self.unit))
+    }
+    fn operation(&self) -> Result<Hash64, CliError> {
+        scope::operation(self.legacy_operation()?, self.scope)
+    }
+    fn preflight_unit(&self) -> CliResult {
+        scope::preflight(&inventory::root()?, self.genesis, self.legacy_operation()?, self.operation()?)
+    }
+    fn match_scope(&self, actual: SourceScopeV2) -> CliResult {
+        if self.scope.is_some_and(|expected| expected != actual) {
+            return Err(error("Case payment differs from the original source kind or source identifier"));
+        }
+        Ok(())
     }
     fn window(&self, now: u64) -> CaseRelayWindow {
         CaseRelayWindow {
@@ -177,6 +191,9 @@ impl<'a> Outbox<'a> {
         let lock = File::open(directory).map_err(error)?;
         lock.try_lock().map_err(|_| error("Case grant already in use"))?;
         if !existing {
+            if g.scope.is_some() {
+                scope::reserve(&inventory::root()?, g.genesis, g.legacy_operation()?)?;
+            }
             inventory::client_grant(g.genesis, directory, "case-payment-v2", operation, binding, g.inputs(), false)?;
         }
         let this = Self { journal, operation, binding, directory, _lock: lock };
@@ -184,6 +201,9 @@ impl<'a> Outbox<'a> {
         Ok(this)
     }
     fn check(&self, g: &Grant) -> CliResult {
+        if g.scope.is_some() {
+            scope::guard(g.genesis, g.legacy_operation()?)?.verify(&inventory::root()?).map_err(error)?;
+        }
         inventory::client_held(g.genesis, self.directory, "case-payment-v2", self.operation, self.binding, g.inputs())
     }
     fn saved(&self, name: &str) -> Result<Option<String>, CliError> {
@@ -334,6 +354,9 @@ impl Saved {
 async fn paid_carrier(node: &NodeView, o: &Observation, g: &Grant, dir: &Path) -> Result<Transaction, CliError> {
     let out = Outbox::open(g, dir, false)?;
     let tx = Saved::read(&out, g)?.payment.ok_or_else(held)?;
+    if g.scope.is_some() {
+        g.match_scope(selected_source_scope(&node.client, &node.params, o).await.map_err(error)?)?;
+    }
     check_selected_case_payment(&node.client, &node.params, o, &tx).await.map_err(error)?;
     Ok(tx)
 }
@@ -462,7 +485,8 @@ async fn selected_step(
     } else {
         None
     };
-    let candidate = selected_source_candidate(client, params, o).await.map_err(error)?.ok_or_else(held)?;
+    let (candidate, scope) = selected_scoped_source_candidate(client, params, o).await.map_err(error)?.ok_or_else(held)?;
+    pass.record(g.match_scope(scope))?;
     let vacant = candidate.vacant_registration(client, o, g.spend_id).await.map_err(error)?;
     let now = s.close.now_daa;
     if now >= g.funding_admission_before_daa || (vacant && now >= g.register_before_daa) {
@@ -493,6 +517,7 @@ async fn selected_step(
         if !vacant || !args.submit {
             return Err(held());
         }
+        pass.record(g.preflight_unit())?;
         read.ready(g, &plan, None).await?;
     }
     let pair = if args.submit {

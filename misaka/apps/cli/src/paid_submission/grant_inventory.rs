@@ -50,10 +50,22 @@ fn inventory(
     }
     // A producer represents the whole shared close, never each miner's
     // already signed draft. Slots of independent miners can run concurrently.
-    keys.push(digest(&("EXEC/assignment/v1", genesis, assignment, miner_slot))?);
+    keys.push(assignment_slot(genesis, assignment, miner_slot)?);
     keys.sort_unstable_by_key(|key| key.as_bytes());
     let owner = digest(&("EXEC/inventory/v1", genesis, path.as_os_str().as_encoded_bytes(), terms, &keys))?;
     Ok(RequiredHold { owner, keys })
+}
+
+fn assignment_slot(genesis: Hash64, assignment: Hash64, miner_slot: Option<u64>) -> Result<Hash64, CliError> {
+    digest(&("EXEC/assignment/v1", genesis, assignment, miner_slot))
+}
+
+fn client_assignment(purpose: &str, operation: Hash64) -> Result<Hash64, CliError> {
+    digest(&("client-assignment-v1", purpose, operation))
+}
+
+pub(super) fn client_slot(genesis: Hash64, purpose: &str, operation: Hash64) -> Result<Hash64, CliError> {
+    assignment_slot(genesis, client_assignment(purpose, operation)?, None)
 }
 
 fn held_at(root: &Path, genesis: Hash64, point: TransactionOutpoint) -> Result<bool, CliError> {
@@ -90,7 +102,7 @@ pub(crate) fn client_hold(
     genesis: Hash64, journal: &Path, purpose: &str, operation: Hash64, binding: Hash64,
     inputs: impl IntoIterator<Item = TransactionOutpoint>,
 ) -> Result<RequiredHold, CliError> {
-    let assignment = digest(&("client-assignment-v1", purpose, operation))?;
+    let assignment = client_assignment(purpose, operation)?;
     inventory(genesis, journal, assignment, None, binding, inputs)
 }
 

@@ -9,8 +9,8 @@ use kaspa_consensus_core::{Hash64, tx::TransactionOutpoint};
 use kaspa_rpc_core::api::rpc::RpcApi;
 use misaka_palw_sdk::{
     positive_source::{
-        Charge, Hold, NextQuery, Observation, PaymentCandidate, Query, selected_next_source_payment, selected_source_accounting,
-        selected_source_candidate, selected_source_payment,
+        Charge, Hold, NextQuery, Observation, PaymentCandidate, Query, SourceScopeV2, selected_next_source_payment,
+        selected_scoped_source_candidate, selected_source_accounting, selected_source_payment,
     },
     resident_job::checked_import,
 };
@@ -53,6 +53,7 @@ impl Relay {
         params: &kaspa_consensus_core::config::params::Params,
         o: &Observation,
         c: &PaymentCandidate,
+        scope: SourceScopeV2,
     ) -> std::io::Result<Value> {
         let plan = match self {
             Self::Prepare(fee, cap, _) => c.plan_selected_payer_relay(client, params, o, *fee, *cap).await?,
@@ -69,7 +70,7 @@ impl Relay {
             let Charge::Unpaid { duty, response } = s.charge else { return Err(std::io::ErrorKind::WouldBlock.into()) };
             #[cfg(unix)]
             let series = if params.is_paid_devnet() {
-                crate::paid_submission::source_payment::series_template(o, c, &plan, funding, *cap)
+                crate::paid_submission::source_payment::series_template(o, c, scope, &plan, funding, *cap)
             } else {
                 None
             };
@@ -77,7 +78,7 @@ impl Relay {
             let series = Option::<Value>::None;
             Some(json!({"grossFee":gross.to_string(),"unsignedSeries":series,"unsignedGrant":{
                 "genesis":o.genesis,"assignment":s.assignment,"request":o.query.request,"result":o.query.result,"unit":o.query.unit,
-                "duty":duty,"response":response,"debit":c.debit,"feeInput":point,"registrationInput":funding,
+                "scope":scope,"duty":duty,"response":response,"debit":c.debit,"feeInput":point,"registrationInput":funding,
                 "externalFee":fee,"maxRegistrationFee":cap,"maxMetadataFee":terms.max_metadata_fee,
                 "registerBeforeDaa":terms.register_before_daa,"fundingAdmissionBeforeDaa":terms.funding_admission_before_daa,
                 "custodyUntilDaa":terms.custody_until_daa,"spendId":plan.spend().id(),"termsId":plan.signing_hashes()?.0
@@ -161,9 +162,10 @@ fn document(network: &str, report: Observation, amounts_only: bool, service_cost
     Ok(doc)
 }
 
-fn candidate_document(candidate: std::io::Result<Option<PaymentCandidate>>) -> Value {
+fn candidate_document(candidate: std::io::Result<Option<(PaymentCandidate, SourceScopeV2)>>) -> Value {
     match candidate {
-        Ok(Some(c)) => json!({
+        Ok(Some((c, scope))) => json!({
+            "scope":scope,
             "acceptanceOrder": if c.ordered_carrier_index.is_some() { "gc2Committed" } else { "ownNodeObservation" },
             "orderedCarrierIndex": c.ordered_carrier_index.map(|n|n.to_string()),
             "status":"prepared","carrierBlock":c.carrier,"payloadHex":faster_hex::hex_string(&c.payload),
@@ -309,11 +311,11 @@ pub(crate) async fn read(
         };
         let observation = status.as_ref().ok().and_then(Option::as_ref);
         let candidate = match observation {
-            Some(o) if payment_candidate => Some(selected_source_candidate(client, &reader.params, o).await),
+            Some(o) if payment_candidate => Some(selected_scoped_source_candidate(client, &reader.params, o).await),
             _ => None,
         };
         let preview = match (&relay, observation, candidate.as_ref()) {
-            (Some(r), Some(o), Some(Ok(Some(c)))) => Some(r.preview(client, &reader.params, o, c).await),
+            (Some(r), Some(o), Some(Ok(Some((c, scope))))) => Some(r.preview(client, &reader.params, o, c, *scope).await),
             _ => None,
         };
         if client.get_sink().await.map_err(|_| changed())?.sink != parent
