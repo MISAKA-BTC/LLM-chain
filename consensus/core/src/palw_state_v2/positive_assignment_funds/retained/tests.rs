@@ -192,3 +192,15 @@ fn retained_case_prices_first_responses_once_including_unpaid_units() {
     unpaid.price(event(3), 6, &mut left).unwrap();
     assert_eq!(left, 0);
 }
+
+#[test]
+fn retained_p_pin_follows_the_matched_finish_not_a_later_payment() {
+    let finish = event(4);
+    let witness = WitnessId(Digest([11; 64]));
+    let pin = PositiveCertificationFinalV2 { origin: finish.origin, witness, material: finish };
+    check_retained_finish(pin, finish, witness).unwrap();
+    assert!(check_retained_finish(pin, event(5), witness).is_err());
+    assert!(check_retained_finish(pin, AcceptedMaterial { digest: event(5).digest, ..finish }, witness).is_err());
+    assert!(check_retained_finish(pin, finish, WitnessId(Digest([12; 64]))).is_err());
+    assert!(check_retained_finish(PositiveCertificationFinalV2 { origin: event(5).origin, ..pin }, finish, witness).is_err());
+}

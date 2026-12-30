@@ -31,7 +31,13 @@ fn get(aux: &PositiveAuxRowsV2, key: NativeRowKey) -> io::Result<NativeRowBody> 
     Ok(NativeRowValue::decode(&k, value).map_err(|_| invalid("snapshot journal link codec"))?.body)
 }
 
-fn write_owner(store: &DbPalwStateV2Store, aux: &PositiveAuxRowsV2, a: &AssignmentRow, out: &mut dyn Write) -> io::Result<()> {
+fn write_owner(
+    store: &DbPalwStateV2Store,
+    aux: &PositiveAuxRowsV2,
+    tip: Option<&PalwBlockContextV2>,
+    a: &AssignmentRow,
+    out: &mut dyn Write,
+) -> io::Result<()> {
     let id = a.id();
     let NativeRowBody::AssignmentJournalHead(head) = get(aux, NativeRowKey::AssignmentJournalHead(id))? else {
         return Err(invalid("snapshot assignment head kind"));
@@ -109,8 +115,7 @@ fn write_owner(store: &DbPalwStateV2Store, aux: &PositiveAuxRowsV2, a: &Assignme
                         if view.frame() != f {
                             return Err(invalid("snapshot frame identity"));
                         }
-                        retained_control(&view, &mut payments, |key| get(aux, key).ok())
-                            .map_err(reader_store_io_error)?;
+                        retained_control(&view, &mut payments, |key| get(aux, key).ok()).map_err(reader_store_io_error)?;
                         out.write_all(raw)
                     })
                     .map_err(reader_store_io_error)??;
@@ -121,7 +126,7 @@ fn write_owner(store: &DbPalwStateV2Store, aux: &PositiveAuxRowsV2, a: &Assignme
             }
             if let Some(pin) = case_pin(a, |key| get(aux, key))? {
                 let heap = room(Some(m.positive_policy.max_case_heap_bytes))?;
-                check_case(store, aux, m, pin, heap, work, |_, record| {
+                check_case(store, aux, m, pin, tip, heap, work, |_, record| {
                     let raw = record.raw_bytes();
                     let n = u32::try_from(raw.len()).map_err(|_| invalid("snapshot Case size"))?;
                     out.write_all(&n.to_le_bytes())?;
@@ -289,7 +294,7 @@ impl VirtualStateProcessor {
             if self.is_consensus_exiting.load(Ordering::Acquire) {
                 return Err(ErrorKind::Interrupted.into());
             }
-            write_owner(&store, &route.aux, a, out)
+            write_owner(&store, &route.aux, carriage.last_point.as_ref(), a, out)
         })
     }
 

@@ -118,11 +118,13 @@ fn case_bytes(work: u64, cap: u64, events: u64) -> io::Result<u64> {
     Ok(case_work(work, cap, events)? / CASE_WORK_PER_BYTE)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_case(
     store: &impl CaseJournalSourceV2<Error = StoreError>,
     aux: &kaspa_consensus_core::palw_positive_rows_v2::restore::PositiveAuxRowsV2,
     m: &AssignmentAdmissionMaterialV2,
     pin: CaseJournalPinV2,
+    tip: Option<&PalwBlockContextV2>,
     heap: u64,
     work: u64,
     mut visit: impl FnMut(Digest, CaseJournalRecordView<'_>) -> io::Result<()>,
@@ -149,8 +151,15 @@ fn check_case(
             .map_err(case_read_error)?;
     let used = links.quote().total_record_bytes / 2;
     let remaining = budget - used * CASE_WORK_PER_BYTE;
-    let mut payments =
-        kaspa_consensus_core::palw_state_v2::RetainedCaseFundingV2::open(aux, m, pin.case, requests, heap - scratch, remaining)?;
+    let mut payments = kaspa_consensus_core::palw_state_v2::RetainedCaseFundingV2::open(
+        aux,
+        m,
+        tip.ok_or_else(|| invalid("missing selected Case point"))?,
+        pin.case,
+        requests,
+        heap - scratch,
+        remaining,
+    )?;
     links
         .visit_forward_with_id(store, |key, record| {
             let boundary = exact_case_boundary_v2(record).map_err(fault)?;
@@ -246,7 +255,9 @@ fn check_journals(
             if let Some(pin) = pin {
                 let (heap, work) = case_budget(report.hash_work)?;
                 let records = snapshot::receive_case(reader, m, pin, work)?;
-                check_case(&records, aux, m, pin, heap, work, |key, r| batch.case(key, r.raw_bytes()).map_err(reader_store_io_error))?;
+                check_case(&records, aux, m, pin, state.last_point(), heap, work, |key, r| {
+                    batch.case(key, r.raw_bytes()).map_err(reader_store_io_error)
+                })?;
             }
         } else {
             let report = store
@@ -254,7 +265,7 @@ fn check_journals(
                 .map_err(reader_store_io_error)?;
             if let Some(pin) = pin {
                 let (heap, work) = case_budget(report.hash_work)?;
-                check_case(store, aux, m, pin, heap, work, |_, _| Ok(()))?;
+                check_case(store, aux, m, pin, state.last_point(), heap, work, |_, _| Ok(()))?;
             }
         }
         Ok(())

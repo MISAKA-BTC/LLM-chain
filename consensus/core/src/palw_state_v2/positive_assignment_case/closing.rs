@@ -8,8 +8,8 @@ use crate::{
     palw_positive_assignment_funds_v2::{AssignmentAuthorizedDueV2, relay_origin_precedes_v2 as precedes},
     palw_positive_assignment_horizon_v2::AssignmentLiabilityHorizonV2,
     palw_positive_certification_v2::{
-        PositiveCertificationOutcomeV2, check_positive_certification_result_links_v2, checked_positive_projection_v2,
-        positive_certification_row_bytes_v2, positive_subject_key_v2,
+        PositiveCertificationOutcomeV2, check_assigned_certification_links_v2, check_positive_certification_result_links_v2,
+        checked_positive_projection_v2, positive_certification_row_bytes_v2, positive_subject_key_v2,
     },
     palw_positive_common_replay_v2::LocalCourtOutcomeV2 as Outcome,
     palw_positive_court_v2::coordinator::native_body::PositiveNativeOperationV2 as Operation,
@@ -126,12 +126,9 @@ impl ServiceReplayV2 {
             Some(bytes) => {
                 let row = checked_positive_projection_v2(&positive_subject_key_v2(subject), bytes, None).map_err(refuse)?;
                 let fixed = &row.fixed;
-                check_positive_certification_result_links_v2(&fixed.header, &bundle.result, &bundle.case).map_err(refuse)?;
-                if fixed.header.assignment != a.id()
-                    || fixed.header.worker != a.bundle.terms.worker
-                    || fixed.header.worker_gain != a.bundle.terms.worker_reward
-                    || fixed.header.policy != m.certification_policy
-                    || fixed.finality.is_some_and(|f| Some(f.material) != finish || f.material.origin != f.origin)
+                check_assigned_certification_links_v2(fixed, &bundle.result, &bundle.case, a, &m.certification_policy)
+                    .map_err(refuse)?;
+                if fixed.finality.is_some_and(|f| Some(f.material) != finish || f.material.origin != f.origin)
                     || !row.within_point(selected.daa_score, selected.blue_score)
                     || selected.daa_score > now
                 {
@@ -302,19 +299,9 @@ fn attestors(
     let policy = &backing.material().certification_policy;
     let bytes = positive_certification_row_bytes_v2(state, subject).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(missing)?;
     let row = checked_positive_projection_v2(&positive_subject_key_v2(subject), bytes, None).map_err(refuse)?;
-    if &row.fixed.header.policy != policy {
-        return Err(refuse("P policy differs from the accepted registration"));
-    }
+    check_assigned_certification_links_v2(&row.fixed, &bundle.result, &bundle.case, backing.assignment(), policy).map_err(refuse)?;
     if !row.within_point(ctx.daa_score, ctx.blue_score) {
         return Err(refuse("P row exceeds the selected Case close point"));
-    }
-    let h = &row.fixed.header;
-    check_positive_certification_result_links_v2(h, &bundle.result, &bundle.case).map_err(refuse)?;
-    if h.assignment != backing.assignment().id()
-        || h.worker != backing.assignment().bundle.terms.worker
-        || h.worker_gain != backing.assignment().bundle.terms.worker_reward
-    {
-        return Err(refuse("foreign assignment certification"));
     }
     let Some((outcome, decided)) = row.fixed.outcome else { return Ok(AttestorState::Waiting) };
     if row.fixed.finality.is_some_and(|f| f.material != finish || f.origin != finish.origin) {

@@ -2585,7 +2585,10 @@ fn replay_assigned_court_and_sources_v2(
         if let Some(response) = response {
             machine.remember_source_response_v2(material, response, _body.memory_v1())?;
         }
-        if !matches!(&body.operation, Op::PositiveCourtAttestation { .. }) {
+        if matches!(&body.operation, Op::PositiveCourtAttestation { .. }) {
+            return Err(refuse("assigned attestations belong to the P row outside the Case journal"));
+        }
+        {
             let event = machine.advance(prefix, (&a, material, pin), carriage.origin(), &body, Some(record.witness_signature()))?;
             usage = event.project_usage(usage, &prior.service.budget)?;
             if let Some(lease) = machine.candidate_lease.as_ref() {

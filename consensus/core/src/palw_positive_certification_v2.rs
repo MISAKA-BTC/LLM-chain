@@ -575,7 +575,7 @@ pub(crate) fn checked_positive_projection_v2(
     raw: &[u8],
     wanted: Option<Digest>,
 ) -> Result<CheckedPositiveProjection, ContractError> {
-    project_positive_row(key, raw, wanted, None)
+    project_positive_row(key, raw, wanted, None, None)
 }
 
 /// A later liability release may be visible in the restored image.
@@ -585,7 +585,7 @@ pub(crate) fn worker_projection_at_debit_v2(
     raw: &[u8],
     debit: AcceptedOrigin,
 ) -> Result<CheckedPositiveProjection, ContractError> {
-    project_positive_row(key, raw, None, Some(debit))
+    project_positive_row(key, raw, None, Some(debit), None)
 }
 
 impl PositiveCertificationDrawOriginV2 {
@@ -600,6 +600,7 @@ fn project_positive_row(
     mut raw: &[u8],
     wanted: Option<Digest>,
     debit: Option<AcceptedOrigin>,
+    selected: Option<PositiveCertificationDrawOriginV2>,
 ) -> Result<CheckedPositiveProjection, ContractError> {
     use ContractError as E;
     if key.len() != 65 || key[0] != b'P' || raw.len() > MAX_POSITIVE_CERTIFICATION_ROW_BYTES_V2 {
@@ -630,10 +631,17 @@ fn project_positive_row(
         _ => return Err(E::NonCanonical),
     };
     let count = u32::deserialize(&mut raw).map_err(|_| E::NonCanonical)? as usize;
+    // Physical votes are appended by the selected writer, one carrier per vote.
+    let mut prior = fixed.finality.map(|f| f.origin);
     let votes = (0..count).map(|_| {
         let vote = PositiveCertificationVoteV2::deserialize(&mut raw).map_err(|_| E::NonCanonical)?;
         if debit.is_some_and(|d| !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(vote.origin, d)) {
             return Err(E::Identity);
+        }
+        if let Some(tip) = selected {
+            let anchor = draw.as_ref().ok_or(E::Identity)?.origin;
+            check_retained_vote_position(prior.ok_or(E::Identity)?, anchor, vote.origin, tip)?;
+            prior = Some(vote.origin);
         }
         Ok(vote)
     });
@@ -643,6 +651,71 @@ fn project_positive_row(
     }
     Ok(CheckedPositiveProjection { fixed, draw, tally })
 }
+fn check_retained_vote_position(
+    prior: AcceptedOrigin,
+    draw: PositiveCertificationDrawOriginV2,
+    vote: AcceptedOrigin,
+    tip: PositiveCertificationDrawOriginV2,
+) -> Result<(), ContractError> {
+    let at = PositiveCertificationDrawOriginV2 {
+        block: vote.accepting_block,
+        daa: vote.accepted_daa,
+        blue_score: vote.accepted_blue_score,
+    };
+    if !crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(prior, vote)
+        || !draw.visible_at_v2(at.block, at.daa, at.blue_score)
+        || !at.visible_at_v2(tip.block, tip.daa, tip.blue_score)
+    {
+        return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
+/// The retained P row is separate from the Case journal. Reuse the bounded
+/// projection without materializing the vote list. Signature and ancestry
+/// checks still belong to authenticated selected replay.
+pub(crate) fn retained_positive_projection_v2(
+    key: &[u8],
+    raw: &[u8],
+    selected: &crate::palw_state_v2::PalwBlockContextV2,
+) -> Result<CheckedPositiveProjection, ContractError> {
+    let tip = PositiveCertificationDrawOriginV2 {
+        block: NativeHash64(selected.block.as_bytes()),
+        daa: selected.daa_score,
+        blue_score: selected.blue_score,
+    };
+    let row = project_positive_row(key, raw, None, None, Some(tip))?;
+    let visible = |p: PositiveCertificationDrawOriginV2| p.visible_at_v2(tip.block, tip.daa, tip.blue_score);
+    if !row.within_point(tip.daa, tip.blue_score)
+        || row.draw.as_ref().is_some_and(|d| !visible(d.origin))
+        || row.fixed.liability_release.is_some_and(|r| !visible(r.point))
+    {
+        return Err(ContractError::Identity);
+    }
+    Ok(row)
+}
+
+pub(crate) fn check_assigned_certification_links_v2(
+    fixed: &PositiveCertificationFixedV2,
+    result: &ResultRow,
+    case: &CaseRow,
+    assignment: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    policy: &PalwSecurityCertificationPolicyV1,
+) -> Result<(), ContractError> {
+    let h = &fixed.header;
+    check_positive_certification_result_links_v2(h, result, case)?;
+    if h.assignment != assignment.id()
+        || h.worker != assignment.bundle.terms.worker
+        || h.worker_key != assignment.worker_key
+        || h.worker_gain != assignment.bundle.terms.worker_reward
+        || &h.policy != policy
+        || fixed.finality.is_some_and(|f| case.positive_witness != Some(f.witness))
+    {
+        return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
 /// Only an exact Case can terminate its P subject. A different Result can
 /// share the CaseId, since CaseId does not bind output.
 pub(crate) fn positive_certification_case_live_v2(
@@ -972,5 +1045,26 @@ mod worker_point_tests {
         assert!(!point.visible_at_v2(next, 39, 8));
         assert!(!point.visible_at_v2(block, 41, 7));
         assert!(!point.visible_at_v2(block, 40, 8));
+    }
+
+    #[test]
+    fn retained_votes_follow_finish_draw_and_previous_carrier_within_selected_tip() {
+        let block = NativeHash64([1; 64]);
+        let tip = PositiveCertificationDrawOriginV2 { block, daa: 40, blue_score: 7 };
+        let carrier = |n: u8| AcceptedOrigin {
+            accepting_block: block,
+            carrier_block: block,
+            carrier_transaction: NativeHash64([n; 64]),
+            accepted_tx_ordinal: n.into(),
+            event_ordinal: 0,
+            accepted_daa: tip.daa,
+            accepted_blue_score: tip.blue_score,
+        };
+        let other = PositiveCertificationDrawOriginV2 { block: NativeHash64([2; 64]), ..tip };
+        check_retained_vote_position(carrier(1), tip, carrier(2), tip).unwrap();
+        assert!(check_retained_vote_position(carrier(2), tip, carrier(2), tip).is_err());
+        assert!(check_retained_vote_position(carrier(2), tip, carrier(1), tip).is_err());
+        assert!(check_retained_vote_position(carrier(1), other, carrier(2), tip).is_err());
+        assert!(check_retained_vote_position(carrier(1), tip, carrier(2), other).is_err());
     }
 }

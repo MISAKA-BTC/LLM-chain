@@ -139,7 +139,7 @@ impl RetainedCaseFundingV2<'_> {
         }
         let units = self.units(receipt.kind)?;
         let duty = find(&mut self.duties, id, &receipt)?;
-        let result = self.result.as_ref().ok_or_else(different)?;
+        let result = &self.result;
         let size = bytes.len() as u64;
         let work = policy.work.source_preparation_read_work_v2(size).map_err(|_| unavailable())?;
         self.work = self.work.checked_sub(work).ok_or_else(unavailable)?;

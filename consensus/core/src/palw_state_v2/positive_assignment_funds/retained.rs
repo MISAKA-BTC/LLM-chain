@@ -5,6 +5,7 @@ mod carrier;
 mod duty;
 mod packets;
 mod relay;
+mod usage;
 mod witness;
 use super::*;
 use crate::{
@@ -13,6 +14,10 @@ use crate::{
     palw_positive_assignment_case_material_v2::{AssignmentCaseBoundaryV2, initial_assigned_case_bind_header_v2},
     palw_positive_assignment_funds_v2::{assignment_tx_precedes_v2, case_cursor_value_v2, case_service_position_v2},
     palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
+    palw_positive_certification_v2::{
+        POSITIVE_CERTIFICATION_TABLE_V2, PositiveCertificationFinalV2, check_assigned_certification_links_v2,
+        positive_certification_key_v2, retained_positive_projection_v2,
+    },
     palw_positive_court_v2::coordinator::{
         assignment_body::{AssignmentBodyLimitsV2, scan_assignment_continuation_id_v2},
         native_body::scan_native_body_v2,
@@ -102,16 +107,19 @@ pub struct RetainedCaseFundingV2<'a> {
     responses: Vec<Response>,
     duties: Vec<Duty>,
     openings: witness::Openings,
+    usage: usage::Usage,
     packets: packets::Packets,
     selected: (ClaimStatus, WitnessStatus, Option<WitnessId>),
-    result: Option<misaka_palw_positive_contract::messages::MinerResultCommit>,
+    result: misaka_palw_positive_contract::messages::MinerResultCommit,
+    finality: Option<PositiveCertificationFinalV2>,
+    tip: &'a PalwBlockContextV2,
     contract: Digest,
     cutoff: u64,
     work: u64,
     heap: u64,
     source_bytes: u64,
     last: Option<AcceptedOrigin>,
-    _lease: Option<NativeDemandLeaseV1>,
+    _lease: NativeDemandLeaseV1,
 }
 
 fn row(aux: &PositiveAuxRowsV2, key: NativeRowKey) -> io::Result<NativeRowBody> {
@@ -123,6 +131,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
     pub fn open(
         aux: &'a PositiveAuxRowsV2,
         original: &'a AssignmentAdmissionMaterialV2,
+        tip: &'a PalwBlockContextV2,
         case: CaseId,
         requests: usize,
         heap: u64,
@@ -167,8 +176,8 @@ impl<'a> RetainedCaseFundingV2<'a> {
         )
         .map_err(|_| different())?;
         let attempts = c.usage.witness_attempts;
-        let needs_result = n != 0 || attempts != 0;
-        let result_room = if needs_result { (2 * size_of::<NativeRowValue>() + size_of::<packets::Packets>()) as u64 } else { 0 };
+        // BindResult installs P even before the first witness or source.
+        let result_room = (2 * size_of::<NativeRowValue>() + size_of::<packets::Packets>() + 65) as u64;
         let bytes = (n as u64)
             .checked_mul(size_of::<Response>() as u64)
             .and_then(|x| x.checked_add(result_room))
@@ -187,15 +196,9 @@ impl<'a> RetainedCaseFundingV2<'a> {
         if bytes > heap || charge > work {
             return Err(unavailable());
         }
-        let lease = if bytes == 0 {
-            None
-        } else {
-            Some(
-                reserve_native_pending_requests_v1(bytes)
-                    .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?
-                    .ok_or_else(unavailable)?,
-            )
-        };
+        let lease = reserve_native_pending_requests_v1(bytes)
+            .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?
+            .ok_or_else(unavailable)?;
         let mut duties = Vec::new();
         duties.try_reserve_exact(requests).map_err(|_| unavailable())?;
         let mut responses = Vec::new();
@@ -204,19 +207,22 @@ impl<'a> RetainedCaseFundingV2<'a> {
             return Err(unavailable());
         }
         let contract = c.service.id();
-        let result = if needs_result {
-            let NativeRowBody::Result(r) = row(aux, NativeRowKey::Result(binding.result))? else { return Err(different()) };
-            if r.result.service_contract != contract
-                || r.result.prefill != original.job.declared_prefill_tokens
-                || r.result.artifact != original.registered.artifact
-                || r.result.input.0 != original.job.prompt_token_ids_hash.as_bytes()
-            {
-                return Err(different());
-            }
-            Some(r.result)
-        } else {
-            None
-        };
+        let NativeRowBody::Result(r) = row(aux, NativeRowKey::Result(binding.result))? else { return Err(different()) };
+        if r.result.service_contract != contract
+            || r.result.prefill != original.job.declared_prefill_tokens
+            || r.result.artifact != original.registered.artifact
+            || r.result.input.0 != original.job.prompt_token_ids_hash.as_bytes()
+            || r.origin != binding.origin
+        {
+            return Err(different());
+        }
+        let subject = misaka_palw_positive_contract::native::certification_subject(&r.result);
+        let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(subject));
+        let raw = aux.get(&key).ok_or_else(different)?;
+        let work = (work - charge).checked_sub((raw.len() as u64).checked_mul(2).ok_or_else(unavailable)?).ok_or_else(unavailable)?;
+        let projection = retained_positive_projection_v2(&key.1, raw, tip).map_err(|_| different())?;
+        check_assigned_certification_links_v2(&projection.fixed, &r, &c, &a, &original.certification_policy)
+            .map_err(|_| different())?;
         let payee = if n == 0 {
             None
         } else {
@@ -231,9 +237,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
             .map_err(|_| different())?;
             Some(payee)
         };
-        if let Some(hold) = &lease {
-            hold.materialized_v1();
-        }
+        lease.materialized_v1();
         responses.sort_unstable_by_key(|r| r.receipt.response.digest.0);
         if responses.len() != n || responses.windows(2).any(|p| p[0].receipt.response.digest == p[1].receipt.response.digest) {
             return Err(different());
@@ -254,6 +258,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
             responses,
             duties,
             openings: witness::Openings::new(attempts),
+            usage: usage::Usage::new(&c.usage, c.service.budget.transmitted_bytes)?,
             packets: packets::Packets::new(deadline),
             selected: (
                 crate::palw_state_v2::positive_assignment_case::assignment_claim_status_v2(&c),
@@ -261,9 +266,11 @@ impl<'a> RetainedCaseFundingV2<'a> {
                 c.positive_witness,
             ),
             contract,
-            result,
+            result: r.result,
+            finality: projection.fixed.finality,
+            tip,
             cutoff,
-            work: work - charge,
+            work,
             heap: heap - bytes,
             source_bytes: 0,
             last: None,
@@ -278,6 +285,10 @@ impl<'a> RetainedCaseFundingV2<'a> {
             || h.result != self.binding.result
             || boundary.case != h.case
             || boundary.origin != h.origin
+            || h.origin.accepted_daa > self.tip.daa_score
+            || h.origin.accepted_blue_score > self.tip.blue_score
+            || (h.origin.accepted_blue_score == self.tip.blue_score
+                && (h.origin.accepting_block.0 != self.tip.block.as_bytes() || h.origin.accepted_daa != self.tip.daa_score))
         {
             return Err(different());
         }
@@ -287,13 +298,14 @@ impl<'a> RetainedCaseFundingV2<'a> {
         if h.kind == CaseJournalEventKind::NativeBody {
             let limits = case_replay_body_limits_v2(&self.original.positive_policy);
             let shape = scan_native_body_v2(record.payload(), limits).map_err(|_| different())?;
-            if h.sequence <= 1 || !(1..=7).contains(&shape.kind) {
+            // An assigned attestation writes only the P row, never a Case event.
+            if h.sequence <= 1 || !(1..=6).contains(&shape.kind) {
                 return Err(different());
             }
             if shape.kind == 1 {
                 let witness = self.openings.observe(
                     self.aux,
-                    self.result.as_ref().ok_or_else(different)?,
+                    &self.result,
                     h.origin,
                     record.payload(),
                     limits.max_opaque_bytes,
@@ -310,10 +322,17 @@ impl<'a> RetainedCaseFundingV2<'a> {
                 )?;
             } else if matches!(shape.kind, 5 | 6) {
                 self.packets.terminal(&self.binding, h.origin, record.payload())?;
+                if shape.kind == 5
+                    && let Some(witness) = self.packets.projection().2
+                    && let Some(pin) = self.finality.take()
+                {
+                    self.work = self.work.checked_sub(record.raw_bytes().len() as u64).ok_or_else(unavailable)?;
+                    check_retained_finish(pin, record.history(), witness)?;
+                }
             } else if matches!(shape.kind, 3 | 4) {
                 self.source(shape.kind, record.payload(), source_material(h.origin).map_err(|_| different())?)?;
             }
-            return Ok(());
+            return self.usage.observe(shape);
         }
         let mut tx = carrier::parse(record.payload()).ok_or_else(different)?;
         let body = tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(different)?;
@@ -361,10 +380,12 @@ impl<'a> RetainedCaseFundingV2<'a> {
     }
 
     pub fn finish(mut self) -> io::Result<()> {
+        self.usage.finish()?;
         self.openings.finish()?;
         self.packets.finish()?;
         self.check_unions()?;
-        if self.packets.projection() != self.selected
+        if self.finality.is_some()
+            || self.packets.projection() != self.selected
             || self.unpriced != 0
             || self.responses.iter().any(|r| !r.seen || r.debit.is_some())
             || self.balance.point != self.expected.point
@@ -375,6 +396,14 @@ impl<'a> RetainedCaseFundingV2<'a> {
         }
         Ok(())
     }
+}
+
+// Later source payments move the journal head without changing the Finish.
+fn check_retained_finish(pin: PositiveCertificationFinalV2, history: AcceptedMaterial, witness: WitnessId) -> io::Result<()> {
+    if pin.origin != history.origin || pin.material != history || pin.witness != witness {
+        return Err(different());
+    }
+    Ok(())
 }
 
 // Reuse the receipt comparison of the live writer. The input and payment
