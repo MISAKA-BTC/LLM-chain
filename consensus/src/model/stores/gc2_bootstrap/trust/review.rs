@@ -262,7 +262,16 @@ impl Approved<'_> {
         }
         guard.manifest.check_pins(guard.release, guard.operator)?;
         guard.check_directory()?;
-        let target = read(&input.manifest)?;
+        // When the candidate is the configured distribution, even the
+        // first failed candidate check may be the only sighting of a pair.
+        let candidate = || {
+            if input.manifest == guard.source && guard.reviews_live_distribution() {
+                guard.stopped_distribution()
+            } else {
+                read(&input.manifest)
+            }
+        };
+        let target = candidate()?;
         self.check_record(&input.record, guard.manifest, target)?;
         target.check_pins(self.corrected, input.operator_digest)?;
         if target.transition(Some(&guard.manifest))? != Decision::Update {
@@ -319,7 +328,7 @@ impl Approved<'_> {
         }
         guard.check_directory()?;
         self.check_record(&input.record, guard.manifest, target)?;
-        if read(&input.manifest)? != target {
+        if candidate()? != target {
             return Err(invalid("recovery candidate changed"));
         }
         // paid is a commitment in the approved record; ManifestV1 has no
@@ -911,15 +920,35 @@ impl Guard {
         inspect()
     }
 
-    fn stopped_origin(&self, target: ManifestV1) -> io::Result<()> {
+    // Only the published observer may retain newly encountered pairs.
+    // A corrected reader may already be resuming a committed move.
+    fn reviews_live_distribution(&self) -> bool {
+        self.corrected.is_none() && self.published.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn stopped_distribution(&self) -> io::Result<ManifestV1> {
+        if !self.reviews_live_distribution() {
+            drop(self.drained_issuer()?);
+            return read(&self.source);
+        }
+        // Use the observer's lock order. Keep the inventory through the
+        // save, but release the marker before the stop writer drains it.
+        let mut clock = self.clock.lock().map_err(|_| super::unavailable("bootstrap clock unavailable"))?;
+        let _inventory = self.incident_inventory(super::Inventory::Distribution)?;
         drop(self.drained_issuer()?);
+        let distributed = read(&self.source)?;
+        self.retain_distribution_conflict(&mut clock, distributed)?;
+        Ok(distributed)
+    }
+
+    fn stopped_origin(&self, target: ManifestV1) -> io::Result<ManifestV1> {
         // A conflicting original still present on the configured distribution
         // path is not remedied by naming another file in the review request.
-        let distributed = read(&self.source)?;
+        let distributed = self.stopped_distribution()?;
         if distributed != self.manifest && distributed != target {
             return Err(super::unavailable("independent distribution conflict remains unresolved"));
         }
-        Ok(())
+        Ok(distributed)
     }
 
     fn reviewed_time(&self, target: ManifestV1, authenticated: u64, now: u64, original_end: u64) -> io::Result<()> {
@@ -1001,11 +1030,10 @@ impl Guard {
         drop(inherited);
         later.confirm(cut.tip, |a, b| reader.ancestor(a, b))?;
         self.reviewing(Progress::Distribution);
-        self.stopped_origin(target)?;
         // An old source may be retained for investigation, but it cannot
         // serve as a new independent distribution. Do not infer cause
         // remediation from the operator's candidate or a newer tip.
-        if read(&self.source)? != target {
+        if self.stopped_origin(target)? != target {
             return Err(super::unavailable("independent distribution has not pinned the corrected origin"));
         }
         self.reviewed_time(target, new_ms, super::super::freshness::now_ms()?, approved.original_end_ms)?;
@@ -1028,10 +1056,9 @@ impl Guard {
         // Reverify the exact marker and cause list after the last native
         // read. The owner may have received an additional fault mid-review.
         self.reviewing(Progress::FinalRecheck);
-        if approved.check(self, input)? != (target, export) || read(&self.source)? != target {
+        if approved.check(self, input)? != (target, export) || self.stopped_origin(target)? != target {
             return Err(super::unavailable("recovery originals changed after certificate review"));
         }
-        self.stopped_origin(target)?;
         self.reviewed_time(target, new_ms, super::super::freshness::now_ms()?, approved.original_end_ms)?;
         let final_cut = publication(reader)?;
         confirm_publication(cut, final_cut)?;
@@ -1104,6 +1131,44 @@ mod tests {
         assert!(!intent.exists());
         assert_eq!(fs::read(g.evidence.join("first")).unwrap(), b"other stop");
         assert!(g.permit().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopped_review_keeps_a_transient_distribution_conflict_between_daily_reads() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let files = kaspa_database::utils::get_kaspa_tempdir();
+        let mut observer = local(dir.path());
+        observer.source = files.path().join("distribution");
+        observer.seal(true).unwrap();
+        observer.publish_companion().unwrap();
+        let old = observer.manifest;
+        let first = ManifestV1 { expires_ms: 19, ..old };
+        observer.stop_conflict(old, first).unwrap();
+        let target = ManifestV1 { generation: old.generation + 1, previous: observer.operator, ..old };
+        let rejected = ManifestV1 { expires_ms: 18, ..old };
+        let original = |row: ManifestV1| observer.evidence.join(format!("conflicting-manifest-{}", row.digest().unwrap()));
+        let before = observer.clock.lock().unwrap().last_check;
+        fs::write(&observer.source, borsh::to_vec(&rejected).unwrap()).unwrap();
+
+        let mut cold = local(dir.path());
+        cold.source = observer.source.clone();
+        cold.held.store(true, std::sync::atomic::Ordering::Release);
+        assert!(cold.stopped_origin(target).is_err());
+        assert!(!original(rejected).exists());
+        let lease = cold.incident_inventory(super::super::Inventory::Review).unwrap();
+        assert!(observer.stopped_origin(target).is_err());
+        assert!(!original(rejected).exists());
+        drop(lease);
+
+        assert!(observer.stopped_origin(target).is_err());
+        fs::write(&observer.source, borsh::to_vec(&target).unwrap()).unwrap();
+        assert_eq!(observer.stopped_origin(target).unwrap(), target);
+        assert_eq!(observer.clock.lock().unwrap().last_check, before);
+        for row in [first, rejected] {
+            assert_eq!(fs::read(original(row)).unwrap(), borsh::to_vec(&(old, row)).unwrap());
+        }
+        assert!(observer.permit().is_err());
     }
 
     #[cfg(unix)]

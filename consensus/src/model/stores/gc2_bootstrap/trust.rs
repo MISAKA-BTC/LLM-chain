@@ -548,6 +548,28 @@ impl Guard {
         })
     }
 
+    // Called under the distribution inventory lease, including a fresh
+    // observation by the stopped owner between daily checks.
+    fn retain_distribution_conflict(&self, clock: &mut Clock, row: ManifestV1) -> io::Result<()> {
+        let old = self.manifest;
+        if row == old || (row.network, row.genesis, row.generation) != (old.network, old.genesis, old.generation) {
+            return Ok(());
+        }
+        clock.distribution_ok = false;
+        clock.candidate = None;
+        if !clock.pending_conflicts.contains(&row)
+            && let Err(error) = self.stop_conflict(old, row)
+        {
+            clock.pending_conflicts.try_reserve(1).map_err(|e| {
+                self.custody_loss.store(true, Ordering::Release);
+                io::Error::new(io::ErrorKind::OutOfMemory, e)
+            })?;
+            clock.pending_conflicts.push(row);
+            return Err(error);
+        }
+        Err(unavailable("conflicting local bootstrap manifest"))
+    }
+
     // Also check for independent conflicts while the local issuer is held.
     fn refresh_distribution(&self, bootstrap: bool, original_end: u64, observed: Option<u64>) -> io::Result<()> {
         let mut clock = self.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
@@ -573,22 +595,12 @@ impl Guard {
             clock.last_check = Some(Instant::now());
             clock.distribution_ok = false;
             clock.candidate = None;
-            match read(&self.source) {
+            let distributed = read(&self.source);
+            if let Ok(row) = &distributed {
+                self.retain_distribution_conflict(&mut clock, *row)?;
+            }
+            match distributed {
                 Ok(row) if row == self.manifest => clock.distribution_ok = true,
-                Ok(row) if row.network == self.manifest.network && row.genesis == self.manifest.genesis
-                    && row.generation == self.manifest.generation => {
-                    if !clock.pending_conflicts.contains(&row)
-                        && let Err(error) = self.stop_conflict(self.manifest, row)
-                    {
-                        clock.pending_conflicts.try_reserve(1).map_err(|e| {
-                            self.custody_loss.store(true, Ordering::Release);
-                            io::Error::new(io::ErrorKind::OutOfMemory, e)
-                        })?;
-                        clock.pending_conflicts.push(row);
-                        return Err(error);
-                    }
-                    return Err(unavailable("conflicting local bootstrap manifest"));
-                }
                 Ok(row) if matches!(row.transition(Some(&self.manifest)), Ok(Decision::Update)) => {
                     // A candidate never substitutes for the release, the
                     // independent operator pin, or staged history validation.

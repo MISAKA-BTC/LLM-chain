@@ -347,8 +347,7 @@ pub(super) fn recheck<'a>(
             // channel, not just on the operator's candidate path.
             let bytes = item.original.check(&guard.evidence.join(item.name))?;
             let cause = check_local_cause(guard.manifest, item.name, &bytes)?;
-            guard.stopped_origin(target)?;
-            if read(&guard.source)? != target {
+            if guard.stopped_origin(target)? != target {
                 return Err(super::super::unavailable("local distribution still points to the former generation"));
             }
             remaining.local(cause);
