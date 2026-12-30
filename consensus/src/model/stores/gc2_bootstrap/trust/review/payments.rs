@@ -6,7 +6,7 @@ mod live;
 mod protected;
 mod recompute;
 mod replay;
-use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwPayoutV2};
+use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwPayoutV2, external_payout::ReplayTotals};
 pub(super) use live::Live;
 pub(super) use replay::Recomputed;
 use std::collections::BTreeMap;
@@ -243,16 +243,45 @@ impl<'a> Opening<'a> {
         old: ManifestV1,
         corrected: ManifestV1,
         export: PaymentCut,
-    ) -> io::Result<(usize, BTreeMap<usize, recompute::Changes<'a>>)> {
+    ) -> io::Result<(usize, recompute::Projection<'a>)> {
         let (paid, path, installed) = self.payment_path(old, corrected, export)?;
         let changes = recompute::History::reconstruct(self, &path, old, corrected, export, installed)?;
         Ok((paid, changes))
     }
 
+    // Test-only archive fixtures have no native route. Derive their
+    // reference totals in snapshot order, independently of edge replay.
+    #[cfg(test)]
     fn recompute(self, old: ManifestV1, prior_root: Hash64, corrected: ManifestV1, export: PaymentCut) -> io::Result<usize> {
+        let snapshot = |view: External<'_>| {
+            let mut total = ReplayTotals::default();
+            for row in view.payouts {
+                total = total.with_event(&v2::LockRow { paid: None, ..*row })?;
+                if row.paid.is_some() {
+                    total = total.with_event(row)?;
+                }
+            }
+            Ok::<_, io::Error>(total)
+        };
+        let end = self.exported_external.map_or(self.corrected_external, |(_, rows)| rows);
+        let totals = [snapshot(self.prior_external)?, snapshot(self.corrected_external)?, snapshot(end)?];
+        self.recompute_observed(old, prior_root, corrected, export, totals)
+    }
+
+    fn recompute_observed(
+        self,
+        old: ManifestV1,
+        prior_root: Hash64,
+        corrected: ManifestV1,
+        export: PaymentCut,
+        observed: [ReplayTotals; 3],
+    ) -> io::Result<usize> {
         // Rebuild from this selected replay, never from a cached preflight.
         let compute = self.require_verifier()?;
-        let (paid, changes) = self.reconstruct(old, corrected, export)?;
+        let (paid, recompute::Projection { changes, balances }) = self.reconstruct(old, corrected, export)?;
+        if balances != observed {
+            return Err(invalid("replayed V2 obligations differ from original payout balances"));
+        }
         let prior = v2::Prefix { block: old.block, root: prior_root };
         let roots = export.roots();
         let mut pins = BTreeMap::new();
@@ -266,7 +295,7 @@ impl<'a> Opening<'a> {
         for payment in installed.payouts.iter().filter_map(|row| row.paid) {
             pin_root(&mut pins, payment.prefix)?;
         }
-        let history = recompute::History { prior, edges: self.payments, changes };
+        let history = recompute::History { prior, edges: self.payments, changes, balances };
         let observed =
             compute(old, corrected, export, &history, self.prior_external, self.corrected_external, self.exported_external)?;
         if observed == Hash64::default() || observed != self.key.commitment {

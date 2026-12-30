@@ -56,11 +56,19 @@ impl<'a> Changes<'a> {
     }
 }
 
+pub(super) struct Projection<'a> {
+    pub(super) changes: BTreeMap<usize, Changes<'a>>,
+    // Old, corrected and exported balances. These are V2-only and do
+    // not incorporate V1 reservations or the ordered coinbase drain.
+    pub(super) balances: [ReplayTotals; 3],
+}
+
 pub(super) struct History<'a> {
     // From the old native state, not the manifest's wrapped commitment.
     pub(super) prior: v2::Prefix,
     pub(super) edges: &'a [Edge<'a>],
     pub(super) changes: BTreeMap<usize, Changes<'a>>,
+    pub(super) balances: [ReplayTotals; 3],
 }
 
 #[derive(Default)]
@@ -70,6 +78,7 @@ struct Book<'a> {
     // takes effect when the accepting edge is reached.
     reservations: BTreeMap<Hash64, (Reservation<'a>, Option<&'a v2::Payment>)>,
     spent: Spent,
+    totals: ReplayTotals,
 }
 
 // One set per selected review, never a global cache. The accepting edge
@@ -115,6 +124,7 @@ impl<'a> Book<'a> {
         if self.reservations.insert(row.0.request.id()?, (row, None)).is_some() {
             return Err(invalid("replayed V2 reservation twice"));
         }
+        self.totals = self.totals.with_event(&row.unpaid())?;
         Ok(())
     }
 
@@ -125,6 +135,7 @@ impl<'a> Book<'a> {
             return Err(invalid("replayed external payment changed or already settled its lock"));
         }
         self.spent.consume(locked.0.intent_tx, receipt)?;
+        self.totals = self.totals.with_event(row)?;
         *paid = Some(receipt);
         Ok(receipt.daa)
     }
@@ -156,7 +167,7 @@ impl<'a> History<'a> {
         corrected: ManifestV1,
         export: PaymentCut,
         installed: External<'a>,
-    ) -> io::Result<BTreeMap<usize, Changes<'a>>> {
+    ) -> io::Result<Projection<'a>> {
         let mut book = Book::default();
         // These payments are already recorded at the prior origin. Consume
         // their inputs once, but never add them to a later block's flow.
@@ -169,6 +180,8 @@ impl<'a> History<'a> {
                 book.settle(row)?;
             }
         }
+        let prior = book.totals;
+        let mut at_anchor = None;
         let changes = Changes::at_blocks(installed, |block| path.get(&block).copied().filter(|&p| p != 0));
         let boundary = *path.get(&corrected.block).ok_or_else(|| invalid("missing recovery anchor in direct payment history"))?;
         // A detached tail has no native state walk. A per-row range check
@@ -200,11 +213,13 @@ impl<'a> History<'a> {
             if at == boundary {
                 observe(at, corrected.daa)?;
                 book.compare(opening.corrected_external)?;
+                at_anchor = Some(book.totals);
             }
         }
         observe(opening.payments.len(), export.daa)?;
         book.compare(installed)?;
-        Ok(changes)
+        let anchor = at_anchor.ok_or_else(|| invalid("missing corrected V2 payout balance"))?;
+        Ok(Projection { changes, balances: [prior, anchor, book.totals] })
     }
 }
 
@@ -303,6 +318,8 @@ fn recompute_carries_prior_payments_once_and_replays_each_later_settlement_befor
             corrected_external: External { locks: &[], payouts: &middle },
             exported_external: Some((cut.block, External { locks: &legacy, payouts: &end })),
             verifier: Some(|_, _, _, history, _, _, _| {
+                let balances = history.balances.map(|b| (b.rows(), b.pending(), b.held(), b.paid(), b.fees()));
+                assert_eq!(balances, [(1, 0, 0, 100, 3), (2, 1, 100, 100, 5), (2, 0, 0, 200, 6)]);
                 assert_eq!(history.edges.len(), 3);
                 assert_eq!(history.changes.len(), 2);
                 let locks = &history.changes[&1].reservations;

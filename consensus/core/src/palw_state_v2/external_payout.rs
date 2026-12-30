@@ -70,6 +70,40 @@ impl Totals {
         Ok(())
     }
 }
+/// Read-only arithmetic for replaying already opened V2 events. A paid
+/// row consumes an earlier reservation. The caller must verify identities
+/// and order separately. No policy, authorization or persisted codec is
+/// derived from these counters.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ReplayTotals(Totals);
+
+impl ReplayTotals {
+    pub fn with_event(mut self, row: &LockRow) -> io::Result<Self> {
+        self.0.apply(row)?;
+        Ok(self)
+    }
+
+    pub fn rows(self) -> u32 {
+        self.0.rows
+    }
+
+    pub fn pending(self) -> u32 {
+        self.0.pending
+    }
+
+    pub fn held(self) -> u128 {
+        self.0.held
+    }
+
+    pub fn paid(self) -> u128 {
+        self.0.paid
+    }
+
+    pub fn fees(self) -> u128 {
+        self.0.fees
+    }
+}
+
 fn decode(bytes: &[u8]) -> io::Result<(PayoutPolicy, Totals)> {
     let (p, t): (PayoutPolicy, Totals) = borsh::from_slice(bytes)?;
     if t.rows == 0 || !t.valid(&p) {
@@ -378,6 +412,12 @@ impl PayoutUses {
 /// caller supplies the original policy and both sides of the branch join.
 /// This does not authenticate a transaction or authorize a payment.
 pub fn check_retained_rows(policy: &PayoutPolicy, rows: &[LockRow]) -> io::Result<()> {
+    retained_totals(policy, rows).map(drop)
+}
+
+/// Same retained-row validation, returning its final checked counters
+/// only after the original capacity, input and nonce checks have passed.
+pub fn retained_totals(policy: &PayoutPolicy, rows: &[LockRow]) -> io::Result<ReplayTotals> {
     if rows.len() > policy.max_rows as usize || !policy.valid() {
         return Err(InvalidData.into());
     }
@@ -407,14 +447,23 @@ pub fn check_retained_rows(policy: &PayoutPolicy, rows: &[LockRow]) -> io::Resul
     if nonces.sorted().windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(InvalidData.into());
     }
-    Ok(())
+    Ok(ReplayTotals(totals))
 }
 
 impl PalwChainStateV2 {
     /// Cold-start / import only. Read the retained rows in primary-key order.
     /// The caller discards all observations if any row or the final totals fail.
-    pub fn visit_external_payouts_v2(&self, mut visit: impl FnMut(&PayoutPolicy, &LockRow) -> io::Result<()>) -> io::Result<()> {
-        let Some(route) = &self.kernel_route else { return Ok(()) };
+    pub fn visit_external_payouts_v2(&self, visit: impl FnMut(&PayoutPolicy, &LockRow) -> io::Result<()>) -> io::Result<()> {
+        self.review_external_payouts_v2(visit).map(drop)
+    }
+
+    /// Return the persisted totals only after the complete authenticated
+    /// walk agrees with them. An aborted visitor never yields a balance.
+    pub fn review_external_payouts_v2(
+        &self,
+        mut visit: impl FnMut(&PayoutPolicy, &LockRow) -> io::Result<()>,
+    ) -> io::Result<ReplayTotals> {
+        let Some(route) = &self.kernel_route else { return Ok(ReplayTotals::default()) };
         walk(route, |policy, row| {
             at_tip(self.last_point(), row)?;
             visit(policy, row)
@@ -434,20 +483,20 @@ pub(crate) fn check_selected_snapshot(
     route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
     tip: Option<&PalwBlockContextV2>,
 ) -> io::Result<()> {
-    walk(route, |_, row| at_tip(tip, row))
+    walk(route, |_, row| at_tip(tip, row)).map(drop)
 }
 
 pub(crate) fn check_snapshot(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> io::Result<()> {
-    walk(route, |_, _| Ok(()))
+    walk(route, |_, _| Ok(())).map(drop)
 }
 
 fn walk(
     route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
     mut visit: impl FnMut(&PayoutPolicy, &LockRow) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<ReplayTotals> {
     let mut rows = route.aux.range((TABLE, ROOT.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(ROOT)).peekable();
     if rows.peek().is_none() {
-        return Ok(());
+        return Ok(ReplayTotals::default());
     }
     let (p, expected) = decode(route.aux.get(&(TABLE, TOTAL.to_vec())).ok_or(InvalidData)?)?;
     if p.network.as_bytes() != route.header.policy.network_domain || 1 + 4 * u64::from(expected.rows) > route.aux.len() as u64 {
@@ -486,7 +535,7 @@ fn walk(
     if t != expected || count != 1 + 4 * u64::from(t.rows) {
         return Err(InvalidData.into());
     }
-    Ok(())
+    Ok(ReplayTotals(expected))
 }
 pub(super) fn check_delta(delta: &PalwStateDeltaV2, network: Option<Hash64>) -> Result<(), PalwStateV2Error> {
     validate_delta(delta, network).map_err(|error| super::external_settlement::local_or_invalid(error, PalwStateV2Error::DeltaMismatch("market payout replay")))
@@ -595,6 +644,33 @@ mod tests {
             paid: None,
         };
         (p, row)
+    }
+
+    #[test]
+    fn tx09_reviewed_balances_release_the_held_amount_once_and_keep_both_fees() {
+        let h = Hash64::from_u64_word;
+        let (policy, lock) = fixture();
+        let payment = Payment {
+            tx: h(14),
+            block: h(15),
+            daa: 15,
+            fee_tx: h(13),
+            fee_index: 1,
+            fee: 6,
+            prefix: Prefix { block: h(16), root: h(17) },
+        };
+        let paid = LockRow { paid: Some(payment), ..lock };
+        let empty = ReplayTotals::default();
+        assert!(empty.with_event(&paid).is_err());
+        let held = empty.with_event(&lock).unwrap();
+        assert_eq!((held.rows(), held.pending(), held.held(), held.paid(), held.fees()), (1, 1, 70, 0, 3));
+        assert_eq!(retained_totals(&policy, &[lock]).unwrap(), held);
+        let settled = held.with_event(&paid).unwrap();
+        assert_eq!((settled.rows(), settled.pending(), settled.held(), settled.paid(), settled.fees()), (1, 0, 0, 70, 9));
+        assert_eq!(retained_totals(&policy, &[paid]).unwrap(), settled);
+        assert!(settled.with_event(&paid).is_err());
+        let excess_fee = Payment { fee: policy.max_payout_fee + 1, ..payment };
+        assert!(retained_totals(&policy, &[LockRow { paid: Some(excess_fee), ..lock }]).is_err());
     }
 
     #[test]
@@ -743,6 +819,10 @@ mod tests {
         let mut seen = Vec::new();
         imported.visit_external_payouts_v2(|policy, item| { seen.push((*policy, *item)); Ok(()) }).unwrap();
         assert_eq!(seen, [(p, paid)]);
+        let native = imported.review_external_payouts_v2(|_, _| Ok(())).unwrap();
+        assert_eq!(native, retained_totals(&p, &[paid]).unwrap());
+        assert_eq!(native, ReplayTotals::default().with_event(&row).unwrap().with_event(&paid).unwrap());
+        assert!(imported.review_external_payouts_v2(|_, _| Err(InvalidData.into())).is_err());
         imported.last_point = Some(PalwBlockContextV2 { block: h(91), ..pay.point });
         imported.visit_external_payouts_v2(|_, _| Ok(())).unwrap();
         imported.last_point = Some(lock.point);

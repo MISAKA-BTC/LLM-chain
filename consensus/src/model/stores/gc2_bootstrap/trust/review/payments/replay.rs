@@ -7,6 +7,7 @@ use kaspa_consensus_core::api::Gc2ReviewedPaymentEdgeV3;
 pub(super) struct Observed {
     locks: Vec<v1::LockRow>,
     payouts: Vec<v2::LockRow>,
+    totals: ReplayTotals,
 }
 
 impl Observed {
@@ -24,15 +25,15 @@ fn reserved<T>(count: usize) -> io::Result<Vec<T>> {
 // Read the selected inventory in native key order. Retain an archived
 // row only if its reservation lies beyond a displaced export's join.
 // Archived and selected keys may interleave, even for a single block.
-fn observed_rows<T: Copy + Eq>(
+fn observed_rows<T: Copy + Eq, R>(
     archive: &[T],
     selected: impl Fn(&T) -> bool,
-    visit: impl FnOnce(&mut dyn FnMut(&T) -> io::Result<()>) -> io::Result<()>,
-) -> io::Result<Vec<T>> {
+    visit: impl FnOnce(&mut dyn FnMut(&T) -> io::Result<()>) -> io::Result<R>,
+) -> io::Result<(Vec<T>, R)> {
     let mut result = reserved(archive.len())?;
     let mut expected = archive.iter().enumerate().filter(|(_, row)| selected(row));
     let mut rejected = false;
-    visit(&mut |row| {
+    let checked = visit(&mut |row| {
         let Some((index, _)) = expected.next().filter(|(_, original)| !rejected && *original == row) else {
             rejected = true;
             return Err(invalid("external obligation differs from independent recovery history"));
@@ -45,37 +46,38 @@ fn observed_rows<T: Copy + Eq>(
         return Err(invalid("external obligations or payments missing from selected recovery state"));
     }
     result.extend_from_slice(&archive[result.len()..]);
-    Ok(result)
+    Ok((result, checked))
 }
 
 impl External<'_> {
+    #[cfg(test)]
     pub(super) fn observe(
         self,
         locks: impl FnOnce(&mut dyn FnMut(&v1::LockRow) -> io::Result<()>) -> io::Result<()>,
         payouts: impl FnOnce(&mut dyn FnMut(&v2::LockRow) -> io::Result<()>) -> io::Result<()>,
     ) -> io::Result<Observed> {
-        self.observe_prefix(None, locks, payouts)
+        self.observe_prefix(None, locks, |visit| payouts(visit).map(|_| ReplayTotals::default()))
     }
 
     fn observe_prefix(
         self,
         selected: Option<&BTreeSet<Hash64>>,
         locks: impl FnOnce(&mut dyn FnMut(&v1::LockRow) -> io::Result<()>) -> io::Result<()>,
-        payouts: impl FnOnce(&mut dyn FnMut(&v2::LockRow) -> io::Result<()>) -> io::Result<()>,
+        payouts: impl FnOnce(&mut dyn FnMut(&v2::LockRow) -> io::Result<()>) -> io::Result<ReplayTotals>,
     ) -> io::Result<Observed> {
         let retained = |block| selected.is_none_or(|blocks| blocks.contains(&block));
         // The selected lower bound includes every paid transaction.
         // Only unpaid reservations can be absent from the shared prefix.
-        Ok(Observed {
-            locks: observed_rows(self.locks, |row| retained(row.block), locks)?,
-            payouts: observed_rows(self.payouts, |row| row.paid.is_some() || retained(row.block), payouts)?,
-        })
+        let (locks, ()) = observed_rows(self.locks, |row| retained(row.block), locks)?;
+        let (payouts, totals) = observed_rows(self.payouts, |row| row.paid.is_some() || retained(row.block), payouts)?;
+        Ok(Observed { locks, payouts, totals })
     }
 
     pub(super) fn exact(self, state: &PalwChainStateV2) -> io::Result<Observed> {
-        self.observe(
+        self.observe_prefix(
+            None,
             |visit| state.visit_external_locks_v1(|_, row| visit(row)),
-            |visit| state.visit_external_payouts_v2(|_, row| visit(row)),
+            |visit| state.review_external_payouts_v2(|_, row| visit(row)),
         )
     }
 }
@@ -140,7 +142,7 @@ impl Joined {
         export: PaymentCut,
         lock_policy: impl FnOnce(u64) -> Option<v1::LockPolicy>,
         payout_policy: impl FnOnce(u64) -> Option<v2::PayoutPolicy>,
-    ) -> io::Result<()> {
+    ) -> io::Result<ReplayTotals> {
         use kaspa_consensus_core::palw_state_v2::{external_lock, external_payout};
         let first_detached = |rows: &mut dyn Iterator<Item = (Hash64, u64, Hash64)>| -> io::Result<Option<(u64, Hash64)>> {
             let mut first = None;
@@ -171,9 +173,21 @@ impl Joined {
                 .payouts
                 .or_else(|| payout_policy(at).filter(|p| p.id() == id))
                 .ok_or_else(|| super::super::super::unavailable("missing original V2 recovery payout policy"))?;
-            external_payout::check_retained_rows(&policy, &self.rows.payouts)?;
+            let archive = external_payout::retained_totals(&policy, &self.rows.payouts)?;
+            // The last common state already includes every payment.
+            // Only unpaid reservations can extend its balance here.
+            let exported = self
+                .rows
+                .payouts
+                .iter()
+                .filter(|row| row.paid.is_none() && !selected.contains(&row.block))
+                .try_fold(self.rows.totals, ReplayTotals::with_event)?;
+            if exported != archive {
+                return Err(invalid("detached reservations disagree with selected parent totals"));
+            }
+            return Ok(exported);
         }
-        Ok(())
+        Ok(self.rows.totals)
     }
 }
 
@@ -207,7 +221,7 @@ fn selected_parent(
                     })
                 },
                 |visit| {
-                    state.visit_external_payouts_v2(|policy, row| {
+                    state.review_external_payouts_v2(|policy, row| {
                         payouts = Some(*policy);
                         visit(row)
                     })
@@ -322,7 +336,13 @@ impl<'a> Replay<'a> {
         {
             return Err(invalid("native payment openings changed before verification"));
         }
-        let required = observed.recompute(self.old, self.prior_root, self.corrected, self.export)?;
+        let required = observed.recompute_observed(
+            self.old,
+            self.prior_root,
+            self.corrected,
+            self.export,
+            [self.prior.totals, self.target.totals, self.installed.totals],
+        )?;
         Ok(Recomputed {
             key: self.opening.key,
             cut: current,
@@ -459,7 +479,7 @@ impl<'a> Opening<'a> {
         };
         guard.reviewing(Progress::ExternalPayments);
         let join = selected_parent(reader, cut, *through, *archived, selected)?;
-        join.check_detached(
+        let exported_totals = join.check_detached(
             selected,
             export,
             |daa| params.market_lock_policy_at(daa),
@@ -482,7 +502,13 @@ impl<'a> Opening<'a> {
             exported_external: Some((export.block, observed_rows.rows())),
         };
         guard.reviewing(Progress::PaidCommitment);
-        let required = observed.recompute(guard.manifest, prior_root, target, export)?;
+        let required = observed.recompute_observed(
+            guard.manifest,
+            prior_root,
+            target,
+            export,
+            [prior.totals, corrected.totals, exported_totals],
+        )?;
         let checked = Recomputed { key: self.key, cut, roots: export.roots(), prior_root, authenticated, required };
         Ok((prefix, checked))
     }
@@ -608,6 +634,15 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
         authenticated: 10,
     };
     assert_eq!(observed().verify(cut).unwrap().required, 1);
+    // Even an exact edge and matching rows cannot carry a stale total
+    // from another visit of any of the three authenticated points.
+    let stale = ReplayTotals::default().with_event(&payout_fixture().0).unwrap();
+    for at in 0..3 {
+        let mut changed = observed();
+        changed.opening.verifier = Some(|_, _, _, _, _, _, _| panic!("unmatched totals reached the release verifier"));
+        [&mut changed.prior, &mut changed.target, &mut changed.installed][at].totals = stale;
+        assert!(changed.verify(cut).is_err());
+    }
     let mut stale_root = observed();
     stale_root.prior_root = old.roots.state;
     assert!(stale_root.verify(cut).is_err());
@@ -945,7 +980,11 @@ fn displaced_recomputation_reopens_paid_and_pending_rows_at_the_join_and_retains
     // The paid lock does not appear in the set of pending lock blocks.
     assert_eq!(selected, BTreeSet::from([join]));
     let inspect = |v1: &[v1::LockRow], v2: &[v2::LockRow]| {
-        archive.observe_prefix(Some(&selected), |visit| v1.iter().try_for_each(visit), |visit| v2.iter().try_for_each(visit))
+        archive.observe_prefix(
+            Some(&selected),
+            |visit| v1.iter().try_for_each(visit),
+            |visit| v2.iter().try_for_each(visit).map(|_| ReplayTotals::default()),
+        )
     };
     let pending = [locks[1]];
     let current = [payouts[0], payouts[2]];
@@ -1009,10 +1048,11 @@ fn detached_reservations_recheck_shared_fee_inputs_and_wait_for_the_exact_origin
         daa: shared.daa,
         locks: None,
         payouts: Some(policy),
-        rows: Observed { locks: vec![], payouts: vec![later, shared] },
+        rows: Observed { locks: vec![], payouts: vec![later, shared], totals: ReplayTotals::default().with_event(&shared).unwrap() },
     };
     let inspect = |join: &Joined| join.check_detached(&selected, cut, |_| panic!(), |_| panic!());
-    inspect(&join).unwrap();
+    let restored = inspect(&join).unwrap();
+    assert_eq!((restored.pending(), restored.held(), restored.paid(), restored.fees()), (2, 200, 0, 4));
     for changed in [
         v2::LockRow { fee_tx: shared.fee_tx, ..later },
         v2::LockRow { intent_tx: shared.intent_tx, ..later },
@@ -1024,6 +1064,8 @@ fn detached_reservations_recheck_shared_fee_inputs_and_wait_for_the_exact_origin
         assert!(inspect(&join).is_err());
     }
     join.rows.payouts[0] = later;
+    join.rows.totals = ReplayTotals::default();
+    assert!(inspect(&join).is_err());
     join.payouts = None;
     join.daa -= 1;
     for missing in [None, Some(v2::PayoutPolicy { max_amount: 101, ..policy })] {
@@ -1079,7 +1121,7 @@ fn detached_legacy_source_uses_the_retained_commitment_without_guessing_an_index
             daa: shared.daa,
             locks: Some(policy),
             payouts: None,
-            rows: Observed { locks: vec![later, shared], payouts: vec![] },
+            rows: Observed { locks: vec![later, shared], payouts: vec![], totals: ReplayTotals::default() },
         };
         assert_eq!(join.check_detached(&selected, cut, |_| panic!(), |_| panic!()).is_ok(), index == 1);
     }
