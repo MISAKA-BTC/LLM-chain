@@ -2348,7 +2348,15 @@ impl VirtualStateProcessor {
                     {
                         let deposit=record.deposit();
                         ctx.gc2_court_records.push(record);
-                        if !state.gc2_court_trial_v3(pov_daa_score,&ctx.gc2_court_records).map_err(|_|unavailable())? {
+                        // A resolved capacity notice or replacement may no
+                        // longer be located by the ordinary supplier rows.
+                        // Reopen only this trial's new funding before escrow.
+                        if !state.gc2_court_trial_v3(pov_daa_score,&ctx.gc2_court_records).map_err(|_|unavailable())?
+                            || !state.gc2_court_carrier_funding_v3(
+                                ctx.gc2_court_records.last().ok_or_else(unavailable)?,
+                                |block| self.gc2_fee_origin_v3(selected_parent, block),
+                            ).map_err(|_|unavailable())?
+                        {
                             ctx.gc2_court_records.pop();
                         } else if let Some((outpoint,gross,script))=deposit {
                             let entry=UtxoEntry::new(gross,script,pov_daa_score,false);

@@ -108,23 +108,25 @@ fn request(
     Ok(positions.len())
 }
 
-fn check_request_marker(
-    state: &State,
-    selected: &Selected,
-    at: Observed,
-    chain: [u8; 64],
-    body: &Block,
-    packet: &[u8],
-) -> io::Result<()> {
-    let end = state.qf1_deadlines(selected.claim).and_then(|c| c.hard_until.checked_add(1)).ok_or_else(invalid)?;
-    let marker = retained_request_marker(chain, selected.claim, selected.original.block, end, packet).ok_or_else(invalid)?;
-    if at.block != body.hash() || qf1_marker(body) != Some(marker) {
-        return Err(invalid());
-    }
-    Ok(())
-}
-
 impl State {
+    /// Reopen the authenticated request at its original hard deadline.
+    /// A paid capacity notice may have no booked supplier or observed turn.
+    pub fn check_gc2_material_request_marker_v3(
+        &self,
+        selected: &Selected,
+        block: Hash64,
+        chain: [u8; 64],
+        body: &Block,
+        packet: &[u8],
+    ) -> io::Result<()> {
+        let end = self.qf1_deadlines(selected.claim).and_then(|c| c.hard_until.checked_add(1)).ok_or_else(invalid)?;
+        let marker = retained_request_marker(chain, selected.claim, selected.original.block, end, packet).ok_or_else(invalid)?;
+        if block != body.hash() || qf1_marker(body) != Some(marker) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     /// The full attempt and original slot remain in the authenticated
     /// source after the body is released. Never consult the current slot.
     pub fn gc2_post_custody_reference_v3(&self, row: &Selected) -> io::Result<Moe2AwardReference> {
@@ -171,7 +173,7 @@ impl court::MaterialAccount {
             self.selected_reply(state, selected.claim, at, body)?;
             return Ok(0);
         }
-        check_request_marker(state, selected, at, chain, body, packet)?;
+        state.check_gc2_material_request_marker_v3(selected, at.block, chain, body, packet)?;
         self.post_custody_request(state, selected.claim, at, packet)
     }
 
@@ -195,7 +197,7 @@ impl court::MaterialAccount {
         let claim = selected.claim;
         let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
         original.request_terms(selected.original.block, claim).ok_or_else(invalid)?;
-        check_request_marker(state, selected, at, chain, body, packet)?;
+        state.check_gc2_material_request_marker_v3(selected, at.block, chain, body, packet)?;
         request(state, claim, at, packet, |actor, pos| {
             let duty = self.duties.get(&actor).ok_or_else(invalid)?;
             let case: PanelMaterialCase = get(route, material_key(claim, actor))?.ok_or_else(invalid)?;

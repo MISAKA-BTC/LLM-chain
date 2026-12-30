@@ -154,6 +154,14 @@ pub(super) fn deposit_rows(
     matched.then_some(payment.fees).ok_or_else(invalid)
 }
 
+pub(super) fn check_capacity_fees(entries: &[Entry], at: usize, block: Hash64, claim: Hash64, fees: Charges) -> io::Result<()> {
+    let payment = NativeFees::read(entries, block, claim, false)?;
+    if payment.last >= at || payment.fees != fees || fees.1.is_none() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub(super) struct NativeFees {
     claim: Hash64,
     response: bool,

@@ -48,6 +48,16 @@ pub(super) fn check_packet(
     Ok(())
 }
 
+// A capacity notice is limited to a single retained coordinate. A
+// supplied packet has its own proof and marker and is checked separately.
+fn capacity_request(claim: Hash64, position: PublicOpening, payload: &[u8]) -> io::Result<bool> {
+    let Some(batch) = PublicOpening::read_retained_batch(claim, payload) else { return Ok(false) };
+    if batch.as_slice() != [position] {
+        return Err(invalid("Court capacity fee names another coordinate"));
+    }
+    Ok(true)
+}
+
 impl History<'_> {
     pub(super) fn direct_deposits(
         &mut self,
@@ -59,7 +69,7 @@ impl History<'_> {
     ) -> io::Result<()> {
         let floor = self.selected.court_history_floor_v3();
         let mut reference = origin.map(|(reference, _)| reference);
-        state.visit_gc2_direct_deposits_v3(row.claim, |case, position, paid, extra| {
+        state.visit_gc2_non_supplier_fees_v3(row.claim, |case, position, paid, extra, notice| {
             let block = case.request_block();
             let end = case.deadline();
             if block == row.original.block || end <= row.original.daa {
@@ -72,7 +82,7 @@ impl History<'_> {
             } else {
                 // Missing archived bytes never establish a spend. Only a
                 // strict upper bound or the actual header permits pruning.
-                if end <= floor.1 {
+                if end <= floor.1 || notice.is_some_and(|daa| daa < floor.1) {
                     return Ok(());
                 }
                 let header = self.vp.headers_store.get_header(block).map_err(reader_store_io_error)?;
@@ -97,7 +107,21 @@ impl History<'_> {
             };
             let txs = &body.transactions;
             let (main, auxiliary) = material_transactions(source, txs, false)?;
-            check_packet(state, row.claim, case, position, &main.payload, retained)?;
+            if let Some(lodged) = notice {
+                // An exhausted request can be a coordinate or an offered
+                // opening. Neither installed a part or answered a duty.
+                if lodged != daa || extra.is_none() {
+                    return Err(invalid("Court capacity fee lacks its original position or reference"));
+                }
+                if capacity_request(row.claim, position, &main.payload)? {
+                    let chain = self.vp.palw_network_domain_v2().as_bytes();
+                    state.check_gc2_material_request_marker_v3(&row, block, chain, &body, &main.payload)?;
+                } else {
+                    check_packet(state, row.claim, case, position, &main.payload, false)?;
+                }
+            } else {
+                check_packet(state, row.claim, case, position, &main.payload, retained)?;
+            }
             let main = material::signed_leg(txs, main, paid)?;
             let extra = extra.map(|payment| material::signed_leg(txs, auxiliary, payment)).transpose()?;
             match order {
@@ -124,6 +148,21 @@ impl History<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capacity_notice_keeps_its_single_coordinate_separate_from_an_offered_delivery() {
+        use kaspa_consensus_core::palw_qf1::TreeKind;
+        let claim = Hash64::from_u64_word(1);
+        let first = PublicOpening { tree: TreeKind::Trace, index: 0, tile: None };
+        let second = PublicOpening { index: 1, ..first };
+        let request = PublicOpening::retained_batch(claim, &[first]).unwrap();
+        let batch = PublicOpening::retained_batch(claim, &[first, second]).unwrap();
+        assert!(capacity_request(claim, first, &request).unwrap());
+        assert!(capacity_request(claim, second, &request).is_err());
+        assert!(capacity_request(claim, first, &batch).is_err());
+        let supplied = first.supplied_packet(claim, &[0, 1, 5]).unwrap();
+        assert!(!capacity_request(claim, first, &supplied).unwrap());
+    }
 
     #[test]
     fn direct_deposit_reopens_the_outgoing_floor_edge_without_moving_the_deadline() {

@@ -95,6 +95,10 @@ fn conflicts<D: Deref<Target = PalwStateDeltaV2>>(
     {
         return Err(invalid());
     }
+    // The actual fee pair survives resolution of a capacity notice.
+    if exhaustion::written(parent, &delta.entries, block, delta.point.daa_score, false)?.is_some() {
+        return Ok(true);
+    }
     // Initial deliveries and timely replies already have their own
     // payment indices. An unrelated fee is not a replacement.
     let pending = |claim, actor| {
@@ -125,6 +129,23 @@ fn conflicts<D: Deref<Target = PalwStateDeltaV2>>(
 }
 
 impl State {
+    /// Only the new carrier of a successfully rehearsed prefix is
+    /// incremental. Its ordinary input and (on First) the dedicated
+    /// input and retired output are separate from all earlier notices.
+    pub fn gc2_court_carrier_funding_v3<D: Deref<Target = PalwStateDeltaV2>>(
+        &self,
+        record: &court::accepted::Carrier,
+        mut read: impl FnMut(Hash64) -> io::Result<D>,
+    ) -> io::Result<bool> {
+        let parent = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        for id in [Some(record.ordinary), record.locked.map(|p| p.0), record.retired_deposit_source()?].into_iter().flatten() {
+            if conflicts(parent, id, &mut read)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Candidate preparation uses the parent index. A new deposit in
     /// this block is already checked against the final child by Spent.
     pub fn check_gc2_new_funding_v3<D: Deref<Target = PalwStateDeltaV2>>(
@@ -148,7 +169,7 @@ impl State {
                 _ => Error::NativeContextUnavailable(Fault::HistoryUnavailable),
             })?;
             if used {
-                return Err(Error::DeltaMismatch("GC2 funding reuses a selected replacement input"));
+                return Err(Error::DeltaMismatch("GC2 funding reuses a selected material input"));
             }
         }
         Ok(())

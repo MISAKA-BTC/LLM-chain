@@ -11,6 +11,7 @@ use crate::palw_state_v2::PalwBondKeyV2;
 use crate::tx::TransactionOutpoint;
 
 mod direct;
+mod exhaustion;
 mod fee_index;
 pub(super) mod funding;
 mod payments;
@@ -251,7 +252,11 @@ pub(super) fn check_material_changes(route: &Route, entries: &[Entry], now: Obse
     use super::super::{OPENING_BYTES, OPENING_COUNT, OPENING_PART, shared_openings, shared_parameters};
     let tags = [OPENING_BYTES, OPENING_PART, shared_openings::RECORD, shared_openings::NODE, shared_parameters::LINK];
     let mut checked = BTreeSet::new();
-    let mut deposited = false;
+    let notice = exhaustion::written(route, entries, now.block, now.daa, true)?;
+    if let Some((claim, fees)) = notice {
+        spent.deposit(route, claim, fees)?;
+    }
+    let mut deposited = notice.is_some();
     for (i, entry) in entries.iter().enumerate() {
         let Entry::KernelRouteRow { table: TABLE, key: k, old, new: Some(bytes) } = entry else { continue };
         if !tags.iter().any(|tag| k.starts_with(tag.as_slice())) {

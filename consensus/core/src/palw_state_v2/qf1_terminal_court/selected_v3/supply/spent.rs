@@ -33,6 +33,9 @@ impl Spent {
     pub(super) fn append_snapshot(&mut self, route: &Route, claim: Hash64, account: &court::MaterialAccount) -> io::Result<()> {
         let start = self.inputs.len();
         direct::visit(route, claim, |_, _, main, extra| self.deposit(route, claim, (debit(main)?, extra.map(debit).transpose()?)))?;
+        if let Some(notice) = exhaustion::current(route, claim)? {
+            self.deposit(route, claim, notice.fees()?)?;
+        }
         self.append_from(account, start)
     }
 
@@ -333,6 +336,12 @@ fn check_debits(route: &Route, conflicts: impl Fn(Hash64, PaidAt, Hash64, Transa
     // separately against the original selected delta.
     // Skip claims with no coordinates and leave other profiles alone.
     if rows(route, CLAIM).next().is_some() {
+        exhaustion::visit(route, |claim, block, leg| {
+            if conflicts(claim, PaidAt::Direct(block), leg.transaction, leg.input)? {
+                return Err(invalid());
+            }
+            Ok(())
+        })?;
         let first = (TABLE, OPENING_COUNT.to_vec());
         for ((_, k), _) in route.aux.range(first..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(OPENING_COUNT)) {
             let Ok(id) = k[OPENING_COUNT.len()..].try_into() else { continue };

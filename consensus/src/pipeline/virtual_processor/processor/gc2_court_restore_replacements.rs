@@ -103,7 +103,7 @@ fn eligible(
 impl VirtualStateProcessor {
     // The selected parent owns the fee row. Open only that block's
     // retained delta and keep its native lease until the comparison.
-    pub(in super::super::super::super) fn gc2_fee_origin_v3(
+    pub(in crate::pipeline::virtual_processor) fn gc2_fee_origin_v3(
         &self,
         parent: Hash64,
         block: Hash64,
