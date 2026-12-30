@@ -125,6 +125,25 @@ impl<'a> Settlements<'a> {
         Ok(())
     }
 
+    // Ordinary updates can separate two recoveries. A reservation present
+    // at some, but not all, selected predecessor pins was accepted after
+    // the first pin, even if neither paid projection contains its edge.
+    // Count each accepting block once per pin. Never use a potentially
+    // displaced export as evidence that a prior reservation was absent.
+    fn between_reviews<I: Iterator<Item = Hash64>>(&self, blocks: impl Fn(Snapshot<'a>) -> I) -> io::Result<BTreeSet<Hash64>> {
+        if self.prior_roots.len() < 2 {
+            return Ok(BTreeSet::new());
+        }
+        let mut counts = BTreeMap::<Hash64, usize>::new();
+        for predecessor in self.prior_roots.keys() {
+            let point = self.snapshots.get(predecessor).ok_or_else(|| invalid("missing reviewed predecessor obligations"))?;
+            for block in blocks(*point).collect::<BTreeSet<_>>() {
+                *counts.entry(block).or_default() += 1;
+            }
+        }
+        Ok(counts.into_iter().filter_map(|(block, count)| (count < self.prior_roots.len()).then_some(block)).collect())
+    }
+
     // A later payment of a formerly pending row can refer to another
     // generation's intermediate point. Group across all archives before
     // reading the first point, and never include orphaned reservations.
@@ -151,15 +170,31 @@ impl<'a> Settlements<'a> {
                 rows.payouts.iter().filter(move |row| row.paid.is_some() || selected.is_none_or(|set| set.contains(&row.block)))
             })
         };
+        let introduced = self.between_reviews(|point| point.rows.iter().map(|row| row.block))?;
+        let mut groups = BTreeMap::new();
         let mut reservations = BTreeSet::new();
         for row in retained() {
             if let Some(point) = self.snapshots.get(&row.block) {
                 check_reservation(point.block, point.daa, point.payout(row.request.id()?)?, row)?;
+            } else if introduced.contains(&row.block) {
+                groups.entry(row.block).or_insert_with(Requests::new);
             } else {
                 reservations.insert(row.block);
             }
+            // A reservation can already be paid at its first appearance
+            // in a later archive. No earlier pending row would have put
+            // this settlement in self.later. A later receipt may also
+            // have been signed before the first snapshot of this lock.
+            if introduced.contains(&row.block)
+                && let Some((receipt, _)) = self.receipts.get(&row.request.id()?)
+            {
+                for block in [receipt.prefix.block, receipt.block] {
+                    if wanted.remove(&block) {
+                        groups.entry(block).or_insert_with(Requests::new);
+                    }
+                }
+            }
         }
-        let mut groups = BTreeMap::new();
         for path in &self.replayed {
             if wanted.is_empty() && reservations.is_empty() {
                 break;
@@ -171,8 +206,7 @@ impl<'a> Settlements<'a> {
                 }
             }
         }
-        // Only open archived reservations on a retained edge. A matching
-        // request in a later settlement cannot extend the replay window
+        // A matching request alone cannot extend the replay window
         // backwards past the first approved point.
         for row in retained() {
             if let Some(group) = groups.get_mut(&row.block) {
@@ -286,6 +320,13 @@ impl<'a> Settlements<'a> {
             }
             if let Some(locks) = wanted.remove(&edge.block) {
                 groups.insert(edge.block, locks);
+            }
+        }
+        if !wanted.is_empty() {
+            for block in self.between_reviews(|point| point.locks.iter().map(|row| row.block))? {
+                if let Some(locks) = wanted.remove(&block) {
+                    groups.insert(block, locks);
+                }
             }
         }
         // A replacement can be on a new branch outside every old
@@ -518,6 +559,79 @@ mod tests {
             assert_eq!(collect(&mut history).is_ok(), valid);
             if valid {
                 assert!(history.plan(&origins, |_, _| panic!()).unwrap().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_updates_between_recoveries_reopen_new_reservations_signatures_and_payments() {
+        let h = Hash64::from_u64_word;
+        let (lock, receipt) = payout_fixture();
+        let paid = v2::LockRow { paid: Some(receipt), ..lock };
+        let pending = v2::LockRow { request: v2::Request { nonce: 2, source: h(61), ..lock.request }, ..lock };
+        let earlier = v2::LockRow { request: v2::Request { nonce: 3, source: h(62), ..lock.request }, block: h(63), daa: 9, ..lock };
+        let legacy = legacy_fixture(lock);
+        let prior =
+            v1::LockRow { request: v1::Request { nonce: 2, ..legacy.request }, block: earlier.block, daa: earlier.daa, ..legacy };
+        let first = Snapshot { block: h(70), daa: 10, locks: &[prior], rows: &[earlier] };
+        let mut rows = [paid, pending, earlier];
+        let mut locks = [legacy, prior];
+        rows.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+        locks.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+        let last = Snapshot { block: h(71), daa: 16, locks: &locks, rows: &rows };
+        let origins =
+            [first, last].map(|point| Inherited::Selected(External { locks: point.locks, payouts: point.rows }, point.block));
+        let id = lock.request.id().unwrap();
+        // Two reservations in the same block count once per predecessor.
+        // Neither export has a payment edge in the ordinary update interval.
+        for order in [[first, last], [last, first]] {
+            let mut ledger = Settlements::default();
+            for point in order {
+                let prefix = v2::Prefix { block: point.block, root: h(point.daa + 100) };
+                let reviewed = ReviewedPoints { roots: ReviewedRoots { anchor: prefix, export: prefix }, snapshots: [point; 3] };
+                ledger.bind_replay(reviewed, prefix.root, &[]).unwrap();
+            }
+            for origin in &origins {
+                origin
+                    .inspect(
+                        |key| Ok(locks.iter().copied().find(|row| row.request.id().unwrap() == key)),
+                        |key| Ok(rows.iter().copied().find(|row| row.request.id().unwrap() == key)),
+                        &mut ledger,
+                    )
+                    .unwrap();
+            }
+            assert!(ledger.later.is_empty());
+            let legacy_points = ledger.retained_locks(&origins).unwrap();
+            assert_eq!(legacy_points.len(), 1);
+            assert_eq!(legacy_points[&legacy.block][&legacy.request.id().unwrap()], &legacy);
+            let points = ledger.plan(&origins, |_, _| panic!()).unwrap();
+            assert_eq!(points.len(), 3);
+            assert_eq!(points[&lock.block].len(), 2);
+            let check = |block, root, daa, row| {
+                check_opening(block, &points[&block], block, root, daa, |key| Ok(if key == id { row } else { Some(pending) }))
+            };
+            check(lock.block, h(72), lock.daa, Some(lock)).unwrap();
+            check(receipt.prefix.block, receipt.prefix.root, 14, Some(lock)).unwrap();
+            check(receipt.block, h(73), receipt.daa, Some(paid)).unwrap();
+            assert!(check(lock.block, h(72), lock.daa, Some(paid)).is_err());
+            assert!(check(receipt.prefix.block, h(74), 14, Some(lock)).is_err());
+            assert!(check(receipt.block, h(73), receipt.daa, None).is_err());
+
+            // Signed in the same interval, but only paid after the
+            // second protected snapshot. No older archive edge exists.
+            let later = v2::Payment {
+                tx: h(75),
+                fee_tx: h(76),
+                block: h(77),
+                daa: 17,
+                prefix: v2::Prefix { block: h(78), root: h(79) },
+                ..receipt
+            };
+            let request = pending.request.id().unwrap();
+            ledger.record(last.block, request, &pending, later).unwrap();
+            let points = ledger.plan(&origins, |_, _| panic!()).unwrap();
+            for block in [later.prefix.block, later.block] {
+                assert!(points[&block].contains_key(&request));
             }
         }
     }
