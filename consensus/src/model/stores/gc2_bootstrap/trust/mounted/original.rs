@@ -16,14 +16,17 @@ pub(super) fn limits(guard: &Guard, params: &Params, native: &dyn ConsensusApi, 
     Ok((cap, profile.manifest().certification.max_certificate_bytes))
 }
 
-pub(super) struct Interrupted(Option<File>);
+pub(super) struct Interrupted {
+    partial: Option<File>,
+    local_branch: Option<Hash64>,
+}
 
 impl Interrupted {
     pub(super) fn before_header(path: &Path, issuer: ManifestV1, id: Hash64) -> io::Result<Option<Self>> {
         let stat = match fs::symlink_metadata(path) {
             Ok(m) if m.is_file() => m,
             Ok(_) => return Err(invalid("invalid interrupted notice file")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Some(Self(None))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Some(Self { partial: None, local_branch: None })),
             Err(e) => return Err(e),
         };
         // Do not consult a mounted header if the local one is complete.
@@ -37,17 +40,33 @@ impl Interrupted {
         if prefix(&mut file, issuer, id, u32::MAX).is_ok() {
             return Ok(None);
         }
+        // A partial header can still contain the complete local branch.
+        // Never assemble a branch from fragments of two observations.
+        let local_branch = if stat.len() >= borsh::object_length(&(issuer, id, Hash64::default()))? as u64 {
+            use std::io::Seek;
+            file.rewind()?;
+            if ManifestV1::deserialize_reader(&mut file)? != issuer || Hash64::deserialize_reader(&mut file)? != id {
+                return Err(invalid("interrupted notice has another owner or cause"));
+            }
+            let branch = Hash64::deserialize_reader(&mut file)?;
+            if branch == Hash64::default() {
+                return Err(invalid("interrupted notice lacks a local branch"));
+            }
+            Some(branch)
+        } else {
+            None
+        };
         same(&file, path)?;
-        Ok(Some(Self(Some(file))))
+        Ok(Some(Self { partial: Some(file), local_branch }))
     }
 
     pub(super) fn reacquire(
         self,
         guard: &Guard,
         id: Hash64,
-        cap: u32,
-        frame: u32,
+        (cap, frame): (u32, u32),
         approval: Option<(&str, u64)>,
+        local_reference: impl FnOnce(Hash64) -> io::Result<Hash64>,
         replay: impl FnOnce(Hash64, Option<Location>, Hash64, &[u8]) -> io::Result<()>,
     ) -> io::Result<Hash64> {
         if !guard.is_held() || approval.is_none() && !guard.published.load(Ordering::Acquire) {
@@ -63,6 +82,10 @@ impl Interrupted {
         same(&original, &path)?;
         inbox.with_envelope(guard, id, &path, cap, frame, |body, position, branch, paid| {
             same(&original, &path)?;
+            let (branch, paid) = match self.local_branch {
+                Some(local) => (local, local_reference(local)?),
+                None => (branch, paid),
+            };
             let len = u32::try_from(body.len()).map_err(|_| invalid("oversized mounted notice original"))?;
             let header = borsh::to_vec(&(guard.manifest, id, branch, position, guard.manifest.roots.liabilities, paid, len))?;
             if let Some((digest, bytes)) = approval {
@@ -71,7 +94,7 @@ impl Interrupted {
                 }
                 verify_review_original(digest, guard.manifest, id, branch, position, paid, &body)?;
             }
-            guard.restore_notice_suffix(id, self.0.as_ref(), &header, &body, || {
+            guard.restore_notice_suffix(id, self.partial.as_ref(), &header, &body, || {
                 replay(branch, position, paid, &body)?;
                 same(&original, &path)?;
                 inbox.check_mount()
@@ -172,41 +195,134 @@ mod tests {
             assert_eq!(reader.retained.scan(true).unwrap().unwrap().0, id);
             let interrupted = || Interrupted::before_header(&staging, prior, id).unwrap().unwrap();
             fs::write(&remote, &bytes).unwrap();
-            assert!(interrupted().reacquire(&reader, id, 256, 256, None, |_, _, _, _| panic!()).is_err());
+            assert!(interrupted().reacquire(&reader, id, (256, 256), None, |_| panic!(), |_, _, _, _| panic!()).is_err());
             reader.prepare_stopped_reader();
             reader.published.store(true, Ordering::Release);
             for wrong in [original(h(25), h(24)), original(h(23), h(26)), bytes[..bytes.len() - 1].to_vec()] {
                 fs::write(&remote, wrong).unwrap();
-                assert!(interrupted().reacquire(&reader, id, 256, 256, None, |_, _, _, _| panic!()).is_err());
+                assert!(interrupted().reacquire(&reader, id, (256, 256), None, |_| panic!(), |_, _, _, _| panic!()).is_err());
             }
             fs::write(&remote, &bytes).unwrap();
             let total = bytes.len() as u64;
             for pin in [("wrong", total), (digest.as_str(), total + 1)] {
-                assert!(interrupted().reacquire(&reader, id, 256, 256, Some(pin), |_, _, _, _| panic!()).is_err());
+                assert!(interrupted().reacquire(&reader, id, (256, 256), Some(pin), |_| panic!(), |_, _, _, _| panic!()).is_err());
             }
-            assert!(interrupted().reacquire(&reader, id, 256, 256, None, |_, _, _, _| Err(unavailable("history missing"))).is_err());
+            assert!(
+                interrupted()
+                    .reacquire(&reader, id, (256, 256), None, |_| panic!(), |_, _, _, _| Err(unavailable("history missing")))
+                    .is_err()
+            );
             assert!(!final_path.exists() && intent.exists());
             assert_eq!(staging.exists(), short.is_some());
             if let Some(n) = short {
                 assert_eq!(fs::read(&staging).unwrap(), &bytes[..n]);
                 if n != 0 {
                     fs::write(&staging, vec![0xff; n]).unwrap();
-                    assert!(interrupted().reacquire(&reader, id, 256, 256, None, |_, _, _, _| panic!()).is_err());
+                    assert!(interrupted().reacquire(&reader, id, (256, 256), None, |_| panic!(), |_, _, _, _| panic!()).is_err());
                     fs::write(&staging, &bytes[..n]).unwrap();
                 }
             }
             let approved = short.map(|_| (digest.as_str(), total));
             let observed = interrupted()
-                .reacquire(&reader, id, 256, 256, approved, |branch, at, paid, source| {
-                    assert_eq!((branch, at, paid, source), (h(23), position, h(24), body));
-                    Ok(())
-                })
+                .reacquire(
+                    &reader,
+                    id,
+                    (256, 256),
+                    approved,
+                    |_| panic!(),
+                    |branch, at, paid, source| {
+                        assert_eq!((branch, at, paid, source), (h(23), position, h(24), body));
+                        Ok(())
+                    },
+                )
                 .unwrap();
             assert_eq!(observed, h(23));
             assert_eq!(fs::read(&final_path).unwrap(), bytes);
             assert!(!intent.exists() && !staging.exists());
             assert!(reader.is_held() && reader.permit().is_err());
             assert_eq!(trust::idle::for_start(&input, release).unwrap(), (prior, true));
+        }
+    }
+
+    #[test]
+    fn partial_notice_header_reopens_the_saved_branch_and_its_paid_root_with_a_different_hosts_body() {
+        let h = Hash64::from_u64_word;
+        let (id, branch, paid) = (h(21), h(22), h(23));
+        let name = format!("notice-{id}");
+        let body = b"G2FAULT3-original".as_slice();
+        for position in [Some((h(24), 2u32, 1u32)), None] {
+            for keep_length_prefix in [false, true] {
+                let dir = kaspa_database::utils::get_kaspa_tempdir();
+                let root = dir.path().canonicalize().unwrap();
+                let evidence = root.join("local");
+                let inbox = root.join("archive");
+                fs::create_dir(&evidence).unwrap();
+                fs::create_dir(&inbox).unwrap();
+                let mut g = local(&evidence);
+                g.inbox = Some(Inbox::open(&inbox, &evidence).unwrap());
+                g.seal(true).unwrap();
+                g.publish_companion().unwrap();
+                g.mark_stopped().unwrap();
+                g.published.store(true, Ordering::Release);
+                let envelope = |at, reference| {
+                    borsh::to_vec(&(g.manifest, id, at, position, g.manifest.roots.liabilities, reference, body)).unwrap()
+                };
+                let bytes = envelope(branch, paid);
+                let digest = sha256_reader(bytes.as_slice()).unwrap();
+                let approved = keep_length_prefix.then_some((digest.as_str(), bytes.len() as u64));
+                let intent = evidence.join(format!("pending-v1-{name}"));
+                let staging = evidence.join(format!("staging-v1-{name}"));
+                let final_path = evidence.join(&name);
+                let remote = inbox.join(&name);
+                let n = if keep_length_prefix {
+                    bytes.len() - body.len() - 1
+                } else {
+                    borsh::object_length(&(g.manifest, id, branch)).unwrap()
+                };
+                fs::write(&intent, Sha256::new().chain_update(name.as_bytes()).chain_update([0]).chain_update(&bytes).finalize())
+                    .unwrap();
+                fs::write(&staging, &bytes[..n]).unwrap();
+                let read = || Interrupted::before_header(&staging, g.manifest, id).unwrap().unwrap();
+                assert!(read().reacquire(&g, id, (256, 8), approved, |_| panic!(), |_, _, _, _| panic!()).is_err());
+                fs::write(&remote, envelope(h(31), h(32))).unwrap();
+                let missing = read()
+                    .reacquire(
+                        &g,
+                        id,
+                        (256, 8),
+                        approved,
+                        |at| {
+                            assert_eq!(at, branch);
+                            Err(unavailable("await selected payment history"))
+                        },
+                        |_, _, _, _| panic!(),
+                    )
+                    .unwrap_err();
+                assert_eq!(missing.kind(), io::ErrorKind::WouldBlock);
+                assert!(read().reacquire(&g, id, (256, 8), approved, |_| Ok(h(32)), |_, _, _, _| panic!()).is_err());
+                assert_eq!(fs::read(&staging).unwrap(), &bytes[..n]);
+                assert!(intent.exists() && !final_path.exists());
+                let restored = read()
+                    .reacquire(
+                        &g,
+                        id,
+                        (256, 8),
+                        approved,
+                        |at| {
+                            assert_eq!(at, branch);
+                            Ok(paid)
+                        },
+                        |at, pos, reference, raw| {
+                            assert_eq!((at, pos, reference, raw), (branch, position, paid, body));
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(restored, branch);
+                assert_eq!(fs::read(&final_path).unwrap(), bytes);
+                assert!(!staging.exists() && !intent.exists());
+                assert!(g.is_held() && g.permit().is_err());
+            }
         }
     }
 

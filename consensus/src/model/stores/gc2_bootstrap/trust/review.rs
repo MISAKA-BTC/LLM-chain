@@ -514,6 +514,30 @@ impl<'a> Reader<'a> {
         }
     }
 
+    // A stopped issuer can have persisted its original branch, then
+    // lost the remainder of the header. Reopen the same inner PALW root
+    // that gc2_validate_notice_v3 recorded there. A remote observation
+    // cannot substitute for this reference or clear a local hold.
+    pub(super) fn notice_reference(self, checkpoint: Hash64, branch: Hash64) -> io::Result<Hash64> {
+        let cut = publication(self)?;
+        continuity([checkpoint, branch, cut.tip], |a, b| self.ancestor(a, b))?;
+        let root = self.read_route(|native| {
+            let mut visited = false;
+            let mut reference = None;
+            native.palw_tb1_read_schedule_state(cut.tip, branch, &mut |state| {
+                reference = None;
+                if std::mem::replace(&mut visited, true) || state.last_point().map(|p| p.block) != Some(branch) {
+                    return Err(invalid("unexpected or repeated retained notice observation"));
+                }
+                reference = Some(state.state_root());
+                Ok(())
+            })?;
+            reference.filter(|h| *h != Hash64::default()).ok_or_else(|| super::unavailable("missing retained notice history"))
+        })?;
+        confirm_publication(cut, publication(self)?)?;
+        Ok(root)
+    }
+
     // A single notice can span several route walks. Their progress
     // counters start independently, so drain each long segment before
     // replaying the native C1 check. Only the latter can verify a notice.

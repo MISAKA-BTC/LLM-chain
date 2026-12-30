@@ -230,12 +230,19 @@ impl Inbox {
             }
             let maximum = bounds.maximum(activation.max_notice_bytes)?;
             let frame = profile.manifest().certification.max_certificate_bytes;
-            return source.reacquire(guard, id, maximum, frame, approved.zip(approved_bytes), |branch, position, paid, data| {
-                if original::limits(guard, params, native, branch)? != (maximum, frame) {
-                    return Err(invalid("historical notice bounds changed during reacquisition"));
-                }
-                replay(branch, position, paid, data)
-            });
+            return source.reacquire(
+                guard,
+                id,
+                (maximum, frame),
+                approved.zip(approved_bytes),
+                |local| reader.notice_reference(guard.manifest.block, local),
+                |branch, position, paid, data| {
+                    if original::limits(guard, params, native, branch)? != (maximum, frame) {
+                        return Err(invalid("historical notice bounds changed during reacquisition"));
+                    }
+                    replay(branch, position, paid, data)
+                },
+            );
         }
         if !fs::symlink_metadata(&path)?.is_file() {
             return Err(invalid("invalid retained notice entry"));
