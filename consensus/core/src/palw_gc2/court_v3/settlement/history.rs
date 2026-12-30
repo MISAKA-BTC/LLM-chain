@@ -95,6 +95,20 @@ impl Input<'_> {
         Ok(Some((next, terminal)))
     }
 
+    /// Reconcile the service side of a deferred, mixed bond close. The
+    /// first failure stays fixed. This includes deposits accepted after
+    /// that failure and never yields a second spendable service receipt.
+    pub(crate) fn deferred_bookings(&self, booked: &BTreeSet<Hash64>, why: Failure) -> io::Result<BookedServices> {
+        if self.publication.failure != Some(why) || why == Failure::Inconclusive {
+            return Err(invalid());
+        }
+        let (next, terminal) = self.transition()?.ok_or_else(invalid)?;
+        if terminal != why || next.failure != Some(why) {
+            return Err(invalid());
+        }
+        BookedServices::rebuild(self.plan, self.scope, next.claim, self.point, terminal, booked, self.prior).map(|(b, _)| b)
+    }
+
     /// Check the actual first crossing even when an outstanding bond
     /// prevents an entire-plan close. Never insert a partial batch in Index.
     pub(crate) fn first_bookings(&self, booked: &BTreeSet<Hash64>, why: Failure) -> io::Result<BookedServices> {

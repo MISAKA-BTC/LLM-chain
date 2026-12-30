@@ -372,6 +372,59 @@ pub(super) fn check_prior_cut(
     Ok(())
 }
 
+/// Facts available on the selected child itself, before attaching any
+/// third-party Priors. Both forward batch verification and retained undo
+/// open this same record. A native lot is never assigned by amount alone.
+pub(super) struct FundingCut {
+    contract: Contract,
+    row: Selected,
+    fixed: court::FailureRecord,
+    pending: bool,
+    native: Vec<court::settlement::Collection>,
+}
+
+fn expected_at(mut tip: court::FailureRecord, at: Observed) -> io::Result<court::FailureRecord> {
+    if tip.lock == Some(at) {
+        return Ok(tip);
+    }
+    if at != tip.fixed || tip.terminal == Failure::Inconclusive {
+        return Err(invalid());
+    }
+    // The earlier publication state does not know about a subsequent
+    // lock, answers, fees, or later first successful refutation.
+    tip.lock = None;
+    tip.native_fees_after_cut = 0;
+    tip.inconclusive_at_lock = 0;
+    tip.adverse_after_cut = false;
+    Ok(tip)
+}
+
+impl FundingCut {
+    pub(super) fn reopen(state: &State, claim: Hash64) -> io::Result<Self> {
+        let selection = state.court_selection_with_commitment(claim)?.ok_or_else(invalid)?;
+        let row = selection.row;
+        let at = Observed::new(state.last_point().ok_or_else(invalid)?, state)?;
+        let account = state.gc2_court_material_account_v3(claim)?.ok_or_else(invalid)?;
+        let fixed = account.failure.ok_or_else(invalid)?;
+        if fixed != expected_at(fixed, at)? {
+            return Err(invalid());
+        }
+        let native = recovery::read_selected(state.kernel_route.as_ref().ok_or_else(invalid)?, &row, Some(state))?;
+        // Award and queue progress never become another deduction.
+        for debit in &native {
+            payment::observe(state, debit)?;
+        }
+        Ok(Self { contract: selection.contract, row, fixed, pending: account.pending(), native })
+    }
+
+    pub(super) fn check_retained(&self, scope: court::Scope, tip: court::FailureRecord, at: Observed) -> io::Result<()> {
+        if self.contract.scope != scope || self.fixed != expected_at(tip, at)? {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
 impl State {
     /// The original source and its publication-failure class. This is a
     /// pending obligation, never a receipt authorizing a debit or a release.
@@ -439,8 +492,7 @@ impl State {
         receipts: &[Receipt],
         cash: Option<&BTreeMap<Hash64, Prior>>,
     ) -> io::Result<()> {
-        let row = self.gc2_selected_court_v3(input.publication.claim)?.ok_or_else(invalid)?;
-        let contract = self.gc2_court_registration_v3(row.reservation)?.ok_or_else(invalid)?;
+        let FundingCut { contract, row, fixed, pending, native } = FundingCut::reopen(self, input.publication.claim)?;
         if input.scope != contract.scope
             || *input.plan != contract.failure
             || input.sources != contract.sources.as_slice()
@@ -465,8 +517,6 @@ impl State {
         // A missed publication fixes the class, not an immediate release
         // of pending supplier lots. If the duty survives to L, use the
         // original first lock position and keep the earlier class.
-        let account = self.gc2_court_material_account_v3(row.claim)?.ok_or_else(invalid)?;
-        let fixed = account.failure.ok_or_else(invalid)?;
         let (cut, why) = (fixed.fixed, fixed.terminal);
         if why == Failure::Inconclusive && (!input.unresolved || input.publication.economic.is_none() || fixed.lock != Some(cut)) {
             return Err(invalid());
@@ -492,30 +542,60 @@ impl State {
         // Only the selected cut itself can establish the split between
         // paid and still queued and the duties outstanding at that point.
         if self.last_point().is_none_or(|tip| (tip.block, tip.daa_score) != (at.block, at.daa))
-            || bonded && account.pending()
+            || bonded && pending
             || input.unresolved != (held || fixed.pending_at_cut != 0)
         {
             return Err(invalid());
         }
         check_terminal_context(service.as_ref(), input.case, input.generation, input.point, at)?;
         check_prior_cut(&fixed, at, input.publication.clock, input.publication.failure, contract.limits)?;
+        if at != cut
+            && let Some(book) = &service
+            && !book.spent.is_empty()
+        {
+            // Every earlier deposit requires the selected drain history.
+            // An unbooked grant or a bond Prior is not a service debit.
+            let paid = cash.ok_or_else(invalid)?;
+            Input { prior: paid, ..*input }.deferred_bookings(&book.spent, why)?;
+        }
         let (after, expected) = input.derive()?.ok_or_else(invalid)?;
         if after.failure != Some(why) || expected.as_slice() != receipts {
             return Err(invalid());
         }
-        let native = recovery::read_selected(self.kernel_route.as_ref().ok_or_else(invalid)?, &row, Some(self))?;
-        recovery::check_batch(&native, receipts)?;
-        // Award and queue progress never become another deduction.
-        for debit in &native {
-            payment::observe(self, debit)?;
-        }
-        Ok(())
+        recovery::check_batch(&native, receipts)
     }
 }
 
 #[cfg(test)]
 mod cut_tests {
     use super::*;
+    #[test]
+    fn reopened_failure_preserves_only_the_fees_and_unresolved_duties_actually_present_on_each_cut() {
+        let at = |i| Observed { block: Hash64::from_u64_word(i), ms: 11 * i, daa: i };
+        let first = court::FailureRecord {
+            fixed: at(4),
+            terminal: Failure::NotCertified,
+            lock: None,
+            native_fees_at_cut: 19,
+            native_fees_after_cut: 0,
+            pending_at_cut: 3,
+            inconclusive_at_lock: 0,
+            adverse_after_cut: false,
+        };
+        let tip = court::FailureRecord {
+            lock: Some(at(6)),
+            native_fees_after_cut: 15,
+            inconclusive_at_lock: 2,
+            adverse_after_cut: true,
+            ..first
+        };
+        assert_eq!(expected_at(tip, at(4)).unwrap(), first);
+        assert_eq!(expected_at(tip, at(6)).unwrap(), tip);
+        assert!(expected_at(tip, at(5)).is_err());
+        let jumped = court::FailureRecord { lock: Some(at(4)), inconclusive_at_lock: 3, ..first };
+        assert_eq!(expected_at(jumped, at(4)).unwrap(), jumped);
+    }
+
     #[test]
     fn failure_cannot_invent_a_supplier_publication_or_replace_the_original_lease() {
         let (book, _) = court::upload::test_filing_prefix();

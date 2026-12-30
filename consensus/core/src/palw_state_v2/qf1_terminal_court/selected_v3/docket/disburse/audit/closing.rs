@@ -56,6 +56,13 @@ struct AtFailure {
     fixed: court::FailureRecord,
     prior: BTreeMap<Hash64, Prior>,
     before_ms: Option<u64>,
+    deferred: Option<Deferred>,
+}
+
+struct Deferred {
+    booked: BTreeSet<Hash64>,
+    prior: BTreeMap<Hash64, Prior>,
+    before_ms: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -65,6 +72,50 @@ pub(super) enum Evidence {
 }
 
 impl AtFailure {
+    fn check_deferred(&self, deferred: &Deferred) -> io::Result<BookedServices> {
+        let lock = self.fixed.lock.ok_or_else(invalid)?;
+        let mut p = self.publication.clone();
+        p.clock = deferred.before_ms.ok_or_else(invalid)?;
+        if self.fixed.inconclusive_at_lock == 0 || lock == self.fixed.fixed || !self.booked.is_subset(&deferred.booked) {
+            return Err(invalid());
+        }
+        liability::check_prior_cut(&self.fixed, lock, p.clock, p.failure, p.limits)?;
+        let input = Input {
+            scope: self.scope,
+            plan: &self.plan,
+            sources: &self.plan.variants[0],
+            publication: &p,
+            case: Hash64::default(),
+            generation: 0,
+            point: Position { block: lock.block, ms: lock.ms, group: u32::MAX, order: u32::MAX },
+            prior: &deferred.prior,
+            unresolved: true,
+        };
+        input.deferred_bookings(&deferred.booked, self.fixed.terminal)
+    }
+
+    fn finish(self) -> io::Result<Option<Evidence>> {
+        if let Some(deferred) = &self.deferred {
+            self.check_deferred(deferred)?;
+            // The first valid First may have arrived after publication
+            // failed. Do not backdate its receipt into the empty batch.
+            if self.booked.is_empty() {
+                if !self.prior.is_empty() {
+                    return Err(invalid());
+                }
+                liability::check_prior_cut(
+                    &self.fixed,
+                    self.fixed.fixed,
+                    self.before_ms.ok_or_else(invalid)?,
+                    None,
+                    self.publication.limits,
+                )?;
+                return Ok(None);
+            }
+        }
+        self.check().map(Some)
+    }
+
     fn check(mut self) -> io::Result<Evidence> {
         let cut = self.fixed.fixed;
         let previous = self.before_ms.ok_or_else(invalid)?;
@@ -159,12 +210,24 @@ impl CourtPaymentAuditV3 {
         if !deposits.is_empty() {
             return Err(invalid());
         }
-        if !booked.is_empty() {
+        let deferred = fixed.lock.filter(|lock| {
+            *lock != fixed.fixed
+                && fixed.inconclusive_at_lock != 0
+                && !book.spent.is_empty()
+                && contract.sources.iter().any(|s| s.asset == court::settlement::Asset::Bond)
+        });
+        if !booked.is_empty() || deferred.is_some() {
             // The retained audit lease is sized by actual deposits. Charge
             // the additional mixed schedule through completion, not just
             // while decoding this registration.
             let extra = if booked.len() != contract.sources.len() {
-                reserve_native_pending_requests_v1(scratch).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?
+                let mut bytes = scratch;
+                if deferred.is_some() {
+                    use crate::palw_native_resource_v1::btree_node_envelope_bytes_v1 as node;
+                    let unit = node::<Hash64, Prior>() + node::<Hash64, ()>();
+                    bytes = book.spent.len().checked_mul(unit).and_then(|n| bytes.checked_add(n as u64)).ok_or_else(invalid)?;
+                }
+                reserve_native_pending_requests_v1(bytes).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?
             } else {
                 None
             };
@@ -176,6 +239,7 @@ impl CourtPaymentAuditV3 {
                 fixed,
                 prior: BTreeMap::new(),
                 before_ms: None,
+                deferred: deferred.map(|_| Deferred { booked: book.spent.clone(), prior: BTreeMap::new(), before_ms: None }),
             };
             if self.closing.plans.insert(claim, plan).is_some() {
                 return Err(invalid());
@@ -186,6 +250,9 @@ impl CourtPaymentAuditV3 {
             }
             let last = if at_lock { last_before_lock } else { limits.publication_ms };
             self.closing.boundary(fixed.fixed, last)?.batches.push(claim);
+            if let Some(lock) = deferred {
+                self.closing.boundary(lock, last_before_lock)?.batches.push(claim);
+            }
         }
         if self.requested == Some(claim) && !book.entries.is_empty() {
             self.at_miss = (!at_lock).then(|| empty(fixed.fixed.block));
@@ -200,6 +267,10 @@ impl Closing {
         if at.ms <= last_parent_ms {
             return Err(invalid());
         }
+        self.insert_boundary(at, last_parent_ms)
+    }
+
+    fn insert_boundary(&mut self, at: Observed, last_parent_ms: u64) -> io::Result<&mut Boundary> {
         let b = self.edges.entry(at.block).or_insert_with(|| Boundary {
             at,
             last_parent_ms,
@@ -231,7 +302,15 @@ impl Closing {
         let boundary = self.edges.remove(&point.block).ok_or_else(invalid)?;
         for claim in boundary.batches {
             let batch = self.plans.get_mut(&claim).ok_or_else(invalid)?;
-            if batch.before_ms.replace(previous.ms).is_some() {
+            let before = if batch.fixed.fixed == boundary.at {
+                &mut batch.before_ms
+            } else {
+                if batch.fixed.lock != Some(boundary.at) {
+                    return Err(invalid());
+                }
+                &mut batch.deferred.as_mut().ok_or_else(invalid)?.before_ms
+            };
+            if before.replace(previous.ms).is_some() {
                 return Err(invalid());
             }
         }
@@ -249,6 +328,12 @@ impl Closing {
 
     pub(super) fn complete(&mut self, id: Hash64, s: &Origin, index: Option<usize>) -> io::Result<()> {
         if let Some(batch) = self.plans.get_mut(&s.claim) {
+            if let Some(deferred) = &mut batch.deferred {
+                let lock = s.lock.as_ref().ok_or_else(invalid)?;
+                if !deferred.booked.contains(&id) || deferred.prior.insert(id, lock.prior(id, s.paid)?).is_some() {
+                    return Err(invalid());
+                }
+            }
             let chosen = if batch.fixed.terminal == Failure::Inconclusive { &s.lock } else { &s.miss };
             if chosen.is_some() != batch.booked.contains(&id) {
                 return Err(invalid());
@@ -294,7 +379,7 @@ impl Closing {
         if !self.edges.is_empty() || self.plans.keys().any(|id| *id != claim) {
             return Err(invalid());
         }
-        self.plans.remove(&claim).map(AtFailure::check).transpose()
+        self.plans.remove(&claim).map_or(Ok(None), AtFailure::finish)
     }
 
     pub(super) fn finish(self) -> io::Result<()> {
@@ -302,7 +387,7 @@ impl Closing {
             return Err(invalid());
         }
         for batch in self.plans.into_values() {
-            batch.check()?;
+            batch.finish()?;
         }
         Ok(())
     }
@@ -360,6 +445,7 @@ mod tests {
                 (h(80), Prior { paid: 0, credited: 15, burned: 10, other_obligations: 5, ..Default::default() }),
             ]),
             before_ms: Some(at.ms - 1),
+            deferred: None,
         };
         let full = |b: AtFailure| match b.check().unwrap() {
             Evidence::Complete(c) => c,
@@ -413,6 +499,63 @@ mod tests {
     }
 
     #[test]
+    fn deferred_bond_includes_a_late_first_at_lock_without_rewriting_the_failed_publication() {
+        let h = Hash64::from_u64_word;
+        let (b, _) = court::upload::test_filing_at(Some(Position { block: h(94), ms: 2001, group: 0, order: 1 }));
+        let sources = vec![grant(80), Source { asset: Asset::Bond, ..grant(72) }, grant(23)];
+        let plan = Plan { variants: std::array::from_fn(|_| sources.clone()) };
+        let mut scope = b.scope;
+        scope.funding = court::hash(court::TAG, &sources).unwrap();
+        scope.failure_plan = court::hash(court::TAG, &plan).unwrap();
+        let lock = Observed { block: h(99), daa: 12, ms: b.times.limits.lock_ms };
+        let fixed = court::FailureRecord {
+            fixed: Observed { block: h(93), daa: 8, ms: 2001 },
+            terminal: Failure::CertifiedUnsettled,
+            lock: Some(lock),
+            native_fees_at_cut: 0,
+            native_fees_after_cut: 0,
+            pending_at_cut: 1,
+            inconclusive_at_lock: 1,
+            adverse_after_cut: false,
+        };
+        let at_lock = || Deferred {
+            booked: [h(23), h(80)].into(),
+            prior: BTreeMap::from([
+                (h(23), Prior::dedicated(30, 10, 5, 15, 10, 5).unwrap()),
+                (h(80), Prior::dedicated(30, 10, 5, 15, 5, 10).unwrap()),
+            ]),
+            before_ms: Some(lock.ms - 1),
+        };
+        let batch = || AtFailure {
+            booked: [h(80)].into(),
+            scope,
+            publication: b.times.clone(),
+            plan: plan.clone(),
+            fixed,
+            prior: BTreeMap::from([(h(80), Prior::dedicated(30, 10, 15, 5, 0, 5).unwrap())]),
+            before_ms: Some(b.times.limits.publication_ms),
+            deferred: Some(at_lock()),
+        };
+        let late = batch().check_deferred(&at_lock()).unwrap();
+        assert_eq!((late.block, late.paid), (lock.block, vec![5, 10]));
+        let Evidence::Mixed(early) = batch().finish().unwrap().unwrap() else { panic!("missing original deposit") };
+        assert_eq!((early.block, early.paid), (fixed.fixed.block, vec![0]));
+        let mut empty = batch();
+        empty.booked.clear();
+        empty.prior.clear();
+        assert!(empty.finish().unwrap().is_none());
+        let mut torn = at_lock();
+        torn.prior.remove(&h(23));
+        assert!(batch().check_deferred(&torn).is_err());
+        let mut wrong = at_lock();
+        wrong.before_ms = Some(lock.ms);
+        assert!(batch().check_deferred(&wrong).is_err());
+        let mut paid = at_lock();
+        paid.prior.insert(h(72), Prior::default());
+        assert!(batch().check_deferred(&paid).is_err());
+    }
+
+    #[test]
     fn quiet_lock_separates_a_later_coinbase_from_a_delivery_paid_after_the_miss() {
         let h = Hash64::from_u64_word;
         let mut closing = Closing { lock: Some(empty(h(9))), ..Default::default() };
@@ -446,6 +589,16 @@ mod tests {
 #[cfg(test)]
 mod boundary_tests {
     use super::*;
+
+    #[test]
+    fn a_late_original_can_share_a_tied_clock_but_never_move_an_existing_claim_boundary() {
+        let at = Observed { block: Hash64::from_u64_word(31), daa: 9, ms: 200 };
+        let parent = Observed { block: Hash64::from_u64_word(30), daa: 9, ms: 200 };
+        let mut closing = Closing::default();
+        closing.insert_boundary(at, at.ms).unwrap().check_parent(parent).unwrap();
+        closing.boundary(at, 199).unwrap();
+        assert!(closing.insert_boundary(at, at.ms).unwrap().check_parent(parent).is_err());
+    }
 
     #[test]
     fn mixed_sources_and_a_quiet_lock_share_only_the_first_crossing_parent() {

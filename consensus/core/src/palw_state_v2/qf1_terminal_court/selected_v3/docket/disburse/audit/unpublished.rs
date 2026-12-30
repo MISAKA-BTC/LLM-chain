@@ -21,7 +21,10 @@ impl CourtPaymentAuditV3 {
             return Err(invalid());
         }
         let bytes = btree_node_envelope_bytes_v1::<Hash64, Option<Selected>>();
-        let held = reserve_native_pending_requests_v1(bytes as u64).map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
+        let bytes = (bytes as u64).checked_add(closing::empty_cut_bytes(fixed)).ok_or_else(invalid)?;
+        let held = reserve_native_pending_requests_v1(bytes).map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
+        let contract = state.gc2_court_registration_v3(row.reservation)?.ok_or_else(invalid)?;
+        self.closing.retain_unpublished(row, &contract, fixed)?;
         if self.unpublished.insert(row.claim, Some(row)).is_some() {
             return Err(invalid());
         }
