@@ -7,24 +7,28 @@ use crate::tx::TransactionOutpoint;
 pub(super) fn visit(
     journal: &Journal,
     adverse: Option<Qf1RefutationReceipt>,
-    mut first_input: impl FnMut(&Carrier) -> io::Result<Option<TransactionOutpoint>>,
+    mut witness: impl FnMut(&Carrier) -> io::Result<Option<TransactionOutpoint>>,
     mut retired: impl FnMut(TransactionOutpoint) -> io::Result<()>,
 ) -> io::Result<()> {
     journal.book.check_delivery_carriers(&journal.accepted)?;
     for event in &journal.accepted {
-        let mut original = None;
-        if matches!(&event.record, Record::First(..)) {
+        let first = matches!(&event.record, Record::First(..));
+        if first {
             // Only output zero is removed by the native admission.
             // Ordinary fee change may legitimately survive.
             retired(TransactionOutpoint::new(event.tx, 0))?;
-            // The selected journal commits to the input by source id.
-            // Reopen the preimage from the exact contributor, including
-            // abandoned Firsts that never produced a ruling.
-            original = first_input(event)?;
-            if let Some(input) = original {
+        }
+        // First discloses its dedicated input. Publish and Next only
+        // spend their ordinary input, including an abandoned continuation
+        // with no ruling. A later receipt cannot retire it a second time.
+        let original = witness(event)?;
+        if let Some(input) = original {
+            if first {
                 ruling::funding(event, input)?;
-                retired(input)?;
+            } else if event.locked.is_some() || court::accepted::source(input)? != event.ordinary {
+                return Err(invalid());
             }
+            retired(input)?;
         }
         if let Some(receipt) = adverse.filter(|r| r.filing.transaction == event.tx) {
             // A one-part First discloses the dedicated input. A Next
@@ -68,6 +72,19 @@ impl State {
     pub fn visit_gc2_court_retired_with_carriers_v3(
         &self,
         mut first_input: impl FnMut(&Carrier, (Hash64, u64, u32, Hash64)) -> io::Result<Option<TransactionOutpoint>>,
+        retired: impl FnMut(TransactionOutpoint) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.visit_gc2_court_retired_with_debits_v3(
+            |event, first, locator| if first { first_input(event, locator) } else { Ok(None) },
+            retired,
+        )
+    }
+
+    /// Reopen a dedicated First or the sole ordinary input of a Publish
+    /// or Next. Only the former also has a separate fee input.
+    pub fn visit_gc2_court_retired_with_debits_v3(
+        &self,
+        mut witness: impl FnMut(&Carrier, bool, (Hash64, u64, u32, Hash64)) -> io::Result<Option<TransactionOutpoint>>,
         mut retired: impl FnMut(TransactionOutpoint) -> io::Result<()>,
     ) -> io::Result<()> {
         let Some(route) = &self.kernel_route else { return Ok(()) };
@@ -80,7 +97,13 @@ impl State {
             visit(
                 &journal,
                 row.adverse.map(|(_, r)| r),
-                |event| first_input(event, (event.source_block, event.source_daa, event.at.order, event.tx)),
+                |event| {
+                    witness(
+                        event,
+                        matches!(&event.record, Record::First(..)),
+                        (event.source_block, event.source_daa, event.at.order, event.tx),
+                    )
+                },
                 &mut retired,
             )?;
         }

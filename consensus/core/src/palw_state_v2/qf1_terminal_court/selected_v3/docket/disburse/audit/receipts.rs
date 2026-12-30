@@ -529,6 +529,9 @@ mod tests {
                 &j,
                 receipt,
                 |carrier| {
+                    if !matches!(&carrier.record, Record::First(..)) {
+                        return Ok(None);
+                    }
                     assert_eq!(carrier, &j.accepted[2]);
                     original.take().unwrap()
                 },
@@ -549,6 +552,53 @@ mod tests {
         assert_eq!(inspect(&j, Some(next_paid)).unwrap(), vec![deposit, fee]);
         j.accepted.remove(2);
         assert!(inspect(&j, None).is_err());
+    }
+
+    #[test]
+    fn retired_publish_and_next_reopen_each_ordinary_input_once_even_without_a_ruling() {
+        use crate::{palw_tb1::qf1_terminal_carrier::Qf1FilingSource, tx::TransactionOutpoint};
+        let h = Hash64::from_u64_word;
+        let (mut book, part, mut records) = reserved_filing();
+        let points = [0, 1, 2].map(|index| TransactionOutpoint::new(h(80), index));
+        records[0].ordinary = court::accepted::source(points[0]).unwrap();
+        records[1].ordinary = court::accepted::source(points[1]).unwrap();
+        let deposit = TransactionOutpoint::new(records[2].tx, 0);
+        let mut next = continuation(&records[2], &part);
+        next.ordinary = court::accepted::source(points[2]).unwrap();
+        let paid = Qf1RefutationReceipt {
+            case: next.at.block,
+            decision: next.at.block,
+            verdict_marker: [1; 64],
+            filing: Qf1FilingSource { transaction: next.tx, funding: Some((points[2], next.actor)) },
+        };
+        book.append(part).unwrap();
+        let mut j = journal(&book, &money::derive(&book).unwrap(), &records);
+        j.accepted.push(next);
+        let inspect = |receipt, last: io::Result<Option<TransactionOutpoint>>| {
+            let mut last = Some(last);
+            let mut retired = vec![];
+            retired::visit(
+                &j,
+                receipt,
+                |carrier| match &carrier.record {
+                    Record::Publish(a, _) => Ok(Some(points[usize::from(a.economic.is_some())])),
+                    Record::First(..) => Ok(None),
+                    Record::Next { .. } => last.take().unwrap(),
+                },
+                |point| {
+                    retired.push(point);
+                    Ok(())
+                },
+            )?;
+            Ok::<_, io::Error>(retired)
+        };
+        let all = vec![points[0], points[1], deposit, points[2]];
+        assert_eq!(inspect(None, Ok(Some(points[2]))).unwrap(), all);
+        assert_eq!(inspect(Some(paid), Ok(Some(points[2]))).unwrap(), all);
+        assert_eq!(inspect(Some(paid), Ok(None)).unwrap(), all);
+        assert_eq!(inspect(None, Ok(None)).unwrap(), all[..3]);
+        assert!(inspect(None, Ok(Some(points[0]))).is_err());
+        assert_eq!(inspect(None, Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]

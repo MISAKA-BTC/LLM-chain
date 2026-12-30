@@ -82,8 +82,11 @@ impl VirtualStateProcessor {
         // serving snapshot. Every new First has a post-activation source.
         // The separate acceptance replay verifies the actual UTXO value.
         let mut cached: Option<Block> = None;
-        state.visit_gc2_court_retired_with_carriers_v3(
-            |event, (source, daa, order, id)| {
+        state.visit_gc2_court_retired_with_debits_v3(
+            |event, first, (source, daa, order, id)| {
+                if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
                 let archived = daa <= manifest.bootstrap.daa_score;
                 if cached.as_ref().is_none_or(|b| b.hash() != source) {
                     cached = contributor(source, archived, self.restored_body_v1(source))?;
@@ -91,10 +94,16 @@ impl VirtualStateProcessor {
                         return Ok(None);
                     }
                 }
-                let body = cached
-                    .as_ref()
-                    .filter(|b| b.header.daa_score == daa)
-                    .ok_or_else(|| invalid("Court First contributor clock changed"))?;
+                let body =
+                    cached.as_ref().filter(|b| b.header.daa_score == daa).ok_or_else(|| invalid("Court contributor clock changed"))?;
+                if !first {
+                    let tx = body
+                        .transactions
+                        .get(order as usize)
+                        .filter(|_| order != 0)
+                        .ok_or_else(|| invalid("Court ordinary contributor position missing"))?;
+                    return event.retained_contributor_input(source, daa, tx).map(Some);
+                }
                 let (tx, point) = first_debit(&body.transactions, order, id)?;
                 if archived {
                     // Outside ordinary edge replay, the signed First can

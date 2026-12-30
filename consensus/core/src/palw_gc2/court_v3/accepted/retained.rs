@@ -112,10 +112,18 @@ impl Carrier {
         if p2pkh_mldsa87_payload(accepting_payee) != Some(self.receiver) {
             return Err(invalid());
         }
-        self.check_contributor(source_block, source_daa, tx)
+        self.retained_contributor_input(source_block, source_daa, tx).map(|_| ())
     }
 
-    fn check_contributor(&self, source_block: Hash64, source_daa: u64, tx: &Transaction) -> io::Result<()> {
+    /// Resolve the ordinary input from the exact accepted contributor.
+    /// The stored actor and payload bind the locator, not the spent
+    /// coin's amount or the accepting block's payout destination.
+    pub fn retained_contributor_input(
+        &self,
+        source_block: Hash64,
+        source_daa: u64,
+        tx: &Transaction,
+    ) -> io::Result<TransactionOutpoint> {
         if self.source_block != source_block
             || self.source_daa != source_daa
             || !matches(tx)
@@ -134,7 +142,7 @@ impl Carrier {
         {
             return Err(invalid());
         }
-        self.retained_ordinary_input(tx)?;
+        let ordinary = self.retained_ordinary_input(tx)?;
         match (&self.record, self.locked) {
             (Record::First(start, ..), Some((id, amount))) => {
                 let dedicated = first;
@@ -152,7 +160,7 @@ impl Carrier {
             (Record::Publish(..) | Record::Next { .. }, None) => {}
             _ => return Err(invalid()),
         }
-        Ok(())
+        Ok(ordinary)
     }
 
     /// Reopen the dedicated signature of a First from an authenticated
@@ -162,7 +170,7 @@ impl Carrier {
         if !matches!(&self.record, Record::First(..)) {
             return Err(invalid());
         }
-        self.check_contributor(source_block, source_daa, tx)?;
+        self.retained_contributor_input(source_block, source_daa, tx)?;
         // ALL signs both outpoints and every output but reads only the
         // current input's amount and script. Native First requires these
         // to equal output zero. Never populate an invented fee coin.
@@ -316,6 +324,9 @@ mod tests {
             record,
         };
         carrier.check_retained_transaction(h(22), 18, &single, &payee).unwrap();
+        assert_eq!(carrier.retained_contributor_input(h(22), 18, &single).unwrap(), single.inputs[0].previous_outpoint);
+        assert!(carrier.retained_contributor_input(h(11), 18, &single).is_err());
+        assert!(carrier.retained_contributor_input(h(22), 17, &single).is_err());
         let input = |n| vec![UtxoEntry::new(n, single.outputs[0].script_public_key.clone(), 17, false)];
         assert_eq!(carrier.check_retained_inputs(&single, input(13), 18).unwrap(), 5);
         for n in [7, 8, 14] {
