@@ -64,6 +64,18 @@ fn describe_position(
     requested.or_else(|| recipient.is_none().then_some(receipt.miner))
 }
 
+// The Minimal contract has no deferred custody row. Its checked issuance
+// is the maturity event. Use the same display phases as deferred awards,
+// without fabricating a lock, a debit or a balance for a pending purchase.
+fn direct_issuance_phase(r: &AwardReceipt) -> Result<DeferredCustodyPhase, String> {
+    match (r.market_terminal, r.gross_atoms) {
+        (None, 0) => Ok(DeferredCustodyPhase::Matured),
+        (Some(_), 0) => Ok(DeferredCustodyPhase::MarketExpiredV2),
+        (Some(_), _) => Ok(DeferredCustodyPhase::MarketFilled),
+        (None, _) => Err("direct POSITION purchase lacks its terminal block".into()),
+    }
+}
+
 fn checked_allocation(
     state: &PalwChainStateV2,
     claim: Hash64,
@@ -104,6 +116,7 @@ fn checked_allocation(
     // leaves the legacy AwardReceipt.market_terminal unchanged.
     let (phase, terminal) = match state.moe3_deferred_custody_view(claim).map_err(reason)? {
         Some(c) => (Some(c.phase), c.market_terminal.map(|point| point.block)),
+        None if recipient.is_some() && retained.is_some() => (Some(direct_issuance_phase(&r)?), r.market_terminal),
         None => (None, r.market_terminal),
     };
     doc["marketTerminalBlock"] = json!(terminal);
@@ -401,6 +414,34 @@ mod tests {
             assert!(doc["positionRecipient"].is_null());
             assert!(doc["custodyPhase"].is_null());
         }
+    }
+
+    #[test]
+    fn direct_issuance_reports_maturity_before_purchase_and_expiry_without_credit() {
+        let mut r = award();
+        let observe = |r: &AwardReceipt| {
+            let mut doc = allocation(r, 97, 3).unwrap();
+            describe_position(&mut doc, r, Some(h(70)), Some(direct_issuance_phase(r).unwrap()), None);
+            doc
+        };
+        let filled = observe(&r);
+        assert_eq!(filled["custodyPhase"], "market-filled");
+        assert_eq!(filled["marketFilled"], true);
+        r.market_terminal = None;
+        assert!(direct_issuance_phase(&r).is_err());
+        r.gross_atoms = 0;
+        r.lp_atoms = 0;
+        r.miner_atoms = 0;
+        let waiting = observe(&r);
+        assert_eq!(waiting["custodyPhase"], "matured");
+        assert_eq!(waiting["marketFilled"], false);
+        r.market_terminal = Some(h(9));
+        r.unallocated_cash = 90;
+        let expired = observe(&r);
+        assert_eq!(expired["custodyPhase"], "market-expired-v2");
+        assert_eq!(expired["marketFilled"], false);
+        assert_eq!(waiting["positionRecipient"], expired["positionRecipient"]);
+        assert_eq!(expired["minerAtoms"], "0");
     }
 
     #[test]
