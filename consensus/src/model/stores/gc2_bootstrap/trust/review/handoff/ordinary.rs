@@ -13,6 +13,45 @@ fn key(head: ManifestV1) -> Vec<u8> {
     [PREFIX, &head.generation.to_le_bytes()].concat()
 }
 
+// On the bound edition every ordinary management generation, up to
+// the first independently recovered issuer, has exactly one physical
+// binding. A predecessor fixes the same directory and marker and the
+// previous owner, even if the current owner is still awaiting its rename.
+fn check_bound_history(props: &Properties, mut head: ManifestV1) -> io::Result<()> {
+    if trust::custody_entry(props)?.0 == trust::CUSTODY {
+        return Ok(());
+    }
+    let mut remaining = props.keys().filter(|key| key.starts_with(PREFIX)).count();
+    let mut required: Option<[Physical; 3]> = None;
+    loop {
+        let raw = props.get(&key(head)).ok_or_else(|| invalid("missing local custody generation"))?;
+        let (digest, physical, predecessor): Binding = borsh::from_slice(raw)?;
+        if digest != head.digest()?
+            || required.is_some_and(|identity| identity != physical)
+            || predecessor == Some(physical[1])
+            || physical[1] == physical[2]
+        {
+            return Err(invalid("discontinuous local custody bindings"));
+        }
+        remaining = remaining.checked_sub(1).ok_or_else(|| invalid("invalid local custody inventory"))?;
+        if head.previous == Hash64::default() {
+            if predecessor.is_some() || remaining != 0 {
+                return Err(invalid("unrelated local custody generation"));
+            }
+            return Ok(());
+        }
+        let previous = predecessor.ok_or_else(|| invalid("missing local custody predecessor"))?;
+        required = Some([physical[0], previous, physical[2]]);
+        let generation = head.generation.checked_sub(1).ok_or_else(|| invalid("invalid local predecessor generation"))?;
+        let raw = props.get(&trust::key(generation)).ok_or_else(|| invalid("missing local custody manifest"))?;
+        let prior = ManifestV1::decode(raw)?;
+        if head.transition(Some(&prior))? != Decision::Update {
+            return Err(invalid("different local custody predecessor"));
+        }
+        head = prior;
+    }
+}
+
 impl Guard {
     // An inactive candidate can inspect a *complete* prepared original
     // while awaiting the management check. Never treat it as an issuer.
@@ -57,9 +96,18 @@ impl Guard {
         props: &Properties,
         head: ManifestV1,
     ) -> io::Result<()> {
-        if self.archived.is_some() || !self.history.is_empty() {
-            return Ok(());
-        }
+        // The first stopped directory moved into its approved archive.
+        // Later receipts identify subsequent owners separately and must
+        // never be substituted for this original chain.
+        let (guard, head) = match self.history.first().or(self.archived.as_ref()) {
+            Some(first) => (first.old.as_ref(), first.old.manifest),
+            None => (self, head),
+        };
+        check_bound_history(props, head)?;
+        guard.verify_ordinary_head(props, head)
+    }
+
+    fn verify_ordinary_head(&self, props: &Properties, head: ManifestV1) -> io::Result<()> {
         let Some(raw) = props.get(&key(head)) else {
             // Older management images never stored this local row. They
             // retain their original reader until an ordinary fresh update.
@@ -163,7 +211,7 @@ impl Guard {
             return Err(invalid("existing local issuer evidence may not be overwritten"));
         }
         props.insert(name, borsh::to_vec(&(self.manifest.digest()?, selected, previous))?);
-        Ok(())
+        check_bound_history(props, self.manifest)
     }
 
     pub(in crate::model::stores::gc2_bootstrap::trust) fn install_local_successor(&self, previous: &File) -> io::Result<File> {
@@ -194,7 +242,10 @@ mod tests {
     fn first(active: &Path) -> (ManifestV1, Properties) {
         fs::create_dir(active).unwrap();
         let guard = local(active);
-        let mut props = Properties::default();
+        let mut props = Properties::from([
+            (trust::BOUND_CUSTODY.to_vec(), guard.evidence.as_os_str().as_encoded_bytes().to_vec()),
+            (trust::key(guard.manifest.generation), borsh::to_vec(&guard.manifest).unwrap()),
+        ]);
         guard.seal(true).unwrap();
         guard.prepare_initial_issuer().unwrap();
         guard.stage_local_issuer(&mut props, Decision::First).unwrap();
@@ -210,6 +261,64 @@ mod tests {
         guard.operator = guard.manifest.digest().unwrap();
         guard.release.digest = guard.operator;
         guard
+    }
+
+    #[test]
+    fn loss_of_all_bound_issuer_rows_cannot_select_the_legacy_reader() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let active = dir.path().join("active");
+        let (head, mut props) = first(&active);
+        let guard = local(&active);
+        guard.verify_local_issuer(&props, head).unwrap();
+        props.remove(&key(head));
+        assert!(guard.verify_local_issuer(&props, head).is_err());
+        let path = props.remove(trust::BOUND_CUSTODY).unwrap();
+        assert!(trust::custody_entry(&props).is_err());
+        assert!(guard.verify_local_issuer(&props, head).is_err());
+        props.insert(trust::CUSTODY.to_vec(), path.clone());
+        assert_eq!(trust::custody_entry(&props).unwrap().0, trust::CUSTODY);
+        guard.verify_local_issuer(&props, head).unwrap();
+        props.insert(trust::BOUND_CUSTODY.to_vec(), path);
+        assert!(trust::custody_entry(&props).is_err());
+        assert!(guard.verify_local_issuer(&props, head).is_err());
+        assert!(guard.permit().is_err());
+    }
+
+    #[test]
+    fn bound_issuer_history_requires_every_direct_original_after_the_stopped_directory_moves() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let active = dir.path().join("active");
+        let (prior, mut props) = first(&active);
+        let guard = next(&active, prior);
+        let head = guard.manifest;
+        assert!(guard.healthy(true).unwrap());
+        guard.stage_local_issuer(&mut props, Decision::Update).unwrap();
+        props.insert(trust::key(head.generation), borsh::to_vec(&head).unwrap());
+        guard.publish_checked_companion(|| Ok(())).unwrap();
+        guard.stop("stopped-for-fixture", b"original").unwrap();
+        drop(guard);
+        let moved = dir.path().join("original");
+        fs::rename(&active, &moved).unwrap();
+        let archived = next(&moved, prior);
+        archived.held.store(true, std::sync::atomic::Ordering::Release);
+        archived.verify_local_issuer(&props, head).unwrap();
+        for missing in [key(prior), key(head), trust::key(prior.generation)] {
+            let mut changed = props.clone();
+            changed.remove(&missing);
+            assert!(archived.verify_local_issuer(&changed, head).is_err());
+        }
+        let (digest, ids, parent): Binding = borsh::from_slice(&props[&key(prior)]).unwrap();
+        for index in 0..3 {
+            let mut changed = props.clone();
+            let mut swapped = ids;
+            swapped[index].1 ^= 1;
+            changed.insert(key(prior), borsh::to_vec(&(digest, swapped, parent)).unwrap());
+            assert!(archived.verify_local_issuer(&changed, head).is_err());
+        }
+        let extra = [PREFIX, b"extra"].concat();
+        props.insert(extra, Vec::new());
+        assert!(archived.verify_local_issuer(&props, head).is_err());
+        assert!(archived.permit().is_err());
     }
 
     #[test]
@@ -229,10 +338,11 @@ mod tests {
             fs::rename(displaced, active.join(name)).unwrap();
             let restored = local(&active);
             restored.verify_local_issuer(&props, head).unwrap();
-            let mut legacy = Properties::default();
+            let mut legacy = Properties::from([(trust::CUSTODY.to_vec(), restored.evidence.as_os_str().as_encoded_bytes().to_vec())]);
+            let original = legacy.clone();
             restored.verify_local_issuer(&legacy, head).unwrap();
             restored.stage_local_issuer(&mut legacy, Decision::Resume).unwrap();
-            assert!(legacy.is_empty());
+            assert_eq!(legacy, original);
         }
     }
 

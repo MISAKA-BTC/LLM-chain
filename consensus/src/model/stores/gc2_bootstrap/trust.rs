@@ -27,6 +27,7 @@ mod review;
 pub(crate) use review::{adopt, check_recovered_cut, permit_successor, record_successor, recovering, retained_notice_anchor};
 use kaspa_consensus_core::pq_accounts::trust_anchor::companion;
 const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
+const BOUND_CUSTODY: &[u8] = b"gc2/t13/trust/custody/v2";
 const OBSERVED: &[u8] = b"gc2/t13/trust/utc/v1";
 const HEALTHY: &str = companion::MARKER;
 const HEAD: &[u8] = b"gc2/t13/trust/head/v1";
@@ -708,6 +709,20 @@ fn check_chain(props: &HashMap<Vec<u8>,Vec<u8>>, mut head: ManifestV1) -> io::Re
     }
 }
 
+// Local management only. The mandatory path and its version are a
+// single entry, so losing every identity row cannot look like a legacy
+// image. A later adoption must preserve the original path and edition.
+fn custody_entry(props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<(&'static [u8], &[u8])> {
+    if props.keys().filter(|k| k.starts_with(b"gc2/t13/trust/custody/")).take(2).count() != 1 {
+        return Err(invalid("missing or ambiguous local custody edition"));
+    }
+    match (props.get(CUSTODY), props.get(BOUND_CUSTODY)) {
+        (Some(path), None) => Ok((CUSTODY, path.as_slice())),
+        (None, Some(path)) => Ok((BOUND_CUSTODY, path.as_slice())),
+        _ => Err(invalid("missing or ambiguous local custody edition")),
+    }
+}
+
 /// This is not permission to import, retire, migrate or replace a DB.
 /// Callers must bind the existing physical owner and forbid pending work.
 pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<bool> {
@@ -721,6 +736,9 @@ pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) ->
     // same owner records a loss only after the physical DB was verified.
     if let Some(raw) = props.get(HEAD) {
         let head = ManifestV1::decode(raw)?;
+        if custody_entry(props)?.1 != g.evidence.as_os_str().as_encoded_bytes() {
+            return Err(invalid("issuer custody changed before opening"));
+        }
         if g.manifest != head {
             g.verify_local_issuer(props, head)?;
         }
@@ -732,7 +750,7 @@ pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) ->
     let Some(raw) = props.get(HEAD) else { return Ok(false) };
     check_chain(props,ManifestV1::decode(raw)?)?;
     Ok(ManifestV1::decode(raw)? == g.manifest && props.get(&key(g.manifest.generation)) == Some(raw)
-        && props.get(CUSTODY).map(Vec::as_slice) == Some(g.evidence.as_os_str().as_encoded_bytes()))
+        && custody_entry(props)?.1 == g.evidence.as_os_str().as_encoded_bytes())
 }
 
 /// The command-line check lacks access to the management DB. Only allow
@@ -769,7 +787,7 @@ pub(crate) fn stage(
     let prior = props.get(HEAD).map(|bytes| ManifestV1::decode(bytes)).transpose()?;
     let custody = guard.evidence.as_os_str().as_encoded_bytes();
     if let Some(old) = prior {
-        if props.get(CUSTODY).map(Vec::as_slice) != Some(custody) {
+        if custody_entry(props)?.1 != custody {
             return Err(unavailable("bootstrap evidence location changed"));
         }
         let high_water = props
@@ -831,13 +849,13 @@ pub(crate) fn stage(
             guard.check_import_issuer(previous, decision)?;
         } else {
             guard.prepare_initial_issuer()?;
+            props.insert(BOUND_CUSTODY.to_vec(), custody.to_vec());
         }
         guard.stage_local_issuer(props, decision)?;
         let clock = guard.clock.lock().map_err(|_| unavailable("missing bootstrap clock"))?;
         let Some(authenticated) = clock.authenticated else {
             return Err(unavailable("missing verified protected header timestamp"));
         };
-        props.insert(CUSTODY.to_vec(), custody.to_vec());
         props.insert(OBSERVED.to_vec(), clock.high_water.to_le_bytes().to_vec());
         props.insert(b"gc2/t13/trust/protected/v1".to_vec(), authenticated.to_le_bytes().to_vec());
         let raw = borsh::to_vec(&m)?;

@@ -97,7 +97,7 @@ pub(super) fn check_pending(
     if !fs::symlink_metadata(old.join("stopped-v1"))?.is_file()
         || read(&old.join(companion::OWNER))? != from
         || target.transition(Some(&from))? != Decision::Update
-        || props.get(CUSTODY).map(Vec::as_slice) != Some(destination.as_os_str().as_encoded_bytes())
+        || trust::custody_entry(props)?.1 != destination.as_os_str().as_encoded_bytes()
         || props.get(HEAD) != Some(&borsh::to_vec(&target)?)
         || props.get(HANDOFF) != Some(&receipt(request, from, target, props, old, &staged)?)
         || time(OBSERVED).is_none_or(|t| t == 0 || t > now)
@@ -142,6 +142,7 @@ impl Guard {
             self.interrupted_destination.as_deref().unwrap_or(&self.evidence),
             crate::model::stores::gc2_bootstrap::freshness::now_ms()?,
         )?;
+        self.verify_local_issuer(props, self.manifest)?;
         self.pending_history(props, self.interrupted_destination.as_deref().unwrap_or(&self.evidence))?;
         self.confirm_archives()?;
         Ok(true)

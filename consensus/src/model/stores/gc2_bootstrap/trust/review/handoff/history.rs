@@ -206,11 +206,12 @@ impl Guard {
             }
             _ => return Err(invalid("restore the explicit recovery records and archives")),
         };
-        if props.get(CUSTODY).map(Vec::as_slice) != Some(self.evidence.as_os_str().as_encoded_bytes()) {
+        if trust::custody_entry(props)?.1 != self.evidence.as_os_str().as_encoded_bytes() {
             return Err(invalid("recovered owner has another custody path"));
         }
         let input = active.old.review.as_ref().ok_or_else(|| invalid("missing prior recovery record"))?;
         active.verify_chain(self, props, input)?;
+        self.verify_local_issuer(props, self.manifest)?;
         active.verify_originals(&self.evidence)?;
         check_saved(earlier, &active.old, &self.evidence, props, successor::original_owner(props, active.target)?)?;
         self.confirm_archives()

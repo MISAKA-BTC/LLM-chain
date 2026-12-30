@@ -2,7 +2,9 @@
 //! issuer. Its replacement must reopen the same VERIFIED database and
 //! authenticate the archive and committed handoff before acquiring a lease.
 use super::*;
-use crate::model::stores::gc2_bootstrap::trust::{self, CUSTODY, Gc2Profile, HEAD, HEALTHY, Input, OBSERVED};
+#[cfg(test)]
+use crate::model::stores::gc2_bootstrap::trust::CUSTODY;
+use crate::model::stores::gc2_bootstrap::trust::{self, Gc2Profile, HEAD, HEALTHY, Input, OBSERVED};
 use crate::model::stores::gc2_ledger::Gc2VirtualSidecarV2;
 use std::{collections::HashMap, io::Write, sync::Arc};
 

@@ -82,7 +82,7 @@ pub(super) fn record(
         || before.get(CONTINUITY) != after.get(CONTINUITY)
         || prior_owner == next_owner
         || original == next_owner
-        || before.get(CUSTODY) != after.get(CUSTODY)
+        || trust::custody_entry(before)? != trust::custody_entry(after)?
     {
         return Err(invalid("recovered adoption must bind a distinct direct successor"));
     }
