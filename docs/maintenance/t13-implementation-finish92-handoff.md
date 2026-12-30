@@ -3206,3 +3206,15 @@ EVM非搭載時の有償PQ起動は未達。daemon.rs は非搭載時にEVM発�
 dc1a2df439からRust 7ファイル +532/−51、回帰4件追加。署名・DB・wire変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件はRFC-0010 §11の交代目録・直前役務と次番号を含む署名・再提示・初回閉鎖とFull通常受付が未完。check_rowは(2,1)限定、prepare_successorとfirst_archiveはその版を拒否。op8・13の未割当領域や旧署名は転用しない。R06系5件は古い履歴の実支出、提供者別の全期間履行・帰責・失権・全額精算、R05系2件は独立配布・承認・審査済み読取器と再計算器・原因別解除を残す。①は型検査・ビルド、[全46行とTB1追加6群](t13-recovery-closure-drill.md#funds261)、R19独立監査、R63資源実測、R66性能を担当。
 
 構文検査はLLMarket Rust 1106、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio 867deaeは変更なし。差分検査合格。LLMarket 348a9547dc、Studio 44faee8への仮マージで競合なし。既存のAGENTS.md変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予約額不足でプレビューのみ。公開操作、資金操作、配備、pushなし。
+
+<a id="handoff262"></a>
+## 第262回　原資別の役務料・既払Cの開示・給付留保と停止原因
+
+- de94fbe271。通常の既払再読、DBからの逆読、snapshot輸出で同じ一時索引を元Open・Joinと受領位置の順に再利用する。受付と保管は各原資一回。Aは元の料金見積と署名上限、Jは本人の初期feeと上限を使用。元資料を持たない診断のAは署名上限のみ。原単価で整数期間にならない保管料、物理期間超過、内容検査や最低1署名に満たないworkを拒否。期間や履行の成立は推定しない。①は `historical_services_share_only_the_original_sources_fee_across_distinct_writer_positions`、`retained_storage_needs_integral_byte_daa_and_bounded_original_work`、`service_ordinals_follow_debits_across_sources_including_a_two_receipt_spend` を確認。
+- b978459c69・0e695933b7。SDKの候補生成と再開は最後のC支出を反映した選択状態の受領票を取得し、op9の原ルートと役務契約、引用したop3、op4とop12を突合。料金は正規開示全体、受領票はデータ本体の長さで比較。別に保持していた支払済み応答のdigest列とその整列を削除し、照合済み要求を同じ一時索引で一度ずつ消費。取得不能・不一致・上限超過は保留。署名と当時の資格はnativeの再生に依存。①は `prior_batch_requires_the_paid_row_and_both_original_positions`、`prior_batch_reopens_the_original_leaf_and_rejects_an_overlapping_duty`、`prior_delivery_index_reserves_one_row_per_paid_unit_before_sorting`、`case_delivery_reopens_the_same_inventory_leaf_and_preserves_flat_unit_zero` を確認。`selected_prior_debits_require_distinct_literal_responses_before_their_own_payment` は同名でselected/batch/duties.rsへ移動。
+- b4c442c235。予算V3以降の個別回収で未給付分と存続中の分割支払に元Claimの留保を照合。旧帰属不明分と正規の期限経過を区別。最初の給付口だけで移行前と区別できない場合は留保の消失と断定しない。①は `deferred_award_requires_its_pending_material_before_redemption_and_preserves_legacy_quarantine`、`later_tranches_keep_the_first_material_subject_after_the_remainder_is_exhausted` を確認。
+- e8bd19644a。独立復旧の保存済み停止原因も、選択枝に残る受理点、実親の認証、先行障害の有無、最初の受理記録を再読する。履歴欠落や再編で停止を解除しない。①は `retained_fault_reopens_selected_acceptance_and_preserves_a_displaced_stop` と `cold_fault_completion_waits_for_the_selected_receipts_own_acceptance_block` を確認。
+
+445d945d5bからRust 17ファイル +881/−157。回帰8件追加、署名形式・DB・wire変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・最終再提示・全口閉鎖・Full通常受付、R06系5件は古い実支出・提供者別の全期間履行・失権・全額精算、R05系2件は実配布原本、独立承認、審査済み読取器・再計算器と原因別解除が残る。EVM非搭載ノードの有償起動は[前回](#handoff261)の制約を維持。①は型検査、ビルド、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds262)、R19独立監査、R63資源実測、R66性能を担当。
+
+構文検査はLLMarket Rust 1107、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。差分検査合格。既存のAGENTS.md変更とStudio 867deaeを保全。LLMarket 348a9547dc、Studio 44faee8への仮マージで競合なし。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビューのみ。公開操作、配備、資金操作、pushなし。
