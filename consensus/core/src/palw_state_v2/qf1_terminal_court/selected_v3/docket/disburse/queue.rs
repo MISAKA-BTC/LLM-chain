@@ -16,7 +16,10 @@ struct Addition {
 
 enum Basis<'a> {
     Live(&'a State),
-    Replay(&'a [Entry]),
+    Replay(&'a [Entry], Option<&'a State>),
+    // A dedicated input accepted on this cut can only be queued. A
+    // pre-existing balance for its recipient may include other claims.
+    Current(&'a State),
 }
 
 struct Run {
@@ -31,7 +34,7 @@ impl Run {
             count = count.checked_add(1).ok_or_else(invalid)?;
             Ok(())
         })?;
-        if let Basis::Replay(rows) = &basis
+        if let Basis::Replay(rows, _) = &basis
             && count != rows.len()
         {
             return Err(invalid());
@@ -58,16 +61,17 @@ impl Run {
         let mut previous: Option<(Hash64, PalwPayoutV2)> = None;
         for a in &additions {
             let prior = previous.filter(|(key, _)| key == &a.key).map(|(_, p)| p);
-            let (old, actual) = match &basis {
-                Basis::Live(state) => (prior.or_else(|| state.pending_payout(&a.key).copied()), None),
-                Basis::Replay(rows) => {
+            let (old, actual, child) = match &basis {
+                Basis::Live(state) => (prior.or_else(|| state.pending_payout(&a.key).copied()), None, None),
+                Basis::Current(state) => (prior, None, Some(*state)),
+                Basis::Replay(rows, child) => {
                     let Some(Entry::Payout { key, old, new: Some(next) }) = rows.get(a.index) else {
                         return Err(invalid());
                     };
                     if key != &a.key || prior.is_some() && *old != prior {
                         return Err(invalid());
                     }
-                    (*old, Some(*next))
+                    (*old, Some(*next), *child)
                 }
             };
             if old.is_some_and(|p| p.payload != a.recipient) {
@@ -75,7 +79,11 @@ impl Run {
             }
             let amount = old.map_or(0, |p| p.amount).checked_add(a.amount).ok_or_else(invalid)?;
             let next = PalwPayoutV2 { payload: a.recipient, amount };
-            if actual.is_some_and(|p| p != next) {
+            // Only the parent can drain on this edge. Later credits
+            // may increase the row, but never consume these additions.
+            if actual.is_some_and(|p| p != next)
+                || child.is_some_and(|s| s.pending_payout(&a.key).is_none_or(|p| p.payload != a.recipient || p.amount < amount))
+            {
                 return Err(invalid());
             }
             previous = Some((a.key, next));
@@ -93,6 +101,21 @@ pub(in super::super) fn enqueue(builder: &mut TransitionBuilder<'_>, before: &Ac
     Ok(())
 }
 
-pub(in super::super) fn replay(before: &Accounts, after: &Accounts, rows: &[Entry]) -> io::Result<()> {
-    Run::checked(before, after, Basis::Replay(rows)).map(drop)
+pub(in super::super) fn replay_selected(state: &State, before: &Accounts, after: &Accounts, rows: &[Entry]) -> io::Result<()> {
+    Run::checked(before, after, Basis::Replay(rows, Some(state))).map(drop)
+}
+
+#[cfg(test)]
+pub(super) fn replay(before: &Accounts, after: &Accounts, rows: &[Entry]) -> io::Result<()> {
+    Run::checked(before, after, Basis::Replay(rows, None)).map(drop)
+}
+
+pub(super) fn current(state: &State, book: &Book, after: &Accounts, at: Position) -> io::Result<()> {
+    if !book.entries.is_empty() && book.times.clock != at.ms
+        || book.entries.values().any(|e| e.parts.iter().any(|p| (p.accepted.block, p.accepted.ms) != (at.block, at.ms)))
+        || book.releases.values().any(|r| r.accepted != at)
+    {
+        return Err(invalid());
+    }
+    Run::checked(&Accounts::new(), after, Basis::Current(state)).map(drop)
 }

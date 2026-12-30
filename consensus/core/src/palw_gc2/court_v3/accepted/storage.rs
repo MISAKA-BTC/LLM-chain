@@ -56,7 +56,7 @@ impl<'a> StorageOriginals<'a> {
         let mut announcements = [None, None];
         let mut closed = 0usize;
         for first in records {
-            let (s, filing_approvals) = match &first.record {
+            let (s, filing_approvals, body) = match &first.record {
                 Record::Publish(a, signatures) => {
                     let i = usize::from(a.economic.is_some());
                     if announcements[i].replace((first, a, signatures)).is_some() {
@@ -65,7 +65,7 @@ impl<'a> StorageOriginals<'a> {
                     continue;
                 }
                 Record::Next { .. } => continue,
-                Record::First(s, signatures, _) => (s, signatures),
+                Record::First(s, signatures, body) => (s, signatures, body),
             };
             let Some(release) = book.releases.get(&s.case) else { continue };
             let entry = book.entries.get(&s.case).ok_or_else(invalid)?;
@@ -74,10 +74,28 @@ impl<'a> StorageOriginals<'a> {
             let latest_generation = book.latest_generation(s.case)?;
             let lease = &announcement.lease;
             let price = lease.quotes.binary_search_by_key(&s.bytes, |q| q.0).map_err(|_| invalid())?;
+            // A same-priced lease from a sibling is not the selected
+            // provider's signed publication. Reopen the exact supply
+            // start and certificate, including the initial part charged.
+            let economic = if s.economic {
+                Some((book.times.certified.ok_or_else(invalid)?.0, book.times.g14.ok_or_else(invalid)?.origin))
+            } else {
+                None
+            };
+            let initial = entry.parts.first().ok_or_else(invalid)?;
             if first.locked != Some((s.source, opening))
                 || first.actor != s.payer
                 || first.ordinary != entry.ordinary_source
+                || first.receiver != initial.fee_recipient
+                || body != &initial.data
+                || first.profile != book.scope.profile
+                || publication.profile != book.scope.profile
                 || publication.at != entry.window.origin
+                || publication.locked.is_some()
+                || announcement.economic != economic
+                || lease.manifest != book.scope.manifest
+                || lease.until_ms != book.times.limits.lease_until_ms
+                || lease.retained_until_ms != book.times.limits.retained_until_ms
                 || announcement.claim != book.times.claim
                 || announcement.original != book.times.original
                 || lease.quotes[price].1 != s.quote
@@ -214,6 +232,22 @@ mod tests {
         let Record::Publish(a, _) = &mut repriced[1].record else { unreachable!() };
         a.lease.quotes[0].1.providers[0].bytes += 1;
         assert!(StorageOriginals::visit(&restored, &repriced, None, |_| Ok(())).is_err());
+
+        for change in 0..5 {
+            let mut sibling = records.clone();
+            let Record::Publish(a, _) = &mut sibling[1].record else { unreachable!() };
+            match change {
+                0 => a.economic.as_mut().unwrap().1.block = h(123),
+                1 => a.economic.as_mut().unwrap().0 = h(124),
+                2 => a.lease.retained_until_ms -= 1,
+                3 => a.lease.manifest = h(125),
+                _ => {
+                    let Record::First(_, _, body) = &mut sibling[2].record else { unreachable!() };
+                    body[0] ^= 1;
+                }
+            }
+            assert!(StorageOriginals::visit(&restored, &sibling, Some(inventory), |_| panic!("unmatched reserve")).is_err());
+        }
 
         let (_, reused, prior) = upload::test_reused_slot();
         let mut old = records[2].clone();

@@ -215,7 +215,7 @@ pub(in super::super) fn step(
     if expected != j {
         return Err(invalid());
     }
-    disburse::replay(&previous, &j.balances, disburse::preceding(entries))
+    disburse::replay_selected(state, &previous, &j.balances, disburse::preceding(entries))
 }
 
 #[cfg(test)]

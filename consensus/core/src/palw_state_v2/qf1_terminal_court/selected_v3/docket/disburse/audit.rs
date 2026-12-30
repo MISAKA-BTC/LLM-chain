@@ -154,7 +154,7 @@ impl CourtPaymentAuditV3 {
             Ok(row.map_or(0, |p| p.amount))
         })?;
         if !book.releases.is_empty() {
-            self.receipts.bind_storage(book, records, &self.sources)?;
+            self.receipts.bind_storage(book, records, &balances, &self.sources)?;
         }
         if let Some(fixed) = failure {
             self.prepare_cuts(book, contract, fixed)?;

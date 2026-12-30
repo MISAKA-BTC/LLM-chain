@@ -21,8 +21,14 @@ impl Receipts {
     // Use the same authenticated publication and First as the selected
     // funding reader. The reserve identifier commits to the individual
     // payee and amount on this exact release, not to service performance.
-    pub(super) fn bind_storage(&mut self, book: &Book, records: &[Carrier], sources: &BTreeMap<Hash64, Origin>) -> io::Result<()> {
-        court::accepted::StorageOriginals::visit_assignments(book, records, |row| {
+    pub(super) fn bind_storage(
+        &mut self,
+        book: &Book,
+        records: &[Carrier],
+        balances: &Accounts,
+        sources: &BTreeMap<Hash64, Origin>,
+    ) -> io::Result<()> {
+        visit_holds(book, records, balances, |row| {
             let source = row.entry.start.source;
             let ids = self.deposits.get(&source).ok_or_else(invalid)?;
             let origin = sources.get(&source).ok_or_else(invalid)?;
@@ -242,9 +248,17 @@ mod tests {
             let mut audit = CourtPaymentAuditV3::default();
             audit.register(claim, &after, |payee| Ok(if payee == refund { 15 } else { 0 }))?;
             audit.legs.get_or_insert_with(legs::Audit::default).include(&end, false, &mut audit.receipts)?;
-            audit.receipts.bind_storage(&end, rows, &audit.sources)?;
+            audit.receipts.bind_storage(&end, rows, &after, &audit.sources)?;
             Ok(audit)
         };
+        // The original amount cannot move between the two providers,
+        // even when both are also payees on this release.
+        let mut swapped = after.clone();
+        let allocations = &mut swapped.get_mut(&source).unwrap().storage;
+        allocations.insert(refund, 2);
+        allocations.insert(to, 3);
+        assert_eq!(swapped[&source].deposit().unwrap(), after[&source].deposit().unwrap());
+        assert!(visit_holds(&end, &records, &swapped, |_| Ok(())).is_err());
         assert!(setup(&records[1..]).is_err());
         let mut changed = records.clone();
         let Record::Publish(_, signatures) = &mut changed[0].record else { unreachable!() };

@@ -317,7 +317,8 @@ fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64
                 use court::settlement::StorageAllocation;
                 match portion {
                     StorageAllocation::Reserved(amount) => n.checked_add(*amount),
-                    StorageAllocation::Returned(_) | StorageAllocation::Zero => Some(n),
+                    StorageAllocation::Zero => Some(n),
+                    StorageAllocation::Returned(_) => None,
                 }
             })
             .ok_or_else(invalid)?;
@@ -450,7 +451,7 @@ impl State {
         {
             return Err(invalid());
         }
-        let service = self.gc2_court_service_v3(row.claim)?;
+        let service = self.gc2_failure_book_v3(row.claim, input.point, cash)?;
         for source in input.sources.iter().filter(|s| s.asset == Asset::Service) {
             let prior = input.prior.get(&source.id).ok_or_else(invalid)?;
             if prior.other_obligations != 0 && service.as_ref().is_none_or(|b| !b.spent.contains(&source.id)) {

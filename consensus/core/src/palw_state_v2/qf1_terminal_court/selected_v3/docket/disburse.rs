@@ -75,7 +75,9 @@ fn visit<E>(
 }
 
 mod queue;
-pub(super) use queue::{enqueue, replay};
+#[cfg(test)]
+use queue::replay;
+pub(super) use queue::{enqueue, replay_selected};
 
 /// The credit run immediately precedes its docket. The last entry of
 /// another case is its own docket, so no adjacent authority can borrow it.
@@ -181,6 +183,42 @@ impl ServiceCash {
     }
 }
 
+// Join each positive reserve to the verified publication and First
+// before accepting any failure disposition. Use the selected source,
+// never a sum by provider: the same recipient can already have a paid
+// delivery or a queued refund without having earned a storage payment.
+fn visit_holds<'a>(
+    book: &'a Book,
+    records: &'a [Carrier],
+    balances: &Accounts,
+    mut visit: impl FnMut(court::accepted::StorageOriginals<'a>) -> io::Result<()>,
+) -> io::Result<()> {
+    // The publication reader groups shares by the selected First. Sum
+    // the actual positive obligations once, including retired slots.
+    let mut selected = None;
+    let mut remaining = 0u64;
+    court::accepted::StorageOriginals::visit_assignments(book, records, |row| {
+        let source = row.entry.start.source;
+        let balance = balances.get(&source).ok_or_else(invalid)?;
+        if selected != Some(source) {
+            if remaining != 0 || balance.deposit()? != row.balance {
+                return Err(invalid());
+            }
+            selected = Some(source);
+            remaining = row.balance.held;
+        }
+        if balance.storage.get(&row.provider.recipient) != Some(&row.amount) {
+            return Err(invalid());
+        }
+        remaining = remaining.checked_sub(row.amount).ok_or_else(invalid)?;
+        visit(row)
+    })?;
+    if remaining != 0 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 // Without Publish there is no service journal at all. A publication miss
 // can still carry a signed failure plan. Require a selected prefix beginning
 // before supply could start and ending at the actual miss or deferred lock.
@@ -206,6 +244,39 @@ fn unpublished_cut(row: &Selected, parent: Option<Selected>, tip: Observed) -> i
 }
 
 impl State {
+    // The direct failure check has no earlier payment history. Only a
+    // same-edge First can use it, and the child must still cover all
+    // its credits at each destination. A historical replay instead
+    // supplies the authenticated split of paid and pending amounts.
+    pub(in super::super) fn gc2_failure_book_v3(
+        &self,
+        claim: Hash64,
+        at: Position,
+        cash: Option<&BTreeMap<Hash64, court::settlement::Prior>>,
+    ) -> io::Result<Option<Book>> {
+        let Some((j, _)) = self.checked_docket_v3(claim)? else {
+            if cash.is_some_and(|m| !m.is_empty()) {
+                return Err(invalid());
+            }
+            return Ok(None);
+        };
+        if cash.is_none() {
+            queue::current(self, &j.book, &j.balances, at)?;
+        }
+        if !j.book.releases.is_empty() {
+            visit_holds(&j.book, &j.accepted, &j.balances, |row| {
+                if let Some(priors) = cash {
+                    let prior = priors.get(&row.entry.start.source).ok_or_else(invalid)?;
+                    if row.balance.prior(prior.paid, prior.credited)? != *prior {
+                        return Err(invalid());
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(Some(j.book))
+    }
+
     /// Reconstruct the paid/credited split at this selected cut, from the
     /// authenticated parent preceding the first filing. Supply the store's
     /// contiguous forward journal, not an amount or an absence assertion.
@@ -252,7 +323,7 @@ impl State {
                 {
                     saw_docket = true;
                     let next = decode(new.as_deref().ok_or_else(invalid)?)?;
-                    replay(&balances, &next.balances, preceding(&delta.entries[..i]))?;
+                    replay_selected(&state, &balances, &next.balances, preceding(&delta.entries[..i]))?;
                     cash.credit(&balances, &next.balances)?;
                     balances = next.balances;
                 }
@@ -369,6 +440,36 @@ mod tests {
     }
 
     #[test]
+    fn same_edge_failure_requires_the_actual_child_credit_and_replay_preserves_the_prior_row() {
+        use crate::palw_state_v2::{PalwStateParamsV2, PalwTransitionExtrasV1};
+        let h = Hash64::from_u64_word;
+        let params = PalwStateParamsV2::new(100, 1, 1, 1, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = PalwTransitionExtrasV1::default();
+        let at = Position { block: h(97), ms: 2001, group: 0, order: 1 };
+        let (mut book, part) = court::upload::test_filing_at(Some(at));
+        let miss = terminal_position(at.block, at.ms);
+        book.sweep(miss, &BTreeMap::new()).unwrap();
+        let payee = book.entries[&part.case].parts[0].fee_recipient;
+        let current = money::derive(&book).unwrap();
+        let none = Accounts::new();
+        let mut b = TransitionBuilder::new(&State::genesis(), &params, false, false, false, false, &extras);
+        let writes = [row(payee, 2, 5)];
+        assert!(queue::current(&b.state, &book, &current, miss).is_err());
+        b.add_panel_payout(payee, 4).unwrap();
+        assert!(queue::current(&b.state, &book, &current, miss).is_err());
+        b.add_panel_payout(payee, 1).unwrap();
+        queue::current(&b.state, &book, &current, miss).unwrap();
+        assert!(queue::current(&b.state, &book, &current, Position { block: h(98), ..miss }).is_err());
+        // The replay has an additional authenticated parent credit.
+        // Covering the new First alone is no longer sufficient.
+        assert!(replay_selected(&b.state, &none, &current, &writes).is_err());
+        b.add_panel_payout(payee, 2).unwrap();
+        replay_selected(&b.state, &none, &current, &writes).unwrap();
+        b.add_panel_payout(payee, 11).unwrap();
+        replay_selected(&b.state, &none, &current, &writes).unwrap();
+    }
+
+    #[test]
     fn selected_service_credits_merge_once_then_drain_and_restore_with_the_parent() {
         use crate::palw_state_v2::{
             PalwStateCarriageV2, PalwStateParamsV2, PalwTransitionExtrasV1, apply_delta_v2, apply_palw_transition_v2, revert_delta_v2,
@@ -392,7 +493,8 @@ mod tests {
         enqueue(&mut b, &Accounts::new(), &before).unwrap();
         let start = b.entries.len();
         enqueue(&mut b, &before, &after).unwrap();
-        replay(&before, &after, &b.entries[start..]).unwrap();
+        let writes = b.entries[start..].to_vec();
+        replay_selected(&b.state, &before, &after, &writes).unwrap();
         let end = b.entries.len();
         enqueue(&mut b, &after, &after).unwrap();
         assert_eq!(end, b.entries.len());
@@ -422,8 +524,12 @@ mod tests {
         let prior = exact.finish(&paid, &after).unwrap()[&h(40)];
         assert_eq!((prior.burned, prior.paid, prior.credited, prior.other_obligations), (5, 22, 0, 5));
         assert!(paid.pending_payout(&key).is_none());
-        assert_eq!(apply_delta_v2(&parent, &delta, &params).unwrap(), paid);
-        assert_eq!(revert_delta_v2(&paid, &delta, &params).unwrap(), parent);
+        // The succeeding drain cannot stand in for the funding edge.
+        assert!(replay_selected(&paid, &before, &after, &writes).is_err());
+        let restored = revert_delta_v2(&paid, &delta, &params).unwrap();
+        replay_selected(&restored, &before, &after, &writes).unwrap();
+        assert_eq!(restored, parent);
+        assert_eq!(apply_delta_v2(&restored, &delta, &params).unwrap(), paid);
     }
 
     #[test]
