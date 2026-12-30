@@ -60,7 +60,18 @@ impl VerifiedPayments {
     ) -> io::Result<()> {
         // This is a bounded primary-key lookup. Full inventory walks are
         // reserved for cold review. Several requests can share a block.
-        let mut displaced = BTreeSet::new();
+        let mut routes = BTreeMap::new();
+        let mut selected = |block: Hash64, head: Hash64| -> io::Result<bool> {
+            if block == head {
+                return Ok(true);
+            }
+            if let Some(&result) = routes.get(&(block, head)) {
+                return Ok(result);
+            }
+            let result = accepted(block, head)?;
+            routes.insert((block, head), result);
+            Ok(result)
+        };
         for &id in &self.pending {
             let prior = previous(id)?;
             let next = current(id)?;
@@ -77,10 +88,26 @@ impl VerifiedPayments {
                 (next, prior_tip, "new payout contradicts the preceding committed writer state"),
             ] {
                 if let Some(receipt) = row.and_then(|row| row.paid)
-                    && displaced.insert((receipt.block, other_tip))
-                    && (receipt.block == other_tip || accepted(receipt.block, other_tip)?)
+                    && selected(receipt.block, other_tip)?
                 {
                     return Err(super::super::super::unavailable(reason));
+                }
+            }
+            // The original lock on an orphaned export may have been
+            // accepted again on another branch. The archive cannot pin
+            // that replacement. Its own accepting block fixes every field
+            // except the later payment, even while the request is unpaid.
+            let reservation = |row: v2::LockRow| v2::LockRow { paid: None, ..row };
+            if prior.map(reservation) == next.map(reservation) {
+                continue;
+            }
+            for (row, own_tip, other_tip) in [(prior, prior_tip, tip), (next, tip, prior_tip)] {
+                if let Some(lock) = row
+                    && (selected(lock.block, other_tip)? || !selected(lock.block, own_tip)?)
+                {
+                    return Err(super::super::super::unavailable(
+                        "changed payout reservation is not exclusive to its selected branch",
+                    ));
                 }
             }
         }
@@ -171,6 +198,10 @@ mod tests {
                     |_| Ok(Some(paid)),
                     |_| Ok(changed),
                     |block, to| {
+                        if block == lock.block {
+                            assert!(changed.is_none());
+                            return Ok(to == h(23));
+                        }
                         assert_eq!(block, payment.block);
                         if to == h(23) {
                             // This acceptance was present in the previous
@@ -204,6 +235,10 @@ mod tests {
                     |_| Ok(prior),
                     |_| Ok(Some(paid)),
                     |block, tip| {
+                        if block == lock.block {
+                            assert!(prior.is_none());
+                            return Ok(tip == h(65));
+                        }
                         assert_eq!((block, tip), (payment.block, previous));
                         answer.take().unwrap()
                     },
@@ -242,6 +277,67 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_reaccepted_pending_request_can_move_only_between_detached_reservation_blocks() {
+        let h = Hash64::from_u64_word;
+        let (archived, receipt) = payout_fixture();
+        let history = recovered(&archived);
+        let before = h(81);
+        let after = h(82);
+        // Both branches detached the reviewed reservation. Its request
+        // was then accepted again at the same DAA with a different fee.
+        let old = v2::LockRow { block: h(83), ..archived };
+        let new = v2::LockRow { block: h(84), intent_tx: h(88), fee: old.fee + 1, ..old };
+        let transition = |prior, next, selected: &[(Hash64, Hash64)]| {
+            history.check_committed(before, after, |_| Ok(prior), |_| Ok(next), |block, tip| Ok(selected.contains(&(block, tip))))
+        };
+        let retained = [(old.block, before), (old.block, after)];
+        let replaced = [(old.block, before), (new.block, after)];
+        transition(Some(old), Some(new), &replaced).unwrap();
+        transition(Some(old), None, &replaced).unwrap();
+        transition(None, Some(new), &replaced).unwrap();
+        assert!(transition(Some(old), None, &retained).is_err());
+        assert!(transition(None, Some(old), &retained).is_err());
+        assert!(transition(Some(old), Some(v2::LockRow { fee: new.fee, ..old }), &retained).is_err());
+        assert!(transition(Some(old), Some(new), &[(old.block, before)]).is_err());
+        assert!(transition(Some(old), Some(new), &[(new.block, after)]).is_err());
+        let paid = v2::LockRow { paid: Some(receipt), ..old };
+        // A reorg may retract only the payment, leaving its reservation
+        // intact. It may not remove both when just the payment detached.
+        transition(Some(paid), Some(old), &retained).unwrap();
+        assert!(transition(Some(paid), None, &retained).is_err());
+        assert_eq!(
+            history
+                .check_committed(before, after, |_| Ok(Some(old)), |_| Ok(None), |_, _| Err(io::ErrorKind::WouldBlock.into()))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn changed_reservations_share_one_ancestry_lookup_per_block_and_publication() {
+        let h = Hash64::from_u64_word;
+        let (one, _) = payout_fixture();
+        let two = v2::LockRow { request: v2::Request { nonce: 2, source: h(85), ..one.request }, ..one };
+        let mut history = recovered(&one);
+        assert!(history.pending.insert(two.request.id().unwrap()));
+        let mut calls = Vec::new();
+        history
+            .check_committed(
+                h(86),
+                h(87),
+                |id| Ok(Some(if id == one.request.id()? { one } else { two })),
+                |_| Ok(None),
+                |block, tip| {
+                    calls.push((block, tip));
+                    Ok(tip == h(86))
+                },
+            )
+            .unwrap();
+        assert_eq!(calls, [(one.block, h(87)), (one.block, h(86))]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_abandoned_writer_candidate_never_publishes_or_revokes_a_post_restart_receipt() {
@@ -259,6 +355,9 @@ mod tests {
                 history.check_committed(h(49), h(50), |_| Ok(Some(prior)), |_| Ok(Some(current)), |_, tip| Ok(tip == h(50)))
             })
         };
+        let replaced = v2::LockRow { fee: lock.fee + 1, ..lock };
+        drop(veto(lock, replaced).unwrap());
+        drop(guard.permit().unwrap());
         assert!(veto(lock, paid).is_none());
         let backdated = v2::LockRow { paid: Some(v2::Payment { block: Hash64::from_u64_word(49), ..payment }), ..lock };
         drop(veto(lock, backdated).unwrap());
