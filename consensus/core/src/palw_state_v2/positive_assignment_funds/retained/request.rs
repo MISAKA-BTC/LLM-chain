@@ -1,5 +1,6 @@
 //! Reopen a retained op3 with the incumbent at the carrier, or an actual
 //! drawn verifier. Capital and admission still require the execution prefix.
+pub(super) mod seats;
 use super::*;
 use crate::{
     palw_positive_certification_v2::PositiveCertificationDrawMetaV2,
@@ -18,8 +19,7 @@ pub(super) struct Authority<'a> {
     pub lookup: &'a dyn Fn(&PalwBondKeyV2) -> Option<&'a PalwBondStateV2>,
     pub initial: NativeOutpoint,
     pub before: u64,
-    pub roster: &'a [u8],
-    pub drawn: &'a [u8],
+    pub seats: seats::Seats<'a>,
     pub draw: Option<PositiveCertificationDrawMetaV2>,
     pub decided: Option<u64>,
 }
@@ -93,10 +93,9 @@ impl RetainedCaseFundingV2<'_> {
         {
             return Err(different());
         }
-        let roster = AssignmentVerifierCandidatesV2::decode_with_work_bound_v2(auth.roster, schedule.per_control, &mut self.work)
-            .map_err(|_| unavailable())?;
-        drawn_requester_v2(roster, requester, |id| auth.drawn.chunks_exact(64).any(|p| p == id.0), auth.lookup)
-            .map_err(|_| different())
+        let work = (auth.seats.len() as u64).checked_mul(schedule.per_control).ok_or_else(unavailable)?;
+        self.work = self.work.checked_sub(work).ok_or_else(unavailable)?;
+        drawn_requester_v2(auth.seats.members(), requester).map_err(|_| different())
     }
 }
 

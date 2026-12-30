@@ -233,10 +233,16 @@ impl<'a> RetainedCaseFundingV2<'a> {
         check_assigned_certification_links_v2(&projection.fixed, &r, &c, &a, &original.certification_policy)
             .map_err(|_| different())?;
         let count = u64::from(projection.tally.physical_votes);
-        let signatures = policy.work.court_operation_work(count, count, 0, 0).map_err(|_| unavailable())?;
+        // Each physical signature looks up at most m original seats.
+        let controls = count.checked_mul(1 + u64::from(projection.fixed.header.policy.m)).ok_or_else(unavailable)?;
+        let signatures = policy.work.court_operation_work(count, controls, 0, 0).map_err(|_| unavailable())?;
         let replay = if votes.is_empty() { 0 } else { policy.work.court_body_work(votes.len() as u64).map_err(|_| unavailable())? };
-        let work = work.checked_sub(signatures).and_then(|n| n.checked_sub(replay)).ok_or_else(unavailable)?;
-        projection.authenticate_retained_votes(votes, &r.result).map_err(|_| different())?;
+        let mut work = work.checked_sub(signatures).and_then(|n| n.checked_sub(replay)).ok_or_else(unavailable)?;
+        let roster = view
+            .open
+            .preimage(misaka_palw_positive_contract::assignment::open_material::AssignmentOpenPreimageKindV2::ReservationCustody);
+        let seats = request::seats::Seats::open(&projection, roster, drawn, lookup, policy.work.per_control, &mut work)?;
+        projection.authenticate_retained_votes(votes, &r.result, |id| seats.registered(id)).map_err(|_| different())?;
         let payee = if n == 0 {
             None
         } else {
@@ -275,10 +281,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
                 lookup,
                 initial: a.bundle.terms.prover,
                 before: a.prover_consent.build_before_daa,
-                roster: view.open.preimage(
-                    misaka_palw_positive_contract::assignment::open_material::AssignmentOpenPreimageKindV2::ReservationCustody,
-                ),
-                drawn,
+                seats,
                 draw: projection.draw,
                 decided: projection.fixed.outcome.map(|(_, at)| at),
             },

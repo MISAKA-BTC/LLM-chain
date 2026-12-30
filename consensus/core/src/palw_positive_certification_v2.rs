@@ -715,10 +715,19 @@ pub(crate) fn retained_positive_projection_v2<'a>(
 
 impl CheckedPositiveProjection {
     // One check per physical signature, including dissent and unavailable.
-    // Selected replay still checks the roster, ancestry and collateral.
-    pub(crate) fn authenticate_retained_votes(&self, mut bytes: &[u8], result: &MinerResultCommit) -> Result<(), ContractError> {
+    // The projected row already tied every vote to its canonical bond ID.
+    // Require the selected registration for that exact ID as well.
+    pub(crate) fn authenticate_retained_votes<'a>(
+        &self,
+        mut bytes: &[u8],
+        result: &MinerResultCommit,
+        registered: impl Fn(Digest) -> Option<&'a [u8]>,
+    ) -> Result<(), ContractError> {
         for _ in 0..self.tally.physical_votes {
             let vote = PositiveCertificationVoteV2::deserialize(&mut bytes).map_err(|_| ContractError::NonCanonical)?;
+            if registered(vote.statement.verifier_bond) != Some(vote.key.as_slice()) {
+                return Err(ContractError::Identity);
+            }
             vote.authenticate_at(&self.fixed, self.draw.as_ref().ok_or(ContractError::Identity)?, result)?;
         }
         if !bytes.is_empty() {

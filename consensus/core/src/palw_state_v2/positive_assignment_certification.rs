@@ -258,25 +258,19 @@ pub(super) fn resolve_drawn_source_key_v2(
     {
         return Err(refuse("source requester differs from the actual active P draw"));
     }
-    drawn_requester_v2(roster, requester, |id| draw.positions.contains(&id), |key| state.bond(key))
+    let members =
+        roster.keys().filter(|key| draw.positions.contains(&Digest(palw_kernel_bond_id_v1(key)))).filter_map(|key| state.bond(&key));
+    drawn_requester_v2(members, requester)
 }
 
 /// Both the execution prefix and the retained projection intersect the
 /// original cohort with physical seats. No vote is required to request data.
 pub(super) fn drawn_requester_v2<'a>(
-    roster: AssignmentVerifierCandidatesV2<'_>,
+    members: impl Iterator<Item = &'a PalwBondStateV2>,
     requester: PrincipalId,
-    drawn: impl Fn(Digest) -> bool,
-    lookup: impl Fn(&PalwBondKeyV2) -> Option<&'a PalwBondStateV2>,
 ) -> Result<[u8; PUBKEY_BYTES], PalwStateV2Error> {
     let mut found = None;
-    for key in roster.keys() {
-        if !drawn(Digest(palw_kernel_bond_id_v1(&key))) {
-            continue;
-        }
-        let Some(bond) = lookup(&key) else {
-            continue;
-        };
+    for bond in members {
         let Ok(key) = <&[u8; PUBKEY_BYTES]>::try_from(bond.pubkey.as_slice()) else {
             continue;
         };

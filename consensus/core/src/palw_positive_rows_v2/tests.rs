@@ -245,13 +245,19 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
                 subsidy: 0,
             };
             signed.authenticate_votes(r).unwrap();
+            let registered = signed.votes[0].key;
             let read = |row: &PositiveCertificationRowV2| {
                 let bytes = borsh::to_vec(row).unwrap();
                 let (projection, votes, drawn) = retained_positive_projection_v2(&key.1, &bytes, &tip)?;
                 let positions = &row.draw.as_ref().unwrap().positions;
                 assert_eq!(drawn.len(), 64 * positions.len());
                 assert!(drawn.chunks_exact(64).zip(positions).all(|(raw, id)| raw == id.0));
-                projection.authenticate_retained_votes(votes, r)?;
+                assert!(matches!(projection.authenticate_retained_votes(votes, r, |_| None), Err(ContractError::Identity)));
+                assert!(matches!(
+                    projection.authenticate_retained_votes(votes, r, |_| Some(voter_key.as_slice())),
+                    Err(ContractError::Identity)
+                ));
+                projection.authenticate_retained_votes(votes, r, |id| (id == verifier).then_some(registered.as_slice()))?;
                 Ok::<_, ContractError>(projection)
             };
             assert_eq!(read(&signed).unwrap().tally.physical_votes, 1);
