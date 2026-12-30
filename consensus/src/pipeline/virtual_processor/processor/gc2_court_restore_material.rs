@@ -32,8 +32,8 @@ enum Change {
 #[derive(Clone, Copy)]
 enum Prior {
     Retained(Hash64),
-    // Only the signed output survives. Its exact accepting child is
-    // unknown, but cannot have followed the pinned checkpoint.
+    // For a carrier immediately before the checkpoint the two
+    // bounds coincide. Neither bound by itself proves a debit.
     Archived { from: u64, through: u64 },
 }
 
@@ -138,6 +138,7 @@ type FundedTurn<'a> = dyn FnMut(Hash64, u64, Hash64, [TransactionOutpoint; 2], [
 // into the map of turns that can contribute an authenticated debit.
 struct ArchivedLeg {
     leg: Leg,
+    block: Hash64,
     daa: u64,
     blue: u64,
     linked: std::cell::Cell<bool>,
@@ -157,13 +158,13 @@ impl ArchivedLeg {
 pub(super) struct Archive(BTreeMap<Hash64, ArchivedLeg>);
 
 impl Archive {
-    pub(super) fn remember(&mut self, leg: Leg, daa: u64, blue: u64) -> io::Result<()> {
+    pub(super) fn remember(&mut self, leg: Leg, block: Hash64, daa: u64, blue: u64) -> io::Result<()> {
         let held = reserve_native_pending_requests_v1(btree_node_envelope_bytes_v1::<Hash64, ArchivedLeg>() as u64)
             .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
         let std::collections::btree_map::Entry::Vacant(slot) = self.0.entry(leg.id) else {
             return Err(invalid("duplicate archived material change source"));
         };
-        let saved = slot.insert(ArchivedLeg { leg, daa, blue, linked: std::cell::Cell::new(false), lease: held });
+        let saved = slot.insert(ArchivedLeg { leg, block, daa, blue, linked: std::cell::Cell::new(false), lease: held });
         if let Some(lease) = &saved.lease {
             lease.materialized_v1();
         }
@@ -199,7 +200,12 @@ impl Trail {
 
     // All Claims share a single UTXO namespace. Index each actual
     // payment once, independently of Claim, coordinate and read order.
-    pub(super) fn connect(&mut self, floor: u64, visit: impl FnOnce(&mut FundedTurn<'_>) -> io::Result<()>) -> io::Result<()> {
+    pub(super) fn connect(
+        &mut self,
+        floor: u64,
+        parent: impl FnOnce() -> io::Result<Hash64>,
+        visit: impl FnOnce(&mut FundedTurn<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
         type Origin = (Hash64, Hash64);
         let count = self
             .turns
@@ -225,10 +231,16 @@ impl Trail {
             return Err(invalid("duplicate material producer across Claims"));
         }
         let producer = |id| origins.binary_search_by_key(&id, |pair| pair.0).ok().map(|i| origins[i].1);
-        let archive = std::mem::take(&mut self.archived).0;
-        if origins.is_empty() && archive.is_empty() && self.related.is_none() {
+        if origins.is_empty() && self.archived.0.is_empty() && self.related.is_none() {
             return Ok(());
         }
+        // Only read the pinned header, once. Its security parent pays
+        // on the incoming checkpoint edge, even across a DAA jump.
+        // Never fetch a discarded parent delta or infer a payment from
+        // the declaration. A later physical removal must match it.
+        let boundary = (!self.archived.0.is_empty()).then(parent).transpose()?;
+        let archive = std::mem::take(&mut self.archived).0;
+        let earliest = |leg: &ArchivedLeg| if Some(leg.block) == boundary { floor } else { leg.daa };
         // A quiet turn can be the only later witness to a response
         // handoff. Join its frozen pair before dropping the origins.
         // This supplements the independent live/spent check at the
@@ -244,7 +256,7 @@ impl Trail {
                     }
                     turn.observed_by[i] = Some(turn.observed_by[i].map_or(daa, |old| old.min(daa)));
                 } else if let Some(saved) = archive.get(&id) {
-                    if daa < saved.daa || !saved.leg.provides(point, payer, gross) {
+                    if at == saved.block || daa < earliest(saved) || !saved.leg.provides(point, payer, gross) {
                         return Err(invalid("funded supplier turn differs from archived material change"));
                     }
                 } else if let Some(sources) = &mut self.related {
@@ -259,7 +271,7 @@ impl Trail {
                 return Err(invalid("archived material payment conflicts with the retained suffix"));
             }
             if let Some(prior) = archive.get(&debit.input.transaction_id) {
-                if prior.daa > saved.daa || prior.blue >= saved.blue {
+                if Some(prior.block) == boundary || prior.daa > saved.daa || prior.blue >= saved.blue {
                     return Err(invalid("archived material change does not precede the later charge"));
                 }
                 prior.link(debit)?;
@@ -275,7 +287,7 @@ impl Trail {
                     turn.prior[index] = Some(Prior::Retained(earlier));
                 } else if let Some(prior) = archive.get(&id) {
                     prior.link(debit)?;
-                    turn.prior[index] = Some(Prior::Archived { from: prior.daa, through: floor });
+                    turn.prior[index] = Some(Prior::Archived { from: earliest(prior), through: floor });
                 }
             }
         }
@@ -438,7 +450,7 @@ mod tests {
         let mut trail = Trail::default();
         trail.remember(h(8), 12, next, None).unwrap();
         trail.remember(h(7), 12, a, Some(b)).unwrap();
-        trail.connect(10, |_| Ok(()))?;
+        trail.connect(10, || Ok(h(5)), |_| Ok(()))?;
         Ok(trail)
     }
 
@@ -540,7 +552,7 @@ mod tests {
             trail.scope(h(61));
             // No recorded spend by the subject. Its original quiet turn
             // is the sole link to the two external change outputs.
-            trail.connect(10, |visit| visit(h(8), 12, payer, pair, values))?;
+            trail.connect(10, || Ok(h(5)), |visit| visit(h(8), 12, payer, pair, values))?;
             let mut prior = Turn::new(12, a, Some(b))?;
             let sources = trail.related.as_mut().unwrap();
             sources.reach(child)?;
@@ -576,7 +588,7 @@ mod tests {
             let mut trail = Trail::default();
             trail.scope(h(61));
             trail
-                .connect(10, |visit| {
+                .connect(10, || Ok(h(5)), |visit| {
                     let pair = [TransactionOutpoint::new(h(80), 7), point];
                     visit(h(10), 15, h(5), pair, [7, 11])?;
                     visit(h(8), 12, h(5), pair, [7, 11])
@@ -621,19 +633,19 @@ mod tests {
             for (block, leg) in rows {
                 trail.remember(block, 12, leg, None).unwrap();
             }
-            trail.connect(10, |_| Ok(())).unwrap();
+            trail.connect(10, || Ok(h(5)), |_| Ok(())).unwrap();
             trail.unspent_tip(h(10)).unwrap();
             assert!(matches!(trail.turns[&h(20)].0.change[0], Change::Required(None)));
         }
         let mut duplicate = Trail::default();
         duplicate.remember(h(1), 12, producer, None).unwrap();
         duplicate.remember(h(2), 12, producer, None).unwrap();
-        assert!(duplicate.connect(10, |_| Ok(())).is_err());
+        assert!(duplicate.connect(10, || Ok(h(5)), |_| Ok(())).is_err());
         let mut twice = Trail::default();
         twice.remember(h(1), 12, producer, None).unwrap();
         twice.remember(h(2), 12, next, None).unwrap();
         twice.remember(h(3), 12, paid(2, input, 8, h(5)), None).unwrap();
-        twice.connect(10, |_| Ok(())).unwrap();
+        twice.connect(10, || Ok(h(5)), |_| Ok(())).unwrap();
         twice.unspent_tip(h(3)).unwrap();
         let (mut second, _lease) = twice.turns.remove(&h(2)).unwrap();
         let coin = UtxoEntry::new(11, p2pkh_mldsa87_spk(&h(5).as_bytes()), 12, false);
@@ -649,7 +661,7 @@ mod tests {
         let start = |points, owner, gross| {
             let mut trail = Trail::default();
             trail.remember(h(7), 12, main, Some(reference))?;
-            trail.connect(10, |observe| {
+            trail.connect(10, || Ok(h(5)), |observe| {
                 observe(h(9), 16, h(5), pair, [21, 11])?;
                 observe(h(8), 13, owner, points, [21, gross])
             })?;
@@ -680,10 +692,10 @@ mod tests {
         let points = [a, b].map(|leg| TransactionOutpoint::new(leg.id, 0));
         let audit = |owner| {
             let mut trail = Trail::default();
-            trail.archived.remember(a, 8, 27)?;
+            trail.archived.remember(a, h(6), 8, 27)?;
             trail.remember(h(7), 12, b, None)?;
             trail.remember(h(10), 16, paid(1, points[0], 8, h(5)), Some(paid(3, points[1], 8, h(5))))?;
-            trail.connect(10, |observe| {
+            trail.connect(10, || Ok(h(5)), |observe| {
                 observe(h(8), 13, owner, points, [11, 11])?;
                 observe(h(9), 15, h(5), points, [11, 11])
             })?;
@@ -705,8 +717,8 @@ mod tests {
         let trail = |next| {
             let mut trail = Trail::default();
             trail.remember(h(9), 12, next, None)?;
-            trail.archived.remember(source, 8, 45)?;
-            trail.connect(10, |_| Ok(()))?;
+            trail.archived.remember(source, h(6), 8, 45)?;
+            trail.connect(10, || Ok(h(5)), |_| Ok(()))?;
             Ok::<_, io::Error>(trail)
         };
         let next = paid(1, point, 8, h(5));
@@ -726,14 +738,57 @@ mod tests {
         assert!(trail(paid(1, point, 9, h(5))).is_err());
         assert!(trail(paid(1, point, 8, h(6))).is_err());
         let mut reversed = Trail::default();
-        reversed.archived.remember(source, 8, 45).unwrap();
-        reversed.archived.remember(next, 8, 44).unwrap();
-        assert!(reversed.connect(10, |_| Ok(())).is_err());
+        reversed.archived.remember(source, h(6), 8, 45).unwrap();
+        reversed.archived.remember(next, h(7), 8, 44).unwrap();
+        assert!(reversed.connect(10, || Ok(h(5)), |_| Ok(())).is_err());
         let mut twice = Trail::default();
-        twice.archived.remember(source, 8, 45).unwrap();
-        twice.archived.remember(next, 8, 46).unwrap();
+        twice.archived.remember(source, h(6), 8, 45).unwrap();
+        twice.archived.remember(next, h(7), 8, 46).unwrap();
         twice.remember(h(9), 12, paid(2, point, 8, h(5)), None).unwrap();
-        assert!(twice.connect(10, |_| Ok(())).is_err());
+        assert!(twice.connect(10, || Ok(h(5)), |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn archived_security_parent_change_is_created_at_the_checkpoint_not_the_carrier() {
+        let source = fixture(4);
+        let point = TransactionOutpoint::new(source.id, 0);
+        let debit = paid(1, point, 8, h(5));
+        let open = || {
+            let mut trail = Trail::default();
+            trail.archived.remember(source, h(6), 8, 45).unwrap();
+            trail
+        };
+        let mut missing = open();
+        let err = missing.connect(10, || Err(io::ErrorKind::WouldBlock.into()), |_| Ok(())).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        missing.connect(10, || Ok(h(6)), |_| Ok(())).unwrap();
+        Trail::default().connect(10, || panic!("no archived legs"), |_| Ok(())).unwrap();
+        for created in [8, 9, 10, 11] {
+            let mut trail = open();
+            trail.remember(h(9), 12, fixture(2), Some(debit)).unwrap();
+            trail.connect(10, || Ok(h(6)), |_| Ok(())).unwrap();
+            let (mut turn, _lease) = trail.turns.remove(&h(9)).unwrap();
+            let change = UtxoEntry::new(11, p2pkh_mldsa87_spk(&h(5).as_bytes()), created, false);
+            let result = turn.observe(13, true, point, change);
+            if created != 10 {
+                assert!(result.is_err());
+                continue;
+            }
+            result.unwrap();
+            turn.observe(13, true, fixture(2).input, coin(11)).unwrap();
+            trail.require_changes(turn.finish().unwrap()).unwrap();
+            trail.finish().unwrap();
+        }
+        let observe = |block, daa| {
+            open().connect(10, || Ok(h(6)), |visit| visit(block, daa, h(5), [fixture(2).input, point], [14, 11]))
+        };
+        assert!(observe(h(7), 9).is_err());
+        observe(h(8), 10).unwrap();
+        // No pre-checkpoint charge can spend this change, even if
+        // clocks tie and the purported consumer has a higher blue score.
+        let mut tied = open();
+        tied.archived.remember(debit, h(7), 8, 46).unwrap();
+        assert!(tied.connect(8, || Ok(h(6)), |_| Ok(())).is_err());
     }
 
     #[test]

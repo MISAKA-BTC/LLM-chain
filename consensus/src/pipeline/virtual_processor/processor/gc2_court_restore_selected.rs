@@ -788,7 +788,8 @@ impl<'a> History<'a> {
         let mut trail = self.materials;
         // The same supplier can reuse the change of a different Claim.
         // Join only after all live and released books have registered.
-        trail.connect(self.selected.court_history_floor_v3().1, |observe| {
+        let floor = self.selected.court_history_floor_v3();
+        trail.connect(floor.1, || self.vp.gc2_declared_parent_inner_checked_v1(floor.0), |observe| {
             let visit = |block, daa, payer, points, gross| {
                 if self.vp.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
                     return Err(io::ErrorKind::Interrupted.into());
@@ -1279,7 +1280,7 @@ impl<'a> History<'a> {
                     account.check_post_custody_turn_v3(state, &row, at, chain, &body, &main.payload)?;
                     main
                 };
-                archived.remember(material::leg(&body.transactions, tx, id, fee)?, at.daa, body.header.blue_score)
+                archived.remember(material::leg(&body.transactions, tx, id, fee)?, at.block, at.daa, body.header.blue_score)
             },
             |id, fee, at| {
                 if Some(at) != boundary && self.position(at, row.original.daa, through)? <= floor.2 {
