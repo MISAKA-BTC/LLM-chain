@@ -84,6 +84,31 @@ fn selected_edge(cut: Publication, edge: &Edge<'_>, reader: Reader<'_>) -> io::R
     read_edge(cut, edge, |tip, child| reader.read_route(|native| native.gc2_read_payment_edge_v3(tip, child)))
 }
 
+// The first detached child's coinbase is archived, but its payable
+// prefix is still determined by the common selected parent. Reopen that
+// parent only. Neither a missing visit nor a stale route is an empty queue.
+fn next_drain(rows: impl Iterator<Item = (Hash64, PalwPayoutV2)>) -> io::Result<Vec<(Hash64, PalwPayoutV2)>> {
+    let mut prefix = reserved(PALW_V2_MAX_PAYOUTS_PER_BLOCK)?;
+    prefix.extend(rows.take(PALW_V2_MAX_PAYOUTS_PER_BLOCK));
+    Ok(prefix)
+}
+
+fn selected_parent_drain(reader: Reader<'_>, cut: Publication, parent: Hash64) -> io::Result<Vec<(Hash64, PalwPayoutV2)>> {
+    reader.read_route(|native| {
+        let mut visited = false;
+        let mut prefix = None;
+        native.palw_tb1_read_schedule_state(cut.tip, parent, &mut |state| {
+            prefix = None;
+            if std::mem::replace(&mut visited, true) || state.last_point().map(|p| p.block) != Some(parent) {
+                return Err(invalid("wrong or repeated common parent for displaced payments"));
+            }
+            prefix = Some(next_drain(state.pending_payouts_iter().map(|(&id, &row)| (id, row)))?);
+            Ok(())
+        })?;
+        prefix.ok_or_else(|| super::super::super::unavailable("missing common payment parent queue"))
+    })
+}
+
 // A detached export remains the independently reviewed end of the
 // commitment, never a selected point. Only use its original tail beyond
 // the exact join. Missing native history before that join is a hold.
@@ -94,6 +119,7 @@ fn displaced_edges<'a>(
     through: Hash64,
     original: &[Edge<'a>],
     native: &'a [Gc2ReviewedPaymentEdgeV3],
+    prefix: &'a [(Hash64, PalwPayoutV2)],
 ) -> io::Result<Vec<Edge<'a>>> {
     confirm_publication(cut, current)?;
     if native.len() >= original.len() {
@@ -106,7 +132,12 @@ fn displaced_edges<'a>(
     if rows.as_slice() != &original[..native.len()] || rows.last().map_or(prior, |edge| edge.block) != through {
         return Err(invalid("native payment replay differs from the selected recovery prefix"));
     }
-    rows.extend_from_slice(&original[native.len()..]);
+    let first = original[native.len()];
+    if first.parent != through || first.drain != prefix {
+        return Err(invalid("first displaced payment differs from the selected parent queue"));
+    }
+    rows.push(Edge { drain: prefix, ..first });
+    rows.extend_from_slice(&original[native.len() + 1..]);
     Ok(rows)
 }
 
@@ -254,8 +285,8 @@ impl<'a> Opening<'a> {
         let Inherited::Displaced { through, .. } = &prefix else {
             return Err(invalid("expected a displaced recovery payment export"));
         };
-        guard.reviewing(Progress::PaidCommitment);
-        let rows = displaced_edges(cut, publication(reader)?, guard.manifest.block, *through, self.payments, &native)?;
+        let drain = selected_parent_drain(reader, cut, *through)?;
+        let rows = displaced_edges(cut, publication(reader)?, guard.manifest.block, *through, self.payments, &native, &drain)?;
         // Both protected points were opened on this publication. The
         // orphaned export itself must never be passed to a live reader.
         let observed = Opening {
@@ -266,6 +297,7 @@ impl<'a> Opening<'a> {
             corrected_external: corrected.rows(),
             exported_external: self.exported_external,
         };
+        guard.reviewing(Progress::PaidCommitment);
         observed.recompute(guard.manifest, target, export)?;
         Ok((prefix, prior_root, authenticated))
     }
@@ -514,23 +546,86 @@ fn displaced_payment_recomputation_uses_native_rows_through_the_exact_join_only(
             drain: edge.drain.to_vec(),
         })
         .collect();
-    let rows = displaced_edges(cut, cut, h(7), h(10), &archive, &observed[..2]).unwrap();
+    let prefix = next_drain(drain.iter().copied()).unwrap();
+    let rows = displaced_edges(cut, cut, h(7), h(10), &archive, &observed[..2], &prefix).unwrap();
     assert_eq!(rows.as_slice(), &archive[..]);
     assert_eq!(rows[0].drain.as_ptr(), observed[0].drain.as_ptr());
     assert_ne!(rows[0].drain.as_ptr(), archive[0].drain.as_ptr());
-    assert_eq!(rows[2].drain.as_ptr(), archive[2].drain.as_ptr());
+    assert_ne!(rows[2].drain.as_ptr(), archive[2].drain.as_ptr());
+    assert_eq!(rows[2].drain.as_ptr(), prefix.as_ptr());
     drop(rows);
     // An empty drain is still a mandatory observation at the join.
-    assert!(displaced_edges(cut, cut, h(7), h(10), &archive, &observed[..1]).is_err());
-    assert!(displaced_edges(cut, cut, h(7), h(8), &archive, &observed[..2]).is_err());
-    assert!(displaced_edges(cut, cut, h(7), h(12), &archive, &observed).is_err());
+    assert!(displaced_edges(cut, cut, h(7), h(10), &archive, &observed[..1], &prefix).is_err());
+    assert!(displaced_edges(cut, cut, h(7), h(8), &archive, &observed[..2], &prefix).is_err());
+    assert!(displaced_edges(cut, cut, h(7), h(12), &archive, &observed, &prefix).is_err());
     let changed = Publication { import_epoch: cut.import_epoch + 1, ..cut };
-    assert_eq!(displaced_edges(cut, changed, h(7), h(10), &archive, &observed[..2]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(
+        displaced_edges(cut, changed, h(7), h(10), &archive, &observed[..2], &prefix).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
     observed[0].drain[0].1.amount += 1;
-    assert!(displaced_edges(cut, cut, h(7), h(10), &archive, &observed[..2]).is_err());
+    assert!(displaced_edges(cut, cut, h(7), h(10), &archive, &observed[..2], &prefix).is_err());
     observed[0].generation += 1;
-    assert_eq!(displaced_edges(cut, cut, h(7), h(10), &archive, &observed[..2]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
-    assert_eq!(displaced_edges(cut, cut, h(7), h(7), &archive, &[]).unwrap().as_slice(), &archive[..]);
+    assert_eq!(
+        displaced_edges(cut, cut, h(7), h(10), &archive, &observed[..2], &prefix).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(displaced_edges(cut, cut, h(7), h(7), &archive, &[], &prefix).unwrap().as_slice(), &archive[..]);
+}
+
+#[cfg(test)]
+#[test]
+fn displaced_payments_require_the_complete_selected_parent_queue_even_with_no_shared_edges() {
+    struct Absent;
+    impl ConsensusApi for Absent {
+        fn palw_tb1_read_schedule_state(
+            &self,
+            tip: Hash64,
+            block: Hash64,
+            _: &mut dyn FnMut(&PalwChainStateV2) -> io::Result<()>,
+        ) -> io::Result<()> {
+            assert_eq!((tip, block), (Hash64::from_u64_word(1), Hash64::from_u64_word(2)));
+            Ok(())
+        }
+    }
+    let h = Hash64::from_u64_word;
+    let cut = Publication { tip: h(1), generation: 2, import_epoch: 3 };
+    let parent = h(2);
+    assert_eq!(selected_parent_drain(Reader::Online(&Absent), cut, parent).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    let queue: Vec<_> = (0..=PALW_V2_MAX_PAYOUTS_PER_BLOCK)
+        .map(|i| (h(20 + i as u64), PalwPayoutV2 { payload: h(5), amount: i as u64 + 1 }))
+        .collect();
+    let prefix = next_drain(queue.iter().copied()).unwrap();
+    assert_eq!(prefix.as_slice(), &queue[..PALW_V2_MAX_PAYOUTS_PER_BLOCK]);
+    let archived = [Edge { parent, block: h(3), coinbase: h(4), drain: &queue[..prefix.len()] }];
+    let compare = |actual: &[(Hash64, PalwPayoutV2)]| displaced_edges(cut, cut, parent, parent, &archived, &[], actual).map(drop);
+    compare(&prefix).unwrap();
+    assert!(compare(&[]).is_err());
+    assert!(compare(&queue).is_err());
+    assert!(compare(&prefix[1..]).is_err());
+    for change in 0..4 {
+        let mut wrong = prefix.clone();
+        match change {
+            0 => wrong[0].0 = h(6),
+            1 => wrong[0].1.amount += 1,
+            2 => wrong[0].1.payload = h(7),
+            _ => wrong.reverse(),
+        }
+        assert!(compare(&wrong).is_err());
+    }
+    let empty = [Edge { drain: &[], ..archived[0] }];
+    assert!(displaced_edges(cut, cut, parent, parent, &empty, &[], &[]).is_ok());
+    assert!(displaced_edges(cut, cut, parent, parent, &empty, &[], &prefix).is_err());
+    // Later archived blocks may use the same key again, but the original
+    // prefix within any one block is strictly ordered and bounded.
+    let tail = |rows: &[(Hash64, PalwPayoutV2)]| {
+        let path = [archived[0], Edge { parent: h(3), block: h(8), coinbase: h(9), drain: rows }];
+        check(parent, h(8), &path, |_| Ok(()))
+    };
+    tail(&prefix).unwrap();
+    assert!(tail(&queue).is_err());
+    assert!(tail(&[prefix[0], prefix[0]]).is_err());
+    assert!(tail(&[prefix[1], prefix[0]]).is_err());
 }
 
 #[cfg(test)]
@@ -599,7 +694,8 @@ fn detached_export_replays_shared_native_drains_and_empty_edges_without_external
             |block| Ok(block == h(4) || block == h(5)),
         )?;
         let Inherited::Displaced { through, .. } = prefix else { panic!() };
-        let actual = displaced_edges(cut, cut, old.block, through, &edges, &native)?;
+        let parent = next_drain(drain.iter().copied())?;
+        let actual = displaced_edges(cut, cut, old.block, through, &edges, &native, &parent)?;
         let observed = Opening { payments: &actual, ..opening };
         observed.recompute(old, target, h(7))?;
         let wrong = Opening { key: Binding { commitment: h(30), ..opening.key }, ..observed };

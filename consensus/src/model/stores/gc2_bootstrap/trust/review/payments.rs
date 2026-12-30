@@ -5,7 +5,7 @@ mod continuity;
 mod live;
 mod protected;
 mod replay;
-use kaspa_consensus_core::palw_state_v2::PalwPayoutV2;
+use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwPayoutV2};
 pub(super) use live::Live;
 pub(super) use replay::Recomputed;
 use std::collections::BTreeMap;
@@ -458,6 +458,12 @@ pub(super) fn check<'a>(
     for row in rows {
         if prior == target || prior != row.parent || prior == row.block || [row.block, row.coinbase].contains(&Hash64::default()) {
             return Err(invalid("independent payment history contains a gap or another payment point"));
+        }
+        // A displaced suffix has no selected child delta to reject a
+        // malformed drain. Apply the same queue width and key order as
+        // drain_consumed_queues_v2 even on that archived suffix.
+        if row.drain.len() > PALW_V2_MAX_PAYOUTS_PER_BLOCK || row.drain.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+            return Err(invalid("reviewed payment drain exceeds or reorders the native queue prefix"));
         }
         read(row)?;
         prior = row.block;
