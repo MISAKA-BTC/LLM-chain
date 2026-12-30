@@ -2154,3 +2154,40 @@ M01〜04の静的判定を維持。T13のcheck_baseは既存EVM起動条件の�
 既存の `mdc24_issue_position_and_permanent_lp_share_one_reversible_journal`、`permanent_lp_reopens_original_curve_without_turning_receipt_into_balance` を旧版と新版で維持する。Walletは maturity_candidate と maturity の check_capacity、install_market、永久LPの resolve_at_fill で元契約と登録先の判定を共有。通常注文の accepted_for_market は authenticated_first_payer_key を利用。回帰 `wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell`。既存の `direct_position_shows_the_original_recipient_without_selecting_a_legacy_balance` と `direct_issuance_reports_maturity_before_purchase_and_expiry_without_credit` も対象。元の支払時点と売却後の残高を分けてSDK・CLI・Wallet・Studioを照合する。
 
 LLMarket Rust 21ファイル +854/−202。Studio変更なし。UTXO、署名形式、DB、wire、残高台帳の追加なし。LLMarket統合先 `c46cdea278`、Studio `44faee8`、旧復旧 `84193b6da2` と仕様 `6261f0c428` は枝の参照がなく、統合先に含まれる両コミットを使用。両リポジトリの仮マージは競合なし。累積構文はLLMarket Rust 911（関数内断片1件を含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。作業中のAGENTS.mdは保全。会期はユーザー更新と統合先の12時間条件を適用。[合成API](t13-recovery-closure-api.md)は予算予約不足で全8件未送信・採用なし。型検査、ビルド、実動、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、実資金操作、配備、pushなし。
+
+<a id="handoff204"></a>
+## 第204回　Courtの投票・成熟・解除とGC2の原本照合
+
+LLMarket `0bb2d6487f` から `654ab2764c` まで。Studio `0a3d95b` は変更なし。99行の静的判定は実装確認80、要修正16、検証のみ1、外部入力待ち2。①の[同一会期の確認手順](t13-recovery-closure-drill.md#funds204)に追加。新規回帰9件は未実行。
+
+### EVMを使わない市場
+
+S12・M01〜04・C03・R27は実装確認を維持。MOE3の accepted_for_market は authenticated_first_payer_key でML-DSA-87の支払元と入金を確認。対象契約の resolve_at_fill は原Job・Claim・Ticket・Bond・登録先を照合し、自然受賞後の成熟・責任解除・内部購入が成立した分だけ wallet_position へ直接加算する。旧Bond残高を移さず、中間Transferは不要。売り予約、売却代金の払出待ち、受領済みUTXOは別に追う。D07のAccount・EVM認可は維持。
+
+①は `wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell`、`tx06_native_two_market_suffix_reverts_prices_allowance_nonce_and_payout`、`equal_daa_and_move_leave_two_seller_rows_across_a_full_payout_prefix` を確認する。SDK・CLI・Wallet・Studioで元の付与量と現在の売却可能量を区別し、同一会期で実際の代金受領と再利用を照合する。
+
+### R01系9件、R03・R04
+
+`654ab2764c`。取引と予定処理で Quote::replay を共用。選択親のOpen、両BindResult、制御とCase履歴を開き、同一Caseの採用済み票を累積。親、状態根、割当、対象の順序とjournal先端を照合し、変更時は再取得を待つ。保持する検証結果は同じ結果・証人・鍵・署名に限定。再適用ごとの役務、期限、実行内容と各packet署名を引き続き確認する。
+
+非リレー、追加制御なし、各取引1入力、ExactFrame 1件の例で初回Frame 14、Finish 15、初票18、成熟18、個別解除16。18件で129,942バイト、19件で137,161バイトとなり上限131,072を超える。追加票、複数Frame、R2・交代、実際の手数料入力を含む成立は別判定。未消費失効返金の履歴再読、Jの実払い、全額精算が残る。
+
+- `retained_opening_binds_the_literal_result_witness_key_and_signature_across_replay`
+- `merged_attestations_keep_independent_case_counts_and_atomic_retry_prefixes`
+- `first_frame_and_finish_charge_opening_once_and_every_exact_packet_twice`
+- `first_attestation_prices_current_and_historical_signatures_on_each_pass`
+- `scheduled_decision_and_individual_release_charge_literal_archive_and_distinct_probes`
+
+### R06系5件、R05・R17
+
+`1226d6571b`。GC2支払監査と外部照合で FundingCut::reopen を共用。初回失敗とLの実際の選択履歴を分け、担保繰延時は後発Firstを含む既払・未払と当時の費用を再構成する。外部原資とlotを結ぶ認証原本と通常経路の呼出、提供者別の全期間履行・失権・解除は未完。
+
+- `deferred_bond_includes_a_late_first_at_lock_without_rewriting_the_failed_publication`
+- `a_late_original_can_share_a_tied_clock_but_never_move_an_existing_claim_boundary`
+- `reopened_failure_preserves_only_the_fees_and_unresolved_duties_actually_present_on_each_cut`
+
+`2a7ec2733e`。seal_publication と publish_under_marker で後継発行元と保全履歴を再確認。消失、同内容の別ファイルへの置換後も停止を保存。復帰には独立承認と既払原本が必要で、全writerの復帰は未完。回帰 `a_lost_committed_successor_stays_stopped_after_restoration_on_either_side_of_the_seal`。
+
+### 静的確認
+
+Rust 26ファイル +1,143/−422。UTXO種別、署名、DB、wire、残高台帳に追加なし。累積構文確認はLLMarket Rust 912、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30とTS/TSX 30。統合先 `b4ab840652` とStudio `44faee8` への仮マージは競合なし。復旧 `84193b6da2` と仕様 `6261f0c428` は統合先に含まれる。既存AGENTS.mdの編集を保全。[合成API](t13-recovery-closure-api.md)は予約予算不足で8件ともプレビューのみ。型検査・ビルド・回帰実行・実動とR19独立監査、R63資源実測、R66性能検証は①。T12移行、公開操作、実資金操作、配備、pushなし。
