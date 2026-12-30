@@ -226,8 +226,8 @@ impl<'a> Replay<'a> {
 impl<'a> Opening<'a> {
     // A reviewed export can end exactly at the branch point. It has
     // no outgoing edge of its own to compare with a longer export. The
-    // latter may start at the same predecessor or at our corrected pin.
-    // Only compare its immediate child, never require it to be selected.
+    // latter can cover the same or either adjacent recovery. Compare
+    // only its immediate child, never require it to be selected.
     fn continuation<'b>(
         self,
         rows: &[Opening<'b>],
@@ -246,17 +246,25 @@ impl<'a> Opening<'a> {
             if other.key.record_sha256 == self.key.record_sha256 {
                 continue;
             }
-            let index = if (other.key.old, other.key.corrected) == (self.key.old, self.key.corrected) {
-                shared
+            let edge = if (other.key.old, other.key.corrected) == (self.key.old, self.key.corrected) {
+                other.payments.get(shared)
             } else if other.key.old == self.key.corrected {
                 if other.payments.first().is_some_and(|edge| edge.parent != anchor) {
                     return Err(invalid("successor payment history starts outside the corrected origin"));
                 }
-                after_pin
+                other.payments.get(after_pin)
+            } else if other.key.corrected == self.key.old {
+                // An earlier physical export can run past our tip. Its
+                // corrected pin is our starting block, not its first edge.
+                // shared_history already excluded rejoining forks. The
+                // parent check below therefore excludes an earlier split.
+                let origin = other.payments.first().map_or(prior, |edge| edge.parent);
+                let start = anchor_boundary(origin, prior, other.payments)?;
+                other.payments[start..].get(shared)
             } else {
                 continue;
             };
-            let Some(edge) = other.payments.get(index).filter(|edge| edge.parent == parent) else { continue };
+            let Some(edge) = edge.filter(|edge| edge.parent == parent) else { continue };
             if edge.drain.len() > PALW_V2_MAX_PAYOUTS_PER_BLOCK
                 || next.replace(edge.drain).is_some_and(|previous| previous != edge.drain)
             {
@@ -578,6 +586,52 @@ fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_r
     // The same historical export may still be required as an archive.
     assert!(replay(newer).consume(&approved, corrected.block, newer).is_ok());
     assert!(finish(&approved, newer, newer).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn shorter_recovery_replays_the_predecessor_drain_after_the_exact_shared_prefix() {
+    let h = Hash64::from_u64_word;
+    let empty = External { locks: &[], payouts: &[] };
+    let queue = [(h(20), PalwPayoutV2 { payload: h(21), amount: 17 })];
+    let old = Edge { parent: h(1), block: h(2), coinbase: h(11), drain: &[] };
+    let pin = Edge { parent: old.block, block: h(3), coinbase: h(12), drain: &[] };
+    let common = Edge { parent: pin.block, block: h(4), coinbase: h(13), drain: &[] };
+    let child = Edge { parent: common.block, block: h(5), coinbase: h(14), drain: &queue };
+    let tail = Edge { parent: child.block, block: h(6), coinbase: h(15), drain: &[] };
+    let history = [old, pin, common, child, tail];
+    let prior = Opening {
+        key: Binding { old: h(30), corrected: h(31), record_sha256: "a", generation_sha256: "one", commitment: h(50) },
+        verifier: None,
+        payments: &history,
+        prior_external: empty,
+        corrected_external: empty,
+        exported_external: Some((tail.block, empty)),
+    };
+    let next = Opening {
+        key: Binding { old: prior.key.corrected, corrected: h(32), record_sha256: "b", generation_sha256: "two", commitment: h(51) },
+        payments: &history[2..3],
+        exported_external: None,
+        ..prior
+    };
+    for rows in [[next, prior], [prior, next]] {
+        let selected = lookup(&rows, next.key, common.block).unwrap();
+        let required = selected.continuation(&rows, common.block, common.block, 1).unwrap().unwrap();
+        check_continuation(required, queue.iter().copied()).unwrap();
+        assert!(check_continuation(required, std::iter::empty()).is_err());
+        assert!(check_continuation(required, [(h(20), PalwPayoutV2 { amount: 18, ..queue[0].1 })].into_iter()).is_err());
+    }
+    // A displaced suffix still checks the first child after the join.
+    let fork = [common, Edge { block: h(7), coinbase: h(16), ..child }];
+    let displaced = Opening { payments: &fork, exported_external: Some((h(7), empty)), ..next };
+    assert_eq!(displaced.continuation(&[prior], common.block, common.block, 1).unwrap(), Some(queue.as_slice()));
+    // If the branch split before our terminal block, the old queue does
+    // not constrain that block. Stopping at the pin checks its empty drain.
+    let branch = [Edge { block: h(8), coinbase: h(17), ..common }];
+    let separate = Opening { payments: &branch, ..next };
+    assert!(separate.continuation(&[prior], h(8), h(8), 1).unwrap().is_none());
+    let same_point = Opening { payments: &[], ..next };
+    assert!(same_point.continuation(&[prior], pin.block, pin.block, 0).unwrap().unwrap().is_empty());
 }
 
 #[cfg(test)]
