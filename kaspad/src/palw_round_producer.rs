@@ -106,7 +106,7 @@ impl PalwRoundProducerService {
         mining_manager: MiningManagerProxy,
         flow_context: Arc<FlowContext>,
     ) -> Self {
-        let key = match crate::palw_producer::identity::load_seed(&config.key_path, Some(&config.bond), &flow_context.params) {
+        let key = match crate::palw_producer::identity::load_seed(&config.key_path, Some(&config.bond), &flow_context.config.params) {
             Ok(seed) => Some(kaspa_pq_validator_core::ValidatorKey::from_seed(seed)),
             Err(err) => {
                 warn!("[{PALW_ROUND_PRODUCER}] {err} — the round lane is not produced");
