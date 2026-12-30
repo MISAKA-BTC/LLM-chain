@@ -4,6 +4,7 @@
 mod carrier;
 mod duty;
 mod relay;
+mod witness;
 use super::*;
 use crate::{
     palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1},
@@ -98,6 +99,7 @@ pub struct RetainedCaseFundingV2<'a> {
     expected: Balance,
     responses: Vec<Response>,
     duties: Vec<Duty>,
+    openings: witness::Openings,
     result: Option<misaka_palw_positive_contract::messages::MinerResultCommit>,
     contract: Digest,
     cutoff: u64,
@@ -153,9 +155,11 @@ impl<'a> RetainedCaseFundingV2<'a> {
         }
         let NativeRowBody::Assignment(a) = row(aux, NativeRowKey::Assignment(id))? else { return Err(different()) };
         let cutoff = c.service.deadline.min(a.source_consent.service_before_daa);
-        // One Result preimage for every response. Reserve decoder space
-        // once and keep the original commitment until the walk finishes.
-        let result_room = if n == 0 { 0 } else { 2 * size_of::<NativeRowValue>() as u64 };
+        // Share the same rooted Result across all source openings and
+        // witness attempts. A Case may have witnesses but no source payment.
+        let attempts = c.usage.witness_attempts;
+        let needs_result = n != 0 || attempts != 0;
+        let result_room = if needs_result { 2 * size_of::<NativeRowValue>() as u64 } else { 0 };
         let bytes = (n as u64)
             .checked_mul(size_of::<Response>() as u64)
             .and_then(|x| x.checked_add(result_room))
@@ -191,9 +195,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
             return Err(unavailable());
         }
         let contract = c.service.id();
-        let (payee, result) = if n == 0 {
-            (None, None)
-        } else {
+        let result = if needs_result {
             let NativeRowBody::Result(r) = row(aux, NativeRowKey::Result(binding.result))? else { return Err(different()) };
             if r.result.service_contract != contract
                 || r.result.prefill != original.job.declared_prefill_tokens
@@ -202,6 +204,13 @@ impl<'a> RetainedCaseFundingV2<'a> {
             {
                 return Err(different());
             }
+            Some(r.result)
+        } else {
+            None
+        };
+        let payee = if n == 0 {
+            None
+        } else {
             let (provider, payee) = fixed_provider(aux, id).ok_or_else(different)?;
             visit_assigned_sources_v2(aux, &binding, provider, |receipt, paid| {
                 if responses.len() >= n || paid.is_some() != receipt.settlement.is_some() {
@@ -211,7 +220,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
                 Ok(())
             })
             .map_err(|_| different())?;
-            (Some(payee), Some(r.result))
+            Some(payee)
         };
         if let Some(hold) = &lease {
             hold.materialized_v1();
@@ -235,6 +244,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
             },
             responses,
             duties,
+            openings: witness::Openings::new(attempts),
             contract,
             result,
             cutoff,
@@ -260,12 +270,21 @@ impl<'a> RetainedCaseFundingV2<'a> {
             return Err(different());
         }
         if h.kind == CaseJournalEventKind::NativeBody {
-            let shape = scan_native_body_v2(record.payload(), case_replay_body_limits_v2(&self.original.positive_policy))
-                .map_err(|_| different())?;
+            let limits = case_replay_body_limits_v2(&self.original.positive_policy);
+            let shape = scan_native_body_v2(record.payload(), limits).map_err(|_| different())?;
             if h.sequence <= 1 || !(1..=7).contains(&shape.kind) {
                 return Err(different());
             }
-            if matches!(shape.kind, 3 | 4) {
+            if shape.kind == 1 {
+                self.openings.observe(
+                    self.aux,
+                    self.result.as_ref().ok_or_else(different)?,
+                    h.origin,
+                    record.payload(),
+                    limits.max_opaque_bytes,
+                    &mut self.work,
+                )?;
+            } else if matches!(shape.kind, 3 | 4) {
                 self.source(shape.kind, record.payload(), source_material(h.origin).map_err(|_| different())?)?;
             }
             return Ok(());
@@ -316,6 +335,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
     }
 
     pub fn finish(mut self) -> io::Result<()> {
+        self.openings.finish()?;
         self.check_unions()?;
         if self.unpriced != 0
             || self.responses.iter().any(|r| !r.seen || r.debit.is_some())
