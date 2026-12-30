@@ -3077,3 +3077,18 @@ b27014aef0以降Rust 20ファイル +1203/−129。構文確認はLLMarket Rust 
 e9b9506c7b以降Rust 21ファイル +1011/−126。構文確認はLLMarket Rust 1098・Python 116・TOML 8・lock 1・JSON 3、messages.proto、旧復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30。合成APIは共通予約額不足で8件未送信、採用なし。型検査・ビルド・実動・R19独立監査・R63資源・R66性能は①。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。CLIは見積のみ。消費済み登録入力の生成DAAとcoinbase属性は保全原本に依存。SDKの照合結果は当該選択枝の初回部分返金に限り、最終確定、全額精算や自動再送の権限を与えない。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付、R06系5件は保存下限前の実入金と既払額・提供者別の全期間履行・失権・全額精算、R05系2件は独立配布・承認・審査済み読取器と再計算器・原因別解除を残す。EVM非搭載の有償起動は[第249回](#handoff249)の制約を維持。
+
+<a id="handoff253"></a>
+
+## 第253回　EVM利用の境界、A口の返金再照合と復旧
+
+市場のM01〜M04・S12・C03・R27は静的確認済み。moe3_order.rsのaccepted_for_marketは先頭入力のML-DSA-87を使用。moe3_award/position_fill.rsは対象契約の成熟済み内部購入を登録済み受取先のwallet_positionへ直接反映。市場専用口座、Falcon登録、中間Transfer、EVM Gas、ブリッジは通常売買に不要。旧契約とD07は別扱い。consensus/src/consensus/mod.rsのnative PQ登録と有償FalconはEVMの占有確認を要求し、consensus/core/src/config/paid_native_pq.rsも発効予定なしを拒否する。EVM非搭載の同構成は起動不可。未取得を空きと解釈しない。自然受賞から代金再利用・両IBDまでの一巡は未実証。
+
+- b480d65ac7。再起動後、misaka palw assignment-refund-quote --assignment <ID> --paid-txid <txid> でA口初回の協調返金を読取専用で照合する。SDKのselected_assignment_refund_receiptは現在のRefund行から受理位置を特定し、op14の1入力とop12の2入力をFull履歴から取得。署名を含む本文、受理順、旧登録と後継の両同意、実額と手数料、支払直前と直後のop243の根、返金各行と一回消費、継続出力を照合する。登録総費用はmetadataを含み一度だけ加算。保存した登録から再開する際も実入力の生成DAAとcoinbase属性を照合する。履歴欠落、同一ブロックで親に必要な閉鎖がない場合、取得可能なDAA範囲外、選択枝・世代変更では確定・未払の推定や再送をしない。対象は `refund_history_requires_complete_spent_inputs_and_the_exact_signed_carrier`、`selected_refund_prices_only_the_external_difference_and_rejects_missing_or_excess_capital`、`selected_assignment_receipt_cannot_mix_a_paid_id_with_a_fresh_spend_or_submission`。
+- 6a1c6a57c0。A/Jの部分支出から次回支出・閉鎖まで認可と拘束の原本を比較。消費済み両行の一括回収を認め、片欠落・差替え・再出現を拒否。対象は `closure_reopens_both_relay_rows_across_partial_debits_and_allows_only_complete_collection`。
+- 25febfc7a9。GC2の受理した入力をPaidCasesの準備済み履行原本と照合してから支払キューへ渡す。Firstの特別預託とPublish/Nextの通常入力を区別。対象は `prepared_receipts_match_the_exact_populated_first_and_continuation_before_enqueue`、`paid_refutation_reopens_the_locked_first_input_and_the_ordinary_continuation`。
+- 8765db62cf。保持範囲内のV1未決拘束も元の受理ブロック・取引・DAAで照合し、同じ選択位置の一覧を世代間で比較。撤回済み・範囲前は新規照会の対象外。対象は `retained_v1_locks_require_the_exact_selected_acceptance_and_skip_orphaned_and_older_rows`、`overlapping_recovery_snapshots_must_retain_the_same_v1_inventory`、`only_retained_intermediate_signatures_need_an_additional_reader_and_missing_history_holds`。
+
+f7f88e1940からRust 17ファイル +878/−191、回帰7件追加。既存の支払前検査と履歴再生を共有し、台帳・wire・DB・署名形式は追加なし。99行は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代の署名済み有限目録、再提示、閉鎖とFullの通常受付、R06系5件は提供者別の全期間履行と回収・失権・精算、R05・R17は審査済み読取器と再計算器、独立承認と原因別解除が残る。①は型検査、ビルド、回帰実行と[全46行・TB1追加6群](t13-recovery-closure-drill.md#funds253)、R19独立監査・R63資源実測・R66性能を担当。
+
+累積構文検査はLLMarket Rust 1099、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio専用枝867deaeは変更なし。差分検査、LLMarket 348a9547dc・Studio 44faee8ea8への仮マージは競合なし。既存のAGENTS.md変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予約額不足でプレビューのみ。公開操作・実資金操作・配備・pushなし。
