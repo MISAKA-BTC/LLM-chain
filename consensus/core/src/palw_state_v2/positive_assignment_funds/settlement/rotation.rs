@@ -321,6 +321,9 @@ pub(super) fn replay(aux: &Aux, id: AssignmentId, key: &[u8], old: &[u8], new: O
     let NativeRowBody::AssignmentFunding(after) = native(key, new.ok_or_else(mismatch)?)? else { return Err(mismatch()) };
     let Some(NativeRowBody::Assignment(a)) = get(aux, NativeRowKey::Assignment(id))? else { return Err(mismatch()) };
     previous_cursor(aux, &a, &before, &after)?;
+    if after.current_outpoint.is_some() {
+        check_worker_reserves(a.status, &before, &after)?;
+    }
     let original_bound = bound(aux, &a, &before, None)?;
     // Pre-relay A remains pre-relay. A live R cannot silently disappear
     // at a partial payment, nor can pending custody authorize a successor.

@@ -581,7 +581,7 @@ impl AssignmentControlBoundaryV2 {
         delta: &PalwStateDeltaV2,
         frame: AssignmentJournalFrameRow,
     ) -> Result<(), PalwStateV2Error> {
-        use crate::palw_positive_assignment_funds_v2::{assignment_tx_precedes_v2, unused_return_complete_v2};
+        use crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2;
         if !matches!(frame.header.kind, AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire) {
             return Err(mismatch());
         }
@@ -617,15 +617,12 @@ impl AssignmentControlBoundaryV2 {
             }
         } else {
             if !assignment_tx_precedes_v2(self.origin, now.last_event)
-                || !AssignmentFundingProjectionV2::at_open(&before)
                 || !AssignmentFundingProjectionV2::retained_poster_history_v2(&before, &current)
                 || current.last_settlement.map(|m| m.origin) != Some(now.last_event)
-                || !unused_return_complete_v2(&current)
-                || before.earned_service_due != current.earned_service_due
-                || before.liability_floor != current.liability_floor
             {
                 return Err(mismatch());
             }
+            check_worker_reserves(expected.status, &before, &current)?;
             expected.last_event = now.last_event;
         }
         (now == expected).then_some(()).ok_or_else(mismatch)

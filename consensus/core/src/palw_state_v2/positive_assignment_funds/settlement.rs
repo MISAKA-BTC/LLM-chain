@@ -648,6 +648,40 @@ fn assignment_change(
     Ok((expected, key, new))
 }
 
+// Check one nonempty r1 op12 in isolation. The fee and capital are
+// separate from the worker decision. A later service or a terminal Full
+// has its own originals and cannot be folded into this checkpoint.
+fn check_worker_reserves(
+    status: misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2,
+    before: &AssignmentFundingRow,
+    after: &AssignmentFundingRow,
+) -> Result<(), PalwStateV2Error> {
+    use crate::palw_positive_assignment_funds_v2::{r1_worker_reserves_v2, unused_return_complete_v2};
+    use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2 as Status;
+    let success = after.worker.paid != before.worker.paid;
+    let returned = before.worker.refunded != after.worker.refunded || before.surplus.refunded != after.surplus.refunded;
+    match status {
+        Status::Cancelled | Status::ExpiredUnconsumed => {
+            if !AssignmentFundingProjectionV2::at_open(before) || !unused_return_complete_v2(after) {
+                return Err(mismatch());
+            }
+        }
+        _ if !success && !returned => return Ok(()),
+        Status::Consumed { .. } => {}
+        Status::Open => return Err(mismatch()),
+    }
+    if success == returned
+        || before.fee != after.fee
+        || before.capital != after.capital
+        || (success && (after.worker.paid != before.worker.initial || before.surplus != after.surplus))
+        || (returned && (after.worker.refunded != before.worker.initial || after.surplus.refunded != before.surplus.initial))
+        || [after.worker_reserve, after.earned_service_due, after.liability_floor, 0] != r1_worker_reserves_v2(before, success)
+    {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
 /// Funding, Assignment, frame and head form a single contiguous write.
 /// A payment can only advance last_event on the retained Assignment.
 #[inline(never)]
@@ -658,7 +692,6 @@ fn assignment_advance(
     after: &AssignmentFundingRow,
     event: AcceptedOrigin,
 ) -> Result<AcceptedOrigin, PalwStateV2Error> {
-    use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2 as Status;
     let (mut expected, key, new) = assignment_change(entry)?;
     let previous = expected.last_event;
     if expected.id() != funding.assignment
@@ -671,14 +704,7 @@ fn assignment_advance(
     {
         return Err(mismatch());
     }
-    if matches!(expected.status, Status::Cancelled | Status::ExpiredUnconsumed)
-        && (!AssignmentFundingProjectionV2::at_open(funding)
-            || funding.earned_service_due != after.earned_service_due
-            || funding.liability_floor != after.liability_floor
-            || !crate::palw_positive_assignment_funds_v2::unused_return_complete_v2(after))
-    {
-        return Err(mismatch());
-    }
+    check_worker_reserves(expected.status, funding, after)?;
     if let Some(entry) = rotation {
         rotation::transition(entry, &expected, funding, after)?;
     }

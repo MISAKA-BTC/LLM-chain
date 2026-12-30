@@ -110,6 +110,48 @@ fn retained_poster_history_tracks_real_spends_in_order_even_at_equal_daa() {
 }
 
 #[test]
+fn worker_payment_and_failed_refund_preserve_their_distinct_r1_reserves() {
+    use misaka_palw_positive_contract::identity::{CaseId, ResultId};
+    let (_, before, tx, _) = journal_fixture();
+    let used = AssignmentStatusV2::Consumed { case: CaseId(Digest([3; 64])), result: ResultId(Digest([4; 64])) };
+    let mut paid = before.clone();
+    let transaction = NativeHash64(tx.id().as_bytes());
+    paid.last_settlement = Some(AcceptedMaterial {
+        origin: AcceptedOrigin {
+            carrier_transaction: transaction,
+            accepted_tx_ordinal: before.funding_origin.accepted_tx_ordinal + 1,
+            ..before.funding_origin
+        },
+        digest: Digest([6; 64]),
+    });
+    paid.current_outpoint = Some(NativeOutpoint { transaction, index: 1 });
+    paid.worker.remaining = 0;
+    paid.worker.paid = paid.worker.initial;
+    paid.worker_reserve = 0;
+    paid.earned_service_due = paid.fee.remaining;
+    paid.validate_shape().unwrap();
+    check_worker_reserves(used, &before, &paid).unwrap();
+    assert!(check_worker_reserves(AssignmentStatusV2::Open, &before, &paid).is_err());
+    let mut returned = paid.clone();
+    returned.worker.paid = 0;
+    returned.worker.refunded = returned.worker.initial;
+    returned.surplus.remaining = 0;
+    returned.surplus.refunded = returned.surplus.initial;
+    returned.earned_service_due = before.earned_service_due;
+    returned.validate_shape().unwrap();
+    check_worker_reserves(used, &before, &returned).unwrap();
+    // Both substitutions conserve all money and pass the general lower
+    // bounds. Neither is the projection of this particular r1 decision.
+    paid.earned_service_due = before.earned_service_due;
+    returned.earned_service_due = returned.fee.remaining;
+    for wrong in [paid, returned] {
+        wrong.validate_shape().unwrap();
+        assert!(poster_progress(&before, &wrong));
+        assert!(check_worker_reserves(used, &before, &wrong).is_err());
+    }
+}
+
+#[test]
 fn later_poster_debit_preserves_every_earned_and_returned_tranche() {
     let (_, mut old, ..) = journal_fixture();
     old.surplus.refunded = 5;

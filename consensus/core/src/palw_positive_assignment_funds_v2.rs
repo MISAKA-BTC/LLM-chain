@@ -2568,6 +2568,17 @@ impl AssignmentSpendPlanV2 {
     }
 }
 
+/// The cooperative r1 worker payment leaves the entire fee and
+/// capital locked. The unsuccessful or unused return keeps the existing
+/// reserves. Neither operation proves a service or discharges a liability.
+pub(crate) fn r1_worker_reserves_v2(before: &AssignmentFundingRow, success: bool) -> [u64; 4] {
+    if success {
+        [0, before.fee.remaining, before.capital.remaining, 0]
+    } else {
+        [0, before.earned_service_due, before.liability_floor, 0]
+    }
+}
+
 /// Both r1 returns use one owner output, with an independent once
 /// identity per nonempty source leg. No fee or liability capital is freed.
 pub(crate) fn poster_return_dues_v2(
@@ -2602,7 +2613,7 @@ pub(crate) fn qualify_unconsumed_assignment_refund_v2(
 ) -> Result<AssignmentSpendPlanV2, AssignmentFundsErrorV2> {
     let dues = poster_return_dues_v2(&funding, receipt).collect();
     let authorization = AssignmentSpendAuthorizationV2 {
-        protected_after: [0, funding.earned_service_due, funding.liability_floor, 0],
+        protected_after: r1_worker_reserves_v2(&funding, false),
         before: funding,
         dues,
         daa: now,

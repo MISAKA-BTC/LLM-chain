@@ -2897,7 +2897,7 @@ fn qualify_checked_worker_payment_v2(
     )?;
     let plan = if let Some(due) = checked_worker(state, ctx, backing, &bundle, machine, receipt, debit)? {
         let before = rooted.funding;
-        let protected_after = [0, before.fee.remaining, before.capital.remaining, 0];
+        let protected_after = crate::palw_positive_assignment_funds_v2::r1_worker_reserves_v2(&before, true);
         let authorization = AssignmentSpendAuthorizationV2 {
             before,
             dues: vec![due],
