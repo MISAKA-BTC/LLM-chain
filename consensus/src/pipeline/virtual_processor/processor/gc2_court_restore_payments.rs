@@ -89,6 +89,15 @@ impl VirtualStateProcessor {
             .ok_or_else(|| missing_history_v1("Court payment lacks its required contributor"))
     }
 
+    // A released material charge below the history floor may have lost
+    // its body. Only a missing key for this exact block is optional.
+    pub(super) fn archived_court_body_v3(&self, state: &PalwChainStateV2, source: Hash64) -> io::Result<Option<Block>> {
+        if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        contributor(source, true, self.restored_body_v1(source), |id| state.qf1_retained_source_body(id))
+    }
+
     pub(in super::super) fn check_gc2_retired_court_coins_v3(
         &self,
         state: &PalwChainStateV2,
