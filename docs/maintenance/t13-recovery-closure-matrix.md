@@ -250,3 +250,5 @@
 第220回 LLMarket `2248c4e535 99f8e0cf0b 569ec63efd c22b5b5c1c`、Studio `867deae`。[原資別の拘束・予約、受付票の連続性と保管料留保](t13-implementation-finish92-handoff.md#handoff220)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
 
 第221回 LLMarket `760f1aeeb1 189c1ff2e7 18183cbec0`、Studio `867deae`。[A・Jの役務原本とGC2支払の受取先](t13-implementation-finish92-handoff.md#handoff221)。0009・0010・0012・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第222回 LLMarket `4d4e990474 4161fced3f 54d83dbf22`、Studio `867deae`。[受付票の復元、Aの通算と供給担当の継続](t13-implementation-finish92-handoff.md#handoff222)。0009・0010・0012・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。

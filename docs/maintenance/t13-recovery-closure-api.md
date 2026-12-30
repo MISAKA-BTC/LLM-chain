@@ -1954,3 +1954,20 @@ GPT-6.3 Astra。合成入力のみ。主・Courtのimplement（xhigh）、原本
 | 221 回帰 review | `422e9f306f06e0432a377625f3484e0cdd7f6cc372baa5727e3f876ffe8f4c1f` | 0 | 0（0） | 0 | プレビューのみ |
 
 課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。
+
+## 222　受付票の復元、Aの通算と供給担当の継続
+
+GPT-6.3 Astra。合成入力のみ。主・Courtのimplement（xhigh）、原本照合のinvestigate・資料搬送のinvestigate（high）と、各担当の別会話のreview（high）。共通予算残5.092032米ドルに対し必要な予約額5.25米ドルのため全8件ともプレビューのみ。各入力とSHA256の一致を再照合。回答・採用なし。[手元での実装・回帰作成](t13-implementation-finish92-handoff.md#handoff222)と独立監査を区別する。
+
+| 担当と工程 | SHA256 | 入力 | 出力（推論） | 推定米ドル | 状態 |
+|---|---|---:|---:|---:|---|
+| 222 主 implement | `9dc6a283ccfe599478e8315828a3b45c2210b31f350748775486332fbd6db901` | 0 | 0（0） | 0 | プレビューのみ |
+| 222 主 review | `8f9a8d752179ac10b45bba02421d5c4e570f977dfd0ebbf9c88040dd6d3778b6` | 0 | 0（0） | 0 | プレビューのみ |
+| 222 Court implement | `4e5a5d06b8960dda667c1e1ac5e32520123d6a15cda9ddc4dbd23fbf8aae7ed3` | 0 | 0（0） | 0 | プレビューのみ |
+| 222 Court review | `733ee21089b39619499a850ecd9efa7d128f1e22c459e1e7015daee1c8c1c5ad` | 0 | 0（0） | 0 | プレビューのみ |
+| 222 原本照合 investigate | `6aa8d87c5da284ca7e3da8175cedccf43e52daaf3c62149546cfcb7fa62299fe` | 0 | 0（0） | 0 | プレビューのみ |
+| 222 原本照合 review | `661a1f24d163f33d5d00abbf58ec1ad137856d1dbb47b8bfe34c91f6009f66dd` | 0 | 0（0） | 0 | プレビューのみ |
+| 222 資料搬送 investigate | `2c59349fdff8ec8ed986e24380029ec03ff4d577eea4060e2dea423004ec504e` | 0 | 0（0） | 0 | プレビューのみ |
+| 222 資料搬送 review | `6406a99047086c6b6599d786983c80db378c222900534adddc55b71eb81b32ea` | 0 | 0（0） | 0 | プレビューのみ |
+
+課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。

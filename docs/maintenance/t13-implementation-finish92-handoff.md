@@ -2599,3 +2599,23 @@ d65a6b9101からRust 12ファイル +282/−74、回帰新規3件。A・Cの個�
 - 継続事項。原本へのリンク検査だけでは課金権を発行できない。load_positive_assignment_carriage_v2は専用MetadataReceiptの搬送をUnavailableとする。署名済み目録から元の口、実測量・料金を復元する通常の受付と専用終端枠への接続は未完。Cの初回応答以外の受取権、供給者別の全期間履行と失権返金は推定しない。旧r1に新しい許可を追加していない。
 
 1e2a206f8fからRust 16ファイル +551/−101、回帰新規6件。担当者・登録口と一回消費の検査を共用。台帳・UTXO種別・DB・wire・署名形式の追加なし。構文確認はLLMarket Rust 1021、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージに競合なし。AGENTS.mdの既存変更を保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足のためプレビューのみ。①の型検査、ビルド、回帰実行・実動、R19独立監査、R63資源実測、R66性能とEVM非搭載での一巡は未判定。公開発効、署名、資金操作、配備、pushなし。
+
+<a id="handoff222"></a>
+## 第222回　EVMを使わない経路と受付票の復元
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9行・R06系5行の照合を追加。R05・R17も要修正を維持。[全46行の追加手順](t13-recovery-closure-drill.md#funds222)は①が担当。
+
+### EVMを使わない市場
+
+M01〜04、S12、C03、R27は静的確認。moe3_orderのaccepted_for_marketが先頭入力のML-DSA-87を照合し、対象契約はposition_fillのresolve_at_fillが元Job、Claim、Ticket、Bond、Finalと受取先を照合。成熟・責任解除と内部購入後、同じ登録先のwallet_positionへ直接加算する。中間Transfer、追加口座、Falcon登録、EVM Gas、ブリッジは市場の必須条件にしない。旧契約・旧残高は維持。
+
+kaspadは既定でevmを含み、標準DevnetはDAA 0発効。非搭載版は発効済み・予定ありの最終設定で起動拒否。T13新規Genesis・初回Falcon設定は未承認。①は `native_only_build_requires_an_unscheduled_evm_lane_in_resolved_parameters`、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`native_last_round_partial_fifo_restart_and_boundary_reorg`、`two_sales_of_one_owner_share_one_rounded_payment_after_the_bid_refund` を含め、自然受賞から実払出しの再利用と再編・両IBDを確認する。非搭載版での完結は未実証。
+
+### 役務精算と復元
+
+- 4161fced3f。受理資料とDB保存前の検査をcheck_metadata_writes_v2へ共通化。選択済みの直前のOpen又はJoinの署名入り取引と入力をFullで再照合し、子の実行前状態で旧Assignment、直前head、空のframe位置と3行の差分を検査。再読の認可量は元取引の入力で別途計上し、二度目の交代には数えない。新規 `admission_prices_the_original_full_inputs_without_registering_a_second_prover`、拡張 `assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_batch`、`retention_reopens_exact_typed_receipt_and_pays_only_unsettled_units`。
+- 4d4e990474、4161fced3f。Aの適用・undo・原本照合で同じ役務の既払額、一回消費、同取引内の先行出力を検査し、別Jの対価をAの既払に含めない。新規 `poster_split_retention_cannot_be_rebilled_after_rotation_even_with_a_new_once`、`poster_archive_stages_the_first_of_two_outputs_and_refuses_an_ordinal_gap`、`poster_replay_reopens_its_fee_total_across_an_intervening_join_ordinal`。
+- 54d83dbf22。GC2の供給担当lot、受付位置、個別資料と応答を通常更新と再生で確認。新規 `a_resumed_supply_answer_closes_only_the_original_paid_coordinate`、`retired_supplier_cannot_disappear_from_the_request_index`。
+- 受付票の履歴照合から課金権は発行しない。署名目録の通常搬送、実測量・価格、保持確認期間内の別取引による全資料再提示、専用終端枠、全提供者の履行と失権・返金の確定が残る。証拠不足は保留し、旧r1の操作権限を維持する。
+
+905fdfd67aからRust 17ファイル +907/−113、回帰新規6件。UTXO種別・署名形式・台帳・DB・wireの追加なし。構文確認はLLMarket Rust 1024、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージは競合なし。既存AGENTS.md変更を保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。型検査、ビルド、実行、R19独立監査、R63資源実測、R66性能は①の判定待ち。公開操作、資金操作、配備、pushなし。
