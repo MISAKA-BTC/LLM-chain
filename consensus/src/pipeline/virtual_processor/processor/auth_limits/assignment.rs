@@ -126,7 +126,14 @@ fn original(
                 super::super::positive_assignment_archive::case_journal_limits_v2(m).ok(),
             )
         })
-        .ok_or_else(unavailable)
+        .map_err(|why| {
+            RuleError::LocalNativeCapacityUnavailable(
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<AuthBlock>(
+                    "AUTH_LIMITS_V1 selected Assignment Open",
+                    why,
+                ),
+            )
+        })
 }
 
 // load_assignment_control_history_v2 reopens the last A creator after

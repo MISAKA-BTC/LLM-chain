@@ -220,6 +220,18 @@ fn full_input_workspace_v2(count: u64) -> Option<u64> {
         .checked_add(CaseRelayOpenReplayQuoteV2::scratch_bytes())
 }
 
+fn original_open_failure_v2(error: kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceReadErrorV2) -> &'static str {
+    use kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceReadErrorV2 as E;
+    match error {
+        E::Missing => "selected Assignment Open missing, reacquire the original frame",
+        E::Binding => "selected Assignment Open differs from its committed frame",
+        E::Budget => "selected Assignment Open exceeds the available replay budget",
+        E::Unavailable => "selected Assignment Open store unavailable",
+        E::StaleView => "selected Assignment Open view changed, reopen the selected parent",
+        E::Range | E::Deadline | E::Inactive | E::UnsupportedSource => "selected Assignment Open outside the supported contract",
+    }
+}
+
 fn check_full_custody_v2(retention: u64, window: u64, reserved: u64, cutoff: Option<u64>) -> Result<(), &'static str> {
     let before = kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_refund_before_v2(retention, window, reserved)
         .ok_or("inconsistent original Full refund window")?;
@@ -823,8 +835,8 @@ impl VirtualStateProcessor {
         state: &PalwChainStateV2,
         a: &AssignmentRow,
         read: impl FnOnce(&AssignmentAdmissionMaterialV2) -> T,
-    ) -> Option<T> {
-        self.with_assignment_open_record_v2(state, a, None, |material, _| read(material)).ok()
+    ) -> Result<T, &'static str> {
+        self.with_assignment_open_record_v2(state, a, None, |material, _| read(material)).map_err(original_open_failure_v2)
     }
 
     /// Both the payment preflight and the operator read use frame zero
@@ -903,8 +915,7 @@ impl VirtualStateProcessor {
                         cutoff,
                     )?;
                     Ok((!r1_terminal_request_v2(m.version, m.revision, row.id(), &tx.payload[3..])).then_some(()))
-                })
-                .ok_or("selected Full Open unavailable")?
+                })?
             })
             .map_err(unavailable)?;
         if eligible.is_none() {
@@ -3667,6 +3678,17 @@ mod archive_fault_tests {
         assert_eq!(full_input_workspace_v2(last), Some(fixed + last * unit));
         assert_eq!(full_input_workspace_v2(last + 1), None);
         assert_eq!(full_input_workspace_v2(u64::MAX), None);
+    }
+
+    #[test]
+    fn full_and_auth_pricing_distinguish_reacquisition_from_open_mismatch_and_capacity() {
+        use kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceReadErrorV2 as E;
+        let reason = original_open_failure_v2;
+        assert!(reason(E::Missing).contains("reacquire"));
+        assert!(reason(E::Binding).contains("differs"));
+        assert!(reason(E::Budget).contains("budget"));
+        assert!(reason(E::Unavailable).contains("store"));
+        assert!(reason(E::StaleView).contains("parent"));
     }
 
     #[test]
