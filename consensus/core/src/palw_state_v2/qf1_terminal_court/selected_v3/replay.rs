@@ -383,6 +383,9 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
             _ => return Err(invalid()),
         }
     }
+    if writes.iter().any(|&(kind, _)| kind == DOCKET) {
+        docket::check_docket_edges(state, delta)?;
+    }
     debits.check(delta)?;
     if !inserted.is_empty() {
         capacity::check_live(route)?;

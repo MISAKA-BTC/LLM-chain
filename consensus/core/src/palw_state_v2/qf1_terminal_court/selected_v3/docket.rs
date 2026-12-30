@@ -9,6 +9,7 @@ use court::{
 };
 mod disburse;
 pub use disburse::CourtPaymentAuditV3;
+pub(super) use disburse::check_docket_edges;
 mod filing;
 mod headroom;
 mod issuer;

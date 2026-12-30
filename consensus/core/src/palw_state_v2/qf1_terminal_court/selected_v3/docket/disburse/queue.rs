@@ -122,6 +122,18 @@ pub(in super::super) fn replay_selected(state: &State, before: &Accounts, after:
     Run::checked(before, after, Basis::Replay(rows, Some(state))).map(drop)
 }
 
+// A shared panel row can grow until its whole parent balance drains.
+// Compare each actual write, including additions from other roles.
+pub(super) fn check_increase(key: Hash64, old: Option<PalwPayoutV2>, row: PalwPayoutV2) -> io::Result<()> {
+    if palw_panel_payout_key_v1(&row.payload) != key
+        || row.amount == 0
+        || old.is_some_and(|p| p.payload != row.payload || p.amount >= row.amount)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 // Standalone upload projections receive two selected states and a supplied
 // delta. Bind the verified docket increment to the parent and every later
 // update of the recipient, just as full native replay does.
@@ -135,44 +147,62 @@ pub(in super::super) fn check_credit_edge(
         return Ok(());
     }
     crate::palw_state_v2::block_preparation::queue_drain_workspace_v2::check_replayed_payouts(parent, delta).map_err(|_| invalid())?;
-    // Only track keys in this docket's already verified run. Other cases
-    // may contribute between the parent drain, our refund and the tip.
-    type Balance = (Hash64, Option<PalwPayoutV2>);
-    let bytes = credits.len().checked_mul(std::mem::size_of::<Balance>()).ok_or_else(invalid)?;
+    check_writes(Some(parent), child, delta, credits.iter())
+}
+
+// Both attach and detach have the authenticated child. Full replay
+// verifies the parent separately, including the exact coinbase prefix.
+// Gather only the immediately preceding, already checked docket runs.
+// Their slices are disjoint, even when several claims share a recipient.
+pub(in super::super::super) fn check_docket_edges(child: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
+    let credits = delta.entries.iter().enumerate().filter_map(|(i, e)| match e {
+        Entry::KernelRouteRow { table: TABLE, key, .. } if key.len() == 73 && key.starts_with(court::TAG) && key[8] == DOCKET => {
+            Some(preceding(&delta.entries[..i]))
+        }
+        _ => None,
+    });
+    check_writes(None, child, delta, credits.flatten())
+}
+
+fn check_writes<'a>(
+    parent: Option<&State>,
+    child: &State,
+    delta: &PalwStateDeltaV2,
+    credits: impl Iterator<Item = &'a Entry> + Clone,
+) -> io::Result<()> {
+    let count = credits.clone().count();
+    if count == 0 {
+        return Ok(());
+    }
+    type Balance = (Hash64, Option<PalwPayoutV2>, bool);
+    let bytes = count.checked_mul(std::mem::size_of::<Balance>()).ok_or_else(invalid)?;
     let lease = reserve_native_pending_requests_v1(bytes as u64).map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
     let mut balances = Vec::<Balance>::new();
-    balances.try_reserve_exact(credits.len()).map_err(|_| io::ErrorKind::OutOfMemory)?;
+    balances.try_reserve_exact(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
     for credit in credits {
         let Entry::Payout { key, new: Some(_), .. } = credit else { return Err(invalid()) };
-        balances.push((*key, parent.pending_payout(key).copied()));
+        balances.push((*key, child.pending_payout(key).copied(), false));
     }
     if let Some(l) = &lease {
         l.materialized_v1();
     }
     balances.sort_unstable_by_key(|r| r.0);
     balances.dedup_by_key(|r| r.0);
-    for event in &delta.entries {
+    for event in delta.entries.iter().rev() {
         let Entry::Payout { key, old, new } = event else { continue };
         let Ok(index) = balances.binary_search_by_key(key, |r| r.0) else { continue };
-        let pending = &mut balances[index].1;
-        if *pending != *old {
+        let (_, pending, drained) = &mut balances[index];
+        if *drained || *pending != *new {
             return Err(invalid());
         }
         match new {
-            Some(row) => {
-                if palw_panel_payout_key_v1(&row.payload) != *key
-                    || row.amount == 0
-                    || old.is_some_and(|p| p.payload != row.payload || p.amount >= row.amount)
-                {
-                    return Err(invalid());
-                }
-            }
-            None if old.is_none() => return Err(invalid()),
-            None => {} // Exact parent prefix checked above.
+            Some(row) => check_increase(*key, *old, *row)?,
+            None if old.is_none_or(|row| row.amount == 0 || palw_panel_payout_key_v1(&row.payload) != *key) => return Err(invalid()),
+            None => *drained = true, // In reverse, the parent drain must be last.
         }
-        *pending = *new;
+        *pending = *old;
     }
-    if balances.iter().any(|(key, expected)| child.pending_payout(key) != expected.as_ref()) {
+    if parent.is_some_and(|p| balances.iter().any(|(key, expected, _)| p.pending_payout(key) != expected.as_ref())) {
         return Err(invalid());
     }
     Ok(())
