@@ -3349,3 +3349,14 @@ a937061b53からRust 23ファイル +935/−115、回帰7件追加。DB・wire�
 - 0fb3001567。切り離した枝の未払予約を共通親と元のポリシーで再検査。V1で不存在の番号を補わず、原本不足は保留。①は `detached_reservations_recheck_shared_fee_inputs_and_wait_for_the_exact_original_policy`、`detached_legacy_source_uses_the_retained_commitment_without_guessing_an_index` を確認。
 
 3091700601からRust 25ファイル +961/−128、回帰7件追加。Studioは867deaeを維持。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・最終再提示、全口閉鎖とFull通常受付。R06系5件は全期間の提供者別履行・失権と全額精算、IssuedSuccessの元UTXOと成熟・burn。R05系2件は独立承認・配布原本、審査済み読取器・再計算器、原因別解除。①は型検査・ビルド、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds272)、R19独立監査、R63資源実測、R66性能を担当。
+
+<a id="handoff273"></a>
+## 第273回　交代後の予約と既払、直接納入、復旧原本の重複区間
+
+- 533dc4ceac。Aの通常支払番号の採番と履歴再生で、別々に行っていた既払の集計と今回の支払上限の確認を既存のPaidに集約。直前までの役務ごとに一回消費、実入力、額、受取先、元の受付と支払の位置を照合。Jの支払は共通の連番にだけ含める。①は `poster_writer_counts_only_its_own_earned_units_before_and_during_a_spend`、`a_second_debit_cannot_relocate_the_first_carrier_or_increment_its_event`、`retired_service_cannot_be_rebased_to_a_later_admission_or_another_branch`、`poster_replay_reopens_its_fee_total_across_an_intervening_join_ordinal` を確認。
+- 同コミットのRFC-0010 §11専用の事前計算。実績を引いても未使用目録の最低費用・資本・容量が残ることを加入準備とFullの再構成で照合。過去の履歴実量、今回の加入記録、退任者の保持確認、BindResult前だけ必要な決定枠を計上する。下限検査であり、全量の収録保証や支払権は発生しない。署名対象と未割当の搬送形式が必要な準備関数は通常受付未接続。r1を拡張しない。①は `actual_join_charges_leave_the_unfilled_signed_suffix_in_every_dimension`、`joins_reserve_retired_receipts_and_release_only_the_existing_bind_slot`、`unfilled_catalogues_must_fit_the_original_fee_and_capital_even_at_the_last_daa` を確認。
+- 2483a68337。SDKのC一括支払準備・再開で各選択親の未払票と最終支払後の各一回消費を実支出と照合。同ブロック内の先行応答は親で票がないことを要求。既存の取得済み状態を利用。①は `historical_batch_allows_only_earlier_same_block_delivery_without_a_parent_receipt`、`historical_batch_once_debit_belongs_to_the_exact_spend_and_output`、`posted_debit_requires_the_service_marker_for_the_spent_coin` を確認。
+- 13360c922f。GC2の初回直接納入と期限後の代替納入で、主副の支払と資料の保存順、元事件と応答用原資を照合。提供者の履行や失権を推定しない。①は `unassigned_direct_opening_binds_both_debits_before_the_closed_case_without_supplier_credit`、`a_late_direct_deposit_reopens_the_original_slot_and_spend_without_supplier_credit` を確認。
+- fd9878321f。独立復旧の複数原本に共通する孤立ブロックで、受理時のV1・V2予約と払出時の実決済を照合。①は `overlapping_exports_replay_the_same_reservations_and_receipts_at_each_shared_block` を確認。
+
+ef1ffb3631からRust 20ファイル +811/−184、回帰7件追加。Studioは867deaeを維持。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・最終再提示、全口閉鎖、Full通常受付、SDKの同一ブロック内予約と中間支払直後の独立再現。R06系5件は全期間の個別履行・失権、保存外の取得、全額精算とIssuedSuccessの元coinbase・拘束・成熟の署名照合。R05系2件は独立配布・実承認と既払原本、審査済み読取器・再計算器、原因別解除。①は型検査・ビルド、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds273)、R19独立監査、R63資源実測、R66性能を担当。
