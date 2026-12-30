@@ -124,7 +124,31 @@ impl<'a> Assessment<'a> {
         Ok(Self { cut, rows })
     }
 
-    pub(super) fn conclude(mut self, causes: &[Cause<'_>], cut: Publication) -> io::Result<(bool, Progress)> {
+    #[cfg(test)]
+    pub(super) fn local_fixture(cut: Publication, causes: &'a [Cause<'a>], pin: ManifestV1, bytes: &[u8]) -> io::Result<Self> {
+        Self::examine(cut, causes, |cause, row| {
+            if sha256_reader(bytes)? != cause.original.sha256 || bytes.len() as u64 != cause.original.bytes {
+                return Err(invalid("fixture differs from original"));
+            }
+            row.local(check_local_cause(pin, cause.name, bytes)?);
+            Ok(())
+        })
+    }
+
+    pub(super) fn conclude(
+        self,
+        approved: &Approved<'_>,
+        payments: payments::Recomputed<'_>,
+        cut: Publication,
+    ) -> io::Result<(Option<u64>, Progress)> {
+        // Archived replays may end below the current selection. Only the
+        // newly reviewed physical export at this very tip can be switched.
+        let (_, authenticated) = payments.consume(approved, cut.tip, cut)?;
+        let (resolved, reason) = self.causes(approved.causes, cut)?;
+        Ok(((resolved && approved.local_handoff).then_some(authenticated), reason))
+    }
+
+    fn causes(mut self, causes: &[Cause<'_>], cut: Publication) -> io::Result<(bool, Progress)> {
         confirm_publication(self.cut, cut)?;
         let mut remaining = Remaining::default();
         for item in causes {
@@ -368,16 +392,16 @@ mod tests {
             })
             .unwrap()
         };
-        assert_eq!(inspect().conclude(&causes, cut).unwrap(), (true, Progress::IssuerSwitch));
-        assert!(inspect().conclude(&causes, Publication { import_epoch: 4, ..cut }).is_err());
-        assert!(inspect().conclude(&causes[..1], cut).is_err());
+        assert_eq!(inspect().causes(&causes, cut).unwrap(), (true, Progress::IssuerSwitch));
+        assert!(inspect().causes(&causes, Publication { import_epoch: 4, ..cut }).is_err());
+        assert!(inspect().causes(&causes[..1], cut).is_err());
         for replacement in [
             Cause { name: &first, original: a },
             Cause { name: &second, original: Original { bytes: 3, ..b } },
             Cause { name: &second, original: Original { sha256: "c", ..b } },
             Cause { name: "lost-custody-v1", original: b },
         ] {
-            assert!(inspect().conclude(&[Cause { name: &first, original: a }, replacement], cut).is_err());
+            assert!(inspect().causes(&[Cause { name: &first, original: a }, replacement], cut).is_err());
         }
         let misassigned = Assessment::examine(cut, &causes, |item, row| {
             if item.name == first.as_str() {
@@ -387,7 +411,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(misassigned.conclude(&causes, cut).unwrap(), (false, Progress::Remediation));
+        assert_eq!(misassigned.causes(&causes, cut).unwrap(), (false, Progress::Remediation));
     }
 
     #[test]
@@ -410,7 +434,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            assert_eq!(review.conclude(&causes, cut).unwrap(), (false, reason));
+            assert_eq!(review.causes(&causes, cut).unwrap(), (false, reason));
         }
     }
 
@@ -437,7 +461,7 @@ mod tests {
                 Ok(())
             })
             .unwrap()
-            .conclude(items, cut)
+            .causes(items, cut)
             .unwrap()
         };
         assert_eq!(assess(&causes[..1]), (true, Progress::IssuerSwitch));

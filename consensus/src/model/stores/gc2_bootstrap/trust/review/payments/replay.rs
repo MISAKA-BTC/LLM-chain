@@ -124,8 +124,30 @@ pub(in super::super) struct Replay<'a> {
     pub(in super::super) authenticated: u64,
 }
 
-impl Replay<'_> {
-    pub(in super::super) fn verify(self, current: Publication) -> io::Result<()> {
+// This result is local to one replay. Neither a release pin nor a
+// successful check of an earlier archive can supply the current result.
+#[must_use]
+#[cfg_attr(test, derive(Debug))]
+pub(in super::super) struct Recomputed<'a> {
+    key: Binding<'a>,
+    cut: Publication,
+    export: Hash64,
+    prior_root: Hash64,
+    authenticated: u64,
+}
+
+impl Recomputed<'_> {
+    pub(in super::super) fn consume(self, approved: &Approved<'_>, export: Hash64, current: Publication) -> io::Result<(Hash64, u64)> {
+        confirm_publication(self.cut, current)?;
+        if self.key != Binding::of(approved) || self.export != export {
+            return Err(invalid("payment replay belongs to another independent approval or export"));
+        }
+        Ok((self.prior_root, self.authenticated))
+    }
+}
+
+impl<'a> Replay<'a> {
+    pub(in super::super) fn verify(self, current: Publication) -> io::Result<Recomputed<'a>> {
         confirm_publication(self.cut, current)?;
         let mut edges = reserved(self.edges.len())?;
         for row in &self.edges {
@@ -148,7 +170,14 @@ impl Replay<'_> {
         {
             return Err(invalid("native payment openings changed before verification"));
         }
-        observed.recompute(self.old, self.corrected, self.export).map(drop)
+        observed.recompute(self.old, self.corrected, self.export)?;
+        Ok(Recomputed {
+            key: self.opening.key,
+            cut: current,
+            export: self.export,
+            prior_root: self.prior_root,
+            authenticated: self.authenticated,
+        })
     }
 
     pub(in super::super) fn installed_rows(&self) -> Inherited<'_> {
@@ -364,7 +393,7 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
         installed: empty.exact(&native).unwrap(),
         authenticated: 10,
     };
-    observed().verify(cut).unwrap();
+    assert!(observed().verify(cut).is_ok());
     assert!(observed().verify(Publication { import_epoch: 7, ..cut }).is_err());
     let mut skipped = observed();
     skipped.edges.remove(0);
@@ -381,6 +410,86 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
     let mut no_verifier = observed();
     no_verifier.opening.verifier = None;
     assert_eq!(no_verifier.verify(cut).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}
+
+#[cfg(test)]
+#[test]
+fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_record() {
+    use super::super::super::tests::local;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let guard = local(dir.path());
+    let h = Hash64::from_u64_word;
+    let old = guard.manifest;
+    let corrected = ManifestV1 { generation: 2, previous: old.digest().unwrap(), ..old };
+    let rejected = ManifestV1 { expires_ms: old.expires_ms + 1, ..old };
+    let pair = borsh::to_vec(&(old, rejected)).unwrap();
+    let name = format!("conflicting-manifest-{}", rejected.digest().unwrap());
+    let digest = sha256_reader(pair.as_slice()).unwrap();
+    let causes = [Cause { name: &name, original: Original { sha256: &digest, bytes: pair.len() as u64 } }];
+    let approved = Approved {
+        old: guard.release,
+        corrected: Release { digest: corrected.digest().unwrap(), ..guard.release },
+        local_handoff: true,
+        decoder: Some(record::fixture),
+        record: Original { sha256: "record", bytes: 42 },
+        generation_sha256: "generation",
+        original_end_ms: corrected.expires_ms,
+        paid_reference: h(16),
+        profile: corrected.roots.policy,
+        anchor: corrected.block,
+        state: corrected.roots.state,
+        certified: corrected.roots.authorization_index,
+        liabilities: corrected.roots.liabilities,
+        paid: h(15),
+        causes: &causes,
+    };
+    let cut = Publication { tip: corrected.block, generation: 5, import_epoch: 6 };
+    let native = PalwChainStateV2::genesis();
+    let empty = External { locks: &[], payouts: &[] };
+    let replay = |selection| {
+        Replay {
+            cut: selection,
+            old,
+            corrected,
+            opening: Opening {
+                key: Binding::of(&approved),
+                verifier: Some(|_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(15))),
+                payments: &[],
+                prior_external: empty,
+                corrected_external: empty,
+                exported_external: None,
+            },
+            export: corrected.block,
+            edges: vec![],
+            prior: empty.exact(&native).unwrap(),
+            prior_root: native.state_root(),
+            target: empty.exact(&native).unwrap(),
+            installed: empty.exact(&native).unwrap(),
+            authenticated: 10,
+        }
+        .verify(selection)
+        .unwrap()
+    };
+    let finish = |record: &Approved<'_>, selection, current| {
+        let assessment = remediation::Assessment::local_fixture(current, &causes, old, &pair).unwrap();
+        assessment.conclude(record, replay(selection), current)
+    };
+    assert_eq!(finish(&approved, cut, cut).unwrap().0, Some(10));
+    assert_eq!(finish(&Approved { local_handoff: false, ..approved }, cut, cut).unwrap().0, None);
+    for other in [
+        Approved { record: Original { sha256: "other", ..approved.record }, ..approved },
+        Approved { generation_sha256: "other", ..approved },
+        Approved { paid: h(19), ..approved },
+    ] {
+        assert!(finish(&other, cut, cut).is_err());
+    }
+    let newer = Publication { tip: h(20), ..cut };
+    for stale in [newer, Publication { generation: 6, ..cut }, Publication { import_epoch: 7, ..cut }] {
+        assert_eq!(finish(&approved, cut, stale).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+    // The same historical export may still be required as an archive.
+    assert!(replay(newer).consume(&approved, corrected.block, newer).is_ok());
+    assert!(finish(&approved, newer, newer).is_err());
 }
 
 #[cfg(test)]

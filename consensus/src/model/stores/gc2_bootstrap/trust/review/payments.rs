@@ -7,6 +7,7 @@ mod protected;
 mod replay;
 use kaspa_consensus_core::palw_state_v2::PalwPayoutV2;
 pub(super) use live::Live;
+pub(super) use replay::Recomputed;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +23,7 @@ pub(super) struct Edge<'a> {
 /// §15.7 assigns no binary codec for minting that commitment here. Neither
 /// the review request nor the record issuer can populate this index.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 struct Binding<'a> {
     old: Hash64,
     corrected: Hash64,

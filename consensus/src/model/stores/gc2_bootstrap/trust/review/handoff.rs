@@ -332,9 +332,8 @@ impl Guard {
             // an orphaned export to the selected verifier as a live tip.
             let (prior_root, authenticated) = if export.block == cut.tip || reader.ancestor(export.block, cut.tip)? {
                 let replay = opening.replay(old, target, approved, &export, cut, params, reader)?;
-                let clock = replay.authenticated;
-                let root = replay.prior_root;
-                replay.verify(publication(reader)?)?;
+                let checked = replay.verify(publication(reader)?)?;
+                let (root, clock) = checked.consume(approved, export.block, publication(reader)?)?;
                 if let Some((_, external)) = opening.exported_external {
                     rows.push(Selected(external, export.block));
                 }

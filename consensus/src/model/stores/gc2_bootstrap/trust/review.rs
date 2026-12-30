@@ -969,7 +969,7 @@ impl Guard {
             return Err(super::unavailable("only the installed corrected verifier can review a remedy"));
         }
         self.reviewing(Progress::PaidCommitment);
-        replay.verify(publication(reader)?)?;
+        let recomputed = replay.verify(publication(reader)?)?;
         // Reverify the exact marker and cause list after the last native
         // read. The owner may have received an additional fault mid-review.
         self.reviewing(Progress::FinalRecheck);
@@ -984,17 +984,18 @@ impl Guard {
         // The evidence directory alone cannot detect an in-place rewrite or
         // a replaced external original. Keep hashing and history reads outside.
         self.with_drained_writers(|| {
+            self.confirm_archives()?;
             originals.confirm(self, input, approved)?;
             if native.palw_producer_read_generation_v1() != Some(cut.generation) {
                 return Err(super::unavailable("recovery publication changed during issuer drain"));
             }
             originals.confirm_directory(self, approved)?;
-            let (resolved, reason) = remaining.conclude(approved.causes, final_cut)?;
+            let (authenticated, reason) = remaining.conclude(approved, recomputed, final_cut)?;
             self.reviewing(reason);
-            if !resolved {
+            let Some(authenticated) = authenticated else {
                 return Err(super::unavailable("no independent all-cause clearance for the corrected generation"));
-            }
-            on_resolved(target, new_ms, cut)
+            };
+            on_resolved(target, authenticated, final_cut)
         })
     }
 }
