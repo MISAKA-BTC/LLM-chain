@@ -142,7 +142,7 @@ async fn read(
         }
     };
     if let Some(v) = observed {
-        payments = Some(credits.project(&v.credits, query)?);
+        payments = Some(credits.project_ledger(&v, query)?);
         earlier = match (at_miss, v.missed.as_ref()) {
             (Some(expected), Some(actual)) => Some(expected.reconcile(actual)?),
             (None, None) => None,

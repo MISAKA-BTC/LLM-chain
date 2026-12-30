@@ -42,7 +42,7 @@ fn backing(page: &Value, local: &Value, expected: Expected, ledger: &LedgerObser
 }
 
 // The provider page includes retired sources outside the RPC credit
-// prefix. A missing row in that suffix has no attributable payment state.
+// prefix. Only a checked same-block, same-recipient queue can supplement it.
 // Never allocate the claim-wide paid total to a particular payer.
 fn refunds(page: &Value, payments: &Value) -> Option<Value> {
     let credits = payments["rows"].as_array()?;
@@ -50,10 +50,17 @@ fn refunds(page: &Value, payments: &Value) -> Option<Value> {
     if credits.len() as u64 != count.min(DISPLAY as u64) {
         return None;
     }
+    let shared: &[Value] = match payments.get("sharedRefunds") {
+        Some(rows) => rows.as_array()?,
+        None => &[],
+    };
+    if shared.len() > DISPLAY || count.checked_sub(credits.len() as u64)? < shared.len() as u64 {
+        return None;
+    }
     let mut result = Vec::new();
     for source in page["pageSources"].as_array()? {
         let amount = field::<u64>(&source["refundSompi"]).ok()?;
-        let mut matches = credits.iter().filter(|row| row["purpose"] == "refund" && row["source"] == source["source"]);
+        let mut matches = credits.iter().chain(shared).filter(|row| row["purpose"] == "refund" && row["source"] == source["source"]);
         let row = matches.next();
         if matches.next().is_some() {
             return None;
@@ -76,7 +83,17 @@ fn refunds(page: &Value, payments: &Value) -> Option<Value> {
                 if r.get("drain")?.is_null() { "queued" } else { "paid" }
             }
         };
-        result.push(json!({"source":source["source"], "creditId":source["refundCreditId"], "status":status}));
+        let mut refund = json!({"source":source["source"], "creditId":source["refundCreditId"], "status":status});
+        if let Some(r) = row
+            && let Some(anchor) = r.get("sharedWithCreditId")
+        {
+            let original = credits.iter().find(|credit| &credit["creditId"] == anchor)?;
+            if ["recipient", "block", "drain"].iter().any(|&k| original[k] != r[k]) {
+                return None;
+            }
+            refund["sharedWithCreditId"] = anchor.clone();
+        }
+        result.push(refund);
     }
     Some(Value::Array(result))
 }
@@ -116,7 +133,7 @@ async fn observe(
     if !credits.covers_sources(ledger) || !credits.covers_total(ledger.totals.queued) {
         return Err("unmatchedSourceCredits");
     }
-    let payments = credits.project(&observation.payments.credits, q).ok_or("unmatchedServiceCredits")?;
+    let payments = credits.project_ledger(&observation.payments, q).ok_or("unmatchedServiceCredits")?;
     let mut proof = backing(page, local, expected, ledger, observation.records.current).ok_or("unmatchedInventoryOrBalances")?;
     proof["pageRefunds"] = refunds(page, &payments).ok_or("unmatchedRefunds")?;
     proof["serviceCredits"] = payments;
@@ -219,9 +236,28 @@ mod tests {
         assert_eq!(refunds(&page, &payments).unwrap()[1]["status"], "paid");
         payments["rows"][1]["creditId"] = json!(h(7));
         assert!(refunds(&page, &payments).is_none());
-        let hidden = vec![delivery; DISPLAY];
+        let mut hidden = vec![delivery; DISPLAY];
+        for (i, credit) in hidden.iter_mut().enumerate() {
+            credit["creditId"] = json!(h(100 + i as u64));
+        }
         let mut partial = json!({"rows":hidden, "count":(DISPLAY + 1).to_string()});
         assert_eq!(refunds(&page, &partial).unwrap()[1]["status"], "outsideCreditPrefix");
+        let mut linked = refund.clone();
+        partial["rows"][DISPLAY - 1]["creditId"] = json!(h(7));
+        partial["rows"][DISPLAY - 1]["block"] = linked["block"].clone();
+        partial["rows"][DISPLAY - 1]["drain"] = Value::Null;
+        linked["sharedWithCreditId"] = json!(h(7));
+        partial["sharedRefunds"] = json!([linked]);
+        let visible = refunds(&page, &partial).unwrap();
+        assert_eq!(visible[1]["status"], "queued");
+        assert_eq!(visible[1]["sharedWithCreditId"], json!(h(7)));
+        partial["sharedRefunds"][0]["drain"] = json!({"block":h(10)});
+        assert!(refunds(&page, &partial).is_none());
+        partial["rows"][DISPLAY - 1]["drain"] = json!({"block":h(10)});
+        assert_eq!(refunds(&page, &partial).unwrap()[1]["status"], "paid");
+        partial["sharedRefunds"][0]["depositId"] = json!(h(99));
+        assert!(refunds(&page, &partial).is_none());
+        partial["sharedRefunds"] = json!([]);
         partial["count"] = json!(DISPLAY.to_string());
         assert!(refunds(&page, &partial).is_none());
     }
