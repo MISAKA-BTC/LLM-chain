@@ -21,15 +21,15 @@ mod envelopes;
 const TIR_PLEDGE: usize = 1 + 2 + 2;
 const TIR_HISTORY: usize = 1 + 2 + 1;
 const FUNDING: usize = 2 + 1;
-// TFO2 alone authenticates its exact source pledge once at extraction,
-// once for rent and once for installation. Each prepared frame and both
-// actor reads compare those exact verified bytes. The independent payer,
-// history, supplier and sponsor authorizations remain mandatory.
-const FAMILY_PLEDGE: usize = 1 + 1 + 1;
+// TFO2 extraction authenticates both pledges. Rent and frame preparation
+// compare the exact checked tuples. The history row is verified again at
+// installation. Payer, supplier and sponsor remain independent.
+const FAMILY_PLEDGE: usize = 1;
+const FAMILY_HISTORY: usize = 1 + 1;
 const FAMILY_FUNDING: usize = 1;
 const SUPPLIER_PAIR: usize = 2;
 pub(in crate::pq_accounts::auth_limits) const HISTORY_FAMILY_CHECKS: u64 =
-    (1 + FAMILY_PLEDGE + TIR_HISTORY + FAMILY_FUNDING + SUPPLIER_PAIR * crate::palw_tir_funded_original_envelope_v2::MAX_SUPPLIERS) as u64;
+    (1 + FAMILY_PLEDGE + FAMILY_HISTORY + FAMILY_FUNDING + SUPPLIER_PAIR * crate::palw_tir_funded_original_envelope_v2::MAX_SUPPLIERS) as u64;
 
 // A protected original checks the executor and payer once each, and
 // the companion at material admission and history linking. Manifest
@@ -68,7 +68,7 @@ fn detached_prefix(prefix: &Prefix) -> io::Result<(usize, bool)> {
 
 pub(in crate::pq_accounts::auth_limits) fn family_plan(history: bool, roles: usize, prefix: Option<&Prefix>) -> io::Result<Usage> {
     let (extra, consumed) = prefix.map(detached_prefix).transpose()?.unwrap_or_default();
-    let base = 1 + FAMILY_PLEDGE + FAMILY_FUNDING + if history { TIR_HISTORY } else { 0 };
+    let base = 1 + FAMILY_PLEDGE + FAMILY_FUNDING + if history { FAMILY_HISTORY } else { 0 };
     let family = family_checks(roles, consumed)?;
     seats(base.checked_add(family).and_then(|n| n.checked_add(extra)).ok_or_else(invalid)?)
 }

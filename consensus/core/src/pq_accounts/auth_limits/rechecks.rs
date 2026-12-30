@@ -360,6 +360,20 @@ pub(crate) fn signatures(n: usize) -> io::Result<()> {
     reserve(|| u64::try_from(n).map_err(|_| invalid()))
 }
 
+/// Fresh selection reserves the input plus the extracted family approvals.
+/// A raw legacy pairing may have to check both pledges again in rent and
+/// preparation. Check that entire fallback against the same transaction
+/// ceiling, but debit each actual extra read only once, including failures.
+pub(crate) fn unpaired_family_read(tx: &crate::tx::Transaction, history: bool) -> io::Result<()> {
+    reserve(|| {
+        let extra = Scheme::MlDsa87.cost().times(if history { 4 } else { 2 })?;
+        if !super::native_static(tx)?.add_checked(extra)?.fits(TX_MAX) {
+            return Err(invalid());
+        }
+        Ok(1)
+    })
+}
+
 /// The two reads at birth (the selected export and captured consumer
 /// use) have already been attributed to the FPR2 transaction. A later
 /// history walk has no current carrier: reserve each actual recheck on

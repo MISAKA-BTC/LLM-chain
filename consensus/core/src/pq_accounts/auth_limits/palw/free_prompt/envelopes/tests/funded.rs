@@ -58,14 +58,14 @@ fn funded_family_aliases_keep_two_checks_per_role_and_reopen_consumed_prefix_onc
     for wire in [2, 3] {
         for equal in [false, true] {
             let bytes = raw(TFO2, &family(wire, 2, equal, false));
-            assert_eq!(price(&bytes).unwrap().checks, 9);
+            assert_eq!(price(&bytes).unwrap().checks, 7);
             let nested = fpr(answer::palw_fp_answer_envelope_encode_v1(&bytes, &[1]), 0, true);
-            assert_eq!(price(&nested).unwrap().checks, 13);
-            assert_eq!(native_static(&carrier(nested.clone(), 1)).unwrap().checks, 14);
-            assert!(native_static(&carrier(nested, 6)).is_err());
+            assert_eq!(price(&nested).unwrap().checks, 11);
+            assert_eq!(native_static(&carrier(nested.clone(), 1)).unwrap().checks, 12);
+            assert!(native_static(&carrier(nested, 8)).is_err());
         }
-        assert_eq!(price(&raw(TFO2, &family(wire, 4, true, false))).unwrap().checks, 13);
-        assert_eq!(price(&raw(TFO2, &family(wire, 3, true, true))).unwrap().checks, 15);
+        assert_eq!(price(&raw(TFO2, &family(wire, 4, true, false))).unwrap().checks, 11);
+        assert_eq!(price(&raw(TFO2, &family(wire, 3, true, true))).unwrap().checks, 11);
         assert!(price(&raw(TFO2, &family(wire, 0, true, false))).is_err());
         let mut duplicate = family(wire, 2, true, false);
         duplicate.suppliers[1].terms.role = Role::ParameterAndPrompt;
@@ -83,14 +83,14 @@ fn funded_family_aliases_keep_two_checks_per_role_and_reopen_consumed_prefix_onc
     body.push(0);
     assert!(price(&body).is_err());
     body[last + 5] ^= 1;
-    assert_eq!(price(&body).unwrap().checks, 7);
+    assert_eq!(price(&body).unwrap().checks, 5);
 }
 
 #[test]
 fn history_family_capacity_preserves_both_alias_checks_and_the_actual_inputs() {
     use crate::pq_accounts::auth_limits::{TX_MAX, palw::free_prompt::HISTORY_FAMILY_CHECKS};
     let ml = Scheme::MlDsa87.cost();
-    assert_eq!(HISTORY_FAMILY_CHECKS, 17);
+    assert_eq!(HISTORY_FAMILY_CHECKS, 13);
     for wire in [2, 3] {
         for aliases in [false, true] {
             for roles in 1..=4 {
@@ -120,10 +120,32 @@ fn history_family_capacity_preserves_both_alias_checks_and_the_actual_inputs() {
 }
 
 #[test]
+fn unpaired_family_reads_pay_the_old_price_and_keep_failed_read_debits() {
+    use crate::pq_accounts::auth_limits::{rechecks::unpaired_family_read, with_selected_fold};
+    let full = carrier(fpr(raw(TFO2, &family(3, 4, true, true)), 0, true), 1);
+    let small = carrier(raw(TFO2, &family(3, 4, true, true)), 1);
+    let ml = Scheme::MlDsa87.cost();
+    let mut block = Block::default();
+    block.reserve_native(&full).unwrap();
+    assert_eq!(block.used(), ml.times(18).unwrap());
+    assert!(with_selected_fold(Some(&mut block), || unpaired_family_read(&full, true)).is_err());
+    assert_eq!(block.used(), ml.times(18).unwrap());
+    block.reserve_native(&small).unwrap();
+    for valid in [true, true, true, false] {
+        let checked = with_selected_fold(Some(&mut block), || {
+            unpaired_family_read(&small, true).unwrap();
+            valid
+        }).unwrap();
+        assert_eq!(checked, valid);
+    }
+    assert_eq!(block.used(), ml.times(36).unwrap());
+}
+
+#[test]
 fn supplier_plan_archive_draft_and_signed_family_agree_at_capacity() {
     for wire in [2, 3] {
         for (history, roles, exports, consumed) in
-            [(true, 4, 0, false), (false, 4, 2, false), (true, 3, 1, false), (true, 2, 0, true)]
+            [(true, 4, 2, false), (false, 4, 1, true), (true, 3, 1, true), (true, 4, 0, true)]
         {
             let inner = answer::palw_fp_answer_envelope_encode_v1(&raw(TFO2, &family(wire, roles, true, history)), &[1]);
             let wrapped = (exports > 0 || consumed).then(|| fpr(inner.clone(), exports, consumed));
@@ -171,8 +193,7 @@ fn required_family_use_is_charged_once_in_the_literal_or_detached_archive() {
             assert!(meter.reserve_archive_draft_for_family(&bare, None, false).is_ok());
             for (tx, proposal) in [(&actual, None), (&actual, Some(&detached)), (&bare, Some(&detached))] {
                 let mut meter = Block::default();
-                let result = meter.reserve_archive_draft_for_family(tx, proposal, true);
-                assert_eq!(result.is_ok(), roles == 2);
+                meter.reserve_archive_draft_for_family(tx, proposal, true).unwrap();
                 assert_eq!(meter.used(), native_static(&actual).unwrap_or_default());
             }
         }
@@ -180,7 +201,7 @@ fn required_family_use_is_charged_once_in_the_literal_or_detached_archive() {
 }
 
 #[test]
-fn four_role_history_fits_before_provenance_and_reselects_a_non_consumer_afterwards() {
+fn four_role_history_with_prefix_use_fits_one_payer_and_reselects_after_excess() {
     use crate::{palw_class_semantics_v1::PalwClassSemanticsV1, palw_freeprompt_v3::PalwFpJobTailV1};
     let table = PalwClassSemanticsV1 { token_table_root: Some(Hash64::from_u64_word(1)), ..empty() };
     let tokenizer = PalwClassSemanticsV1 { raw_tokenizer_bytes: Some(1), ..table.clone() };
@@ -200,16 +221,13 @@ fn four_role_history_fits_before_provenance_and_reselects_a_non_consumer_afterwa
     let usage = fpr(draft.payload.clone(), 0, true);
     let provenance = borsh::from_slice::<prefix::PalwPrefixDependencyEnvelopeV1>(&usage[4..]).unwrap();
     let mut after = Block::default();
-    assert!(after.reserve_family_plan(true, full.len(), Some(&provenance), Some(&draft.inputs[..1])).is_err());
+    assert!(after.reserve_family_plan(true, full.len(), Some(&provenance), Some(&draft.inputs)).is_err());
     assert_eq!(after.used(), Default::default());
     after.reserve_family_plan(true, small, None, Some(&draft.inputs[..1])).unwrap();
-    assert_eq!(after.used(), Scheme::MlDsa87.cost().times(16).unwrap());
+    assert_eq!(after.used(), Scheme::MlDsa87.cost().times(12).unwrap());
     for inputs in [None, Some(&draft.inputs[..1])] {
         let mut plan = Block::default();
-        assert!(plan.reserve_family_plan(true, full.len(), None, Some(&draft.inputs)).is_err());
-        assert_eq!(plan.used(), Default::default());
-        let selected = [full.len(), small].into_iter().find(|&roles| plan.reserve_family_plan(true, roles, None, inputs).is_ok());
-        assert_eq!(selected, Some(full.len()));
+        plan.reserve_family_plan(true, full.len(), Some(&provenance), inputs).unwrap();
         assert_eq!(plan.used(), Scheme::MlDsa87.cost().times(18).unwrap());
     }
 }
@@ -219,10 +237,13 @@ fn family_plan_preserves_payer_shape_and_rejects_missing_or_conflicting_inputs()
     let mut plan = Block::default();
     assert!(plan.reserve_family_plan(true, 5, None, None).is_err());
     assert!(plan.reserve_family_plan(false, 1, None, Some(&[])).is_err());
-    plan.reserve_family_plan(true, 4, None, None).unwrap();
+    let raw_use = fpr(raw(TFO2, &family(3, 4, true, true)), 0, true);
+    let consumed = borsh::from_slice::<prefix::PalwPrefixDependencyEnvelopeV1>(&raw_use[4..]).unwrap();
+    plan.reserve_family_plan(true, 4, Some(&consumed), None).unwrap();
     assert_eq!(plan.used(), Scheme::MlDsa87.cost().times(18).unwrap());
     for roles in [2, 3] {
-        let mut signed = carrier(raw(TFO2, &family(3, roles, true, true)), 1);
+        let mut signed = carrier(fpr(raw(TFO2, &family(3, roles, true, true)), 0, true), 1);
+        let proposal = borsh::from_slice::<prefix::PalwPrefixDependencyEnvelopeV1>(&signed.payload[4..]).unwrap();
         signed.inputs[0].signature_script.resize(crate::pq_accounts::native::MAX_WITNESS_BYTES, 0);
         signed.inputs[0].sig_op_count = 2;
         let expected = native_static(&signed).ok();
@@ -230,7 +251,7 @@ fn family_plan_preserves_payer_shape_and_rejects_missing_or_conflicting_inputs()
         let mut draft = signed;
         draft.inputs[0].signature_script.clear();
         let mut plan = Block::default();
-        assert_eq!(plan.reserve_family_plan(true, roles, None, Some(&draft.inputs)).is_ok(), expected.is_some());
+        assert_eq!(plan.reserve_family_plan(true, roles, Some(&proposal), Some(&draft.inputs)).is_ok(), expected.is_some());
         assert_eq!(plan.used(), expected.unwrap_or_default());
         for count in [0, 3] {
             draft.inputs[0].sig_op_count = count;
@@ -271,8 +292,8 @@ fn selected_family_and_exec_trial_share_the_funded_body_and_internal_call_limit(
         with_source_preparation(Some(meter), || recheck_exec_signature(|| true))
     };
     for wire in [2, 3] {
-        for (roles, history, inputs) in [(4, true, 1), (4, false, 5), (2, true, 5)] {
-            let paid = carrier(raw(TFO2, &family(wire, roles, true, history)), inputs);
+        for (roles, history, inputs) in [(4, true, 1), (4, false, 3), (2, true, 5)] {
+            let paid = carrier(fpr(raw(TFO2, &family(wire, roles, true, history)), 0, true), inputs);
             let mut prefix = Block::default();
             for _ in 0..16 {
                 prefix.reserve_native(&paid).unwrap();
@@ -296,7 +317,7 @@ fn selected_family_and_exec_trial_share_the_funded_body_and_internal_call_limit(
                 assert!(read(&mut replay).is_err());
                 // A second input on the full family fails its transaction
                 // limit. It is never a valid optional group to be truncated.
-                assert!(Block::default().reserve_native(&carrier(raw(TFO2, &family(wire, 4, true, true)), 2)).is_err());
+                assert!(Block::default().reserve_native(&carrier(fpr(raw(TFO2, &family(wire, 4, true, true)), 0, true), 2)).is_err());
             }
         }
     }

@@ -105,12 +105,12 @@ pub(super) fn quote(payload: &[u8], consumed: bool) -> io::Result<(&[u8], usize)
     }
     // A valid TFO2 has at least one supplier pair. Plain TFO1 still
     // independently verifies the frame and both actor catalog reads.
-    let (source, funding) = if extra == 0 {
-        (super::super::TIR_PLEDGE, super::super::FUNDING)
+    let (source, history, funding) = if extra == 0 {
+        (super::super::TIR_PLEDGE, super::super::TIR_HISTORY, super::super::FUNDING)
     } else {
-        (super::super::FAMILY_PLEDGE, super::super::FAMILY_FUNDING)
+        (super::super::FAMILY_PLEDGE, super::super::FAMILY_HISTORY, super::super::FAMILY_FUNDING)
     };
-    let (fp, pledge) = custody(literal, source)?;
+    let (fp, pledge) = custody(literal, source, history)?;
     let checks = pledge.checked_add(funding).and_then(|n| n.checked_add(extra)).ok_or_else(invalid)?;
     Ok((fp, checks))
 }

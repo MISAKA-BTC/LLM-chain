@@ -592,9 +592,16 @@ pub(super) fn prepare_native_ancestor_archive_descriptors_v19(
     let mut done = BTreeMap::new();
     let mut ledger_seen = BTreeSet::new();
     if let Some(used) = b.extras.prefix_dependencies_v1.get(&claim).and_then(|e| e.consumed.as_ref()) {
-        used.intent
-            .verify_signature_v1(&frame.original_v1().job.executor_pubkey, &used.signature)
-            .map_err(|_| bad("ancestor quote consumer prefix signature"))?;
+        // Reuse only the current prepared carrier's exact verification.
+        // TFO1 has no family inputs, and ancestors still verify their own
+        // authenticated history below. A different signature gets no credit.
+        if pairing.suppliers_v2().is_empty() {
+            used.intent
+                .verify_signature_v1(&frame.original_v1().job.executor_pubkey, &used.signature)
+                .map_err(|_| bad("ancestor quote consumer prefix signature"))?;
+        } else if !requirements.confirms_archive_prefix_v3(ctx, used) {
+            return Err(bad("ancestor quote differs from checked family PrefixUse"));
+        }
         let p = parent.claim_local_prefix_source_point_v1(&used.intent.source)?;
         enqueue(&mut pending, &done, &mut lease, used.intent.source.source_claim, p, *ctx, true)?;
     }

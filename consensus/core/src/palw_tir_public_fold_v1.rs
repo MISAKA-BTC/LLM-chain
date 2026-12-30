@@ -745,11 +745,20 @@ pub fn palw_tir_public_original_quote_with_diagnostics_v1(
 /// (`plan.semantic`, rebased onto the frame's own clocks, and its `semantic_resource_plan_id`); this builds the SAME ClaimBundle
 /// contract the staged semantic courts (constraint, tokenizer, prefix state) hang off, from that component and the producer's
 /// transaction-local history pledge (`TFP1`'s `history_pledge`, authenticated against the original object by the carrier walk).
-/// Every pledge field is compared with the recomputed plan and the producer's bond signature is re-verified here, exactly as the
-/// ClaimBundle route's `prepare_required_bundle_v1` does. Nothing is paid twice: the frame's rent and deposit already include the
+/// Every pledge field is compared with the recomputed plan. Installation always verifies the signature independently.
+/// Preparation may match this transaction's checked family witness. The frame's rent and deposit already include the
 /// semantic terms. A Valid custodian of a claim a semantic court convicts is charged through kind 3 on the `CourtFraud` void, as
 /// on the ClaimBundle route; its frame exit hold keeps the collateral collectible.
 fn frame_semantic_bundle_v1(b: &TransitionBuilder<'_>, frame: &Frame, now_daa: u64) -> Result<Option<Row>, PalwStateV2Error> {
+    frame_semantic_bundle_for_preparation_v1(b, frame, now_daa, None)
+}
+
+fn frame_semantic_bundle_for_preparation_v1(
+    b: &TransitionBuilder<'_>,
+    frame: &Frame,
+    now_daa: u64,
+    preparing: Option<&PalwBlockContextV2>,
+) -> Result<Option<Row>, PalwStateV2Error> {
     let plan = frame.plan_v1();
     let Some(semantic) = plan.semantic.as_ref() else { return Ok(None) };
     let config = b.extras.staged_public_court.ok_or(PalwStateV2Error::ObjectiveOffenceDormant)?;
@@ -769,7 +778,9 @@ fn frame_semantic_bundle_v1(b: &TransitionBuilder<'_>, frame: &Frame, now_daa: u
     let producer = frame.custody_v1().pledge_v1().producer;
     let record = b.state.bond(&producer).ok_or(PalwStateV2Error::MissingBond(producer))?;
     pledge
-        .validate_signature_v1(&record.pubkey, crate::palw_constraint_stream_carriage_v1::palw_staged_verify_mldsa87_v1)
+        .validate_signature_v1(&record.pubkey, |key, message, signature, domain| {
+            verify_preparing_pledge_v1(b, claim, preparing, key, message, signature, domain)
+        })
         .map_err(refused)?;
     let job_identity = crate::palw_fp_execution_v3::palw_fp_job_pin_v1(original);
     if (
@@ -1081,8 +1092,38 @@ fn original_frame_route_refusal_v1(
     Ok(None)
 }
 
-// Only a native TFO2 pairing can select this path. Never carry a result
-// across rent, installation, a different candidate or a restored state row.
+// Rent and pre-reservation preparation see the carrier's own ingestion
+// receipt. Installation of the history row deliberately does not. Keep all
+// native plan, clock, scope and current-bond checks around this verifier.
+fn verify_preparing_pledge_v1(
+    b: &TransitionBuilder<'_>,
+    claim: Hash64,
+    preparing: Option<&PalwBlockContextV2>,
+    key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+    domain: &[u8],
+) -> bool {
+    if let Some(ctx) = preparing
+        && let Some(pair) = b.extras.tir_funded_originals.get(&claim)
+        && !pair.suppliers_v2().is_empty()
+    {
+        if pair.claim() != claim {
+            return false;
+        }
+        if let Some(checked) = pair.family_pledge_at(ctx.block, ctx.daa_score, domain) {
+            return checked == crate::palw_funded_original_coordinator_v1::checked_family_message(key, message, signature, domain);
+        }
+        // Standalone, old, or a different accepting point: never claim a
+        // prior check. A metered fold also pays for the extra verification.
+        let history = b.extras.history_custody_pledges.contains_key(&claim);
+        if crate::pq_accounts::auth_limits::rechecks::unpaired_family_read(pair.carrier(), history).is_err() {
+            return false;
+        }
+    }
+    crate::palw_constraint_stream_carriage_v1::palw_staged_verify_mldsa87_v1(key, message, signature, domain)
+}
+
 fn paired_family_v1(b: &TransitionBuilder<'_>, claim: Hash64) -> bool {
     b.extras.tir_funded_originals.get(&claim).is_some_and(|pair| !pair.suppliers_v2().is_empty())
 }
@@ -1171,7 +1212,7 @@ pub(super) fn prepare_original_v1(
         plan.resource_plan_id,
         upper,
         &producer.pubkey,
-        crate::palw_constraint_stream_carriage_v1::palw_staged_verify_mldsa87_v1,
+        |key, message, signature, domain| verify_preparing_pledge_v1(b, claim, Some(ctx), key, message, signature, domain),
     )
     .map_err(refused)?;
     // new_v1 has just checked this literal pledge with the current bond
@@ -1202,7 +1243,7 @@ pub(super) fn prepare_original_v1(
         crate::palw_native_resource_v1::NativeDecodeErrorV1::Decode(why) => refused(why),
     })?;
     // The semantic stages' staged contract must build (pledge, identity, capacity, horizon) before anything is written.
-    frame_semantic_bundle_v1(b, &frame, ctx.daa_score)?;
+    frame_semantic_bundle_for_preparation_v1(b, &frame, ctx.daa_score, Some(ctx))?;
     Ok(frame)
 }
 

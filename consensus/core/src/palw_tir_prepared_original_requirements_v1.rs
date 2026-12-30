@@ -33,11 +33,21 @@ pub(super) struct PreparedOriginalRequirementsV1 {
     >,
     input_material: crate::palw_court_shared_material_intake_v1::InputMaterialDemandV1,
     carrier_inputs_v3:Option<crate::palw_court_family_material_v1::NativeFamilyCarrierInputsV3>,
+    checked_prefix: Option<Hash64>,
     source: PreparedSourceRequirementsV1,
     // New wrapper inline only. Moved old Frame payload retains its legacy native
     // preparation admission, and all new Source/geometry/cover have own leases.
     _wrapper: Option<crate::palw_native_resource_v1::NativeDemandLeaseV1>,
 }
+fn checked_prefix_message_v3(
+    key: &[u8],
+    used: &crate::palw_claim_local_v1::prefix_v1::PalwSignedPrefixUseV1,
+) -> Hash64 {
+    crate::palw_funded_original_coordinator_v1::checked_family_message(
+        key, used.intent.id_v1().as_byte_slice(), &used.signature, crate::palw_claim_local_v1::prefix_v1::PREFIX_USE_CONTEXT_V1,
+    )
+}
+
 impl crate::palw_court_family_supplier_v1::FamilySupplierRoleV1 {
     // Admission uses the prepared snapshot; prospective quotes consult the
     // same selected class before allocating or authenticating the frame.
@@ -139,6 +149,7 @@ impl PreparedOriginalGeometryV1 {
             inputs,
             input_material,
             carrier_inputs_v3:None,
+            checked_prefix: None,
             source,
             _wrapper: wrapper,
         })
@@ -150,10 +161,25 @@ impl PreparedOriginalRequirementsV1 {
     }
 
     pub(super) fn bind_carrier_inputs_v3(&mut self,inputs:&[crate::tx::TransactionInput],b:&TransitionBuilder<'_>)->Result<(),PalwStateV2Error>{
+        self.checked_prefix = None;
+        self.carrier_inputs_v3 = None;
         let frame=self.frame_v1();let original=frame.original_v1();let claim=frame.plan_v1().original_claim;
         let prefix=b.extras.prefix_dependencies_v1.get(&claim).and_then(|e|e.consumed.as_ref());
         let facts=crate::palw_court_family_material_v1::NativeFamilyCarrierInputsV3::derive_v3(inputs,prefix,claim,original.job.network_domain,&original.job.executor_pubkey).map_err(|e|match e{crate::palw_native_resource_v1::NativeDecodeErrorV1::Resource(c)=>PalwStateV2Error::NativeResource(c),crate::palw_native_resource_v1::NativeDecodeErrorV1::Decode(e)=>refused(e)})?;
+        // derive_v3 has just verified the exact consumer signature. Never
+        // export the witness in FamilyCarrierProjectionFactsV3 or a row.
+        self.checked_prefix = prefix.map(|used| checked_prefix_message_v3(&original.job.executor_pubkey, used));
         self.carrier_inputs_v3=Some(facts);Ok(())
+    }
+
+    pub(super) fn confirms_archive_prefix_v3(
+        &self,
+        ctx: &PalwBlockContextV2,
+        used: &crate::palw_claim_local_v1::prefix_v1::PalwSignedPrefixUseV1,
+    ) -> bool {
+        self.geometry.prepared.at == *ctx
+            && self.carrier_inputs_v3.is_some_and(|inputs| inputs.facts_v3().prefix_use == Some(used.intent.id_v1()))
+            && self.checked_prefix == Some(checked_prefix_message_v3(&self.frame_v1().original_v1().job.executor_pubkey, used))
     }
     pub(super) fn frame_v1(&self) -> &Frame {
         self.geometry.frame_v1()
