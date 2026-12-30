@@ -21,34 +21,55 @@ fn reserved<T>(count: usize) -> io::Result<Vec<T>> {
     Ok(rows)
 }
 
+// Read the selected inventory in native key order. Retain an archived
+// row only if its reservation lies beyond a displaced export's join.
+// Archived and selected keys may interleave, even for a single block.
+fn observed_rows<T: Copy + Eq>(
+    archive: &[T],
+    selected: impl Fn(&T) -> bool,
+    visit: impl FnOnce(&mut dyn FnMut(&T) -> io::Result<()>) -> io::Result<()>,
+) -> io::Result<Vec<T>> {
+    let mut result = reserved(archive.len())?;
+    let mut expected = archive.iter().enumerate().filter(|(_, row)| selected(row));
+    let mut rejected = false;
+    visit(&mut |row| {
+        let Some((index, _)) = expected.next().filter(|(_, original)| !rejected && *original == row) else {
+            rejected = true;
+            return Err(invalid("external obligation differs from independent recovery history"));
+        };
+        result.extend_from_slice(&archive[result.len()..index]);
+        result.push(*row);
+        Ok(())
+    })?;
+    if rejected || expected.next().is_some() {
+        return Err(invalid("external obligations or payments missing from selected recovery state"));
+    }
+    result.extend_from_slice(&archive[result.len()..]);
+    Ok(result)
+}
+
 impl External<'_> {
     pub(super) fn observe(
         self,
         locks: impl FnOnce(&mut dyn FnMut(&v1::LockRow) -> io::Result<()>) -> io::Result<()>,
         payouts: impl FnOnce(&mut dyn FnMut(&v2::LockRow) -> io::Result<()>) -> io::Result<()>,
     ) -> io::Result<Observed> {
-        let mut rows = Observed { locks: reserved(self.locks.len())?, payouts: reserved(self.payouts.len())? };
-        let mut rejected = false;
-        locks(&mut |row| {
-            if rejected || self.locks.get(rows.locks.len()) != Some(row) {
-                rejected = true;
-                return Err(invalid("external V1 lock differs from independent recovery history"));
-            }
-            rows.locks.push(*row);
-            Ok(())
-        })?;
-        payouts(&mut |row| {
-            if rejected || self.payouts.get(rows.payouts.len()) != Some(row) {
-                rejected = true;
-                return Err(invalid("external payout differs from independent recovery history"));
-            }
-            rows.payouts.push(*row);
-            Ok(())
-        })?;
-        if rejected || rows.rows() != self {
-            return Err(invalid("external obligations or payments missing from selected recovery state"));
-        }
-        Ok(rows)
+        self.observe_prefix(None, locks, payouts)
+    }
+
+    fn observe_prefix(
+        self,
+        selected: Option<&BTreeSet<Hash64>>,
+        locks: impl FnOnce(&mut dyn FnMut(&v1::LockRow) -> io::Result<()>) -> io::Result<()>,
+        payouts: impl FnOnce(&mut dyn FnMut(&v2::LockRow) -> io::Result<()>) -> io::Result<()>,
+    ) -> io::Result<Observed> {
+        let retained = |block| selected.is_none_or(|blocks| blocks.contains(&block));
+        // The selected lower bound includes every paid transaction.
+        // Only unpaid reservations can be absent from the shared prefix.
+        Ok(Observed {
+            locks: observed_rows(self.locks, |row| retained(row.block), locks)?,
+            payouts: observed_rows(self.payouts, |row| row.paid.is_some() || retained(row.block), payouts)?,
+        })
     }
 
     pub(super) fn exact(self, state: &PalwChainStateV2) -> io::Result<Observed> {
@@ -100,7 +121,13 @@ fn check_continuation(drain: &[(Hash64, PalwPayoutV2)], rows: impl Iterator<Item
     Ok(())
 }
 
-fn selected_parent_drain(reader: Reader<'_>, cut: Publication, parent: Hash64) -> io::Result<Vec<(Hash64, PalwPayoutV2)>> {
+fn selected_parent(
+    reader: Reader<'_>,
+    cut: Publication,
+    parent: Hash64,
+    archive: External<'_>,
+    selected: &BTreeSet<Hash64>,
+) -> io::Result<(Vec<(Hash64, PalwPayoutV2)>, Observed)> {
     reader.read_route(|native| {
         let mut visited = false;
         let mut prefix = None;
@@ -109,7 +136,12 @@ fn selected_parent_drain(reader: Reader<'_>, cut: Publication, parent: Hash64) -
             if std::mem::replace(&mut visited, true) || state.last_point().map(|p| p.block) != Some(parent) {
                 return Err(invalid("wrong or repeated common parent for displaced payments"));
             }
-            prefix = Some(next_drain(state.pending_payouts_iter().map(|(&id, &row)| (id, row)))?);
+            let rows = archive.observe_prefix(
+                Some(selected),
+                |visit| state.visit_external_locks_v1(|_, row| visit(row)),
+                |visit| state.visit_external_payouts_v2(|_, row| visit(row)),
+            )?;
+            prefix = Some((next_drain(state.pending_payouts_iter().map(|(&id, &row)| (id, row)))?, rows));
             Ok(())
         })?;
         prefix.ok_or_else(|| super::super::super::unavailable("missing common payment parent queue"))
@@ -339,10 +371,12 @@ impl<'a> Opening<'a> {
             },
             |block| reader.ancestor(block, cut.tip),
         )?;
-        let Inherited::Displaced { through, .. } = &prefix else {
+        let Inherited::Displaced { through, rows: archived, selected } = &prefix else {
             return Err(invalid("expected a displaced recovery payment export"));
         };
-        let drain = selected_parent_drain(reader, cut, *through)?;
+        guard.reviewing(Progress::ExternalPayments);
+        let (drain, observed_rows) = selected_parent(reader, cut, *through, *archived, selected)?;
+        guard.reviewing(Progress::Payments);
         if let Some(expected) = self.continuation(INDEPENDENT, target.block, *through, native.len())? {
             check_continuation(expected, drain.iter().copied())?;
         }
@@ -355,7 +389,7 @@ impl<'a> Opening<'a> {
             payments: &rows,
             prior_external: prior.rows(),
             corrected_external: corrected.rows(),
-            exported_external: self.exported_external,
+            exported_external: Some((export.block, observed_rows.rows())),
         };
         guard.reviewing(Progress::PaidCommitment);
         observed.recompute(guard.manifest, target, export)?;
@@ -754,6 +788,88 @@ fn displaced_payment_recomputation_uses_native_rows_through_the_exact_join_only(
 
 #[cfg(test)]
 #[test]
+fn displaced_recomputation_reopens_paid_and_pending_rows_at_the_join_and_retains_only_the_detached_tail() {
+    use super::super::super::tests::local;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let old = local(dir.path()).manifest;
+    let target = ManifestV1 { generation: 2, previous: old.digest().unwrap(), ..old };
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let legacy = legacy_fixture(lock);
+    let join = h(30);
+    let export = PaymentCut::at(h(31));
+    let edges = [
+        Edge { parent: old.block, block: lock.block, coinbase: h(40), drain: &[] },
+        Edge { parent: lock.block, block: receipt.prefix.block, coinbase: h(41), drain: &[] },
+        Edge { parent: receipt.prefix.block, block: receipt.block, coinbase: h(42), drain: &[] },
+        Edge { parent: receipt.block, block: join, coinbase: h(43), drain: &[] },
+        Edge { parent: join, block: export.block, coinbase: h(44), drain: &[] },
+    ];
+    let mut locks = [1, 2, 3].map(|nonce| v1::LockRow {
+        request: v1::Request { nonce, source: h(50 + nonce), ..legacy.request },
+        block: export.block,
+        ..legacy
+    });
+    locks.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+    locks[1].block = join;
+    let mut payouts = [1, 2, 3, 4].map(|nonce| v2::LockRow {
+        request: v2::Request { nonce, source: h(60 + nonce), ..lock.request },
+        block: export.block,
+        ..lock
+    });
+    payouts.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+    payouts[0].block = lock.block;
+    payouts[0].paid = Some(receipt);
+    payouts[2].block = join;
+    let empty = External { locks: &[], payouts: &[] };
+    let archive = External { locks: &locks, payouts: &payouts };
+    let opening = Opening {
+        key: Binding {
+            old: old.digest().unwrap(),
+            corrected: target.digest().unwrap(),
+            record_sha256: "record",
+            generation_sha256: "generation",
+            commitment: h(75),
+        },
+        verifier: Some(|_, _, at, _, _, _, rows| {
+            let (block, rows) = rows.unwrap();
+            assert_eq!(block, at);
+            assert_eq!((rows.locks.len(), rows.payouts.len()), (3, 4));
+            assert!(rows.payouts[0].paid.is_some());
+            assert_eq!(rows.payouts[1].block, at);
+            Ok(Hash64::from_u64_word(75))
+        }),
+        payments: &edges,
+        prior_external: empty,
+        corrected_external: empty,
+        exported_external: Some((export.block, archive)),
+    };
+    let prefix = opening.read_displaced_prefix(old, target, export, |_| Ok(()), |block| Ok(block == join)).unwrap();
+    let Inherited::Displaced { through, selected, .. } = prefix else { panic!() };
+    assert_eq!(through, join);
+    // The paid lock does not appear in the set of pending lock blocks.
+    assert_eq!(selected, BTreeSet::from([join]));
+    let inspect = |v1: &[v1::LockRow], v2: &[v2::LockRow]| {
+        archive.observe_prefix(Some(&selected), |visit| v1.iter().try_for_each(visit), |visit| v2.iter().try_for_each(visit))
+    };
+    let pending = [locks[1]];
+    let current = [payouts[0], payouts[2]];
+    let observed = inspect(&pending, &current).unwrap();
+    assert_eq!(observed.rows(), archive);
+    let merged = Opening { exported_external: Some((export.block, observed.rows())), ..opening };
+    assert_eq!(merged.recompute(old, target, export).unwrap(), 3);
+    assert!(inspect(&[], &current).is_err());
+    assert!(inspect(&locks, &current).is_err());
+    assert!(inspect(&pending, &current[1..]).is_err());
+    assert!(inspect(&pending, &current[..1]).is_err());
+    assert!(inspect(&pending, &[current[1], current[0]]).is_err());
+    assert!(inspect(&pending, &payouts).is_err());
+    assert!(inspect(&pending, &[v2::LockRow { paid: None, ..current[0] }, current[1]]).is_err());
+    assert!(inspect(&pending, &[current[0], v2::LockRow { fee: lock.fee + 1, ..current[1] }]).is_err());
+}
+
+#[cfg(test)]
+#[test]
 fn displaced_payments_require_the_complete_selected_parent_queue_even_with_no_shared_edges() {
     struct Absent;
     impl ConsensusApi for Absent {
@@ -770,7 +886,9 @@ fn displaced_payments_require_the_complete_selected_parent_queue_even_with_no_sh
     let h = Hash64::from_u64_word;
     let cut = Publication { tip: h(1), generation: 2, import_epoch: 3 };
     let parent = h(2);
-    assert_eq!(selected_parent_drain(Reader::Online(&Absent), cut, parent).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    let inventory = External { locks: &[], payouts: &[] };
+    let unopened = selected_parent(Reader::Online(&Absent), cut, parent, inventory, &BTreeSet::new());
+    assert_eq!(unopened.err().unwrap().kind(), io::ErrorKind::WouldBlock);
     let queue: Vec<_> = (0..=PALW_V2_MAX_PAYOUTS_PER_BLOCK)
         .map(|i| (h(20 + i as u64), PalwPayoutV2 { payload: h(5), amount: i as u64 + 1 }))
         .collect();
