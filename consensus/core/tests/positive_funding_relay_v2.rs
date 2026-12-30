@@ -359,7 +359,8 @@ fn native_fixed_row_scanner_matches_all_targets_and_optional_bound_package() {
                 (original_funding, Some(predecessor), original_contract)
             }
             RelayTargetV2::InitialAssignment { bundle, .. } => (body.terms.funding_outpoint, None, bundle),
-            _ => (body.terms.funding_outpoint, None, d(74)),
+            RelayTargetV2::InitialCase { consent, .. } => (body.terms.funding_outpoint, None, consent.0),
+            RelayTargetV2::InitialProver { join, .. } => (body.terms.funding_outpoint, None, join),
         };
         let custody = FundingRelayCustodyRowV2 {
             funding_outpoint: body.terms.funding_outpoint,
@@ -378,7 +379,7 @@ fn native_fixed_row_scanner_matches_all_targets_and_optional_bound_package() {
             }),
         };
         custody.check_pair(&auth).unwrap();
-        if variant != 2 {
+        {
             use kaspa_consensus_core::palw_positive_assignment_funds_v2::check_predecessor_package_v2;
             let spend = NativeHash64([81; 64]);
             let next = FundingRelayTermsV2 {
@@ -397,6 +398,14 @@ fn native_fixed_row_scanner_matches_all_targets_and_optional_bound_package() {
             };
             let amount = auth.terms.expected_amount;
             check(&next, &custody, bound_origin, amount).unwrap();
+            let mut foreign = custody.clone();
+            foreign.binding.as_mut().unwrap().original_contract = d(74);
+            let mut substituted = next;
+            if let RelayTargetV2::Continuation { original_contract, .. } = &mut substituted.target {
+                *original_contract = d(74);
+            }
+            // Even two locally agreeing rows cannot relabel the signed F.
+            assert!(check(&substituted, &foreign, bound_origin, amount).is_err());
             let pending = FundingRelayCustodyRowV2 { binding: None, ..custody.clone() };
             assert!(check(&next, &pending, bound_origin, amount).is_err());
             assert!(

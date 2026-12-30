@@ -278,18 +278,18 @@ impl FundingRelayCustodyRowV2 {
             if binding.origin.accepted_daa >= auth.terms.funding_admission_before_daa {
                 return Err(ContractError::Range);
             }
-            match auth.terms.target {
-                RelayTargetV2::Continuation { original_funding, predecessor, original_contract, .. }
-                    if binding.original_funding == original_funding
-                        && binding.predecessor == Some(predecessor)
-                        && binding.original_contract == original_contract => {}
-                RelayTargetV2::InitialAssignment { bundle, .. }
-                    if binding.original_funding == self.funding_outpoint
-                        && binding.predecessor.is_none()
-                        && binding.original_contract == bundle => {}
-                RelayTargetV2::InitialCase { .. } | RelayTargetV2::InitialProver { .. }
-                    if binding.original_funding == self.funding_outpoint && binding.predecessor.is_none() => {}
-                _ => return Err(ContractError::Identity),
+            // Each original purpose already names its contract in the
+            // signed terms. A pending relay grants no such binding.
+            let (original, previous, contract) = match auth.terms.target {
+                RelayTargetV2::InitialAssignment { bundle, .. } => (self.funding_outpoint, None, bundle),
+                RelayTargetV2::InitialCase { consent, .. } => (self.funding_outpoint, None, consent.0),
+                RelayTargetV2::InitialProver { join, .. } => (self.funding_outpoint, None, join),
+                RelayTargetV2::Continuation { original_funding, predecessor, original_contract, .. } => {
+                    (original_funding, Some(predecessor), original_contract)
+                }
+            };
+            if (binding.original_funding, binding.predecessor, binding.original_contract) != (original, previous, contract) {
+                return Err(ContractError::Identity);
             }
         }
         Ok(())

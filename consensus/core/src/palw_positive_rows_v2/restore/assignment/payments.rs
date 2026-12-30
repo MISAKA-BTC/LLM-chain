@@ -160,7 +160,7 @@ impl Account {
     fn check(
         self,
         lines: &[Line],
-        observe: impl FnMut(NativeOutpoint, (NativeOutpoint, AcceptedOrigin), AcceptedOrigin, u64) -> Result<(), PositiveRowErrorV2>,
+        observe: impl FnMut(NativeOutpoint, (NativeOutpoint, AcceptedOrigin), AcceptedOrigin, u64) -> Result<bool, PositiveRowErrorV2>,
     ) -> Result<Totals, PositiveRowErrorV2> {
         if lines.is_empty() || lines.iter().any(|l| l.leg == Leg::WorkerPayment && l.owner != Owner::Poster) {
             return inconsistent();
@@ -175,12 +175,16 @@ impl Account {
         lines: &[T],
         event: impl Fn(&T) -> AcceptedOrigin,
         debit: impl Fn(&T) -> (NativeOutpoint, Leg, u64),
-        mut observe: impl FnMut(NativeOutpoint, (NativeOutpoint, AcceptedOrigin), AcceptedOrigin, u64) -> Result<(), PositiveRowErrorV2>,
+        mut observe: impl FnMut(NativeOutpoint, (NativeOutpoint, AcceptedOrigin), AcceptedOrigin, u64) -> Result<bool, PositiveRowErrorV2>,
     ) -> Result<Totals, PositiveRowErrorV2> {
         let mut last = None;
         let mut cursor = Some(self.original);
         let mut remaining = self.initial;
         let mut totals = Totals::default();
+        // Older packages can retire independently. Once a bound R2 is
+        // observed, the last live continuation still needs its own bound
+        // R2. A pending package and an older paid cursor cannot replace it.
+        let mut last_bound = None;
         for group in lines.chunk_by(|a, b| event(a) == event(b)) {
             let at = event(&group[0]);
             let input = cursor.ok_or(PositiveRowErrorV2::InconsistentLinks)?;
@@ -212,10 +216,17 @@ impl Account {
             }
             let index = direct.checked_add(u32::from(refund)).ok_or(ContractError::Budget)?;
             cursor = (remaining != 0).then_some(NativeOutpoint { transaction: at.carrier_transaction, index });
-            if let Some(output) = cursor {
-                observe(output, (input, previous), at, remaining)?;
+            if let Some(output) = cursor
+                && observe(output, (input, previous), at, remaining)?
+            {
+                last_bound = Some(output);
             }
             last = Some(at);
+        }
+        if let (Some(live), Some(bound)) = (cursor, last_bound)
+            && live != bound
+        {
+            return inconsistent();
         }
         if last != self.last || cursor != self.current || remaining != self.remaining {
             return inconsistent();
@@ -243,7 +254,7 @@ fn check_join(
         remaining: row.remaining()?,
         last: row.last_settlement.map(|m| m.origin),
     };
-    let totals = account.check(lines, |_, _, _, _| Ok(()))?;
+    let totals = account.check(lines, |_, _, _, _| Ok(false))?;
     totals.check_legs(&[row.fee, row.capital, row.surplus], 0, row.fee.paid)
 }
 
@@ -279,7 +290,7 @@ mod tests {
     fn run(account: Account, rows: Vec<Line>, frames: u64) -> Result<Totals, PositiveRowErrorV2> {
         let mut ledger = Ledger(rows);
         ledger.order(frames)?;
-        account.check(&ledger.0, |_, _, _, _| Ok(()))
+        account.check(&ledger.0, |_, _, _, _| Ok(false))
     }
 
     #[test]
@@ -307,6 +318,26 @@ mod tests {
     }
 
     #[test]
+    fn retained_middle_rotation_requires_the_live_package_after_initial_custody_retires() {
+        let (account, rows) = history();
+        let mut ledger = Ledger(rows);
+        ledger.order(4).unwrap();
+        let replay = |a: Account, retained: &[NativeOutpoint]| a.check(&ledger.0, |point, _, _, _| Ok(retained.contains(&point)));
+        let middle = coin(5, 0);
+        let live = coin(8, 1);
+        // With no retained R, these rows alone cannot distinguish the old
+        // cooperative profile. The original Open remains authoritative.
+        replay(account, &[]).unwrap();
+        replay(account, &[live]).unwrap();
+        replay(account, &[middle, live]).unwrap();
+        assert!(replay(account, &[middle]).is_err());
+        assert!(replay(account, &[middle, coin(8, 0)]).is_err());
+        // A spend to zero has no new cursor requiring custody.
+        let closed = Account { initial: 28, remaining: 0, current: None, ..account };
+        replay(closed, &[middle]).unwrap();
+    }
+
+    #[test]
     fn poster_restore_replays_every_change_position_and_preserves_the_order_of_a_replacement_branch() {
         let (account, rows) = history();
         let mut ledger = Ledger(rows.clone());
@@ -315,7 +346,7 @@ mod tests {
         let totals = account
             .check(&ledger.0, |out, prior, event, remaining| {
                 balances.push((out, prior, event, remaining));
-                Ok(())
+                Ok(true)
             })
             .unwrap();
         assert_eq!((totals.service, totals.returned, totals.burned), (17, 8, 3));
@@ -375,8 +406,8 @@ mod tests {
         let (a, j) = ledger.0.split_at(6);
         assert!(a.iter().all(|l| l.owner == Owner::Poster));
         assert!(j.iter().all(|l| l.owner == owner));
-        account.check(a, |_, _, _, _| Ok(())).unwrap();
-        join.check(j, |_, _, _, _| Ok(())).unwrap();
+        account.check(a, |_, _, _, _| Ok(false)).unwrap();
+        join.check(j, |_, _, _, _| Ok(false)).unwrap();
         let rejected = |f, l| run(join, vec![f, l], 2).is_err();
         assert!(rejected(first, Line { input: coin(4, 2), ..last }));
         assert!(rejected(Line { leg: Leg::WorkerPayment, ..first }, last));

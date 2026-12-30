@@ -252,13 +252,17 @@ impl Reader<'_> {
             else {
                 return Err(PositiveRowErrorV2::WrongRowKind);
             };
-            old.check_pair(&authorization)?;
             let Some(bound) = old.binding else {
                 return inconsistent();
             };
-            if authorization.terms.assignment != terms.assignment || authorization.payer_key != auth.payer_key {
-                return inconsistent();
-            }
+            crate::palw_positive_assignment_funds_v2::check_predecessor_package_v2(
+                terms,
+                &authorization,
+                &old,
+                &auth.payer_key,
+                bound.origin,
+                authorization.terms.expected_amount,
+            )?;
             check_retained_predecessor(&bound, authorization.terms.expected_amount, &binding, terms.expected_amount, auth.origin)?;
         }
         Ok(())
@@ -345,7 +349,7 @@ pub(super) fn retained_rotation(
     event: AcceptedOrigin,
     remaining: u64,
     purpose: RelayFundingPurposeV2,
-) -> Result<(), PositiveRowErrorV2> {
+) -> Result<bool, PositiveRowErrorV2> {
     let (previous, funded) = predecessor;
     let key = NativeRowKey::FundingRelayCustody { funding: output, purpose }.encode();
     add(&mut reader.report.reference_reads, 1)?;
@@ -353,12 +357,12 @@ pub(super) fn retained_rotation(
     let Some(bytes) = aux.get(&(KERNEL_AUX_TABLE, key.clone())) else {
         // A historical package may have aged out. Missing rows do not
         // authorize a new payment or prove that custody was provided.
-        return Ok(());
+        return Ok(false);
     };
     let NativeRowBody::FundingRelayCustody(custody) = reader.decode(&key, bytes)? else {
         return Err(PositiveRowErrorV2::WrongRowKind);
     };
-    let Some(binding) = custody.binding else { return Ok(()) };
+    let Some(binding) = custody.binding else { return Ok(false) };
     let NativeRowBody::FundingRelayAuthorization(auth) =
         reader.required(NativeRowKey::FundingRelayAuthorization { funding: output, purpose })?
     else {
@@ -377,7 +381,8 @@ pub(super) fn retained_rotation(
         RelayFundingPurposeV2::PosterA => add(&mut reader.report.matched_poster_rotations, 1),
         RelayFundingPurposeV2::CaseC => add(&mut reader.report.matched_case_rotations, 1),
         RelayFundingPurposeV2::ProverJoin => inconsistent(),
-    }
+    }?;
+    Ok(true)
 }
 
 fn check_retained_predecessor(

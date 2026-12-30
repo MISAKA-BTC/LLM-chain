@@ -317,6 +317,13 @@ mod tests {
         assert!(retained_reservation(initial, Some(last), &custody));
         assert!(!retained_reservation(initial, None, &custody));
         assert!(!retained_reservation(pending, Some(last), &custody));
+        custody.purpose = misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin;
+        let personal = AcceptedMaterial { digest: Digest([72; 64]), ..initial };
+        assert!(!retained_reservation(personal, Some(last), &custody));
+        custody.binding.as_mut().unwrap().reservation = assignment_relay_rotation_reservation_v2(at, personal, pending);
+        assert!(retained_reservation(personal, Some(last), &custody));
+        assert!(!retained_reservation(initial, Some(last), &custody));
+        custody.binding.as_mut().unwrap().reservation = assignment_relay_rotation_reservation_v2(at, initial, pending);
         custody.purpose = CaseC;
         assert!(!retained_reservation(initial, Some(last), &custody));
         custody.binding.as_mut().unwrap().reservation = case_relay_rotation_reservation_v2(at, initial, pending);

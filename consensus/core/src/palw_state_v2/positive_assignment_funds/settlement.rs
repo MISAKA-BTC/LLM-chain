@@ -9,7 +9,7 @@ mod rotation;
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 pub(in crate::palw_state_v2) use rotation::poster_package;
 
-/// Reopen the current A or C reservation before consuming the cursor.
+/// Reopen the current A, C or personal J reservation before consuming the cursor.
 /// check_pair binds the pending package, but only the original account
 /// and its last selected spend determine the bound reservation.
 pub(in crate::palw_state_v2) fn retained_reservation(
@@ -27,9 +27,12 @@ pub(in crate::palw_state_v2) fn retained_reservation(
         return false;
     }
     let expected = match custody.purpose {
-        Purpose::PosterA => assignment_relay_rotation_reservation_v2(spend.origin, original, custody.reservation),
+        // A and J are Assignment accounts. For J the original is the
+        // personal lease and the pending material commits to ProverJoin.
+        Purpose::PosterA | Purpose::ProverJoin => {
+            assignment_relay_rotation_reservation_v2(spend.origin, original, custody.reservation)
+        }
         Purpose::CaseC => case_relay_rotation_reservation_v2(spend.origin, original, custody.reservation),
-        Purpose::ProverJoin => return false,
     };
     binding.reservation == expected
 }
