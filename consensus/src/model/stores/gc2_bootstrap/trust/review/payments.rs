@@ -279,7 +279,7 @@ impl<'a> Opening<'a> {
         };
         let end = self.exported_external.map_or(self.corrected_external, |(_, rows)| rows);
         let totals = [snapshot(self.prior_external)?, snapshot(self.corrected_external)?, snapshot(end)?];
-        self.recompute_observed(old, prior_root, corrected, export, totals)
+        self.recompute_observed(old, prior_root, corrected, export, totals, totals[2].payouts.rows())
     }
 
     fn recompute_observed(
@@ -289,10 +289,14 @@ impl<'a> Opening<'a> {
         corrected: ManifestV1,
         export: PaymentCut,
         observed: [Balances; 3],
+        max_pending: u32,
     ) -> io::Result<usize> {
         // Rebuild from this selected replay, never from a cached preflight.
         let compute = self.require_verifier()?;
-        let (paid, recompute::Projection { changes, balances }) = self.reconstruct(old, corrected, export)?;
+        let (paid, recompute::Projection { changes, peak_pending, balances }) = self.reconstruct(old, corrected, export)?;
+        if peak_pending > max_pending {
+            return Err(invalid("intermediate external payout reservations exceed the original contract limit"));
+        }
         if balances != observed {
             return Err(invalid("replayed obligations differ from original V1 holds or V2 payout balances"));
         }

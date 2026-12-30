@@ -58,6 +58,7 @@ impl<'a> Changes<'a> {
 
 pub(super) struct Projection<'a> {
     pub(super) changes: BTreeMap<usize, Changes<'a>>,
+    pub(super) peak_pending: u32,
     // Old, corrected and exported external obligations. Coinbase drains
     // remain independent and ordered in the direct edges.
     pub(super) balances: [Balances; 3],
@@ -186,6 +187,7 @@ impl<'a> History<'a> {
             }
         }
         let prior = book.totals;
+        let mut peak_pending = prior.payouts.pending();
         let mut at_anchor = None;
         let changes = Changes::at_blocks(installed, |block| path.get(&block).copied().filter(|&p| p != 0));
         let boundary = *path.get(&corrected.block).ok_or_else(|| invalid("missing recovery anchor in direct payment history"))?;
@@ -215,6 +217,10 @@ impl<'a> History<'a> {
                     observe(at, book.settle(row)?)?;
                 }
             }
+            // Independent openings carry sets, not an intra-block order.
+            // A payment may have freed capacity before a same-block lock.
+            // Only the final count of each block is unambiguous here.
+            peak_pending = peak_pending.max(book.totals.payouts.pending());
             if at == boundary {
                 observe(at, corrected.daa)?;
                 book.compare(opening.corrected_external)?;
@@ -224,7 +230,7 @@ impl<'a> History<'a> {
         observe(opening.payments.len(), export.daa)?;
         book.compare(installed)?;
         let anchor = at_anchor.ok_or_else(|| invalid("missing corrected V2 payout balance"))?;
-        Ok(Projection { changes, balances: [prior, anchor, book.totals] })
+        Ok(Projection { changes, peak_pending, balances: [prior, anchor, book.totals] })
     }
 }
 
@@ -453,14 +459,73 @@ fn a_v2_payment_does_not_release_an_equal_inherited_v1_hold() {
     let reserved = ReplayTotals::default().with_event(&lock).unwrap();
     let observed = [ReplayTotals::default(), reserved, reserved.with_event(&paid).unwrap()]
         .map(|payouts| Balances { legacy: old_holds, payouts });
-    assert_eq!(opening.recompute_observed(old, h(16), target, cut, observed).unwrap(), 3);
+    assert_eq!(opening.recompute_observed(old, h(16), target, cut, observed, 1).unwrap(), 3);
     let reject = Opening { verifier: Some(|_, _, _, _, _, _, _| panic!("must not attest an erased legacy hold")), ..opening };
     for index in 0..3 {
         let mut wrong = observed;
         wrong[index].legacy = ReplayHolds::default();
-        assert!(reject.recompute_observed(old, h(16), target, cut, wrong).is_err());
+        assert!(reject.recompute_observed(old, h(16), target, cut, wrong, 1).is_err());
     }
     let mut reclassified = observed;
     reclassified[0] = Balances { legacy: ReplayHolds::default(), payouts: reserved };
-    assert!(reject.recompute_observed(old, h(16), target, cut, reclassified).is_err());
+    assert!(reject.recompute_observed(old, h(16), target, cut, reclassified, 1).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn reviewed_payment_checks_intermediate_pending_capacity_without_inventing_a_same_block_order() {
+    use super::super::super::tests::local;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let old = ManifestV1 { block: lock.block, daa: lock.daa, ..local(dir.path()).manifest };
+    let target = ManifestV1 { generation: 2, previous: old.digest().unwrap(), ..old };
+    let export = PaymentCut { daa: receipt.daa, ..PaymentCut::at(target.block, receipt.block) };
+    let prior = External { locks: &[], payouts: &[lock] };
+    let paid = v2::LockRow { paid: Some(receipt), ..lock };
+    let edges = [
+        Edge { parent: old.block, block: receipt.prefix.block, coinbase: h(40), drain: &[] },
+        Edge { parent: receipt.prefix.block, block: receipt.block, coinbase: h(41), drain: &[] },
+    ];
+    let check = |block, daa, max_pending, valid| {
+        let second = v2::LockRow {
+            request: v2::Request { nonce: 2, source: h(42), ..lock.request },
+            source_tx: h(43),
+            fee_tx: h(44),
+            intent_tx: h(45),
+            block,
+            daa,
+            ..lock
+        };
+        let mut end = [paid, second];
+        end.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+        let verifier: Recompute = if valid {
+            |_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(50))
+        } else {
+            |_, _, _, _, _, _, _| panic!("over-capacity history reached the release verifier")
+        };
+        let opening = Opening {
+            key: Binding {
+                old: old.digest().unwrap(),
+                corrected: target.digest().unwrap(),
+                record_sha256: "review",
+                generation_sha256: "export",
+                commitment: h(50),
+            },
+            payments: &edges,
+            prior_external: prior,
+            corrected_external: prior,
+            exported_external: Some((export.block, External { locks: &[], payouts: &end })),
+            verifier: Some(verifier),
+        };
+        let one = ReplayTotals::default().with_event(&lock).unwrap();
+        let after = one.with_event(&paid).unwrap().with_event(&second).unwrap();
+        let totals = [one, one, after].map(|payouts| Balances { legacy: ReplayHolds::default(), payouts });
+        assert!(totals.iter().all(|b| b.payouts.pending() == 1));
+        let result = opening.recompute_observed(old, export.anchor.root, target, export, totals, max_pending);
+        assert_eq!(result.is_ok(), valid);
+    };
+    check(receipt.prefix.block, lock.daa + 1, 1, false);
+    check(receipt.prefix.block, lock.daa + 1, 2, true);
+    check(receipt.block, receipt.daa, 1, true);
 }

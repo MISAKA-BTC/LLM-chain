@@ -77,13 +77,67 @@ impl External<'_> {
         Ok(Observed { locks, payouts, totals: Balances { legacy, payouts: totals } })
     }
 
-    pub(super) fn exact(self, state: &PalwChainStateV2) -> io::Result<Observed> {
-        self.observe_prefix(
-            None,
-            |visit| state.review_external_locks_v1(|_, row| visit(row)),
-            |visit| state.review_external_payouts_v2(|_, row| visit(row)),
-        )
+    // Use the same accepted contracts as check_external_settlement_v1.
+    // The index walk validates stored terms and keys, but cannot itself
+    // determine which profile was installed at each historical DAA.
+    fn selected(
+        self,
+        state: &PalwChainStateV2,
+        params: &Params,
+        selected: Option<&BTreeSet<Hash64>>,
+    ) -> io::Result<(Observed, Option<v1::LockPolicy>, Option<v2::PayoutPolicy>)> {
+        let tip = state.last_point().map(|point| point.daa_score);
+        let mut locks = None;
+        let mut payouts = None;
+        let rows = self.observe_prefix(
+            selected,
+            |visit| {
+                state.review_external_locks_v1(|policy, row| {
+                    selected_terms(&mut locks, *policy, tip, row.daa, None, |at| params.market_lock_policy_at(at))?;
+                    visit(row)
+                })
+            },
+            |visit| {
+                state.review_external_payouts_v2(|policy, row| {
+                    selected_terms(&mut payouts, *policy, tip, row.daa, row.paid.map(|payment| payment.daa), |at| {
+                        params.market_external_payout_policy(at)
+                    })?;
+                    visit(row)
+                })
+            },
+        )?;
+        Ok((rows, locks, payouts))
     }
+
+    #[cfg(test)]
+    pub(super) fn exact(self, state: &PalwChainStateV2) -> io::Result<Observed> {
+        Ok(self.selected(state, &kaspa_consensus_core::config::params::MAINNET_PARAMS, None)?.0)
+    }
+}
+
+fn selected_terms<P: Copy + Eq>(
+    checked: &mut Option<P>,
+    stored: P,
+    tip: Option<u64>,
+    locked: u64,
+    paid: Option<u64>,
+    mut read: impl FnMut(u64) -> Option<P>,
+) -> io::Result<()> {
+    let tip = tip.ok_or_else(|| invalid("external obligation has no selected point"))?;
+    if checked.is_some_and(|prior| prior != stored) {
+        return Err(invalid("different external contracts within one selected inventory"));
+    }
+    for at in [checked.is_none().then_some(tip), (locked != tip).then_some(locked), paid.filter(|&at| at != tip && at != locked)]
+        .into_iter()
+        .flatten()
+    {
+        let policy = read(at).ok_or_else(|| super::super::super::unavailable("missing selected external settlement policy"))?;
+        if policy != stored {
+            return Err(invalid("selected external contract differs from its original terms"));
+        }
+    }
+    *checked = Some(stored);
+    Ok(())
 }
 
 fn observed_edge(cut: Publication, row: &Gc2ReviewedPaymentEdgeV3) -> io::Result<Edge<'_>> {
@@ -165,7 +219,14 @@ impl Joined {
             }
             points.insert(daa);
         }
-        let Some(original) = original else { return Ok(None) };
+        let Some(original) = original else {
+            // The detached export still carries its parent's rows even
+            // when no later reservation required an acceptance lookup.
+            if parent.is_some() && read(export.daa) != parent {
+                return Err(super::super::super::unavailable(missing));
+            }
+            return Ok(None);
+        };
         if parent.as_ref().is_some_and(|known| id(known) != original) {
             return Err(invalid("detached reservation contradicts its common parent policy"));
         }
@@ -185,9 +246,10 @@ impl Joined {
         export: PaymentCut,
         lock_policy: impl FnMut(u64) -> Option<v1::LockPolicy>,
         payout_policy: impl FnMut(u64) -> Option<v2::PayoutPolicy>,
-    ) -> io::Result<Balances> {
+    ) -> io::Result<(Balances, u32)> {
         use kaspa_consensus_core::palw_state_v2::{external_lock, external_payout};
         let mut totals = self.rows.totals;
+        let mut max_pending = self.payouts.map_or(0, |p| p.max_pending);
         let locks = self.rows.locks.iter().map(|r| (r.block, r.daa, r.request.policy));
         if let Some(policy) = self.detached_policy(
             selected,
@@ -215,6 +277,7 @@ impl Joined {
             v2::PayoutPolicy::id,
             "missing original V2 recovery payout policy",
         )? {
+            max_pending = policy.max_pending;
             let archive = external_payout::retained_totals(&policy, &self.rows.payouts)?;
             // The last common state already includes every payment.
             // Only unpaid reservations can extend its balance here.
@@ -228,11 +291,12 @@ impl Joined {
                 return Err(invalid("detached reservations disagree with selected parent totals"));
             }
         }
-        Ok(totals)
+        Ok((totals, max_pending))
     }
 }
 
 fn selected_parent(
+    params: &Params,
     reader: Reader<'_>,
     cut: Publication,
     parent: Hash64,
@@ -251,23 +315,7 @@ fn selected_parent(
             if std::mem::replace(&mut visited, true) {
                 return Err(invalid("repeated common parent for displaced payments"));
             }
-            let mut locks = None;
-            let mut payouts = None;
-            let rows = archive.observe_prefix(
-                Some(selected),
-                |visit| {
-                    state.review_external_locks_v1(|policy, row| {
-                        locks = Some(*policy);
-                        visit(row)
-                    })
-                },
-                |visit| {
-                    state.review_external_payouts_v2(|policy, row| {
-                        payouts = Some(*policy);
-                        visit(row)
-                    })
-                },
-            )?;
+            let (rows, locks, payouts) = archive.selected(state, params, Some(selected))?;
             let drain = next_drain(state.pending_payouts_iter().map(|(&id, &row)| (id, row)))?;
             prefix = Some(Joined { drain, rows, daa: point.daa_score, locks, payouts });
             Ok(())
@@ -319,6 +367,7 @@ pub(in super::super) struct Replay<'a> {
     pub(in super::super) prior_root: Hash64,
     target: Observed,
     installed: Observed,
+    max_pending: u32,
     pub(in super::super) authenticated: u64,
 }
 
@@ -383,6 +432,7 @@ impl<'a> Replay<'a> {
             self.corrected,
             self.export,
             [self.prior.totals, self.target.totals, self.installed.totals],
+            self.max_pending,
         )?;
         Ok(Recomputed {
             key: self.opening.key,
@@ -469,14 +519,14 @@ impl<'a> Opening<'a> {
         guard.reviewing(Progress::PriorPayments);
         let (old_ms, (prior, prior_root)) = reader.read_route(|native| {
             Point::anchor(guard.manifest, None)
-                .inspect(guard, native, params, cut.tip, |s| Ok((self.prior_external.exact(s)?, s.state_root())))
+                .inspect(guard, native, params, cut.tip, |s| Ok((self.prior_external.selected(s, params, None)?.0, s.state_root())))
         })?;
         guard.check_predecessor_time(old_ms)?;
         guard.reviewing(Progress::Obligations);
         let (authenticated, corrected) = reader.read_route(|native| {
             Point::anchor(target, Some(approved.paid_reference)).inspect(guard, native, params, cut.tip, |s| {
                 self.prior_external.inherited(s)?;
-                self.corrected_external.exact(s)
+                self.corrected_external.selected(s, params, None).map(|result| result.0)
             })
         })?;
         if authenticated == 0 || authenticated > target.issued_ms {
@@ -519,8 +569,8 @@ impl<'a> Opening<'a> {
             return Err(invalid("expected a displaced recovery payment export"));
         };
         guard.reviewing(Progress::ExternalPayments);
-        let join = selected_parent(reader, cut, *through, *archived, selected)?;
-        let exported_totals = join.check_detached(
+        let join = selected_parent(params, reader, cut, *through, *archived, selected)?;
+        let (exported_totals, max_pending) = join.check_detached(
             selected,
             export,
             |daa| params.market_lock_policy_at(daa),
@@ -549,6 +599,7 @@ impl<'a> Opening<'a> {
             target,
             export,
             [prior.totals, corrected.totals, exported_totals],
+            max_pending,
         )?;
         let checked = Recomputed { key: self.key, cut, roots: export.roots(), prior_root, authenticated, required };
         Ok((prefix, checked))
@@ -583,13 +634,13 @@ impl<'a> Opening<'a> {
         guard.reviewing(Progress::ExternalPayments);
         let expected = self.corrected_external.installed(target.block, export.block, self.exported_external)?;
         let continuation = self.continuation(INDEPENDENT, target.block, export.block, edges.len())?;
-        let (export_ms, installed) = reader.read_route(|native| {
+        let (export_ms, (installed, _, payouts)) = reader.read_route(|native| {
             exported.inspect(guard, native, params, cut.tip, |s| {
                 self.corrected_external.inherited(s)?;
                 if let Some(drain) = continuation {
                     check_continuation(drain, s.pending_payouts_iter().map(|(&id, &row)| (id, row)))?;
                 }
-                expected.exact(s)
+                expected.selected(s, params, None)
             })
         })?;
         if export_ms != export.timestamp {
@@ -606,6 +657,7 @@ impl<'a> Opening<'a> {
             prior_root,
             target: corrected,
             installed,
+            max_pending: payouts.map_or(0, |p| p.max_pending),
             authenticated,
         })
     }
@@ -672,6 +724,7 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
         prior_root: native.state_root(),
         target: empty.exact(&native).unwrap(),
         installed: empty.exact(&native).unwrap(),
+        max_pending: 0,
         authenticated: 10,
     };
     assert_eq!(observed().verify(cut).unwrap().required, 1);
@@ -762,6 +815,7 @@ fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_r
             prior_root: native.state_root(),
             target: empty.exact(&native).unwrap(),
             installed: empty.exact(&native).unwrap(),
+            max_pending: 0,
             authenticated: 10,
         }
         .verify(selection)
@@ -1044,12 +1098,9 @@ fn displaced_recomputation_reopens_paid_and_pending_rows_at_the_join_and_retains
 }
 
 #[cfg(test)]
-#[test]
-fn detached_reservations_recheck_shared_fee_inputs_and_wait_for_the_exact_original_policy() {
-    use kaspa_consensus_core::tx::TransactionOutpoint;
+fn payout_terms() -> v2::PayoutPolicy {
     let h = Hash64::from_u64_word;
-    let cut = PaymentCut::at(h(20), h(30));
-    let policy = v2::PayoutPolicy {
+    v2::PayoutPolicy {
         network: h(1),
         genesis: h(2),
         owner: h(3),
@@ -1065,7 +1116,83 @@ fn detached_reservations_recheck_shared_fee_inputs_and_wait_for_the_exact_origin
         max_pending: 2,
         max_rows: 2,
         max_bytes: 8192,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn selected_payment_terms_bind_lock_payment_and_snapshot_without_reusing_an_unpaid_check() {
+    let legacy = legacy_terms();
+    assert!(selected_terms(&mut None, legacy, Some(17), 13, None, |d| (d == 17).then_some(legacy)).is_err());
+    let terms = payout_terms();
+    let changed = v2::PayoutPolicy { max_amount: terms.max_amount + 1, ..terms };
+    let mut checked = None;
+    let mut observed = Vec::new();
+    selected_terms(&mut checked, terms, Some(17), 13, None, |at| {
+        observed.push(at);
+        Some(terms)
+    })
+    .unwrap();
+    assert_eq!(observed, [17, 13]);
+    for at in [13, 15, 17] {
+        let mut fresh = None;
+        let missing = selected_terms(&mut fresh, terms, Some(17), 13, Some(15), |d| (d != at).then_some(terms)).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::WouldBlock);
+        assert!(fresh.is_none());
+        let different = selected_terms(&mut fresh, terms, Some(17), 13, Some(15), |d| Some(if d == at { changed } else { terms }));
+        assert_eq!(different.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(fresh.is_none());
+    }
+    let paid = selected_terms(&mut checked, terms, Some(17), 13, Some(15), |at| (at != 15).then_some(terms));
+    assert_eq!(paid.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert!(selected_terms(&mut checked, changed, Some(17), 13, None, |_| panic!()).is_err());
+    // The exact tip terms were already matched in this inventory.
+    selected_terms(&mut checked, terms, Some(17), 13, Some(17), |at| {
+        assert_eq!(at, 13);
+        Some(terms)
+    })
+    .unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn displaced_export_still_needs_the_selected_contract_when_no_new_reservation_was_added() {
+    let (lock, receipt) = payout_fixture();
+    let policy = payout_terms();
+    let cut = PaymentCut::at(lock.block, Hash64::from_u64_word(25));
+    let paid = v2::LockRow { request: v2::Request { policy: policy.id(), ..lock.request }, paid: Some(receipt), ..lock };
+    let totals = ReplayTotals::default().with_event(&lock).unwrap().with_event(&paid).unwrap();
+    let join = Joined {
+        drain: vec![],
+        daa: receipt.daa,
+        locks: None,
+        payouts: Some(policy),
+        rows: Observed { locks: vec![], payouts: vec![paid], totals: Balances { payouts: totals, ..Balances::default() } },
     };
+    let retained = BTreeSet::from([lock.block]);
+    let wait = join.check_detached(&retained, cut, |_| panic!(), |_| None).unwrap_err();
+    assert_eq!(wait.kind(), io::ErrorKind::WouldBlock);
+    let checked = join
+        .check_detached(
+            &retained,
+            cut,
+            |_| panic!(),
+            |at| {
+                assert_eq!(at, cut.daa);
+                Some(policy)
+            },
+        )
+        .unwrap();
+    assert_eq!(checked, (join.rows.totals, policy.max_pending));
+}
+
+#[cfg(test)]
+#[test]
+fn detached_reservations_recheck_shared_fee_inputs_and_wait_for_the_exact_original_policy() {
+    use kaspa_consensus_core::tx::TransactionOutpoint;
+    let h = Hash64::from_u64_word;
+    let cut = PaymentCut::at(h(20), h(30));
+    let policy = payout_terms();
     let mut shared = payout_fixture().0;
     shared.request.policy = policy.id();
     shared.request.source = v2::Request::source_id(&TransactionOutpoint::new(shared.source_tx, shared.source_index));
@@ -1101,7 +1228,9 @@ fn detached_reservations_recheck_shared_fee_inputs_and_wait_for_the_exact_origin
     join.payouts = Some(v2::PayoutPolicy { max_amount: 101, ..policy });
     assert_eq!(inspect(&join).unwrap_err().kind(), io::ErrorKind::InvalidData);
     join.payouts = Some(policy);
-    let restored = inspect(&join).unwrap().payouts;
+    let (restored, limit) = inspect(&join).unwrap();
+    assert_eq!(limit, policy.max_pending);
+    let restored = restored.payouts;
     assert_eq!((restored.pending(), restored.held(), restored.paid(), restored.fees()), (2, 200, 0, 4));
     for changed in [
         v2::LockRow { fee_tx: shared.fee_tx, ..later },
@@ -1183,7 +1312,8 @@ fn detached_holds_require_active_terms_at_each_acceptance_and_the_original_expor
         let err = join.check_detached(&selected, cut, |at| (at != missing).then_some(policy), |_| panic!()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
     }
-    let totals = join.check_detached(&selected, cut, |_| Some(policy), |_| panic!()).unwrap();
+    let (totals, limit) = join.check_detached(&selected, cut, |_| Some(policy), |_| panic!()).unwrap();
+    assert_eq!(limit, 0);
     assert_eq!((totals.legacy.pending(), totals.legacy.held()), (2, 200));
     join.rows.locks[0].daa = first.daa;
     let mut reads = Vec::new();
@@ -1236,7 +1366,7 @@ fn detached_legacy_source_uses_the_retained_commitment_without_guessing_an_index
         if index == 1 {
             let err = join.check_detached(&selected, cut, |_| None, |_| panic!()).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
-            let received = check(&join).unwrap();
+            let (received, _) = check(&join).unwrap();
             assert_eq!((received.legacy.pending(), received.legacy.held()), (2, 200));
             join.rows.totals.legacy = ReplayHolds::default();
             assert!(check(&join).is_err());
@@ -1263,7 +1393,14 @@ fn displaced_payments_require_the_complete_selected_parent_queue_even_with_no_sh
     let cut = Publication { tip: h(1), generation: 2, import_epoch: 3 };
     let parent = h(2);
     let inventory = External { locks: &[], payouts: &[] };
-    let unopened = selected_parent(Reader::Online(&Absent), cut, parent, inventory, &BTreeSet::new());
+    let unopened = selected_parent(
+        &kaspa_consensus_core::config::params::MAINNET_PARAMS,
+        Reader::Online(&Absent),
+        cut,
+        parent,
+        inventory,
+        &BTreeSet::new(),
+    );
     assert_eq!(unopened.err().unwrap().kind(), io::ErrorKind::WouldBlock);
     let queue: Vec<_> = (0..=PALW_V2_MAX_PAYOUTS_PER_BLOCK)
         .map(|i| (h(20 + i as u64), PalwPayoutV2 { payload: h(5), amount: i as u64 + 1 }))
