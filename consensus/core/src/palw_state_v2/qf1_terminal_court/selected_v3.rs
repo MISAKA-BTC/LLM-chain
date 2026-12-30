@@ -185,6 +185,13 @@ fn registration(route: &Route, id: Hash64) -> io::Result<(Registered, Contract)>
     let raw = route.aux.get(&(TABLE, key(REGISTER, id))).ok_or_else(invalid)?;
     let (registered, slot, contract, preparation) = Registered::reopen_stored(raw)?;
     let profile = gc2_protocol_profile::read(route)?.ok_or_else(invalid)?;
+    let release = court::registration::by_id(contract.scope.profile, registered.accepted_daa)?.ok_or_else(invalid)?;
+    court::registration::check_activation_order(
+        profile.manifest.bootstrap.daa_score,
+        profile.manifest.activation_daa,
+        release.activation.from_daa,
+        registered.accepted_daa,
+    )?;
     let registration = Hash64::from_bytes(slot.registration);
     let scope = panel::scope(contract.scope.profile, registration, slot.slot)?;
     let live = route.aux.get(&(TABLE, super::public_key(panel::POOL, scope)));

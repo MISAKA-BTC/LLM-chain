@@ -20,9 +20,11 @@ use kaspa_database::{
 use std::io;
 
 fn first_debit(transactions: &[Transaction], order: u32, id: Hash64) -> io::Result<(&Transaction, TransactionOutpoint)> {
+    // The caller rehashes this exact transaction when binding the
+    // ordinary input. A cached id alone cannot retire either input.
     let tx = transactions
         .get(order as usize)
-        .filter(|tx| order != 0 && tx.id_is_current() && tx.id() == id)
+        .filter(|tx| order != 0 && tx.id() == id)
         .ok_or_else(|| invalid("Court First differs from its original contributor"))?;
     let [deposit, fee] = tx.inputs.as_slice() else {
         return Err(invalid("Court First lost one of its funding inputs"));
@@ -100,6 +102,11 @@ impl VirtualStateProcessor {
                     // No fee or spent status is inferred from a signature.
                     event.check_signed_first(source, daa, tx)?;
                 }
+                // This body also discloses the spent ordinary coin, even
+                // for an abandoned First without a paid ruling. Resolve
+                // its committed source separately from the service input.
+                // Neither absence establishes a fee amount.
+                check_retired(event.retained_ordinary_input(tx)?, diff, &selected)?;
                 Ok(Some(point))
             },
             |point| {
@@ -378,6 +385,25 @@ mod tests {
         let reverse = diff.to_reversed();
         assert!(restore(Some(&reverse), Ok(Some(coin.clone()))).is_err());
         assert!(restore(Some(&reverse), Ok(None)).is_err());
+    }
+
+    #[test]
+    fn first_fee_cannot_reappear_with_ordinary_change_in_a_virtual_update() {
+        use super::super::super::bmr1_restore::selected_entry;
+        use kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk;
+        let h = Hash64::from_u64_word;
+        let fee = TransactionOutpoint::new(h(1), 2);
+        let change = TransactionOutpoint::new(h(2), 1);
+        let coin = UtxoEntry::new(7, p2pkh_mldsa87_spk(&h(3).as_bytes()), 12, false);
+        let mut diff = UtxoDiff::default();
+        diff.add.insert(change, coin.clone());
+        let check = |diff: &UtxoDiff, current| check_retired(fee, Some(diff), |point| selected_entry(point, Some(diff), |_| current));
+        check(&diff, Ok(None)).unwrap();
+        assert!(check(&diff, Ok(Some(coin.clone()))).is_err());
+        diff.add.insert(fee, coin.clone());
+        assert!(check(&diff, Ok(Some(coin))).is_err());
+        assert!(check(&diff.to_reversed(), Ok(None)).is_err());
+        assert_eq!(check(&diff, Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]

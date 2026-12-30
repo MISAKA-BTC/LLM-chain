@@ -50,15 +50,20 @@ impl Carrier {
         Ok(group.block_hash)
     }
 
+    /// Resolve the separate fee outpoint in a checked contributor. A
+    /// First uses input one. Never retire an output carrying its change.
+    pub fn retained_ordinary_input(&self, tx: &Transaction) -> io::Result<TransactionOutpoint> {
+        let ordinary = self.record.fee_input(tx).ok_or_else(invalid)?;
+        if tx.id() != self.tx || !tx.id_is_current() || source(ordinary)? != self.ordinary {
+            return Err(invalid());
+        }
+        Ok(ordinary)
+    }
+
     // Use the same debit equation during live admission and recovery.
     pub(super) fn ordinary_charge(&self, tx: &Transaction, entries: &[UtxoEntry], daa: u64) -> io::Result<u64> {
-        let ordinary = self.record.fee_input(tx).ok_or_else(invalid)?;
-        if tx.id() != self.tx
-            || !tx.id_is_current()
-            || entries.len() != tx.inputs.len()
-            || source(ordinary)? != self.ordinary
-            || entries.iter().any(|e| e.block_daa_score > daa)
-        {
+        self.retained_ordinary_input(tx)?;
+        if entries.len() != tx.inputs.len() || entries.iter().any(|e| e.block_daa_score > daa) {
             return Err(invalid());
         }
         let (fee_coin, change) = match (&self.record, self.locked, entries, tx.outputs.as_slice()) {
@@ -114,8 +119,6 @@ impl Carrier {
         if self.source_block != source_block
             || self.source_daa != source_daa
             || !matches(tx)
-            || !tx.id_is_current()
-            || tx.id() != self.tx
             || !same_payload(&self.record, &tx.payload)?
         {
             return Err(invalid());
@@ -131,7 +134,7 @@ impl Carrier {
         {
             return Err(invalid());
         }
-        let ordinary = self.record.fee_input(tx).ok_or_else(invalid)?;
+        self.retained_ordinary_input(tx)?;
         match (&self.record, self.locked) {
             (Record::First(start, ..), Some((id, amount))) => {
                 let dedicated = first;
@@ -148,9 +151,6 @@ impl Carrier {
             }
             (Record::Publish(..) | Record::Next { .. }, None) => {}
             _ => return Err(invalid()),
-        }
-        if source(ordinary)? != self.ordinary {
-            return Err(invalid());
         }
         Ok(())
     }
@@ -353,6 +353,21 @@ mod tests {
             record: Record::First(start, vec![], entry.parts[0].data.clone()),
         };
         (carrier, tx, gross)
+    }
+
+    #[test]
+    fn retired_first_uses_the_committed_fee_input_of_its_distinct_contributor() {
+        let (mut event, mut tx, _) = first_transaction();
+        assert_ne!(event.at.block, event.source_block);
+        let deposit = tx.inputs[0].previous_outpoint;
+        let fee = tx.inputs[1].previous_outpoint;
+        assert_eq!(event.retained_ordinary_input(&tx).unwrap(), fee);
+        event.ordinary = source(deposit).unwrap();
+        assert!(event.retained_ordinary_input(&tx).is_err());
+        tx.inputs[1].previous_outpoint = deposit;
+        tx.finalize();
+        event.tx = tx.id();
+        assert!(event.retained_ordinary_input(&tx).is_err());
     }
 
     #[test]

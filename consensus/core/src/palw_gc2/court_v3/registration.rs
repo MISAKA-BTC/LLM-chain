@@ -50,15 +50,24 @@ pub fn notice_frame_contract(profile: Gc2Profile) -> Option<(Activation, notice:
     Some((row.activation, row.bounds))
 }
 
+// Only admission owns a live Gc2Profile. Reopen the same activation
+// order against the original manifest when restoring a signed booking.
+// The serving pruning point is not the authenticated bootstrap.
+pub(crate) fn check_activation_order(bootstrap: u64, activation: u64, release: u64, accepted: u64) -> io::Result<()> {
+    if bootstrap >= activation || activation > release || release > accepted {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn check_profile(profile: Gc2Profile, daa: u64, entry: &Release) -> io::Result<()> {
     let a = entry.activation;
     let m = profile.manifest();
+    check_activation_order(m.bootstrap.daa_score, m.activation_daa, a.from_daa, daa)?;
     if profile.id() != a.profile
-        || daa < a.from_daa
         || !nonzero(&[a.network, a.genesis, a.profile, a.rules, a.checkpoint])
         || (m.network, m.genesis) != (a.network, a.genesis)
         || m.version != 2
-        || !profile.active_at(a.from_daa)
         || profile.minimal_activation_at(daa).is_some()
         || profile.public_minimal_activation_at(daa).is_some()
         || entry.context_limit == 0
@@ -321,6 +330,15 @@ fn open_signed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn court_admission_and_reopen_require_release_after_bootstrap_even_at_equal_clocks() {
+        check_activation_order(40, 41, 41, 41).unwrap();
+        check_activation_order(40, 41, 45, 52).unwrap();
+        for (activation, release, registered) in [(40, 41, 42), (41, 40, 42), (42, 41, 50), (41, 43, 42)] {
+            assert!(check_activation_order(40, activation, release, registered).is_err());
+        }
+    }
 
     #[test]
     fn stored_grant_rechecks_bound_every_vector_before_decode() {
