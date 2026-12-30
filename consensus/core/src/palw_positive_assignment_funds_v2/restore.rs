@@ -30,7 +30,7 @@ impl SelectedFundingV2 {
         if seen.is_empty() {
             return Ok(());
         }
-        if state.funded_escrows_v1().values().any(|e| e.settled_by.is_none() && seen.contains_key(&e.funding_outpoint)) {
+        if escrow_overlaps(state, |p| seen.contains_key(p)) {
             return Err(invalid("Assignment funding overlaps an escrow"));
         }
         let route = state.kernel_route_state_v1().ok_or_else(|| invalid("missing Assignment route"))?;

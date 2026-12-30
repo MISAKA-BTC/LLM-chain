@@ -403,9 +403,12 @@ enum Through {
     All,
 }
 
+fn escrow_overlaps(state: &crate::palw_state_v2::PalwChainStateV2, owns: impl Fn(&TransactionOutpoint) -> bool) -> bool {
+    state.funded_escrows_v1().values().any(|row| row.settled_by.is_none() && owns(&row.funding_outpoint))
+}
+
 pub(crate) fn foreign_funding_lock_v2(state: &crate::palw_state_v2::PalwChainStateV2, point: TransactionOutpoint) -> bool {
-    state.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some()
-        || state.funded_escrows_v1().values().any(|row| row.settled_by.is_none() && row.funding_outpoint == point)
+    state.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some() || escrow_overlaps(state, |p| *p == point)
 }
 
 impl SelectedFundingV2 {
@@ -418,12 +421,18 @@ impl SelectedFundingV2 {
         let mut spent = std::collections::HashSet::new();
         for row in Self::rows(state, through) {
             locks.record(row?, through, &mut spent, |point| {
-                if through == Through::All {
-                    foreign_funding_lock_v2(state, point)
-                } else {
-                    state.funded_escrows_v1().values().any(|old| old.settled_by.is_none() && old.funding_outpoint == point)
-                }
+                through == Through::All && state.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some()
             })?;
+        }
+        // Check all escrows once against the two sets we already own.
+        // Retaining paid accounts must not multiply escrow scans.
+        if (!spent.is_empty()
+            || !locks.assignment.is_empty()
+            || !locks.positive_case.is_empty()
+            || !locks.assignment_prover.is_empty())
+            && escrow_overlaps(state, |p| locks.contains_live(p) || spent.contains(p))
+        {
+            return Err(AssignmentFundsErrorV2::DuplicateLock);
         }
         Ok(locks)
     }

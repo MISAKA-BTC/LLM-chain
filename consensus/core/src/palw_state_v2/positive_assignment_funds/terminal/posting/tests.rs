@@ -612,6 +612,18 @@ fn selected_assignment_coin_requires_the_original_or_exact_paid_continuation_at_
     let after = selected_at(&b.state, event);
     read(&after, false).unwrap();
     assert!(SelectedFundingV2::read(&after).unwrap().assignment.contains_key(&next));
+    for point in [original, next] {
+        use crate::{palw_funded_escrow_v1::PalwFundedEscrowRowV1, palw_positive_assignment_funds_v2::AssignmentFundsErrorV2};
+        let mut overlap = after.clone();
+        let h = Hash64::from_u64_word;
+        let escrow = PalwFundedEscrowRowV1::fresh_v1(h(1), h(2), point, 170, h(3), h(4), 10, 100, true).unwrap();
+        overlap.funded_escrows.insert(escrow.contract_id, escrow);
+        assert_eq!(SelectedFundingV2::read(&overlap).err(), Some(AssignmentFundsErrorV2::DuplicateLock));
+        assert!(read(&overlap, false).is_err());
+        overlap.funded_escrows.remove(&h(1));
+        assert!(SelectedFundingV2::read(&overlap).is_ok());
+        read(&overlap, false).unwrap();
+    }
     // The selected tip may advance while this contract stays untouched.
     // Split the five-unit payment into independently keyed legs. Their
     // total and debit score must still describe one spend of the original.
