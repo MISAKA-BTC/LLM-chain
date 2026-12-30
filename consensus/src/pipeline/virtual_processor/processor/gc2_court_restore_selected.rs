@@ -500,7 +500,9 @@ impl<'a> History<'a> {
         contract: &Contract,
         through: u64,
     ) -> io::Result<()> {
-        if self.subject.is_some() || row.claim != book.times.claim || book.entries.is_empty() {
+        // A signed Publish is required even if no First consumed a deposit.
+        // Reconcile the material turns and failure cuts in either case.
+        if self.subject.is_some() || row.claim != book.times.claim || records.is_empty() {
             return Err(invalid("unexpected Court service history outside custody"));
         }
         let floor = self.selected.court_history_floor_v3();

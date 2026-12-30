@@ -596,6 +596,17 @@ fn check_frame(limits: court::Limits, old: u64, frame: u64, tail: u64, payout: u
     Ok(())
 }
 
+// First controls the dedicated deposit only. A closed Publish can still
+// carry paid material turns, a missed publication or a collection. Keep
+// the existing pre-lock exclusion for an empty, nonterminal journal.
+fn post_custody_history(row: &Selected, book: &Book, visit: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    if row.locked.is_none() && book.entries.is_empty() {
+        return Ok(());
+    }
+    liability::locked_cases(row, book)?;
+    visit()
+}
+
 impl State {
     /// UTXO trial, before removing the dedicated output. Invalid prefixes
     /// leave the output in its original owner's script and do not consume
@@ -630,8 +641,8 @@ impl State {
 
     /// Cold restore walks live material owners separately. After custody,
     /// the immutable docket can still own positive reserves, even if the
-    /// slot now belongs to a later generation. Check the retained ledger
-    /// before asking the physical history reader for any payment evidence.
+    /// slot now belongs to a later generation. A publication with no First
+    /// still needs the original material charges and recovery history.
     pub fn visit_gc2_post_custody_holds_v3(
         &self,
         mut visit: impl FnMut(Selected, &Book, &[Carrier], &Contract) -> io::Result<()>,
@@ -644,13 +655,7 @@ impl State {
             let j = decode(raw)?;
             let row = self.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
             let contract = history::check(route, &row, &j)?;
-            if j.book.entries.is_empty() {
-                continue;
-            }
-            // A released material cache does not discharge any provider.
-            // Unfinished paid cases cannot silently lose their live owner.
-            liability::locked_cases(&row, &j.book)?;
-            visit(row, &j.book, &j.accepted, &contract)?;
+            post_custody_history(&row, &j.book, || visit(row, &j.book, &j.accepted, &contract))?;
         }
         Ok(())
     }
@@ -782,4 +787,77 @@ pub(super) fn checked_through(route: &Route, row: &Selected, now: Observed) -> i
         return Err(invalid());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod post_custody_tests {
+    use super::*;
+
+    #[test]
+    fn released_publish_without_first_reopens_the_material_cut_and_retries_missing_history() {
+        let h = Hash64::from_u64_word;
+        let (mut book, _) = upload::test_filing_at(Some(Position { block: h(33), ms: 2001, group: 0, order: 1 }));
+        let observed = |block, ms| Observed { block, daa: 7, ms };
+        let lock = observed(h(44), book.times.limits.lock_ms);
+        let (certificate, at) = book.times.certified.unwrap();
+        let row = Selected {
+            reservation: book.scope.reservation,
+            claim: book.times.claim,
+            original: observed(book.times.original, book.times.limits.exec_ms),
+            work: h(41),
+            g14: Some((observed(h(42), book.times.limits.latest_g14_ms), h(43))),
+            certificate: Some((observed(at.block, at.ms), certificate)),
+            adverse: None,
+            missed: Some((observed(h(33), 2001), Failure::CertifiedUnsettled)),
+            locked: Some(lock),
+        };
+        // An unfinished funded First must still have its live owner.
+        assert!(post_custody_history(&row, &book, || panic!("unreleased deposit")).is_err());
+        book.entries.clear();
+        book.slots.clear();
+        book.spent.clear();
+        book.check_snapshot().unwrap();
+        let before = Selected { locked: None, ..row };
+        post_custody_history(&before, &book, || panic!("no terminal cut")).unwrap();
+        let missing = post_custody_history(&row, &book, || Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::WouldBlock);
+        let mut restored = None;
+        post_custody_history(&row, &book, || {
+            assert!(money::derive(&book)?.is_empty());
+            let mut account = court::MaterialAccount::default();
+            account.duties.insert(
+                h(48),
+                court::MaterialDuty {
+                    offence: h(49),
+                    bond: crate::palw_state_v2::PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(50), 0)),
+                    lot: 1,
+                    requested: observed(h(33), 2001),
+                    deadline_exclusive_daa: 8,
+                    reply: Some(observed(h(34), 2001)),
+                    inconclusive: None,
+                },
+            );
+            for (id, response, block, amount) in [(51, false, 33, 7), (52, true, 34, 3)] {
+                account.charges.insert(
+                    h(id),
+                    court::MaterialCharge {
+                        block: h(block),
+                        daa: 7,
+                        ms: 2001,
+                        response,
+                        reference: false,
+                        input: crate::tx::TransactionOutpoint::new(h(id + 10), 0),
+                        payer: h(47),
+                        amount,
+                    },
+                );
+            }
+            restored = liability::reconstruct(&row, book.times.limits, Some(lock), &account)?;
+            Ok(())
+        })
+        .unwrap();
+        let fixed = restored.unwrap();
+        assert_eq!((fixed.native_fees_at_cut, fixed.native_fees_after_cut, fixed.pending_at_cut), (7, 3, 1));
+        assert!(post_custody_history(&Selected { missed: None, ..row }, &book, || panic!("lost miss")).is_err());
+    }
 }
