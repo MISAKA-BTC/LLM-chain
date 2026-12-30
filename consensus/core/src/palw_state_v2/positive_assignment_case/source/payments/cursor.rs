@@ -35,11 +35,7 @@ pub(in crate::palw_state_v2::positive_assignment_case::source) fn bound(
     case_package(a, case, funds, before, refund_before, &auth, &c)
 }
 
-fn original_reservation(a: &AssignmentRow, case: &CaseRow, funds: &FundingRow) -> bool {
-    funds.liability == case.liability
-        && case.reservation
-            == crate::palw_positive_assignment_material_v2::assigned_case_reservation_v2(a, funds.funding_origin, case, funds)
-}
+use crate::palw_positive_assignment_funds_v2::original_case_reservation_v2 as original_reservation;
 
 impl crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2 {
     fn matches_case_reservation(self, a: &AssignmentRow, case: &CaseRow, funds: &FundingRow) -> bool {

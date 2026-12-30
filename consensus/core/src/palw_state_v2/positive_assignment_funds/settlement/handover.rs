@@ -8,6 +8,30 @@ use misaka_palw_positive_contract::assignment::{
     rows::{AssignmentJournalFrameRow, AssignmentRoleAuthorizationV2, AssignmentStatusV2},
 };
 
+// A is not rewritten by op9. Read it from the selected prefix, never
+// from a later snapshot in which the poster may already have spent it.
+#[inline(never)]
+pub(super) fn check_case_source(
+    aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+    frame: &AssignmentJournalFrameRow,
+) -> Result<(), PalwStateV2Error> {
+    let read = |key: NativeRowKey| {
+        let key = (KERNEL_AUX_TABLE, key.encode());
+        native(&key.1, aux.get(&key).ok_or_else(mismatch)?)
+    };
+    let id = frame.header.assignment;
+    let NativeRowBody::AssignmentUse(used) = read(NativeRowKey::AssignmentUse(id))? else { return Err(mismatch()) };
+    let NativeRowBody::AssignmentFunding(poster) = read(NativeRowKey::AssignmentFunding(id))? else { return Err(mismatch()) };
+    let NativeRowBody::Funding(funds) = read(NativeRowKey::Funding(used.case))? else { return Err(mismatch()) };
+    if used.binding != (AcceptedMaterial { origin: frame.header.origin, digest: frame.header.id() })
+        || funds.funding_origin != frame.header.origin
+        || !crate::palw_positive_assignment_funds_v2::distinct_case_source_v2(&poster, &funds.payer_key, funds.original_outpoint)
+    {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
 // Borrow only the pending writes. Their keys are ordered by bond in a
 // snapshot, not by the order of the roles in the event.
 #[derive(Default)]
@@ -104,9 +128,8 @@ impl<'a> Handover<'a> {
         let NativeRowBody::Funding(funds) = fresh(entries.get(at + 1))? else { return Err(mismatch()) };
         misaka_palw_positive_contract::rows::validate_bundle_links(&index, &result, &case, &funds).map_err(|_| mismatch())?;
         funds.consent.validate(&result.result, &case.service, &funds.basis, event.accepted_daa).map_err(|_| mismatch())?;
-        if !crate::palw_positive_assignment_funds_v2::initial_case_state_v2(&a.bundle, &case, event)
-            || funds.current_outpoint != Some(funds.original_outpoint)
-            || funds.last_settlement.is_some()
+        if !crate::palw_positive_assignment_funds_v2::initial_case_state_v2(&a, &case, &funds, event)
+            || !crate::palw_positive_assignment_funds_v2::assignment_result_matches_v2(&a, &result, &case)
             || !crate::palw_positive_assignment_funds_v2::within_original_case_bounds_v2(&a.bundle, &case, &funds)
             || new != NativeRowBody::Assignment(a)
         {

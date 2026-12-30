@@ -111,11 +111,44 @@ pub fn assignment_refund_before_v2(retention: u64, window: u64, reserved: u64) -
     retention.checked_add(window).filter(|&end| end > retention && end <= reserved)
 }
 
+/// Immutable Open commitments survive later changes to the Case and its funding cursor.
+pub(crate) fn assignment_result_matches_v2(
+    assignment: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    result: &misaka_palw_positive_contract::rows::ResultRow,
+    case: &misaka_palw_positive_contract::rows::CaseRow,
+) -> bool {
+    result.origin.accepted_daa < assignment.bundle.terms.result_before_daa
+        && result.result.job == assignment.job
+        && result.result.input == assignment.input
+        && result.result.registered_class == assignment.bundle.terms.registered_class
+        && result.miner_key == assignment.worker_key
+        && result.result.scope.ruleset == assignment.bundle.terms.ruleset
+        && result.result.scope.network == assignment.bundle.terms.network
+        && result.result.scope.branch.0 == assignment.bundle.terms.branch_anchor.0
+        && case.service.budget.witness_attempts <= assignment.prover_consent.max_attempts
+        && case.service.budget.witness_attempts <= assignment.source_consent.budget.witness_attempts
+        && result.policy == assignment.positive_policy
+        && result.fired_fork == assignment.fired_rules
+        && result.dependencies == assignment.dependencies
+        && result.role_assignment == (AcceptedMaterial { origin: assignment.origin, digest: assignment.id().0 })
+}
+
+pub(crate) fn original_case_reservation_v2(
+    a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    case: &misaka_palw_positive_contract::rows::CaseRow,
+    funds: &misaka_palw_positive_contract::rows::FundingRow,
+) -> bool {
+    funds.liability == case.liability
+        && case.reservation
+            == crate::palw_positive_assignment_material_v2::assigned_case_reservation_v2(a, funds.funding_origin, case, funds)
+}
+
 /// Only the op9 birth image is checked here. A snapshot may already
 /// contain later service, witness and Court decisions.
 pub(crate) fn initial_case_state_v2(
-    bundle: &AssignmentAdmissionBundleV2,
+    assignment: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
     case: &misaka_palw_positive_contract::rows::CaseRow,
+    funds: &misaka_palw_positive_contract::rows::FundingRow,
     origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
 ) -> bool {
     use misaka_palw_positive_contract::messages::{ClaimStatus, MinerDataStatus, WitnessStatus};
@@ -127,7 +160,17 @@ pub(crate) fn initial_case_state_v2(
         && case.usage == Default::default()
         && case.unresolved_fraud == 0
         && case.maturity_daa >= origin.accepted_daa
-        && case.maturity_daa < bundle.terms.reserve_until_daa
+        && case.maturity_daa < assignment.bundle.terms.reserve_until_daa
+        && funds.funding_origin == origin
+        && funds.current_outpoint == Some(funds.original_outpoint)
+        && funds.last_settlement.is_none()
+        && [funds.fee, funds.capital, funds.surplus].iter().all(|leg| leg.initial == leg.remaining)
+        && original_case_reservation_v2(assignment, case, funds)
+}
+
+/// At the BindResult edge the current A coin is still visible in both directions.
+pub(crate) fn distinct_case_source_v2(poster: &AssignmentFundingRow, payer: &[u8; PUBKEY_BYTES], point: NativeOutpoint) -> bool {
+    payer == &poster.payer_key && poster.original_outpoint != point && poster.current_outpoint != Some(point)
 }
 
 /// Reopen the bounds countersigned at Open against the initial C output,
@@ -1916,13 +1959,11 @@ pub(crate) fn qualify_accepted_case_funding_output_v2(
         || consent.payer != bundle.terms.payer
         || consent.payer != bounds.payer
         || principal(payer_key) != consent.payer
-        || payer_key != &assignment_funding.payer_key
+        || !distinct_case_source_v2(assignment_funding, payer_key, point)
         || result.miner != principal(&assignment.worker_key)
         || consent.refund_payload != bundle.terms.refund_payload
         || consent.refund_payload != bounds.refund_payload
         || Digest(kaspa_hashes::blake2b_512_address_payload(payer_key).as_bytes()) != consent.refund_payload
-        || assignment_funding.current_outpoint == Some(point)
-        || assignment_funding.original_outpoint == point
     {
         return Err(AssignmentFundsErrorV2::Payer);
     }

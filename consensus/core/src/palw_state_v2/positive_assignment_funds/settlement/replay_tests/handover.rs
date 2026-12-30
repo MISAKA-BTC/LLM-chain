@@ -726,13 +726,28 @@ fn three_signed_handovers_restore_each_personal_lock_in_all_six_same_daa_orders(
 }
 
 #[test]
+fn bind_result_rejects_a_different_payer_or_either_poster_coin_at_registration() {
+    use crate::palw_positive_assignment_funds_v2::{distinct_case_source_v2, tentative_tests::journal_fixture_for};
+    let key = *ml::generate_key_pair([2; 32]).verification_key.as_ref();
+    let (_, mut poster, ..) = journal_fixture_for(key);
+    let point = |index| NativeOutpoint { transaction: NativeHash64([92; 64]), index };
+    poster.current_outpoint = Some(point(1));
+    assert!(distinct_case_source_v2(&poster, &key, point(2)));
+    assert!(!distinct_case_source_v2(&poster, &key, point(1)));
+    assert!(!distinct_case_source_v2(&poster, &key, poster.original_outpoint));
+    let other = *ml::generate_key_pair([3; 32]).verification_key.as_ref();
+    assert!(!distinct_case_source_v2(&poster, &other, point(2)));
+}
+
+#[test]
 fn bind_result_reopens_the_original_assignment_and_case_coin_before_replaying_either_edge() {
     use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture_for;
-    use crate::palw_positive_rows_v2::tests::signed_bundle_with_refund;
+    use crate::palw_positive_rows_v2::tests::signed_bundle_for_assignment;
     use misaka_palw_positive_contract::assignment::rows::AssignmentUseRow;
     use misaka_palw_positive_contract::messages::{ClaimStatus, MinerDataStatus, WitnessStatus};
-    let (index, mut result, mut case, mut funds, ..) = signed_bundle_with_refund(1, true);
-    let (a, ..) = journal_fixture_for(funds.payer_key);
+    let (mut a, poster, ..) = journal_fixture_for(*ml::generate_key_pair([2; 32]).verification_key.as_ref());
+    a.worker_key = *ml::generate_key_pair([1; 32]).verification_key.as_ref();
+    let (index, mut result, mut case, mut funds, ..) = signed_bundle_for_assignment(1, true, Some(&a));
     let payload =
         encode_assignment_open_v2(&[1; 17], &[2, 0, 1, 0, 8, 7], [&[7; 32], &[8; 15]], AssignmentOpenLimitsV2::within_payload(1024))
             .unwrap();
@@ -746,13 +761,13 @@ fn bind_result_reopens_the_original_assignment_and_case_coin_before_replaying_ei
     };
     result.origin = event;
     case.last_event = event;
-    case.reservation.origin = event;
     case.status = ClaimStatus::ResultCommitted;
     case.miner_data = MinerDataStatus::NotRequested;
     case.witness_status = WitnessStatus::Building;
     case.positive_witness = None;
     case.usage = Default::default();
     funds.funding_origin = event;
+    case.reservation = crate::palw_positive_assignment_material_v2::assigned_case_reservation_v2(&a, event, &case, &funds);
     funds.last_settlement = None;
     let fits = |f: &misaka_palw_positive_contract::rows::FundingRow| {
         crate::palw_positive_assignment_funds_v2::within_original_case_bounds_v2(&a.bundle, &case, f)
@@ -788,7 +803,7 @@ fn bind_result_reopens_the_original_assignment_and_case_coin_before_replaying_ei
             write(None, Body::Result(result)),
             write(None, Body::ClaimIndex(index)),
             write(None, Body::Case(case)),
-            write(None, Body::Funding(funds)),
+            write(None, Body::Funding(funds.clone())),
             write(None, Body::AssignmentJournalFrame(frame)),
             write(Some(Body::AssignmentJournalHead(head)), Body::AssignmentJournalHead(tail)),
         ],
@@ -799,6 +814,33 @@ fn bind_result_reopens_the_original_assignment_and_case_coin_before_replaying_ei
         broken.entries.remove(i);
         assert!(check_delta(&broken).is_err(), "omitted op9 row {i}");
     }
+    // These changes preserve local shape and the sum of every leg.
+    for slot in 0..3 {
+        let mut broken = delta.clone();
+        mutate(&mut broken.entries[5], |r| {
+            let Body::Funding(f) = r else { panic!() };
+            let leg = match slot {
+                0 => &mut f.fee,
+                1 => &mut f.capital,
+                _ => &mut f.surplus,
+            };
+            leg.remaining -= 1;
+            leg.burned += 1;
+        });
+        assert!(check_delta(&broken).is_err());
+    }
+    let mut wrong = delta.clone();
+    mutate(&mut wrong.entries[2], |r| {
+        let Body::Result(result) = r else { panic!() };
+        result.role_assignment.digest.0[0] ^= 1;
+    });
+    assert!(check_delta(&wrong).is_err());
+    let mut wrong = delta.clone();
+    mutate(&mut wrong.entries[4], |r| {
+        let Body::Case(c) = r else { panic!() };
+        c.reservation.digest.0[0] ^= 1;
+    });
+    assert!(check_delta(&wrong).is_err());
     let mut wrong = delta.clone();
     mutate(&mut wrong.entries[5], |r| {
         let Body::Funding(f) = r else { panic!() };
@@ -817,6 +859,10 @@ fn bind_result_reopens_the_original_assignment_and_case_coin_before_replaying_ei
     let mut rows = PositiveAuxRowsV2::new();
     insert(&mut rows, Body::AssignmentJournalHead(head));
     insert(&mut rows, Body::AssignmentJournalFrame(opening));
+    insert(&mut rows, Body::AssignmentUse(used));
+    insert(&mut rows, Body::Funding(funds));
+    assert!(check_selected_frame(&rows, &frame).is_err());
+    insert(&mut rows, Body::AssignmentFunding(poster));
     check_selected_frame(&rows, &frame).unwrap();
     rows.remove(&(KERNEL_AUX_TABLE, NativeRowKey::AssignmentJournalFrame { assignment: used.assignment, ordinal: 0 }.encode()));
     assert!(check_selected_frame(&rows, &frame).is_err());

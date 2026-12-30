@@ -253,7 +253,11 @@ pub(super) fn check_selected_frame(
             }
             return check_preceding_frame(aux, frame);
         }
-        Kind::BindResult | Kind::JoinProver | Kind::MetadataReceipt => return check_preceding_frame(aux, frame),
+        Kind::BindResult => {
+            handover::check_case_source(aux, frame)?;
+            return check_preceding_frame(aux, frame);
+        }
+        Kind::JoinProver | Kind::MetadataReceipt => return check_preceding_frame(aux, frame),
         Kind::Settlement => {}
         _ => return Ok(()),
     }

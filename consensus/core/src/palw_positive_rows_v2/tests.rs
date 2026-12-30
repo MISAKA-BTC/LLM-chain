@@ -498,7 +498,16 @@ pub(super) fn signed_bundle_for_relations(mandatory: u64) -> (ClaimIndexRow, Res
 }
 
 pub(crate) fn signed_bundle_with_refund(
-    mandatory: u64, native: bool,
+    mandatory: u64,
+    native: bool,
+) -> (ClaimIndexRow, ResultRow, CaseRow, FundingRow, WitnessRow, CoverageRow) {
+    signed_bundle_for_assignment(mandatory, native, None)
+}
+
+pub(crate) fn signed_bundle_for_assignment(
+    mandatory: u64,
+    native: bool,
+    assignment: Option<&misaka_palw_positive_contract::assignment::rows::AssignmentRow>,
 ) -> (ClaimIndexRow, ResultRow, CaseRow, FundingRow, WitnessRow, CoverageRow) {
     use libcrux_ml_dsa::ml_dsa_87::*;
     use misaka_palw_positive_contract::funding::*;
@@ -510,11 +519,19 @@ pub(crate) fn signed_bundle_with_refund(
     let miner = generate_key_pair([1; 32]);
     let payer = generate_key_pair([2; 32]);
     let panel = generate_key_pair([3; 32]);
-    let policy = d(31);
-    let fired_fork = d(32);
+    let (policy, fired_fork, dependencies, role_assignment) = if let Some(a) = assignment {
+        r.scope.network = a.bundle.terms.network;
+        r.scope.branch = Digest(a.bundle.terms.branch_anchor.0);
+        r.registered_class = a.bundle.terms.registered_class;
+        r.job = a.job;
+        r.input = a.input;
+        (a.positive_policy, a.fired_rules, a.dependencies, AcceptedMaterial { origin: a.origin, digest: a.id().0 })
+    } else {
+        (d(31), d(32), material(), material())
+    };
     r.scope.ruleset = misaka_palw_positive_contract::native::ruleset_id(fired_fork, policy);
     r.miner = principal(miner.verification_key.as_ref());
-    r.dependencies = material().digest;
+    r.dependencies = dependencies.digest;
     let mut service = MinerServiceContract {
         version: 2,
         revision: 1,
@@ -570,8 +587,8 @@ pub(crate) fn signed_bundle_with_refund(
         policy,
         fired_fork,
         funding_scope: consent.scope,
-        dependencies: material(),
-        role_assignment: material(),
+        dependencies,
+        role_assignment,
         result: r.clone(),
     };
     let point = NativeOutpoint { transaction: origin().carrier_transaction, index: 1 };

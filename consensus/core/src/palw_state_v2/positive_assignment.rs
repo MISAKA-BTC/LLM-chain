@@ -985,12 +985,8 @@ impl TransitionBuilder<'_> {
         if self.assignment_row_v2(id)?.as_ref() != Some(expected)
             || expected.status != AssignmentStatusV2::Open
             || ctx.daa_score >= expected.bundle.terms.result_before_daa
-            || !crate::palw_positive_assignment_funds_v2::initial_case_state_v2(&expected.bundle, &plan.case, origin)
-            || plan.result.policy != expected.positive_policy
-            || plan.result.fired_fork != expected.fired_rules
-            || plan.result.dependencies != expected.dependencies
-            || plan.result.miner_key != expected.worker_key
-            || plan.result.role_assignment != (AcceptedMaterial { origin: expected.origin, digest: id.0 })
+            || !crate::palw_positive_assignment_funds_v2::initial_case_state_v2(expected, &plan.case, &plan.funding, origin)
+            || !crate::palw_positive_assignment_funds_v2::assignment_result_matches_v2(expected, &plan.result, &plan.case)
         {
             return Err(refusal("Assignment is stale, expired, consumed or differently bound"));
         }
@@ -1034,11 +1030,8 @@ impl TransitionBuilder<'_> {
         .map_err(refusal)?;
         if plan.funding.payer_key != a_funding.payer_key
             || plan.funding.original_outpoint != output.outpoint()
-            || plan.funding.current_outpoint != Some(output.outpoint())
             || plan.funding.initial_locked != output.amount()
             || [plan.funding.fee, plan.funding.capital, plan.funding.surplus] != output.initial_legs()[1..]
-            || plan.funding.liability != plan.case.liability
-            || plan.funding.last_settlement.is_some()
         {
             return Err(refusal("initial Case funding differs from the actual funded carrier"));
         }
@@ -1048,12 +1041,6 @@ impl TransitionBuilder<'_> {
         horizon
             .check_case_maturity_v2(ctx.daa_score, plan.case.maturity_daa, material.assignment_policy.refund_window_daa)
             .map_err(refusal)?;
-        if plan.case.reservation
-            != crate::palw_positive_assignment_material_v2::assigned_case_reservation_v2(expected, origin, &plan.case, &plan.funding)
-        {
-            return Err(refusal("Case reservation does not carry the original Assignment custody and literal funding"));
-        }
-
         let head = self.assignment_head_v2(id)?;
         let policy = &material.assignment_policy;
         self.check_assignment_next_journal_extent_v2(

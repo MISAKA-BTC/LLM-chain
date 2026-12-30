@@ -537,19 +537,7 @@ impl Reader<'_> {
         let case = self.case(row.case)?;
         if case.result != row.result
             || result.origin != row.origin
-            || result.result.job != assignment.job
-            || result.result.input != assignment.input
-            || result.result.registered_class != assignment.bundle.terms.registered_class
-            || result.miner_key != assignment.worker_key
-            || result.result.scope.ruleset != assignment.bundle.terms.ruleset
-            || result.result.scope.network != assignment.bundle.terms.network
-            || result.result.scope.branch.0 != assignment.bundle.terms.branch_anchor.0
-            || case.service.budget.witness_attempts > assignment.prover_consent.max_attempts
-            || case.service.budget.witness_attempts > assignment.source_consent.budget.witness_attempts
-            || result.policy != assignment.positive_policy
-            || result.fired_fork != assignment.fired_rules
-            || result.dependencies != assignment.dependencies
-            || result.role_assignment != (AcceptedMaterial { origin: assignment.origin, digest: assignment.id().0 })
+            || !crate::palw_positive_assignment_funds_v2::assignment_result_matches_v2(&assignment, &result, &case)
         {
             return inconsistent();
         }
@@ -557,7 +545,9 @@ impl Reader<'_> {
         let cutoff = case.service.deadline.min(assignment.source_consent.service_before_daa);
         let (source_frames, original) =
             self.assigned_source_payments(row, principal(&assignment.worker_key), case.usage.fee, case.last_event, cutoff, carriers)?;
-        if !crate::palw_positive_assignment_funds_v2::within_original_case_bounds_v2(&assignment.bundle, &case, &original) {
+        if !crate::palw_positive_assignment_funds_v2::within_original_case_bounds_v2(&assignment.bundle, &case, &original)
+            || !crate::palw_positive_assignment_funds_v2::original_case_reservation_v2(&assignment, &case, &original)
+        {
             return inconsistent();
         }
         check_case_journal_floor(self.journal(row.case)?.sequence, source_frames, case.usage.witness_attempts)?;
