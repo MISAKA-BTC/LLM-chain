@@ -269,7 +269,9 @@ impl Guard {
         let mut rechecked = false;
         self.publish_under_marker(issue, confirm, &mut rechecked).inspect_err(|error| {
             let temporary = rechecked && matches!(Wait::classify(error), Some(Wait::Memory | Wait::Storage));
-            if !temporary || self.published.load(Ordering::Acquire) || self.is_held() {
+            if self.published.load(Ordering::Acquire) {
+                self.withdraw_writer();
+            } else if !temporary || self.is_held() {
                 self.held.store(true, Ordering::Release);
                 self.withdraw_companion();
             }
@@ -1253,6 +1255,8 @@ fn a_committed_selection_veto_releases_the_recovered_companion_lease_and_never_r
     assert!(q.veto(false, || panic!("a new selection cannot reissue the lease")).is_none());
     assert!(q.publish_checked_companion(|| Ok(())).is_err());
     // A read failure alone is neither lost custody nor a consensus fault.
+    assert_eq!(q.observe_idle().unwrap().0, super::idle::Observation::Held);
+    assert!(q.permit().is_err());
     assert!(current.join(HEALTHY).exists());
     assert!(!current.join("lost-custody-v1").exists());
     // A later proven fault still has to persist its stop before restart.

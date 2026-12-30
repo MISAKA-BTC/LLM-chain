@@ -255,7 +255,10 @@ impl Guard {
 
     pub(super) fn check_custody(&self) -> io::Result<()> {
         if self.published.load(Ordering::Acquire) {
-            if self.is_held() {
+            // A selection veto drops the lease but leaves the original
+            // marker in place. Monitor that marker and the archived inputs
+            // until a real stop or loss requires stopped-reader custody.
+            if self.custody_stopped() {
                 self.observe_stopped_custody();
             } else {
                 // healthy() latches even on an I/O error. Persist below so a

@@ -49,8 +49,7 @@ impl Veto<'_> {
     // Called at the irreversible commit boundary, never when a candidate
     // can still be dropped. Do not wait for signers under virtual locks.
     pub(crate) fn withdraw(self) -> io::Error {
-        self.owner.held.store(true, Ordering::Release);
-        self.owner.withdraw_companion();
+        self.owner.withdraw_writer();
         if self.fault {
             // The native fault receipt is retained by the selected ledger.
             // Keep the existing custody marker stopped across a later reorg.
@@ -115,6 +114,84 @@ fn an_unpublished_or_staging_processor_cannot_withdraw_the_checked_owner() {
     drop(active);
     assert!(!binding.owns(&staged));
     assert!(binding.bind(&staged).is_err());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_selection_hold_survives_idle_without_inventing_a_custody_loss_or_reissuing_the_lease() {
+    use super::{File, HEALTHY, companion, idle::Observation, tests::local};
+    for publication in [false, true] {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(d.path());
+        q.seal(true).unwrap();
+        q.publish_companion().unwrap();
+        let reader = File::open(q.evidence.join(companion::OWNER)).unwrap();
+        if publication {
+            assert!(q.publish_writer(|| Err(io::ErrorKind::StorageFull.into())).is_err());
+        } else {
+            drop(q.veto(false, || Err(io::ErrorKind::WouldBlock.into())).unwrap().withdraw());
+        }
+        reader.try_lock_shared().unwrap();
+        for _ in 0..2 {
+            assert_eq!(q.observe_idle().unwrap().0, Observation::Held);
+            assert!(q.permit().is_err());
+            assert!(q.publish_writer(|| panic!("withdrawn issuer cannot restart")).is_err());
+            assert!(q.evidence.join(HEALTHY).is_file());
+            assert!(!q.evidence.join("stopped-v1").exists());
+            assert!(!q.evidence.join("lost-custody-v1").exists());
+        }
+        drop(reader);
+        drop(q);
+        let reopened = local(d.path());
+        assert!(reopened.healthy(true).unwrap());
+        assert!(reopened.permit().is_err());
+        reopened.seal_publication().unwrap();
+        let mut checked = false;
+        reopened
+            .publish_writer(|| {
+                checked = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(checked);
+        drop(reopened.permit().unwrap());
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_withdrawn_writer_still_retains_real_conflicts_and_detects_replaced_originals() {
+    use super::{HEALTHY, ManifestV1, companion, fs, idle::Observation, tests::local};
+    for cause in [HEALTHY, companion::OWNER, "conflict"] {
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let active = d.path().join("active");
+        fs::create_dir(&active).unwrap();
+        let q = local(&active);
+        q.seal(true).unwrap();
+        q.publish_companion().unwrap();
+        drop(q.veto(false, || Err(io::ErrorKind::WouldBlock.into())).unwrap().withdraw());
+        if cause == "conflict" {
+            let rejected = ManifestV1 { expires_ms: q.manifest.expires_ms + 1, ..q.manifest };
+            q.stop_conflict(q.manifest, rejected).unwrap();
+            let original = active.join(format!("conflicting-manifest-{}", rejected.digest().unwrap()));
+            assert_eq!(fs::read(original).unwrap(), borsh::to_vec(&(q.manifest, rejected)).unwrap());
+        } else {
+            let path = active.join(cause);
+            let displaced = d.path().join("saved");
+            fs::rename(&path, &displaced).unwrap();
+            fs::copy(displaced, path).unwrap();
+        }
+        assert_eq!(q.observe_idle().unwrap().0, Observation::Held);
+        assert!(q.permit().is_err() && active.join("stopped-v1").exists());
+        let loss = active.join("lost-custody-v1");
+        if cause == "conflict" {
+            assert!(!loss.exists());
+        } else {
+            assert_eq!(fs::read(loss).unwrap(), borsh::to_vec(&q.manifest).unwrap());
+        }
+        drop(q);
+        assert!(!local(&active).healthy(true).unwrap());
+    }
 }
 
 #[cfg(all(test, unix))]

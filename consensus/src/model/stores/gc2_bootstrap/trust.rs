@@ -100,6 +100,9 @@ pub(super) struct Guard {
     evidence: PathBuf,
     clock: Mutex<Clock>,
     held: AtomicBool,
+    // Irreversible for this process. A rejected selected view revokes
+    // both writers without asserting that a stopped marker was persisted.
+    writer_withdrawn: AtomicBool,
     review: Option<review::Request>,
     archived: Option<review::Archive>,
     history: Vec<review::Archive>,
@@ -208,6 +211,7 @@ fn open_guard(
             retry_status: None,
         }),
         held: AtomicBool::new(retained_conflict),
+        writer_withdrawn: AtomicBool::new(false),
         review: input.recovery_review.clone().filter(|_| archived.is_none()),
         archived,
         history,
@@ -238,8 +242,17 @@ fn open_guard(
 }
 
 impl Guard {
-    pub(super) fn is_held(&self) -> bool {
+    fn custody_stopped(&self) -> bool {
         self.corrected.is_some() || self.held.load(Ordering::Acquire)
+    }
+
+    pub(super) fn is_held(&self) -> bool {
+        self.custody_stopped() || self.writer_withdrawn.load(Ordering::Acquire)
+    }
+
+    fn withdraw_writer(&self) {
+        self.writer_withdrawn.store(true, Ordering::Release);
+        self.withdraw_companion();
     }
 
     fn healthy(&self, initial: bool) -> io::Result<bool> {
@@ -999,6 +1012,7 @@ mod tests {
                 retry_status: None,
             }),
             held: AtomicBool::new(false),
+            writer_withdrawn: AtomicBool::new(false),
             review: None,
             archived: None,
             history: Vec::new(),
