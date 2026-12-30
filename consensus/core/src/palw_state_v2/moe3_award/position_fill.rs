@@ -115,7 +115,6 @@ pub(super) fn resolve(
     award: &AwardReceipt,
     issuance: Option<minimal_review::PositionOrigin>,
 ) -> Result<Option<WalletCredit>, &'static str> {
-    use crate::palw_state_v2::{fast_jobs, gc2_original_receipt as original, gc2_protocol_profile, qf1_terminal_court as court};
     resolve_at_fill(route, claim, award, issuance, None)
 }
 
@@ -143,6 +142,7 @@ pub(super) fn resolve_at_fill(
     issuance: Option<minimal_review::PositionOrigin>,
     fill_daa: Option<u64>,
 ) -> Result<Option<WalletCredit>, &'static str> {
+    use crate::palw_state_v2::{fast_jobs, gc2_original_receipt as original, gc2_protocol_profile, qf1_terminal_court as court};
     const BAD: &str = "MOE3 award differs from original Job or Final beneficiary";
     if issuance.is_none() && !route.aux.contains_key(&(TABLE, [original::SOURCE_PREFIX, claim.as_byte_slice()].concat())) {
         if route.aux.contains_key(&(TABLE, [original::PREFIX, claim.as_byte_slice()].concat())) { return Err(BAD); }
