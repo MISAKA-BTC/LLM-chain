@@ -1818,3 +1818,20 @@ GPT-6.3 Astra。合成入力のみ。主・Court・復旧のimplement（xhigh）
 | 213 資料要求 review | `3585a456ce0fbc5e143f1c8d2810e4e5cd4441ff37e15a84fcba492414bdb9f9` | 0 | 0（0） | 0 | プレビューのみ |
 
 課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。
+
+## 214　C口返金と履歴件数、立証者の実支払、復旧区間の署名対象
+
+GPT-6.3 Astra。合成入力のみ。主・Court・復旧のimplement（xhigh）、Case履歴のinvestigate（high）と、各担当の別会話のreview（high）。共通予算残5.092032米ドルに対し必要な予約額5.25米ドルのため全8件ともプレビューのみ。各入力とSHA256の一致を再照合。回答・採用なし。[手元での実装・回帰作成](t13-implementation-finish92-handoff.md#handoff214)と独立監査を区別する。
+
+| 担当と工程 | SHA256 | 入力 | 出力（推論） | 推定米ドル | 状態 |
+|---|---|---:|---:|---:|---|
+| 214 主 implement | `7346e2177a282f7145732f3bffa4f25f760591ab28300f923ec632bf9064cc35` | 0 | 0（0） | 0 | プレビューのみ |
+| 214 主 review | `a10769f51cfefad818577a1a19efe344a275831c558ddcc2bd9b8df4205ec51b` | 0 | 0（0） | 0 | プレビューのみ |
+| 214 Court implement | `e5de159efe55256968f2cf437c7ea85c63e91cf42df8fb3da24fa0af41c4a650` | 0 | 0（0） | 0 | プレビューのみ |
+| 214 Court review | `f753bbed8a95794fba419e719babbe425c626326bb9c2d946bfb7c461cb36d0e` | 0 | 0（0） | 0 | プレビューのみ |
+| 214 復旧 implement | `9fc4f3221d63d3f1ea520c00d74d67ccf4fe8cff8d21019b760bdff51641fb88` | 0 | 0（0） | 0 | プレビューのみ |
+| 214 復旧 review | `917fa688f2ce70c744fdfb2a2c760db288efe148f7e9376375398f802e53d103` | 0 | 0（0） | 0 | プレビューのみ |
+| 214 Case履歴 investigate | `473df5be75d845016f3ec43d931468259eec54826bd2637a6d2cb01be348ef96` | 0 | 0（0） | 0 | プレビューのみ |
+| 214 Case履歴 review | `b9a562ec6e0b620a66931271aac8104a636e3ae1eb850f7455d259d439c20d4e` | 0 | 0（0） | 0 | プレビューのみ |
+
+課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。

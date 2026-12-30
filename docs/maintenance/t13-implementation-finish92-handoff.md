@@ -2438,3 +2438,28 @@ kaspad/Cargo.tomlは既定でevmを含む。config/params.rsの標準DevnetはDA
 ### 検査と分担
 
 `a511bed7a7` からRust 15ファイル +550/−67、新規回帰7件。DB・wire・署名形式や台帳の追加なし。累積構文確認はLLMarket Rust 924、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。差分検査と統合先LLMarket `6172117cb8`、Studio `44faee8` への仮マージは競合なし。Studioは `0a3d95b` のまま。AGENTS.mdの既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビューのみ。型検査、ビルド、回帰実行、実動、R19独立監査、R63資源実測、R66性能は①が担当。公開操作・送金・配備・pushなし。
+
+<a id="handoff214"></a>
+## 第214回　C口の返金と履歴件数、立証者の実支払、復旧区間の署名対象
+
+実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。要修正3群の判定を維持。[①の全46行・TB1追加6群](t13-recovery-closure-drill.md#funds214)は未実行。
+
+### R01系9件
+
+`900abca7d6`。A・C・JのUTXO復元に使う原資と現出力の照合を切り出し、C口の資料参照、Projection::begin、部分支払の前後、両IBDで使用する。原資と最後の実支払、Caseの履歴末尾、責任が食い違えば支払を拒否。既払いを原資へ戻さず、応答費以外の先行引出しも拒否する。終了専用のChangesでは、役務支払がゼロでも元の費目ごとに本人・原資・既返金額から一回消費IDと返金額を再照合する。後続のCase・JournalHeadの一時書換えも許さない。
+
+新規回帰 `full_case_refund_only_requires_an_intact_selected_journal_and_all_original_legs`、拡張 `live_source_read_and_payment_require_the_same_creation_point_after_rotation`、`case_payment_reopens_the_same_pre_event_head_on_attach_and_detach`、`full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_receipts`。 `ecd9d46f08` の復元検査は実在する要求・応答・部分支払の取引数と試行開始数から必要なCase履歴件数の下限を算出。回帰 `assigned_case_journal_covers_bind_source_carriers_and_all_witness_openings`。
+
+RFC-0010 §11.1では新規Openのwireとdomainが未割当。旧r1の部分支払はCase・JournalHeadを更新し、Fullは別の終了記録を要する。r1の単独差分から終端返金を許可しない。今回の専用回帰は返金の書込み、撤回・再適用を対象とし、承認原本を代替しない。三者の署名付き目録、交代順、終了予約、受取原本の生成、J実支出、版付き受付からブロック全体の再生・両IBDへの接続が残る。
+
+### R06系5件
+
+`bb1442c7d9`。GC2のpayment::observeで実支払と元Claimの資料拘束・未交付残分・解放と再利用期限を照合。復元では同じブロックの受領確定が実coinbaseより先行した場合も拒否する。回帰 `reporter_material_retains_the_original_claim_remaining_debt_and_physical_release`、拡張 `expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase` と `rooted_finder_payment_keeps_its_claim_and_material_hold_through_actual_drain_and_expiry`。保管者別の全期間履行、失権、外部原資から回収lotへの認証は未完。
+
+### R05・R17
+
+`68958ffdb7`。独立審査と再起動後のwriter判定では承認済みの保護履歴に含まれる署名対象をまとめ、中間点の選択状態から同じ未払予約を再照合する。保護区間より古い原本や選択を外れた予約を一律に要求しない。回帰 `intermediate_signed_point_reopens_one_exact_pending_lock_per_payment_across_generations` と `only_retained_intermediate_signatures_need_an_additional_reader_and_missing_history_holds`。独立承認、既払原本・再計算器、発効表、原因別解除と全writer復帰は未完。
+
+### 検査と統合
+
+`9b20693f1a` からRust 23ファイル +693/−132、新規回帰5件。新しい残高台帳、UTXO種別、署名形式、DB・wire変更なし。累積構文確認はLLMarket Rust 925、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。LLMarket `6172117cb8`、Studio `44faee8` への仮マージは競合なし。Studio専用枝は `0a3d95b`。AGENTS.mdの既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビューのみ。①は型検査・ビルド・対象回帰・実動、R19独立監査、R63資源実測、R66性能を別判定。EVM非搭載での全工程は未実証。公開操作・実資金操作・配備・pushなし。
