@@ -115,3 +115,51 @@ fn case_registration_verifies_only_the_exact_all_unlock_and_storage_commitment()
     signed.set_mass(signed.mass() + 1);
     assert!(carrier.verify_signed(&signed).is_err());
 }
+
+#[test]
+fn case_paid_registration_reopens_the_actual_fee_coin_without_repricing() {
+    let params = SIMNET_PARAMS;
+    let keys = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([30; 32]);
+    let (request, mut coin) = fixture(&params, keys.verification_key.as_ref());
+    for amount in [coin.amount, request.metadata] {
+        coin.amount = amount;
+        let carrier = request.quote(point(6), &coin).unwrap();
+        let sig =
+            libcrux_ml_dsa::ml_dsa_87::sign(&keys.signing_key, carrier.signing_hash().as_byte_slice(), MLDSA87_TX_CONTEXT, [27; 32])
+                .unwrap();
+        let mut bytes = sig.as_ref().to_vec();
+        bytes.push(SIG_HASH_ALL.to_u8());
+        let mut tx = carrier.transaction().clone();
+        tx.inputs[0].signature_script = ScriptBuilder::new().add_data(&bytes).unwrap().add_data(request.key).unwrap().drain();
+        tx.finalize();
+        let replay = |signed: &Transaction, coin: &UtxoEntry| {
+            case::spent_fee(&params, request.now, signed, std::slice::from_ref(coin), request.metadata, request.excluded)
+        };
+        assert_eq!(replay(&tx, &coin).unwrap(), carrier.fees);
+        assert!(case::spent_fee(&params, request.now, &tx, &[], request.metadata, request.excluded).is_err());
+        assert!(
+            case::spent_fee(&params, request.now, &tx, std::slice::from_ref(&coin), request.metadata + 1, request.excluded).is_err()
+        );
+        assert!(case::spent_fee(&params, request.now, &tx, std::slice::from_ref(&coin), request.metadata, [point(6); 5]).is_err());
+        let mut mismatch = coin.clone();
+        mismatch.block_daa_score = request.now + 1;
+        assert!(replay(&tx, &mismatch).is_err());
+        let mut mismatch = coin.clone();
+        mismatch.amount += 1;
+        assert!(replay(&tx, &mismatch).is_err());
+        mismatch = coin.clone();
+        mismatch.script_public_key = p2pkh_mldsa87_spk(&[11; 64]);
+        assert!(replay(&tx, &mismatch).is_err());
+        let changed = tx.clone();
+        changed.set_mass(tx.mass() + 1);
+        assert!(replay(&changed, &coin).is_err());
+        let mut changed = tx.clone();
+        changed.inputs[0].signature_script[3] ^= 1;
+        assert!(replay(&changed, &coin).is_err());
+        if !tx.outputs.is_empty() {
+            tx.outputs[0].script_public_key = mismatch.script_public_key;
+            tx.finalize();
+            assert!(replay(&tx, &coin).is_err());
+        }
+    }
+}

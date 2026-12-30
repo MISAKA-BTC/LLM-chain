@@ -526,8 +526,8 @@ mod tests {
 mod relay;
 pub use relay::{
     AssignmentRefundDraft, AssignmentRefundFees, AssignmentRefundReceipt, AssignmentRefundSpend, AssignmentRegistrationPlan,
-    CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration, CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2,
+    CasePaymentFees, CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration, CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2,
     SavedAssignmentRegistration, check_selected_case_payment, check_selected_scoped_case_payment,
-    check_selected_scoped_case_payment_with_fee, plan_assignment_refund, plan_assignment_registration, resume_assignment_refund,
-    selected_assignment_refund_receipt,
+    check_selected_scoped_case_payment_with_fee, check_selected_scoped_case_payment_with_fees, plan_assignment_refund,
+    plan_assignment_registration, resume_assignment_refund, selected_assignment_refund_receipt,
 };

@@ -3,6 +3,7 @@
 use super::selected::fee::{discover, ordinary};
 use super::*;
 use crate::positive_source::selected_fee_coin;
+use kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1;
 use kaspa_consensus_core::{
     constants::MAX_SOMPI,
     hashing::{
@@ -17,6 +18,7 @@ use kaspa_consensus_core::{
     tx::PopulatedTransaction,
 };
 use kaspa_hashes::blake2b_512_address_payload;
+use kaspa_rpc_core::RpcHeader;
 use kaspa_txscript::{MLDSA87_TX_CONTEXT, script_builder::ScriptBuilder, verify_mldsa87_with_context};
 
 fn invalid() -> io::Error {
@@ -318,7 +320,37 @@ impl CaseRelayPlan {
     }
 }
 
+fn checkpoint_missing() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, "selected payment requires its original committed parent")
+}
+
+// Header H commits the state of its selected parent. Do not silently
+// replace an unavailable historical checkpoint with the latest state.
+async fn checkpoint(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    block: Hash64,
+) -> io::Result<(PalwStateCarriageVerifiedV1, RpcHeader)> {
+    let raw = client.get_block(block, false).await.map_err(|_| checkpoint_missing())?;
+    let info = raw.verbose_data.ok_or_else(checkpoint_missing)?;
+    if !info.is_chain_block
+        || info.hash != block
+        || raw.header.hash != block
+        || Header::try_from(&raw.header).map_err(|_| invalid())?.hash != block
+    {
+        return Err(checkpoint_missing());
+    }
+    let mut view = crate::state_carriage_rpc::fetch_pinned_carriage(client, params, block).await.map_err(|_| checkpoint_missing())?;
+    if view.parent != info.selected_parent_hash || view.committed_root != raw.header.palw_state_root {
+        return Err(checkpoint_missing());
+    }
+    // Only the decoded view is used below. Release the transfer buffer.
+    view.carriage = Vec::new();
+    Ok((view, raw.header))
+}
+
 mod assignment;
+pub(super) mod case;
 pub use assignment::{
     AssignmentRefundReceipt, AssignmentRefundSpend, AssignmentRegistrationPlan, SavedAssignmentRegistration,
     plan_assignment_registration, resume_assignment_refund, selected_assignment_refund_receipt,

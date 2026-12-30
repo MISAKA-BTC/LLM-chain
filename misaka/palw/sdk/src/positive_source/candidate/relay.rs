@@ -4,7 +4,10 @@ mod execution;
 mod poster;
 pub use poster::{AssignmentRefundDraft, AssignmentRefundFees, plan_assignment_refund};
 mod registration;
-pub use execution::{check_selected_case_payment, check_selected_scoped_case_payment, check_selected_scoped_case_payment_with_fee};
+pub use execution::{
+    CasePaymentFees, check_selected_case_payment, check_selected_scoped_case_payment, check_selected_scoped_case_payment_with_fee,
+    check_selected_scoped_case_payment_with_fees,
+};
 pub use misaka_palw_positive_contract::assignment::funding_relay::FUNDING_RELAY_REGISTER_CONTEXT_V2;
 pub use registration::{
     AssignmentRefundReceipt, AssignmentRefundSpend, AssignmentRegistrationPlan, CaseRelayRegistration, SavedAssignmentRegistration,
@@ -482,12 +485,16 @@ impl PaymentCandidate {
             accepted_blue_score: origin.accepted_blue_score,
             tx_ordinal: origin.accepted_tx_ordinal,
         };
-        accepted_carrier(client, params, report, s, &location, |carrier, tx| {
-            if let Some((expected, cap)) = saved {
-                execution::check_saved_carrier(expected, tx, fees, cap)?;
-            }
+        let pin = (report.query.selected_parent, s.import_epoch, s.generation);
+        accepted_with_inputs(client, params, pin, &location, saved.map(|_| 1), |carrier, tx, entries| {
             if carrier.as_bytes() != origin.carrier_block.0 || !funding_relay_carrier_matches_v2(&body, &tx.payload) {
                 return Err(held());
+            }
+            if let Some((expected, cap)) = saved {
+                execution::check_saved_carrier(expected, tx, fees, cap)?;
+                if registration::case::observed(params, s, auth, self.debit, external_fee.0, tx, &entries)? != fees {
+                    return Err(held());
+                }
             }
             Ok(())
         })

@@ -94,6 +94,14 @@ pub async fn fetch_state_carriage_v1(
     params: &Params,
     pinned: Hash64,
 ) -> Result<PalwStateCarriageVerifiedV1, String> {
+    fetch_pinned_carriage(client, params, pinned).await
+}
+
+pub(crate) async fn fetch_pinned_carriage(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    pinned: Hash64,
+) -> Result<PalwStateCarriageVerifiedV1, String> {
     let identity = |s: String| s;
     let limit = PALW_CARRIAGE_RPC_MAX_PAGE_BYTES_V1;
     let mut assembler: Option<PalwStateCarriageAssemblerV1> = None;

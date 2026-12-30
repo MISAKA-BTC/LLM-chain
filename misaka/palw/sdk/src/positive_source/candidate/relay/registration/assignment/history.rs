@@ -2,7 +2,6 @@
 //! may already have moved. No current balance or cached plan is authority.
 use super::*;
 use crate::positive_source::assignment::{committed_assignment_clock, committed_assignment_refund_quote, expected_refund_entry};
-use crate::state_carriage_rpc::fetch_state_carriage_v1;
 use kaspa_consensus_core::palw_state_v2::UnusedAssignmentRefundQuoteV2;
 use kaspa_wrpc_client::KaspaRpcClient;
 use misaka_palw_positive_contract::{
@@ -71,27 +70,6 @@ async fn populated<const N: usize>(
     .await
     .map_err(|_| missing())?;
     Ok(populated)
-}
-
-// Header H commits the state of its selected parent. Do not silently
-// replace an unavailable historical checkpoint with the latest state.
-async fn checkpoint(client: &KaspaRpcClient, params: &Params, block: Hash64) -> io::Result<(PalwStateCarriageVerifiedV1, RpcHeader)> {
-    let raw = client.get_block(block, false).await.map_err(|_| missing())?;
-    let info = raw.verbose_data.ok_or_else(missing)?;
-    if !info.is_chain_block
-        || info.hash != block
-        || raw.header.hash != block
-        || Header::try_from(&raw.header).map_err(|_| invalid())?.hash != block
-    {
-        return Err(missing());
-    }
-    let mut view = fetch_state_carriage_v1(client, params, block).await.map_err(|_| missing())?;
-    if view.parent != info.selected_parent_hash || view.committed_root != raw.header.palw_state_root {
-        return Err(missing());
-    }
-    // Only the decoded view is used below. Release the transfer buffer.
-    view.carriage = Vec::new();
-    Ok((view, raw.header))
 }
 
 // Compare the original refund rows with the current committed journal.

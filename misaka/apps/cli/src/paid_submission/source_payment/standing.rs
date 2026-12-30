@@ -700,10 +700,25 @@ mod tests {
         assert_eq!(g.operation().unwrap(), legacy);
         let scope = SourceScopeV2 { kind: SourceScopeKindV2::Input, source: h(33) };
         g.scope = Some(scope);
-        g.match_scoped_receipt((scope, 3)).unwrap();
-        assert!(g.match_scoped_receipt((scope, 2)).is_err());
-        assert!(g.match_scoped_receipt((scope, 4)).is_err());
-        assert!(g.match_scoped_receipt((SourceScopeV2 { source: h(34), ..scope }, 3)).is_err());
+        let fees = CasePaymentFees {
+            external: 3,
+            registration: 5,
+            metadata: g.max_metadata_fee.min(5),
+            registration_by_payer: true,
+            external_by_payer: true,
+        };
+        g.match_scoped_receipt((scope, fees)).unwrap();
+        for changed in [
+            CasePaymentFees { external: 2, ..fees },
+            CasePaymentFees { external: 4, ..fees },
+            CasePaymentFees { registration: 6, ..fees },
+            CasePaymentFees { metadata: g.max_metadata_fee + 1, ..fees },
+            CasePaymentFees { registration_by_payer: false, ..fees },
+            CasePaymentFees { external_by_payer: false, ..fees },
+        ] {
+            assert!(g.match_scoped_receipt((scope, changed)).is_err());
+        }
+        assert!(g.match_scoped_receipt((SourceScopeV2 { source: h(34), ..scope }, fees)).is_err());
         let first = g.operation().unwrap();
         assert_ne!(first, legacy);
         g.request = h(10);

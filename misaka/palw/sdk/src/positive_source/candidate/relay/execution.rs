@@ -88,6 +88,13 @@ impl CaseRelayPlan {
         self.refresh_selected_registration(client, params, report, Some(saved)).await
     }
 
+    /// Compare the fee signer after the exact selected carrier has been
+    /// verified. The ordinary input does not confer either R2 consent.
+    pub fn registration_fee_by_payer(&self, saved: &Transaction) -> io::Result<bool> {
+        let [input] = saved.inputs.as_slice() else { return Err(held()) };
+        Ok(registration::all_unlock(&input.signature_script)?.0 == &self.key)
+    }
+
     pub fn payer_spend_hashes(&self) -> io::Result<[Hash64; 2]> {
         self.payer_fee_coin()?;
         let [debit, fee] = self.spend.inputs.as_slice() else { return Err(held()) };
@@ -253,9 +260,18 @@ fn check_paid_continuation(
     Ok(())
 }
 
-/// Reopen the first delivery, selected op12 and locally retained registration
-/// for a scoped payer grant. The selected spend supplies the original payer
-/// key. Native replay remains responsible for op14 admission and its fee.
+/// Confirmed charges. Metadata is part of registration, not an extra debit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CasePaymentFees {
+    pub external: u64,
+    pub registration: u64,
+    pub metadata: u64,
+    pub registration_by_payer: bool,
+    pub external_by_payer: bool,
+}
+
+/// Reopen the first delivery, selected op12, and the registration that
+/// was pending at its committed parent. Missing history holds the grant.
 pub async fn check_selected_scoped_case_payment(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
@@ -277,44 +293,66 @@ pub async fn check_selected_scoped_case_payment_with_fee(
     registration: &Transaction,
     terms_id: Hash64,
 ) -> io::Result<(SourceScopeV2, u64)> {
+    check_selected_scoped_case_payment_with_fees(client, params, report, saved, registration, terms_id)
+        .await
+        .map(|(scope, fees)| (scope, fees.external))
+}
+
+/// Reconcile both fee inputs, keeping any sponsor distinct from the C payer.
+pub async fn check_selected_scoped_case_payment_with_fees(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    report: &Observation,
+    saved: &Transaction,
+    registration: &Transaction,
+    terms_id: Hash64,
+) -> io::Result<(SourceScopeV2, CasePaymentFees)> {
     let s = report.status.as_ref().map_err(|_| held())?;
     let settlement = payment_position(params, report, s, saved)?;
-    let delivery = selected_delivery(client, params, report).await?;
-    let pin = (report.query.selected_parent, s.import_epoch, s.generation);
-    let (_, _, fee) = accepted_with_inputs(client, params, pin, &settlement, Some(2), |_, tx, entries| {
-        exact(saved, tx)?;
-        scoped_fee(params, settlement.accepted_daa, tx, &entries)
-    })
-    .await?;
-    if selected_source_accounting(client, report.genesis, report.query).await? != *report {
-        return Err(held());
-    }
-    // The paid prefix must already support R2. Never reprice a historical
-    // registration at the live clock or retry it under a new consent.
     let fence = params.palw_positive_funding_relay_v2_at(settlement.accepted_daa).ok_or_else(held)?;
     let raw = registration.payload.strip_prefix(&[1, 0, 176]).ok_or_else(held)?;
-    let body = FundingRelayRegistrationBodyV2::decode(raw, fence.physical.max_frame_bytes).map_err(|_| held())?;
-    let t = &body.terms;
+    let cited = FundingRelayRegistrationBodyV2::decode(raw, fence.physical.max_frame_bytes).map_err(|_| held())?;
     if !registration.id_is_current()
         || registration.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
-        || !funding_relay_carrier_matches_v2(&body, &registration.payload)
-        || t.id().0 != terms_id.as_bytes()
-        || t.assignment.0.0 != s.assignment.as_bytes()
+        || !funding_relay_carrier_matches_v2(&cited, &registration.payload)
+        || cited.terms.id().0 != terms_id.as_bytes()
+        || cited.terms.assignment.0.0 != s.assignment.as_bytes()
     {
         return Err(held());
     }
+    drop(cited);
+    let delivery = selected_delivery(client, params, report).await?;
+    let pin = (report.query.selected_parent, s.import_epoch, s.generation);
+    let (_, _, (fee, debit_entry)) = accepted_with_inputs(client, params, pin, &settlement, Some(2), |_, tx, entries| {
+        exact(saved, tx)?;
+        let fee = scoped_fee(params, settlement.accepted_daa, tx, &entries)?;
+        Ok((fee, entries.into_iter().next().ok_or_else(held)?))
+    })
+    .await?;
+    let (terms, registration_fees, registration_by_payer) =
+        Box::pin(registration::case::reopen(client, params, report, &settlement, (saved, &debit_entry), registration, terms_id))
+            .await?;
     check_paid_continuation(
         saved,
         &delivery.payload,
         s.original,
         s.current.ok_or_else(held)?,
         s.basis.as_ref().ok_or_else(held)?.current_locked,
-        t,
+        &terms,
     )?;
-    let debit = saved.inputs.first().ok_or_else(held)?;
-    let (payer, _) = registration::all_unlock(&debit.signature_script)?;
-    check_signatures(&body, payer)?;
-    Ok((delivery.scope, fee))
+    let [debit, external] = saved.inputs.as_slice() else { return Err(held()) };
+    let fees = CasePaymentFees {
+        external: fee,
+        registration: registration_fees.gross_fee(),
+        metadata: registration_fees.relay_charge(),
+        registration_by_payer,
+        external_by_payer: registration::all_unlock(&debit.signature_script)?.0
+            == registration::all_unlock(&external.signature_script)?.0,
+    };
+    if selected_source_accounting(client, report.genesis, report.query).await? != *report {
+        return Err(held());
+    }
+    Ok((delivery.scope, fees))
 }
 
 #[cfg(test)]

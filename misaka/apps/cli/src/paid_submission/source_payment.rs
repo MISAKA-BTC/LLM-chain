@@ -133,10 +133,16 @@ impl Grant {
         }
         Ok(())
     }
-    fn match_scoped_receipt(&self, (scope, fee): (SourceScopeV2, u64)) -> CliResult {
+    fn match_scoped_receipt(&self, (scope, fees): (SourceScopeV2, CasePaymentFees)) -> CliResult {
         // Unlike the op14 cap, the op12 fee fixes the signed change output.
-        if self.external_fee != fee {
-            return Err(error("Case payment differs from the approved external fee"));
+        if !fees.registration_by_payer
+            || !fees.external_by_payer
+            || self.external_fee != fees.external
+            || fees.registration > self.max_registration_fee
+            || fees.metadata > self.max_metadata_fee
+            || fees.metadata > fees.registration
+        {
+            return Err(error("Case payment differs from the approved payer or fee bounds"));
         }
         self.match_scope(scope)
     }
@@ -366,7 +372,7 @@ async fn paid_carrier(node: &NodeView, o: &Observation, g: &Grant, dir: &Path) -
     if g.scope.is_some() {
         let registration = saved.reg.as_ref().ok_or_else(held)?;
         let receipt =
-            Box::pin(check_selected_scoped_case_payment_with_fee(&node.client, &node.params, o, &tx, registration, g.terms_id))
+            Box::pin(check_selected_scoped_case_payment_with_fees(&node.client, &node.params, o, &tx, registration, g.terms_id))
                 .await
                 .map_err(error)?;
         g.match_scoped_receipt(receipt)?;
@@ -561,7 +567,10 @@ async fn selected_step(
     let previous = if vacant { None } else { Some(reg.as_ref().ok_or_else(held)?) };
     // The pinned resume already checked the selected op14 in its original
     // slot. Read::ready repeats the live check before each privileged step.
-    if previous.is_some() {
+    if let Some(registered) = previous {
+        if g.scope.is_some() && !plan.registration_fee_by_payer(registered).map_err(error)? {
+            return Err(held());
+        }
         if let Some(tx) = &payment {
             plan.verify_payer_spend(tx).map_err(error)?
         }
