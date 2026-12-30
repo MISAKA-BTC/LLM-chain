@@ -340,3 +340,5 @@
 第265回 LLMarket `0ca290cbdc 84a9922d0b b1ec4fe69a 68b3a7caa8 9e06bb16ca`、Studio `867deae`。[市場の受領UTXO、原資の一意性、Aの実費、立証者報酬と通知原本](t13-implementation-finish92-handoff.md#handoff265)。0001・0009・0010・0012・0016・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
 
 第266回 LLMarket `2e990fe554 fef4f18efd 6d92220bcc 2cb909c6b5`、Studio `867deae`。[市場とCourtの入金、資料費、立証者報酬の帰属、J口と独立復旧の原本](t13-implementation-finish92-handoff.md#handoff266)。0001・0009・0010・0012・0016・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第267回 LLMarket `5c9ec60bb5 59012a8ef8 2839caa81c 5b76b22c62 842d21871b e446b8d8f6`、Studio `867deae`。[精算出力の受理順、JのFull明細、立証者留保と旧復旧記録の支払](t13-implementation-finish92-handoff.md#handoff267)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
