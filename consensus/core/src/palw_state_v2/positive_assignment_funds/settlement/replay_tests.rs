@@ -330,52 +330,58 @@ fn initial_relay_cannot_outlive_a_cut_through_open_or_bind_result() {
         funding_relay::RelayFundingPurposeV2::{CaseC, PosterA},
         funding_relay_rows::{FundingRelayBindingV2, FundingRelayCustodyRowV2},
     };
-    let check = |purpose, funding, contract, reservation: AcceptedMaterial, suffix: [PalwDeltaEntryV2; 2]| {
-        let at = reservation.origin;
-        let earlier = AcceptedOrigin {
-            accepting_block: NativeHash64([75; 64]),
-            carrier_transaction: NativeHash64([76; 64]),
-            accepted_blue_score: at.accepted_blue_score - 1,
-            ..at
+    let check =
+        |purpose, funding, contract, reservation: AcceptedMaterial, prior: Option<PalwDeltaEntryV2>, suffix: [PalwDeltaEntryV2; 2]| {
+            let at = reservation.origin;
+            let earlier = AcceptedOrigin {
+                accepting_block: NativeHash64([75; 64]),
+                carrier_transaction: NativeHash64([76; 64]),
+                accepted_blue_score: at.accepted_blue_score - 1,
+                ..at
+            };
+            let material = AcceptedMaterial { origin: earlier, digest: Digest([55; 64]) };
+            let pending = FundingRelayCustodyRowV2 {
+                funding_outpoint: funding,
+                purpose,
+                terms: Digest([45; 64]),
+                relay_signature: [4; misaka_palw_positive_contract::identity::SIGNATURE_BYTES],
+                material,
+                reservation: material,
+                retention_until_daa: 500,
+                binding: None,
+            };
+            let mut bound = pending.clone();
+            bound.binding = Some(FundingRelayBindingV2 {
+                origin: at,
+                original_funding: funding,
+                predecessor: None,
+                original_contract: contract,
+                reservation,
+            });
+            let entry = write(Some(NativeRowBody::FundingRelayCustody(pending)), NativeRowBody::FundingRelayCustody(bound));
+            let point = PalwBlockContextV2 {
+                block: Hash64::from_bytes(at.accepting_block.0),
+                daa_score: at.accepted_daa,
+                blue_score: at.accepted_blue_score,
+                subsidy: 0,
+            };
+            let mut delta = PalwStateDeltaV2 { point, entries: vec![entry] };
+            assert!(check_delta(&delta).is_err());
+            delta.entries.push(suffix[0].clone());
+            assert!(check_delta(&delta).is_err());
+            delta.entries.push(suffix[1].clone());
+            if let Some(account) = prior {
+                assert!(check_delta(&delta).is_err());
+                delta.entries.insert(0, account);
+            }
+            check_delta(&delta).unwrap();
+            let last = delta.entries.len() - 1;
+            delta.entries.swap(last - 1, last);
+            assert!(check_delta(&delta).is_err());
+            delta.entries.swap(last - 1, last);
+            delta.point.block = Hash64::from_u64_word(222);
+            assert!(check_delta(&delta).is_err());
         };
-        let material = AcceptedMaterial { origin: earlier, digest: Digest([55; 64]) };
-        let pending = FundingRelayCustodyRowV2 {
-            funding_outpoint: funding,
-            purpose,
-            terms: Digest([45; 64]),
-            relay_signature: [4; misaka_palw_positive_contract::identity::SIGNATURE_BYTES],
-            material,
-            reservation: material,
-            retention_until_daa: 500,
-            binding: None,
-        };
-        let mut bound = pending.clone();
-        bound.binding = Some(FundingRelayBindingV2 {
-            origin: at,
-            original_funding: funding,
-            predecessor: None,
-            original_contract: contract,
-            reservation,
-        });
-        let entry = write(Some(NativeRowBody::FundingRelayCustody(pending)), NativeRowBody::FundingRelayCustody(bound));
-        let point = PalwBlockContextV2 {
-            block: Hash64::from_bytes(at.accepting_block.0),
-            daa_score: at.accepted_daa,
-            blue_score: at.accepted_blue_score,
-            subsidy: 0,
-        };
-        let mut delta = PalwStateDeltaV2 { point, entries: vec![entry] };
-        assert!(check_delta(&delta).is_err());
-        delta.entries.push(suffix[0].clone());
-        assert!(check_delta(&delta).is_err());
-        delta.entries.push(suffix[1].clone());
-        check_delta(&delta).unwrap();
-        delta.entries.swap(1, 2);
-        assert!(check_delta(&delta).is_err());
-        delta.entries.swap(1, 2);
-        delta.point.block = Hash64::from_u64_word(222);
-        assert!(check_delta(&delta).is_err());
-    };
     let (a, f, ..) = journal_fixture();
     use misaka_palw_positive_contract::assignment::open_material::{AssignmentOpenLimitsV2, encode_assignment_open_v2};
     let payload =
@@ -388,6 +394,7 @@ fn initial_relay_cannot_outlive_a_cut_through_open_or_bind_result() {
         f.original_outpoint,
         a.bundle.id(),
         a.reservation,
+        Some(write(None, NativeRowBody::AssignmentFunding(f))),
         [write(None, NativeRowBody::AssignmentJournalFrame(frame)), write(None, NativeRowBody::AssignmentJournalHead(head))],
     );
     let (_, _, mut case, mut funds, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
@@ -405,6 +412,30 @@ fn initial_relay_cannot_outlive_a_cut_through_open_or_bind_result() {
         funds.original_outpoint,
         funds.consent.id().0,
         case.reservation,
+        None,
         [write(None, NativeRowBody::Case(case)), write(None, NativeRowBody::Funding(funds))],
     );
+}
+
+#[test]
+fn case_funding_replay_distinguishes_a_legacy_coin_from_one_half_of_a_relay() {
+    use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::CaseC;
+    let (_, _, _, funds, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+    let funding = funds.original_outpoint;
+    let row = NativeRowValue::new(NativeRowBody::Funding(funds)).unwrap();
+    let key = row.body.key().encode();
+    let value = row.encode().unwrap();
+    let mut aux = BTreeMap::new();
+    let check = |aux: &BTreeMap<_, _>| check_replay_tail(aux, KERNEL_AUX_TABLE, &key, None, Some(&value));
+    check(&aux).unwrap();
+    for partial in [
+        NativeRowKey::FundingRelayAuthorization { funding, purpose: CaseC },
+        NativeRowKey::FundingRelayCustody { funding, purpose: CaseC },
+    ] {
+        let relay = (KERNEL_AUX_TABLE, partial.encode());
+        aux.insert(relay.clone(), Vec::new());
+        assert!(check(&aux).is_err());
+        aux.remove(&relay);
+        check(&aux).unwrap();
+    }
 }

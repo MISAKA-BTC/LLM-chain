@@ -37,25 +37,10 @@ pub(crate) fn check_replayed_custody_v2(
         {
             return inconsistent();
         }
-        // In both directions Open's account is already installed. At
-        // BindResult only Use and Result precede custody. Case and its
-        // funding are the next two writes, checked in the forward span.
-        match auth.terms.target {
-            RelayTargetV2::InitialAssignment { .. } => reader.validate_initial_assignment_relay_binding(&auth, binding)?,
-            RelayTargetV2::InitialCase { result, .. } => {
-                let NativeRowBody::AssignmentUse(used) = reader.required(NativeRowKey::AssignmentUse(auth.terms.assignment))? else {
-                    return inconsistent();
-                };
-                let accepted = reader.result(result)?;
-                if used.origin != binding.origin
-                    || accepted.origin != binding.origin
-                    || used.result != result
-                    || used.case != accepted.result.case_id()
-                {
-                    return inconsistent();
-                }
-            }
-            _ => {}
+        // Open's funding precedes custody. BindResult writes funding
+        // afterwards, so validate that edge at its own CAS below.
+        if matches!(auth.terms.target, RelayTargetV2::InitialAssignment { .. }) {
+            reader.validate_initial_assignment_relay_binding(&auth, binding)?;
         }
         return Ok(());
     }
@@ -63,6 +48,37 @@ pub(crate) fn check_replayed_custody_v2(
         return inconsistent();
     }
     reader.registered_pair(&auth, &custody)
+}
+
+// At the initial C write (and before its removal) Use, Result, the Case
+// and the bound relay are present. Reuse the snapshot check with the exact
+// account being installed, not a later balance. Earlier contracts without
+// retained R rows still use their original funding path.
+#[inline(never)]
+pub(crate) fn check_replayed_case_funding_v2(aux: &PositiveAuxRowsV2, funds: &FundingRow) -> Result<(), PositiveRowErrorV2> {
+    let purpose = RelayFundingPurposeV2::CaseC;
+    let funding = funds.original_outpoint;
+    let key = NativeRowKey::FundingRelayCustody { funding, purpose }.encode();
+    let Some(value) = aux.get(&(KERNEL_AUX_TABLE, key.clone())) else {
+        if aux.contains_key(&(KERNEL_AUX_TABLE, NativeRowKey::FundingRelayAuthorization { funding, purpose }.encode())) {
+            return inconsistent();
+        }
+        return Ok(());
+    };
+    let mut reader = Reader { aux, report: PositiveRestoreReportV2::default() };
+    let NativeRowBody::FundingRelayCustody(custody) = reader.decode(&key, value)? else {
+        return Err(PositiveRowErrorV2::WrongRowKind);
+    };
+    let NativeRowBody::FundingRelayAuthorization(auth) =
+        reader.required(NativeRowKey::FundingRelayAuthorization { funding, purpose })?
+    else {
+        return Err(PositiveRowErrorV2::WrongRowKind);
+    };
+    let Some(binding) = custody.binding else { return inconsistent() };
+    if binding.predecessor.is_some() || funds.current_outpoint != Some(funding) || funds.last_settlement.is_some() {
+        return inconsistent();
+    }
+    reader.validate_initial_case_relay_binding(&auth, &custody, binding, Some(funds))
 }
 
 impl Reader<'_> {
@@ -121,7 +137,7 @@ impl Reader<'_> {
             }
             match auth.terms.target {
                 RelayTargetV2::InitialAssignment { .. } => self.validate_initial_assignment_relay_binding(&auth, binding)?,
-                RelayTargetV2::InitialCase { .. } => self.validate_initial_case_relay_binding(&auth, row, binding)?,
+                RelayTargetV2::InitialCase { .. } => self.validate_initial_case_relay_binding(&auth, row, binding, None)?,
                 RelayTargetV2::Continuation { .. } if row.purpose == RelayFundingPurposeV2::CaseC => {
                     self.validate_case_relay_rotation(&auth, row, binding)?;
                     add(&mut self.report.retained_case_rotations, 1)?;
@@ -193,6 +209,7 @@ impl Reader<'_> {
         auth: &FundingRelayAuthorizationRowV2,
         custody: &FundingRelayCustodyRowV2,
         binding: FundingRelayBindingV2,
+        installing: Option<&FundingRow>,
     ) -> Result<(), PositiveRowErrorV2> {
         let id = auth.terms.assignment;
         let NativeRowBody::AssignmentUse(used) = self.required(NativeRowKey::AssignmentUse(id))? else {
@@ -203,10 +220,18 @@ impl Reader<'_> {
         };
         let result = self.result(used.result)?;
         let case = self.case(used.case)?;
-        let NativeRowBody::Funding(account) = self.required(NativeRowKey::Funding(used.case))? else {
-            return Err(PositiveRowErrorV2::WrongRowKind);
+        let retained;
+        let account = match installing {
+            Some(funds) => funds,
+            None => {
+                retained = self.funding(used.case)?;
+                &retained
+            }
         };
-        check_bound_initial_case_relay_v2(auth, &assignment, result.result.id(), &account)?;
+        if account.consent.case != used.case || result.result.case_id() != used.case {
+            return inconsistent();
+        }
+        check_bound_initial_case_relay_v2(auth, &assignment, result.result.id(), account)?;
         // Preserve the original source of funds after any cursor changes.
         // AssignmentUse is validated separately against its Case and journal.
         if used.origin != binding.origin

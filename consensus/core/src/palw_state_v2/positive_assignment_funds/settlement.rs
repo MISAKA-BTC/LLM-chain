@@ -175,6 +175,10 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
                     PalwStateV2Error::DeltaMismatch("funding relay registration or binding disagrees with selected custody")
                 });
         }
+        (NativeRowKey::Funding(_), None) => {
+            let NativeRowBody::Funding(funds) = native(key, new.ok_or_else(mismatch)?)? else { return Err(mismatch()) };
+            return crate::palw_positive_rows_v2::restore::check_replayed_case_funding_v2(aux, &funds).map_err(|_| mismatch());
+        }
         (NativeRowKey::Funding(_), Some(before)) => {
             return crate::palw_state_v2::positive_assignment_case::source::payments::cursor::replay(aux, key, before, new);
         }
@@ -644,6 +648,7 @@ fn binding_span(
     point: PalwBlockContextV2,
     key: &[u8],
     new: &[u8],
+    prefix: &[PalwDeltaEntryV2],
     suffix: &[PalwDeltaEntryV2],
     poster_payment: bool,
 ) -> Result<(), PalwStateV2Error> {
@@ -668,6 +673,31 @@ fn binding_span(
         (PosterA, None) => {
             let NativeRowBody::AssignmentJournalFrame(frame) = fresh(0)? else { return Err(mismatch()) };
             let NativeRowBody::AssignmentJournalHead(head) = fresh(1)? else { return Err(mismatch()) };
+            // Open installs the account and then its role rows. A
+            // different assignment at the same position is not this Open.
+            let mut prior = prefix.iter().rev();
+            loop {
+                let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: None, new: Some(raw) }) = prior.next()
+                else {
+                    return Err(mismatch());
+                };
+                match key_kind(key)? {
+                    NativeRowKey::AssignmentRole { assignment, .. } if assignment == frame.header.assignment => continue,
+                    NativeRowKey::AssignmentFunding(id) if id == frame.header.assignment => {
+                        let NativeRowBody::AssignmentFunding(f) = native(key, raw)? else { return Err(mismatch()) };
+                        if f.funding_origin != b.origin
+                            || f.original_outpoint != b.original_funding
+                            || f.current_outpoint != Some(c.funding_outpoint)
+                            || f.reservation != b.reservation
+                            || f.last_settlement.is_some()
+                        {
+                            return Err(mismatch());
+                        }
+                        break;
+                    }
+                    _ => return Err(mismatch()),
+                }
+            }
             if frame.header.kind != AssignmentJournalEventKindV2::Open
                 || frame.header.origin != b.origin
                 || frame.append_to(None, head.retention_until_daa).map_err(|_| mismatch())? != head
@@ -764,7 +794,7 @@ fn visit_entries(
                 start.get_or_insert(i);
             }
             NativeRowKey::FundingRelayCustody { .. } => {
-                binding_span(point, key, new.as_deref().ok_or_else(mismatch)?, &entries[i + 1..], start.is_some())?;
+                binding_span(point, key, new.as_deref().ok_or_else(mismatch)?, &entries[..i], &entries[i + 1..], start.is_some())?;
             }
             NativeRowKey::Funding(_) if old.is_some() => {
                 let NativeRowBody::Funding(after) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
