@@ -396,12 +396,13 @@ class PaidFourFixture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Falcon profile'):
             self.prepare()
 
-    def generation_fixture(self):
+    def generation_fixture(self, **extra):
         rules = dict(genesis=self.pin['genesis'], prior_params='4'*64, prior_schedule='5'*64,
                      activation_daa=141, max_shift=15,
                      blue_after_result=[[321,385,409,433,457,474], [161,225,249,273,297,491],
                                         [573,637,661,685,709,740]],
                      daa_after_start=[[180,187],[188,196],[312,344]])
+        rules.update(extra)
         pin = self.file('generation.json', rules)
         flags, metadata = launch.generation_pin(pin, self.pin['genesis'])
         self.pin['tb1Generation'] = metadata
@@ -423,6 +424,33 @@ class PaidFourFixture(unittest.TestCase):
             launch.spawn_node(argv, env)
             popen.assert_called_with(argv, env=env)
         self.assertIn('BASH_ENV', env)
+
+    def test_succession_requires_earlier_role_release_and_unchanged_native_pin(self):
+        from tb1_common_recovery_request import generation_rule_id
+        schedule = dict(calendars=['11'*64,'22'*64], open=[[1,3,2],[4,6,5]], close=[[17,19,18],[12,14,13]],
+                        service=[[17,31,33],[19,30,39],[12,25,25]], exposure_sompi=123456, max_candidates=4,
+                        max_edges=18, resources=[1,2,3,4,5,6], opportunities=[7,8,9])
+        self.generation_fixture(succession=schedule, receipt_calendar=True,
+                                restart=dict(normal_until_offset=4,from_offset=8,until_offset=10),
+                                candidate_intent=True, bounded_role_controls=True)
+        with self.assertRaisesRegex(ValueError, 'ROLE release V2'):
+            self.prepare()
+        self.role_release_fixture()
+        pin, *_ = self.prepare()
+        metadata = pin['tb1Generation']
+        self.assertEqual(metadata['id'],generation_rule_id(metadata['rules']))
+        for value in (141,142):
+            role = dict(descriptor=dict(genesis=pin['genesis'],activation_daa=value))
+            with self.assertRaisesRegex(ValueError, 'follow ROLE release'):
+                launch.check_generation_metadata(dict(pin,commonRoleReleaseV2=role),metadata)
+        wrong = dict(metadata['rules'],succession=dict(schedule,max_edges=17))
+        with self.assertRaisesRegex(ValueError, 'succession intake'):
+            launch.generation_pin(self.file('invalid',wrong))
+        path = self.root / 'duplicate'
+        raw = json.dumps(metadata['rules']).replace('"max_edges": 18','"max_edges": 17,"max_edges": 18')
+        path.write_text(raw)
+        with self.assertRaisesRegex(ValueError, 'duplicate JSON'):
+            launch.generation_pin(dict(path=str(path),sha256=launch.sha256_file(path)))
 
     def test_generation_pins_every_node_worker_review_and_inspection(self):
         role, _ = self.role_release_fixture()

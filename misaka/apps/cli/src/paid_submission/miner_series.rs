@@ -20,6 +20,9 @@ mod recovery;
 #[path = "miner_series/turns.rs"]
 mod turns;
 
+#[path = "miner_series/selected_final.rs"]
+pub(super) mod selected_final;
+
 #[path = "series_follower.rs"]
 pub(crate) mod follower;
 
@@ -666,7 +669,7 @@ fn target_binding(manifest_sha256: &str, genesis: Hash64, target: Option<&Target
 }
 
 pub(crate) async fn run(
-    ctx: &Ctx, manifest: &Path, manifest_sha256: Option<&str>, outbox: &Path, inspect_authority: bool, inspect_rewards: bool, expected_reward_peer: Option<&str>,
+    ctx: &Ctx, manifest: &Path, manifest_sha256: Option<&str>, after_selected_final: bool, outbox: &Path, inspect_authority: bool, inspect_rewards: bool, expected_reward_peer: Option<&str>,
     compare_reward_peer: &[String], service_recipient: Option<Hash64>, service_successor: &[String], quote_only: bool,
     checkpoint: Option<PaidCheckpointPin>,
 ) -> CliResult {
@@ -688,6 +691,12 @@ pub(crate) async fn run(
             outbox, checkpoint, expected_reward_peer, compare_reward_peer, service_recipient, service_successor).await;
     }
     let root = outbox.canonicalize().map_err(error)?;
+    let previous = if after_selected_final {
+        manifest_sha256.ok_or_else(|| error("ordered series needs the reviewed manifest digest"))?;
+        Some(selected_final::sequence(&series, &root)?)
+    } else {
+        None
+    };
     if series.assignments.iter().any(|job| matches!(job.assignment, SeriesAssignment::Prior { .. })) {
         follower::directory_id(&root)?;
     }
@@ -933,9 +942,13 @@ pub(crate) async fn run(
     let bindings = pending.iter().map(|(assignment, miner, inputs, provider, _)| {
         job_binding(*assignment, miner, inputs, *provider)
     }).collect::<Result<Vec<_>, crate::CliError>>()?;
-    signing_journal::retain(&root.join("miner-series-authority.json"),
-        &serde_json::json!({"version":1, "genesis":series.genesis,
-            "manifest":manifest_digest, "jobs":bindings, "cwd":std::env::current_dir().map_err(error)?}), 1 << 20)?;
+    let mut authority = serde_json::json!({"version":1, "genesis":series.genesis,
+            "manifest":manifest_digest, "jobs":bindings, "cwd":std::env::current_dir().map_err(error)?});
+    if after_selected_final {
+        authority["afterSelectedFinal"] = serde_json::json!(true);
+    }
+    signing_journal::retain(&root.join("miner-series-authority.json"), &authority, 1 << 20)?;
+    let previous = previous.map(|job| (job, pending[0].2.miner.slot()));
     panel_grants.check(&root, manifest_digest, true)?;
     let has_target = target.is_some();
     let independent = independent_jobs(series.follow_on.as_ref().and_then(|goal| goal.pipeline_version),
@@ -1084,6 +1097,7 @@ pub(crate) async fn run(
                     Some((series.genesis, &mut resolved, checkpoint)),
                     guard.as_ref(),
                     (independent && queue.has_peer()).then_some(&mut paused),
+                    previous.as_ref().filter(|_| index == 1),
                 )
                 .await
             };

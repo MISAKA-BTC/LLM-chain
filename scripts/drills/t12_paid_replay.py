@@ -1,4 +1,4 @@
-"""Bind the first SmolLM2 producer and selected G14 journals to an authenticated Final.
+"""Bind producer and selected G14 journals to an authenticated paid Final.
 
 These are local corroborating records. They never substitute for the selected
 approval, its signature or the four-node Final and Court checks in t12_paid_final.
@@ -11,6 +11,7 @@ import stat
 import struct
 
 from protected_claim_observation import hash64, require, unsigned
+from t12_paid_profiles import check_frame, isolated_fleet
 
 CANDIDATE = Path(__file__).resolve().parents[2] / "docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json"
 CANDIDATE_SHA = "651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a"
@@ -50,18 +51,28 @@ def read_journal(path, expected):
             for x in raw[:-1].split(b"\n")]
 
 
-def check_records(receipt, producer, replay, *, network, registration, reservation, slot):
+def check_records(receipt, producer, replay, *, network, registration, reservation, slot, fleet=None):
     # Imported from the existing DecoderWork checker via t12_paid_final.
     from check_decoder_work import same_json, trace_records, tree, u32s, work_ticket
-    model_raw = CANDIDATE.read_bytes()
-    require(sha256(model_raw).hexdigest() == CANDIDATE_SHA, "different model profile")
-    model = json.loads(model_raw)
     win, g14 = receipt["winner"], receipt["g14Approval"]
+    if fleet is None:
+        model_raw = CANDIDATE.read_bytes()
+        require(sha256(model_raw).hexdigest() == CANDIDATE_SHA, "different model profile")
+        model = json.loads(model_raw)
+    else:
+        from paid_model_admission_fleet import BASE
+        from tb1_recovery_request import GENESIS
+        require(network == b"devnet-1" and hash64(receipt["genesis"]) != GENESIS
+                and BASE not in fleet and len(fleet) == 6 and hash64(win["model"]) in fleet,
+                "wrong paid fleet or network")
+        model = fleet[win["model"]]
+        require(model["genesis"] == receipt["genesis"] and model["accepted"] == hash64(win["accepted"])
+                and unsigned(slot) in model["slots"], "different adopted decision or paid slot")
     require(win["registration"] == hash64(registration) and receipt["reservation"] == hash64(reservation)
             and unsigned(receipt["slot"]) == unsigned(slot), "different paid registration, reservation or slot")
     require(all(win[key] == model[field] for key, field in (
         ("model", "classId"), ("inventoryRoot", "inventoryRoot"), ("descriptor", "descriptor"),
-        ("tokenizerId", "tokenizerId"))), "different SmolLM2 profile")
+        ("tokenizerId", "tokenizerId"))), "different registered decoder profile")
     require(g14["block"] == receipt["approvalBlock"] and g14["duty"] == receipt["duty"]
             and g14["actor"] == receipt["actor"] and g14["actor"] not in (g14["producerActor"], g14["executorActor"]),
             "different selected G14 approval")
@@ -97,6 +108,8 @@ def check_records(receipt, producer, replay, *, network, registration, reservati
             rows.append(raw)
         positions.append(pos)
     width = len(rows[0]) // 4
+    if fleet is not None:
+        check_frame(model, h, attempt, ids, width)
     fragments = (struct.pack("<II", j, lane) + raw[4*lane:4*(lane+64)]
                  for j, raw in enumerate(rows) for lane in range(0, width, 64))
     roots = [tree(1, (u32s([v]) for v in ids), spec, attempt),
@@ -113,8 +126,12 @@ def check_records(receipt, producer, replay, *, network, registration, reservati
                + slot.to_bytes(8, "big") + attempt
                + b"".join(n.to_bytes(8, "little") + root for n, root in roots) + ticket)
     require(sha3_512(message).hexdigest() == receipt["claim"], "different Original signing ID")
-    return dict(matchingPositions=len(positions), actor=g14["actor"], duty=g14["duty"],
-                claim=receipt["claim"], approvalBlock=g14["block"], matchingRoots=4)
+    result = dict(matchingPositions=len(positions), actor=g14["actor"], duty=g14["duty"],
+                  claim=receipt["claim"], approvalBlock=g14["block"], matchingRoots=4)
+    if fleet is not None:
+        result["admission"] = {k:model[k] for k in ("classId", "inventoryRoot", "descriptor", "tokenizerId",
+                                                    "accepted", "admissionTip", "registrationRef", "containerRoot")}
+    return result
 
 
 def check_public(receipt, evidence):
@@ -123,14 +140,14 @@ def check_public(receipt, evidence):
     return _check_files(receipt, evidence, b"testnet-12")
 
 
-def check_isolated(receipt, evidence, genesis):
+def check_isolated(receipt, evidence, genesis, *, fleet=None):
     from tb1_recovery_request import GENESIS
     require(receipt["genesis"] == hash64(genesis) != GENESIS, "wrong isolated genesis")
-    return _check_files(receipt, evidence, b"devnet-1")
+    return _check_files(receipt, evidence, b"devnet-1", fleet=fleet)
 
 
-def _check_files(receipt, evidence, network):
+def _check_files(receipt, evidence, network, *, fleet=None):
     left, right = evidence["producer"], evidence["replay"]
     result = check_records(receipt, read_journal(*left), read_journal(*right), network=network,
-                           registration=evidence["registration"], reservation=evidence["reservation"], slot=evidence["slot"])
+                           fleet=fleet, registration=evidence["registration"], reservation=evidence["reservation"], slot=evidence["slot"])
     return dict(result, producerJournalSha256=left[1], replayJournalSha256=right[1])

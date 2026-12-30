@@ -42,7 +42,145 @@ def uint(value, bits=64):
     return value
 
 
+def _isolated_check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def succession_bytes(plan):
+    """Schedule::valid and the exact fixed-array Borsh body for Schedule::commit."""
+    fields(plan, "calendars open close service exposure_sompi max_candidates max_edges resources opportunities")
+
+    def array(value, n):
+        _isolated_check(isinstance(value, list) and len(value) == n, "invalid succession array")
+        return value
+
+    def vector(value, n):
+        return [uint(x) for x in array(value, n)]
+
+    def rows(name, n):
+        return [vector(row, 3) for row in array(plan[name], n)]
+
+    calendars = array(plan["calendars"], 2)
+    _isolated_check(all(type(key) is str for key in calendars) and calendars[0] != calendars[1],
+                    "expected distinct succession calendar commitments")
+    wire = b"".join(digest(key, 64) for key in calendars)
+    starts, closes, service = rows("open", 2), rows("close", 2), rows("service", 3)
+    exposure = uint(plan["exposure_sompi"])
+    maximum, edges = uint(plan["max_candidates"], 32), uint(plan["max_edges"], 32)
+    resources, opportunities = vector(plan["resources"], 6), vector(plan["opportunities"], 3)
+    _isolated_check(maximum >= 4 and edges and exposure and all(resources) and all(opportunities),
+                    "invalid succession resource bounds")
+    for index, (a, b, c) in enumerate(service):
+        _isolated_check(closes[int(index == 2)][0] <= a < b <= c, "invalid succession service window")
+    for i, (start, close) in enumerate(zip(starts, closes, strict=True)):
+        demand = (4 if i == 0 else 2) * maximum
+        _isolated_check(start[1] >= start[2] and close[2] <= edges
+                        and all(b - a >= demand for a, b in zip(start, close, strict=True)),
+                        "insufficient succession intake positions")
+    clocks = [v for row in starts + closes + service for v in row]
+    return wire + struct.pack("<22QII9Q", *clocks, exposure, maximum, edges, *resources, *opportunities)
+
+
+def check_role_release_order(rules, role):
+    """Check the predecessor when the caller has the native ROLE metadata."""
+    if role is None:
+        _isolated_check("succession" not in rules, "succession requires ROLE release V2")
+        return
+    descriptor = role["descriptor"]
+    _isolated_check(descriptor["genesis"] == rules["genesis"]
+                    and 0 < uint(descriptor["activation_daa"]) < uint(rules["activation_daa"]) < 2**64-1,
+                    "generation must follow ROLE release V2")
+
+
+def isolated_follow_bytes(text):
+    """Match Plan::decode including checked u64 endpoint arithmetic."""
+    _isolated_check(isinstance(text, str) and len(text) == 608, "invalid follow plan length")
+    raw = digest(text, 304)
+    tag, phase, *words = struct.unpack("<8s37Q", raw)
+    _isolated_check(tag == b"TB1FPL01", "invalid follow plan tag")
+    for offset in (0, phase):
+        previous = None
+        for i in range(0, 36, 12):
+            lo, hi, width, marker = words[i:i+4]
+            _isolated_check(0 < lo <= hi and width and marker == 1, "invalid follow window")
+            start = max(lo, hi - offset)
+            _isolated_check(previous is None or previous < start, "missing accepting child")
+            previous = uint(start + width)
+    return raw
+
+
+# Same ordered extensions as Rules::calendar_id. This is a private
+# inspection tool. The public T12 signing contract remains unchanged.
+ISOLATED_CONTROLS = (
+    ("candidate_intent", "intent/v1"),
+    ("bounded_role_controls", "funded-controls/v1"),
+    ("protected_key_intake", "protected-key-intake/v1"),
+    ("shared_job_capacity", "shared-job-capacity/v1"),
+)
+
+
+def isolated_generation_rule_id(rules):
+    """Inspection only. Do not change the legacy signing or public review path."""
+    if "succession" in rules:
+        base = rules.copy()
+        schedule = base.pop("succession")
+        _isolated_check(base["genesis"] != GENESIS and base.get("bounded_role_controls") is True
+                        and 0 < uint(base["activation_daa"]) < 2**64-1, "succession requires private funded ROLE rules")
+        old = bytes.fromhex(isolated_generation_rule_id(base))
+        return hash_bytes("MISAKA/TB1/selected-generation/succession/v1", old + succession_bytes(schedule)).hex()
+    if not any(name in rules for name, _ in ISOLATED_CONTROLS[2:]) and "edge_commitments" not in rules and "follow_plan" not in rules:
+        return generation_rule_id(rules)
+    base = dict(rules)
+    _isolated_check(base.get("receipt_calendar") is True and "restart" in base and base["genesis"] != GENESIS,
+            "isolated receipt and restart required")
+    flags = [base.pop(k, False) for k, _ in ISOLATED_CONTROLS]
+    _isolated_check(all(type(v) is bool for v in flags) and all(not b or a for a,b in zip(flags, flags[1:])),
+            "missing ROLE protection prerequisite")
+    ids = base.pop("edge_commitments", None)
+    if "edge_commitments" in rules or "follow_plan" in rules:
+        _isolated_check(isinstance(ids, list) and len(ids) == 3 and all(isinstance(v, str) for v in ids)
+                and len(set(ids)) == 3, "expected three distinct isolated service commitments")
+    plan = isolated_follow_bytes(base.pop("follow_plan")) if "follow_plan" in base else None
+    generation_rule_id(base)  # validate the complete original envelope, including restart
+    restart = base.pop("restart")
+    domain = "MISAKA/TB1/selected-generation/"
+    if flags[2]:
+        _isolated_check(all(uint(row[0] + base["max_shift"]) >= 11 for row in base["blue_after_result"]),
+                "insufficient protected KEY positions")
+    calendar = bytes.fromhex(generation_rule_id(base))
+    if ids is not None:
+        calendar = hash_bytes(domain + "edges/v1", calendar + b"".join(digest(v, 64) for v in ids))
+    if plan is not None:
+        calendar = hash_bytes(domain + "follow/v1", calendar + plan)
+    for enabled, (_, suffix) in zip(flags, ISOLATED_CONTROLS, strict=True):
+        if enabled:
+            calendar = hash_bytes(domain + suffix, calendar)
+    offsets = struct.pack("<3Q", restart["normal_until_offset"], restart["from_offset"], restart["until_offset"])
+    return hash_bytes(domain + "restart/v1", calendar + offsets).hex()
+
+
+def isolated_generation_bytes(generation):
+    """Pin both independent activations without reinterpreting old signed inputs."""
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+    rules = generation['rules']
+    if 'succession' in rules:
+        isolated_generation_rule_id(rules)
+    if 'firstExecV4Daa' not in generation:
+        return canonical(rules)
+    at = generation['firstExecV4Daa']
+    _isolated_check(type(at) is int and at == 142 and rules['activation_daa'] == 141
+            and rules['genesis'] != GENESIS and rules.get('receipt_calendar') is True
+            and all(rules.get(k) for k in ('edge_commitments', 'follow_plan', 'restart')),
+            'first EXEC requires fresh private TB1 edge rules')
+    return canonical(dict(tb1=rules, first_exec_v4_daa=at))
+
+
 def generation_rule_id(rules):
+    if isinstance(rules, dict) and "succession" in rules:
+        return isolated_generation_rule_id(rules)
     optional = "".join(" " + name for name in ("receipt_calendar", "restart", "candidate_intent", "bounded_role_controls") if isinstance(rules, dict) and name in rules)
     fields(rules, "prior_params prior_schedule genesis activation_daa blue_after_result daa_after_start max_shift" + optional)
     receipt = rules.get("receipt_calendar", False)

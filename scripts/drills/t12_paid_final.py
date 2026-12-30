@@ -76,24 +76,59 @@ def discovery_seconds(seconds, *, isolated, automatic):
 
 
 def ordinary_profile(launch):
-    from paid_autonomous_four import checked_file, generation_pin, check_generation_argv, observation_indices, read, sha256_file
+    from paid_autonomous_four import (generation_pin, check_generation_argv, observation_indices,
+                                      check_falcon_argv, check_role_release_argv, role_release_pin, sha256_file)
+    from tb1_common_recovery_request import check_role_release_order
     from paid_model_admission_fleet import observer_ports
-    plan = read(launch)
-    topology = read(checked_file(plan["topology"]))
+    from t12_paid_profiles import fleet_pin, pinned_json
+    launch_pin = dict(path=str(launch), sha256=sha256_file(launch))
+    plan = pinned_json(launch_pin)
+    topology = pinned_json(plan["topology"])
     network, wire, digest, economics = topology["profile"]
     require(network == "devnet-1" and hash64(plan["genesis"]) != GENESIS
             and digest == plan["manifestSha256"] == sha256_file(wire)
             and plan["releaseProfileSha256"] == sha256_file(economics), "wrong paid Devnet manifest")
-    require(not any(d.get(k) is not None for d in (plan, topology) for k in ("roleReleaseV2", "paidFalcon")),
-            "Final reader does not support this additional profile")
+    require(not any(d.get("paidFalcon") is not None for d in (plan, topology)),
+            "Final reader does not support Falcon")
+    require(plan.get("roleReleaseV2") == topology.get("roleReleaseV2"), "different ROLE release pins")
     require(plan.get("tb1Generation") == topology.get("tb1Generation"), "different generation pins")
-    flags, _ = generation_pin(plan.get("tb1Generation"), plan["genesis"])
+    role_flags, role = role_release_pin(plan.get("roleReleaseV2"), plan["genesis"])
+    flags, generation = generation_pin(plan.get("tb1Generation"), plan["genesis"])
+    if generation is not None:
+        check_role_release_order(generation["rules"], role)
     for node in topology["node"]:
+        check_falcon_argv(node["argv"], [])
+        check_role_release_argv(node["argv"], role_flags)
         check_generation_argv(node["argv"], flags)
     nodes = topology["node"]
     ports = observer_ports([nodes[i] for i in observation_indices(plan, len(nodes))])
-    return dict(genesis=plan["genesis"], params=plan["consensusParamsId"], schedule=plan["consensusScheduleId"],
-                args=[wire, digest, economics, *flags], ordinary=True), ports
+    options = ["--ordinary-paid-final", *role_flags, *flags] if role_flags or flags or plan.get("firstPaidFinal", {}).get("selectedSeries") is True else []
+    isolated = dict(genesis=plan["genesis"], params=plan["consensusParamsId"], schedule=plan["consensusScheduleId"],
+                    args=[wire, digest, economics, *options], ordinary=True)
+    if "longRunLimits" in plan or "fleetRegistry" in plan:
+        require("fleetRegistry" in plan and len(nodes) == 8, "expected eight-node paid registry")
+        isolated.update(launchPin=launch_pin, fleetPin=fleet_pin(plan))
+    return isolated, ports
+
+
+def selected_fleet(peers, isolated, before):
+    # The admission RPC can only open the current selected tip. It cannot
+    # supply a missing historical decision. The certified EXEC receipt must
+    # independently name the same decision and decoder when replayed.
+    from paid_autonomous_four import confirm_decisions
+    from t12_paid_profiles import pinned_json
+    from t12_paid_replay import isolated_fleet
+    tips = {hash64(peer.call("getBlockDagInfo")["sink"]) for peer in peers}
+    require(len(peers) == 4 and len(tips) == 1, "different paid admission tips")
+    tip, = tips
+    admission = confirm_decisions(peers, tip, isolated["fleetPin"])
+    require(admission["point"]["block"] == tip, "different paid admission checkpoint")
+    for node, prior in zip(admission["nodes"], before["nodes"], strict=True):
+        require(node["peer"] == prior["peer"] and unsigned(node["importEpoch"]) == unsigned(prior["importEpoch"])
+                and node["sink"] == tip, "peer or import changed during paid admission")
+    profiles = isolated_fleet(pinned_json(isolated["launchPin"]), admission,
+                              expected_digest=isolated["fleetPin"]["profileSha256"])
+    return profiles, tip
 
 
 def collect_discovered(peers, evidence, fixture, directory, *, until, profile=None, isolated=None, watch=lambda: None, check_pins=lambda: None):
@@ -158,6 +193,9 @@ def _collect(peers, child, claim, marker, attempt, fixture, directory, profile, 
     require(receipt["claim"] == claim and receipt["finalMarker"] == marker
             and receipt["finalBlock"] == carriage["parent"], "unexpected public Final")
     def check_checkpoint(report):
+        if ordinary and "--ordinary-paid-final" in extra:
+            require(report.get("ordinaryPaidFinal") is True and "restart" not in report,
+                    "Final reader did not confirm ordinary paid Devnet scope")
         require(report.get("profileSha256") == expected_profile, "Final reader did not confirm the requested profile bytes")
         require(all(report.get(key) == checkpoint[key] for key in ("genesis", "params", "schedule")),
                 "Final reader consensus profile differs from the four nodes")
@@ -230,11 +268,21 @@ def _collect(peers, child, claim, marker, attempt, fixture, directory, profile, 
     if outage:
         require(unsigned(isolated["beforeBlue"]) < blue[1], "recovery predates BFT shutdown")
 
-    replay_result = None
+    replay_result = admission_tip = None
     if worker_evidence is not None:
         from t12_paid_replay import check_public, check_isolated
-        replay_result = (check_public(verified, worker_evidence) if isolated is None else
-                         check_isolated(verified, worker_evidence, genesis))
+        if "selectedBinding" in worker_evidence:
+            from tb1_selected_series import bind_receipt
+            require(ordinary and verified.get("ordinaryPaidFinal") is True and identities is not None,
+                    "selected series requires automatic ordinary Devnet observation")
+            worker_evidence = bind_receipt(worker_evidence, verified)
+        if isolated is None:
+            replay_result = check_public(verified, worker_evidence)
+        elif ordinary and "fleetPin" in isolated:
+            profiles, admission_tip = selected_fleet(peers, isolated, before)
+            replay_result = check_isolated(verified, worker_evidence, genesis, fleet=profiles)
+        else:
+            replay_result = check_isolated(verified, worker_evidence, genesis)
 
     def confirm():
         current = observe(peers, child, include_parent_daa=True, include_selected_daa=True)
@@ -254,6 +302,8 @@ def _collect(peers, child, claim, marker, attempt, fixture, directory, profile, 
 
         current = tips(after)
         require(len(current) == 1, "different selected tips on the fleet")
+        if admission_tip is not None:
+            require(current == {admission_tip}, "paid admission tip moved during replay")
         if tips(before) != current:
             after = confirm()
             require(tips(after) == current, "selected tip moved again during confirmation")

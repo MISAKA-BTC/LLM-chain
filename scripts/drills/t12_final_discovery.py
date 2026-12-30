@@ -40,8 +40,13 @@ def journal_target(evidence):
     require(re.fullmatch("[0-9a-f]{64}", attempt) and replay[0]["attempt"] == attempt
             and claim == replay[0]["claim"] == replay[-1]["claim"]
             and unsigned(producer[0]["slot"]) == unsigned(evidence["slot"]), "different worker targets")
-    hash64(evidence["registration"])
-    hash64(evidence["reservation"])
+    if "selectedBinding" in evidence:
+        for key in ("assignment", "authority", "genesis"):
+            hash64(evidence["selectedBinding"][key])
+        hash64(evidence["decision"])
+    else:
+        hash64(evidence["registration"])
+        hash64(evidence["reservation"])
     return claim, attempt
 
 

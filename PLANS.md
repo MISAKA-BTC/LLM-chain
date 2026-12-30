@@ -9647,3 +9647,8 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - preflight46/verification.json はe35c92399f、観測7ad3256235の未開始計画。46行と実装入口を照合し、readyとclose成功、completeは0件合格で拒否。次の実会期はその候補で新規に全46行を作る。
 - 新規MSKGC203の前身を作れないため[初代の隔離準備](docs/maintenance/t13-recovery-calendar.md#mskgc203の前身から実親までの隔離準備)を追加。通常起動は従来のcheck_isolated_exec_annex_bindingを維持。隔離の専用指定は実4DBの監査後だけ、既存・staging・復旧世代と外部WALを拒む。生のannexが指すHで通常ヘッダと生成を停止し、trustedとpruning取込を拒否。P2の識別子、合意の発効条件、既存markerとMinimalの実親再検査を維持。実動のブロック再生・生成・停止・4台照合は未確認。
 - この固定版でcheck10・wasm10・studio10・unit6を直列実行。week104に各probe、設定、計測、ログ、終了値を保存。実空き13.6GiB、12GiB下限監視。coreのisolated_prefix、factoryのinitial_prefix、private_integration::initial_prefix、既存のmarker・世代と対象回帰、埋込とSHA256を照合。ノード用の実行ファイルは別途。
+
+## 2026-12-30　P0 初回Finalと連続採掘の先行確認
+- [統合記録](docs/maintenance/t12-devnet-succession-progress.md)の12月30日P0を優先。公開RC7は保全停止。新世代用取込は別枝 codex/t12-succession-p1-integration に保存し、通常Minerの初回と後続Jobの確認を先に行う。
+- 登録前に選択台帳で確定した初代Assignmentと後継の元権限、2 Job、8台、SmolLM2、通常時計、準備3,000秒込み7,200秒、全46行と6群を固定。旧会期の鍵、残高、承認、時間を持ち込まない。独立受賞、支払、再投資、長期、全体CIは別判定。
+- mine-paid-series で初回の署名済みOriginalと選択Finalを確認後に次の新規登録を許可。2件それぞれの原本と4台の同一Claim Final、両者の選択順と再編後の一致を観測。既署名の復元は旧契約を維持。自動実動に先立ち、専用リポジトリ外 ../evidence/t12-devnet-succession/ の resume05 に版と再開点を記録し、check05 → node05 の順でCLIとFinal readerを検証する。

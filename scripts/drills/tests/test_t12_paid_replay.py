@@ -22,14 +22,17 @@ class Records(unittest.TestCase):
     def setUp(self):
         self.make_records(b"testnet-12", final.GENESIS)
 
-    def make_records(self, network, genesis):
-        profile = json.loads(audit.CANDIDATE.read_bytes())
+    def make_records(self, network, genesis, profile=None):
+        profile = profile or json.loads(audit.CANDIDATE.read_bytes())
         descriptor = bytes.fromhex(profile["descriptor"])
         attempt = bytes(range(32))
         ids, answer, slot, reg = [11, 12], [5], 7, h(2)
+        if "frame" in profile:
+            prefix, digits, middle, suffix = profile["frame"]
+            ids = prefix + [digits[int(x, 16)] for x in attempt.hex()] + middle + ids + suffix
         readout = bytes(range(32))
-        positions = [dict(position=0, tiles=4, root=h(3)),
-                     dict(position=1, tiles=5, root=h(4), readout_first_tile=1)]
+        positions = [dict(position=i, tiles=4, root=h(3+i)) for i in range(len(ids))]
+        positions[-1].update(tiles=5, readout_first_tile=1)
         roots = [tree(k, [struct.pack("<I", n) for n in vs], descriptor, attempt)
                  for k, vs in [(1, ids), (2, answer)]]
         roots.append(tree(3, [bytes(8)+readout], descriptor, attempt))
@@ -43,10 +46,12 @@ class Records(unittest.TestCase):
                       inventory=profile["inventoryRoot"], descriptor=descriptor.hex(),
                       inputTokens=ids, decodeLimit=1, eos=2, gc2=None)
         body = dict(counts=[n for n,_ in roots], roots=[r.hex() for _,r in roots], ticket=list(ticket))
-        self.p = [dict(common,slot=slot),
-                  dict(position=0,tiles=4,root=h(3),token=11,readoutFirstTile=None,readoutHex=None),
-                  dict(position=1,tiles=5,root=h(4),token=12,readoutFirstTile=1,readoutHex=readout.hex()),
-                  dict(answer=answer,body=body,claim=claim)]
+        self.p = [dict(common,slot=slot)]
+        for token, row in zip(ids, positions, strict=True):
+            first = row.get("readout_first_tile")
+            self.p.append(dict(position=row["position"], tiles=row["tiles"], root=row["root"], token=token,
+                               readoutFirstTile=first, readoutHex=None if first is None else readout.hex()))
+        self.p.append(dict(answer=answer,body=body,claim=claim))
         self.g = deepcopy(self.p)
         self.g[0] = dict(common,actor=h(6),claim=claim,original=h(7),duty=h(8),deadline=100)
         self.r = dict(genesis=genesis,claim=claim,duty=h(8),actor=h(6),deadline=100,originalBlock=h(7),
@@ -55,6 +60,8 @@ class Records(unittest.TestCase):
                       winner=dict(deepcopy(body),ticket=ticket.hex(),descriptor=descriptor.hex(),
                                   model=profile["classId"],tokenizerId=profile["tokenizerId"],
                                   inventoryRoot=profile["inventoryRoot"],registration=reg))
+        if "accepted" in profile:
+            self.r["winner"]["accepted"] = profile["accepted"]
         self.args = dict(slot=slot,registration=reg,reservation=h(9))
 
     def run_check(self):
@@ -132,3 +139,106 @@ class Records(unittest.TestCase):
         self.args["registration"] = self.r["winner"]["registration"] = h(43)
         with self.assertRaisesRegex(ValueError, "signing ID"):
             self.run_check()
+
+    def fleet(self, directory):
+        from paid_model_admission_fleet import BASE
+        from t12_paid_profiles import fleet_pin
+
+        def data(name, raw):
+            path = directory / name
+            path.write_bytes(raw)
+            return str(path)
+
+        def pin(name, value):
+            raw = json.dumps(value).encode()
+            return dict(path=data(name, raw), sha256=sha256(raw).hexdigest())
+
+        rows = [dict(classId=BASE, artifactRoot=h(600))]
+        workers = []
+        admission = dict(point=dict(block=h(500), daa=100), models={})
+        for i in range(6):
+            model, root, accepted = h(100+i), h(200+i), h(300+i)
+            rows.append(dict(classId=model, artifactRoot=root))
+            tokenizer = bytes([i,1,2,3])
+            tid = blake2b(struct.pack("<Q", len(tokenizer))+tokenizer, key=b"MISAKA/PALW/BASE0/TOKENIZER/V1\0\0").digest()
+            base = (bytes.fromhex(h(400+i)+root)+struct.pack("<I",2)+tid+
+                    struct.pack("<IBIBHHII",1,1,2,1,2,3,4,8))
+            frame = blake2b(base, key=b"MISAKA/PALW/TIR/local-decoder-final-carry/v1").digest()
+            for part in ([i], list(range(16)), [21], [23]):
+                frame += struct.pack(f"<{1+len(part)}I", len(part), *part)
+            descriptor = blake2b(frame, key=b"MISAKA/PALW/TIR/hex64-decoder-frame/v1").hexdigest()
+            opening = dict(base=data(f"base-{i}",base),frame=data(f"frame-{i}",frame))
+            request = dict(hex64=opening, tokenizer=data(f"tokenizer-{i}",tokenizer), accepted=accepted, slot=7, decode_limit=1)
+            grant = pin(f"request-{i}",request)
+            series = pin(f"series-{i}",dict(genesis=h(44), assignments=[dict(request=grant["path"])]))
+            workers.append(dict(command="mine-paid-series",manifest=series, modelIds=[model]))
+            reg = dict(artifactRoot=root,status="observed",classStatus="Active",isBaseClass=False)
+            vote = dict(authorized=True,miningAuthorized=True,stopped=False,model=model,registeredTirInventoryRoot=root,
+                        effectiveAdmissionYes=True,effectiveAdmissionBlock=accepted,
+                        effectiveAdmissionOpening=dict(artifactRoot=root,descriptor=descriptor,registrationRef=h(700+i)),
+                        containerBinding=dict(containerRoot=h(800+i),boundDaa=80))
+            admission["models"][model] = (reg, dict(status="observed",model=vote))
+        plan = dict(genesis=h(44), workers=workers, fleetRegistry=pin("registry",dict(classes=rows)),
+                    consensusParamsId="12"*32,consensusScheduleId="34"*32)
+        self.assertEqual(set(fleet_pin(plan)["modelDecisions"]), set(admission["models"]))
+        return plan, admission
+
+    def test_six_ordinary_models_reopen_decoders_and_recompute_every_ticket(self):
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            fleet = audit.isolated_fleet(*self.fleet(root))
+            self.assertEqual(len(fleet), 6)
+            for model, profile in fleet.items():
+                self.make_records(b"devnet-1", h(44), profile)
+                evidence = dict(self.args)
+                for key, records in (("producer",self.p),("replay",self.g)):
+                    path = root/key
+                    path.write_bytes(b"".join(json.dumps(row).encode()+b"\n" for row in records))
+                    evidence[key] = audit.journal_pin(path)
+                checked = audit.check_isolated(self.r, evidence, h(44), fleet=fleet)
+                self.assertEqual(checked["admission"]["classId"], model)
+                self.assertEqual(checked["matchingRoots"], 4)
+                self.assertEqual(checked["matchingPositions"], len(self.p)-2)
+                for field in ("model","descriptor","inventoryRoot","accepted","tokenizerId","ticket"):
+                    old = self.r["winner"][field]
+                    self.r["winner"][field] = h(23)
+                    with self.subTest(model=model,field=field), self.assertRaises(ValueError):
+                        audit.check_isolated(self.r, evidence, h(44), fleet=fleet)
+                    self.r["winner"][field] = old
+                with self.assertRaises(ValueError):
+                    audit.check_isolated(self.r, evidence, h(44))
+                with self.assertRaises(ValueError):
+                    audit.check_records(self.r,self.p,self.g,network=b"testnet-12",fleet=fleet,**self.args)
+                for field, value in (("eos",3),("gc2",{})):
+                    old = self.p[0][field]
+                    self.p[0][field] = self.g[0][field] = value
+                    with self.assertRaisesRegex(ValueError,"admitted decoder"):
+                        audit.check_records(self.r,self.p,self.g,network=b"devnet-1",fleet=fleet,**self.args)
+                    self.p[0][field] = self.g[0][field] = old
+
+    def test_fleet_rejects_partial_admission_wrong_registration_or_changed_preimages(self):
+        from paid_model_admission_fleet import BASE
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            plan, admission = self.fleet(root)
+            with self.assertRaisesRegex(ValueError, "changed paid decoder"):
+                audit.isolated_fleet(plan,admission,expected_digest="f"*64)
+            for key, wrong in (("effectiveAdmissionBlock", h(40)), ("miningAuthorized", False),
+                               ("effectiveAdmissionYes", False), ("stopped", True)):
+                other = deepcopy(admission)
+                other["models"][h(105)][1]["model"][key] = wrong
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    audit.isolated_fleet(plan, other)
+            altered = deepcopy(plan)
+            altered["workers"][0]["modelIds"][0] = BASE
+            with self.assertRaises(ValueError):
+                audit.isolated_fleet(altered,admission)
+            with self.assertRaises(ValueError):
+                audit.isolated_fleet(dict(plan,workers=plan["workers"][:-1]),admission)
+            for name in ("tokenizer-2","base-2","frame-2","registry","series-2"):
+                path = root/name
+                saved = path.read_bytes()
+                path.write_bytes(saved+b"x")
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    audit.isolated_fleet(plan,admission)
+                path.write_bytes(saved)

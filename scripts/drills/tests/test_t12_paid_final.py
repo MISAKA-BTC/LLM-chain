@@ -227,3 +227,106 @@ class FinalCollectionTest(unittest.TestCase):
                 t12.verify_winner(dict(winner, target=f"{value:066x}"), vector["attempt"])
             with self.assertRaisesRegex(ValueError, "four roots"):
                 t12.verify_winner(dict(winner, roots=list(reversed(winner["roots"]))), vector["attempt"])
+
+    def test_six_model_collection_requires_stable_selected_admission(self):
+        spec = dict(genesis=h(24), params="ab"*32, schedule="cd"*32, args=[], ordinary=True,
+                    launchPin={"sha256":"ef"*32}, fleetPin={"network":"devnet-1"})
+        with (tempfile.TemporaryDirectory() as d,
+              patch("t12_paid_final.selected_fleet",return_value=({"class":"pinned"},h(30))) as selected,
+              patch("t12_paid_replay.check_isolated",return_value={"matchingRoots":4}) as replay):
+            root = Path(d)
+            result = self.collect(root/"ok",outage=spec,evidence={})
+            self.assertEqual(result["workerReplay"]["matchingRoots"],4)
+            self.assertEqual(replay.call_args.kwargs["fleet"],{"class":"pinned"})
+            selected.assert_called_once()
+            selected.return_value = ({"class":"pinned"},h(32))
+            with self.assertRaisesRegex(ValueError,"admission tip moved"):
+                self.collect(root/"moved",outage=spec,evidence={})
+            self.assertFalse((root/"moved/report.json").exists())
+            selected.side_effect = ValueError("missing authorization")
+            with self.assertRaisesRegex(ValueError,"missing authorization"):
+                self.collect(root/"missing",outage=spec,evidence={})
+            self.assertFalse((root/"missing/report.json").exists())
+
+    def test_admission_cannot_cross_readers_or_imports(self):
+        peers = [Mock() for _ in range(4)]
+        for peer in peers:
+            peer.call.return_value = dict(sink=h(30))
+        before = dict(nodes=[dict(peer=str(i),importEpoch=5) for i in range(4)])
+        admission = dict(point=dict(block=h(30)), nodes=[dict(node,sink=h(30)) for node in before["nodes"]])
+        spec = dict(fleetPin={"network":"devnet-1","profileSha256":"a"*64},launchPin={})
+        with (patch("paid_autonomous_four.confirm_decisions",return_value=admission) as check,
+              patch("t12_paid_profiles.pinned_json",return_value={"workers":[]}),
+              patch("t12_paid_replay.isolated_fleet",return_value={"checked":True})):
+            self.assertEqual(t12.selected_fleet(peers,spec,before),({"checked":True},h(30)))
+            check.assert_called_once_with(peers,h(30),spec["fleetPin"])
+            admission["nodes"][1]["importEpoch"] += 1
+            with self.assertRaisesRegex(ValueError,"import changed"):
+                t12.selected_fleet(peers,spec,before)
+            peers[1].call.return_value = dict(sink=h(31))
+            with self.assertRaisesRegex(ValueError,"different paid admission tips"):
+                t12.selected_fleet(peers,spec,before)
+
+    def test_ordinary_reader_installs_pinned_role_before_generation(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            def pin(name, value):
+                path = root / name
+                raw = json.dumps(value).encode()
+                path.write_bytes(raw)
+                return dict(path=str(path),sha256=sha256(raw).hexdigest())
+            wire, economics = pin("wire",{}), pin("economics",{})
+            role = pin("role",dict(genesis=h(24),prior_params_id="11"*32,prior_schedule_id="22"*32,activation_daa=41))
+            generation = pin("generation",dict(
+                genesis=h(24),prior_params="33"*32,prior_schedule="44"*32,activation_daa=141,max_shift=3,
+                blue_after_result=[[110,130,150,170,190,210],[60,80,100,120,140,230],[240,260,280,300,320,340]],
+                daa_after_start=[[100,110],[112,120],[160,185]], candidate_intent=True,
+                bounded_role_controls=True,receipt_calendar=True,restart=dict(normal_until_offset=4,from_offset=8,until_offset=10),
+                succession=dict(calendars=["11"*64,"22"*64],open=[[1,3,2],[4,6,5]],close=[[17,19,18],[12,14,13]],
+                                service=[[17,31,33],[19,30,39],[12,25,25]],exposure_sompi=123456,max_candidates=4,
+                                max_edges=18,resources=[1,2,3,4,5,6],opportunities=[7,8,9])))
+            profile = ["devnet-1",wire["path"],wire["sha256"],economics["path"]]
+            flags = ["--common-role-release-v2",role["path"],role["sha256"],
+                     "--tb1-generation-rules",generation["path"],generation["sha256"]]
+            nodes = []
+            for i in range(8):
+                directory = root / str(i)
+                directory.mkdir()
+                nodes.append(dict(argv=["--paid-devnet-node",*profile,"--appdir="+str(directory),*flags],
+                                  ports=dict(json=40000+i)))
+            topology = dict(profile=profile,node=nodes,roleReleaseV2=role,tb1Generation=generation)
+            plan = dict(genesis=h(24),manifestSha256=wire["sha256"],releaseProfileSha256=economics["sha256"],
+                        consensusParamsId="12"*32,consensusScheduleId="34"*32,roleReleaseV2=role,tb1Generation=generation)
+            def read():
+                launch = pin("launch",dict(plan,topology=pin("topology",topology)))
+                return t12.ordinary_profile(Path(launch["path"]))
+            isolated, ports = read()
+            self.assertEqual(ports,[40000,40001,40002,40003])
+            self.assertEqual(isolated["args"],[*profile[1:],"--ordinary-paid-final",*flags])
+            nodes[-1]["argv"].remove("--common-role-release-v2")
+            with self.assertRaisesRegex(ValueError,"ROLE release pin"):
+                read()
+            nodes[-1]["argv"] = nodes[0]["argv"].copy()
+            topology.pop("roleReleaseV2")
+            with self.assertRaisesRegex(ValueError,"ROLE release pins"):
+                read()
+            plan.pop("roleReleaseV2")
+            with self.assertRaisesRegex(ValueError,"requires ROLE release"):
+                read()
+            plan["paidFalcon"] = {}
+            with self.assertRaisesRegex(ValueError,"Falcon"):
+                read()
+
+    def test_ordinary_generation_requires_scope_echo_and_no_outage_credit(self):
+        spec = dict(genesis=h(24),params="ab"*32,schedule="cd"*32,ordinary=True,
+                    args=["wire","digest","profile","--ordinary-paid-final"])
+        def ordinary(checkpoint, receipt, verified, scores):
+            receipt["ordinaryPaidFinal"] = verified["ordinaryPaidFinal"] = True
+            verified.pop("restart")
+        with tempfile.TemporaryDirectory() as d, patch("t12_paid_replay.check_isolated",return_value={"matchingRoots":4}):
+            root = Path(d)
+            self.collect(root/"ok",outage=spec,evidence={},change=ordinary)
+            for i, change in enumerate((None, lambda c,r,v,s: r.update(ordinaryPaidFinal=True))):
+                with self.assertRaisesRegex(ValueError,"ordinary paid Devnet scope"):
+                    self.collect(root/str(i),outage=spec,evidence={},change=change)
+                self.assertFalse((root/str(i)/"report.json").exists())

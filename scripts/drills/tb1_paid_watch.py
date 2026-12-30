@@ -40,6 +40,15 @@ class FirstFinal:
                     self.output = self.ledger.parent / f"first-paid-final-resume-{attempt}"
                     attempt += 1
         require(not os.path.lexists(self.output), "previous Final output exists")
+        self.child = None
+        self.checked = False
+        self.series = None
+        if "selectedSeries" in spec:
+            from tb1_selected_series import targets
+            self.series = targets(plan, fresh=True)
+            require(all(not os.path.lexists(self.ledger.parent/name)
+                        for name in ("second-paid-final", "selected-pair.json")), "previous series evidence")
+            return
         self.dirs = [Path(spec[key]) for key in ("producerDirectory", "panelDirectory")]
         require(all(p.is_absolute() and p.resolve(strict=True) == p and p.is_dir() for p in self.dirs)
                 and not self.dirs[0].samefile(self.dirs[1]), "expected separate worker directories")
@@ -51,8 +60,6 @@ class FirstFinal:
             "--output", str(self.output), "--launch-sha256", self.digest,
             "--fixture-sha256", spec["reader"]["sha256"],
         ]
-        self.child = None
-        self.checked = False
 
     def bind_short_launch(self, started):
         """Preserve the original combined setup/operation window for short CLI launches."""
@@ -86,7 +93,12 @@ class FirstFinal:
         self.check_inputs()
         require(self.child is None and checked_file(self.plan["firstPaidFinal"]["reader"]) == self.fixture,
                 "repeated or changed Final observer")
-        if not self.clock or not self.clock.resumed:
+        if self.series:
+            from tb1_selected_series import targets
+            require(self.clock and not self.clock.long and checkpoint and targets(self.plan, fresh=True) == self.series,
+                    "changed or unbound short series")
+            self.baseline = hash64(checkpoint['block'])
+        elif not self.clock or not self.clock.resumed:
             require(not any(self.dirs[0].glob("original-*.jsonl")) and not any(self.dirs[1].glob("panel-*.jsonl")),
                     "previous worker journals")
         from t12_paid_final import ordinary_profile
@@ -99,7 +111,14 @@ class FirstFinal:
             self.stop = self.clock.begin()
         remaining = int(self.stop - time.monotonic())
         require(remaining > 0, "no time for Final observation")
-        self.child = subprocess.Popen([*self.command, "--discover-seconds", str(remaining)], stdout=subprocess.DEVNULL)
+        if self.series:
+            from tb1_selected_series import target_digest
+            command = [sys.executable, "-B", str(Path(__file__).with_name("tb1_selected_series.py")),
+                       str(self.path), self.digest, str(self.ledger.parent), str(self.stop),
+                       target_digest(self.series), self.baseline]
+        else:
+            command = [*self.command, "--discover-seconds", str(remaining)]
+        self.child = subprocess.Popen(command, stdout=subprocess.DEVNULL)
         return self.child
 
     def tick(self):
@@ -113,6 +132,10 @@ class FirstFinal:
             if status is not None and not self.checked:
                 path = self.output / "report.json"
                 require(status == 0 and path.is_file() and not path.is_symlink(), "Final observation failed")
+                if self.series:
+                    self.check_pair()
+                    self.checked = True
+                    return
                 report = json.loads(path.read_bytes(), object_pairs_hook=unique)
                 final, replay, fleet = report["final"], report["workerReplay"], report["fleet"]
                 spec = self.plan["firstPaidFinal"]
@@ -124,3 +147,27 @@ class FirstFinal:
                         and final["reservation"] == spec["reservation"] and unsigned(final["slot"]) == spec["slot"],
                         "observed Final differs from paid launch")
                 self.checked = True
+
+    def check_pair(self):
+        from tb1_selected_series import ordered, targets, _file
+        self.check_inputs()
+        require(targets(self.plan) == self.series, "changed paid inputs")
+        root = self.ledger.parent
+        pair = json.loads(_file(root/"selected-pair.json", 16384), object_pairs_hook=unique)
+        require(pair["scope"] == "two isolated paid Finals" and pair["qualification"] is False
+                and pair["launchSha256"] == self.digest and pair["workerStart"] == self.baseline,
+                "unbound paid series")
+        reports = []
+        for name, digest, claim, row in zip(("first-paid-final", "second-paid-final"), pair["reports"],
+                                             pair["claims"], self.series, strict=True):
+            raw = _file(root/name/"report.json", 4 << 20)
+            report = json.loads(raw, object_pairs_hook=unique)
+            final, replay, fleet = report["final"], report["workerReplay"], report["fleet"]
+            require(sha256(raw).hexdigest() == digest and report["scope"] == "isolated paid Final only"
+                    and final["ordinaryPaidFinal"] is True and hash64(claim) == final["claim"] == replay["claim"]
+                    and replay["matchingRoots"] == 4 and final["winner"]["accepted"] == row["decision"]
+                    and final["genesis"] == self.plan["genesis"] == fleet["checkpoint"]["genesis"]
+                    and len(fleet["nodes"]) == len({node["peer"] for node in fleet["nodes"]}) == 4
+                    and unsigned(final["slot"]) == row["slot"], "observed series differs from paid launch")
+            reports.append(report)
+        ordered(*reports)

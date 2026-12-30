@@ -1230,6 +1230,9 @@ enum MiningCmd {
         /// Match the exact reviewed manifest before interpreting any paths or authorizations.
         #[arg(long, value_name="SHA256")]
         manifest_sha256: Option<String>,
+        /// Admit the second Job only after the first retained Original has a selected Final.
+        #[arg(long, requires = "manifest_sha256")]
+        after_selected_final: bool,
         /// Existing local directory for signed packets and restart journals.
         #[arg(long)]
         outbox: std::path::PathBuf,
@@ -4823,8 +4826,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::panel_directions::sign(ctx, &authority).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::MinePaidSeries { manifest, manifest_sha256, outbox, inspect_authority, inspect_rewards, expected_reward_peer, compare_reward_peer, service_recipient, service_successor, quote, checkpoint }) => Box::pin(async move {
-            paid_submission::miner_series::run(ctx, &manifest, manifest_sha256.as_deref(), &outbox, inspect_authority, inspect_rewards, expected_reward_peer.as_deref(), &compare_reward_peer, service_recipient, &service_successor, quote, checkpoint).await
+        Command::Mining(MiningCmd::MinePaidSeries { manifest, manifest_sha256, after_selected_final, outbox, inspect_authority, inspect_rewards, expected_reward_peer, compare_reward_peer, service_recipient, service_successor, quote, checkpoint }) => Box::pin(async move {
+            paid_submission::miner_series::run(ctx, &manifest, manifest_sha256.as_deref(), after_selected_final, &outbox, inspect_authority, inspect_rewards, expected_reward_peer.as_deref(), &compare_reward_peer, service_recipient, &service_successor, quote, checkpoint).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::MinePaidAssignment { assignment, request, mine_request, registration_output, original_output, panel_signers }) => Box::pin(async move {

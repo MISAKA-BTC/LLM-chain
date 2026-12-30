@@ -104,7 +104,8 @@ def role_release_pin(record, genesis=None):
 def generation_pin(record, genesis=None):
     if record is None:
         return [], None
-    from tb1_common_recovery_request import generation_rule_id
+    from devnet_verification import unique
+    from tb1_common_recovery_request import isolated_generation_bytes, isolated_generation_rule_id
     require(isinstance(record, dict) and set(record) == {'path', 'sha256'}
             and isinstance(record['path'], str), 'expected one TB1 generation path and digest')
     path = Path(record['path'])
@@ -113,23 +114,17 @@ def generation_pin(record, genesis=None):
     raw = path.read_bytes()
     require(0 < len(raw) <= 4096 and hashlib.sha256(raw).hexdigest() == record['sha256'],
             'TB1 generation descriptor digest differs')
-    rules = json.loads(raw)
+    rules = json.loads(raw, object_pairs_hook=unique)
     require(isinstance(rules, dict), 'expected a TB1 generation object')
     extra = {}
     if 'tb1' in rules or 'first_exec_v4_daa' in rules:
-        from testnet12_tb1_isolated_rules import generation_bytes, isolated_id
         require(set(rules) == {'tb1', 'first_exec_v4_daa'} and isinstance(rules['tb1'], dict),
                 'invalid isolated first EXEC descriptor')
         extra['firstExecV4Daa'] = rules['first_exec_v4_daa']
         rules = rules['tb1']
-        rule_id = isolated_id(rules)
-        require(generation_bytes(dict(rules=rules, **extra)) == raw,
+        require(isolated_generation_bytes(dict(rules=rules, **extra)) == raw,
                 'noncanonical isolated first EXEC descriptor')
-    elif 'edge_commitments' in rules or 'follow_plan' in rules:
-        from testnet12_tb1_isolated_rules import isolated_id
-        rule_id = isolated_id(rules)
-    else:
-        rule_id = generation_rule_id(rules)
+    rule_id = isolated_generation_rule_id(rules)
     require((genesis is None or rules['genesis'] == genesis) and 0 < rules['activation_daa'] < (1 << 64) - 1,
             'different TB1 generation genesis or activation')
     return [GENERATION_FLAG, str(path), record['sha256']], dict(rules=rules, id=rule_id, inputSha256=record['sha256'], **extra)
@@ -146,6 +141,9 @@ def check_generation_argv(argv, expected):
 
 def check_generation_metadata(native, expected):
     require(native.get('tb1Generation') == expected, 'native TB1 generation metadata differs')
+    if expected is not None:
+        from tb1_common_recovery_request import check_role_release_order
+        check_role_release_order(expected['rules'], native.get('commonRoleReleaseV2'))
 
 
 def check_profile_selectors(argv):
@@ -468,6 +466,9 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
     falcon_args, falcon_metadata = falcon_pin(manifest.get('paidFalcon'), manifest['genesis'])
     generation_args, generation_metadata = generation_pin(manifest.get('tb1Generation'), manifest['genesis'])
     role_args, role_metadata = role_release_pin(manifest.get('roleReleaseV2'), manifest['genesis'])
+    if generation_metadata is not None:
+        from tb1_common_recovery_request import check_role_release_order
+        check_role_release_order(generation_metadata['rules'], role_metadata)
     for node in topology['node']:
         check_falcon_argv(node['argv'], falcon_args)
         check_role_release_argv(node['argv'], role_args)
@@ -610,8 +611,10 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
             series, output, expected = series_workers[i]
             worker_jobs.append(expected)
             command += ['mine-paid-series', '--manifest', series, '--outbox', output]
-            if long_run:
+            if long_run or manifest.get('firstPaidFinal', {}).get('selectedSeries') is True:
                 command += ['--manifest-sha256', worker['manifest']['sha256']]
+            if manifest.get('firstPaidFinal', {}).get('selectedSeries') is True:
+                command += ['--after-selected-final']
         else:
             require(worker['command'] == 'follow-paid-claim', 'expected a normal paid worker')
             request = checked_file(worker['request'])
@@ -1335,7 +1338,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
         if delay is not None:
             resources.enter_context(delay)
         if first_final is not None:
-            final_process = first_final.start(workers, admission['point']) if long_clock else first_final.start()
+            selected_series = getattr(first_final, 'series', None)
+            final_process = first_final.start(workers, admission['point']) if long_clock or selected_series else first_final.start()
         for index, command in enumerate(workers):
             if long_clock:
                 first_final.tick()
@@ -1370,6 +1374,9 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             if restart is not None:
                 restart.inject_if_ready(workers, roles, timing)
             observe_worker_exits(pin, roles, failures, report if multiple else None)
+            if (first_final is not None and getattr(first_final, 'series', None) and first_final.checked
+                    and report is None and not failures and all(role.poll() == 0 for role in roles)):
+                return
             for index in failures:
                 observed.pop(index, None)
             if failures and report is None and all(role.poll() is not None for role in roles):
@@ -1482,6 +1489,11 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         result.update(outcome='paid_fleet_worker_failure', qualification=False,
                                       workerFailures=list(failures.values()))
                     publish_review(report, result)
+                    if first_final is not None and getattr(first_final, 'series', None):
+                        while not first_final.checked:
+                            healthy()
+                            observe_worker_exits(pin, roles, failures, report)
+                            time.sleep(.5)
                     require(not failures, 'paid fleet worker failure despite completed award pairs')
                     return
                 require(verifier.returncode == 7, f'four-node award review failed with exit {verifier.returncode}')
@@ -1614,6 +1626,9 @@ if __name__ == '__main__':
         launch_digest = hashlib.sha256(manifest_bytes).hexdigest()
         ready_for_launch(args.session_ledger, manifest, launch_digest=launch_digest)
         require('firstPaidFinal' in manifest, 'run needs fixed isolated session limits and a Final observer')
+        if manifest['firstPaidFinal'].get('selectedSeries') is True and (
+                args.restart_miner is not None or args.delay_builder or args.require_reorg is not None):
+            parser.error('fault injection is separate from uninterrupted paid series')
         if 'longRunLimits' in manifest and args.award_report:
             parser.error('long run cannot use early-stop --award-report')
         from tb1_paid_watch import FirstFinal

@@ -1989,7 +1989,7 @@ pub async fn mine_assignment(
     ctx: &Ctx, assignment: assignment::Assignment, request: &Path, mine_request: &Path, registration_output: &Path, original_output: &Path, panel_signers: Option<&Path>,
 ) -> CliResult {
     let inputs = MinerInputs::load(request, mine_request, panel_signers)?;
-    mine_authorized_assignment(ctx, assignment, mine_request, registration_output, original_output, inputs, None, None, None).await
+    mine_authorized_assignment(ctx, assignment, mine_request, registration_output, original_output, inputs, None, None, None, None).await
 }
 
 enum ExecDraftRoute {
@@ -2199,6 +2199,7 @@ async fn mine_authorized_assignment(
     ctx: &Ctx, selector: assignment::Assignment, mine_request: &Path, registration_output: &Path, original_output: &Path, inputs: MinerInputs, series: Option<(Hash64, &mut std::collections::HashSet<Hash64>, Option<PaidCheckpointPin>)>,
     guard: Option<&follow_on::JobGuard>,
     mut paused_inputs: Option<&mut Option<(MinerInputs, std::time::Duration)>>,
+    previous: Option<&(miner_series::selected_final::Previous, u64)>,
 ) -> CliResult {
     if registration_output == original_output { return Err(error("registration and Original require distinct packet paths")); }
     let MinerInputs { registration_bytes, miner_bytes, signer_bytes, intent, miner, mut signers, route } = inputs;
@@ -2321,6 +2322,21 @@ async fn mine_authorized_assignment(
             }
             // The completed base packet may resume if its parent is selected
             // again. Its authorization remains consumed on every other parent.
+            continue;
+        }
+        // Restored packets and already reserved signatures keep their original duties.
+        // A new registration needs the Final on this exact selected parent, even after a reorg.
+        if reserved_parent.is_none() && let Some((first, slot)) = previous
+            && !first.selected(&node, &view.state, *slot).await?
+        {
+            if let Some(ready) = &ready
+                && let Some(pair) = view.state.tb1_prepared_mining_pair(ready.block, view.parent).map_err(error)?
+                && !misaka_cli::paid_registration::edge::registration_open(&view.state,ready.block,&pair,head.blue_score,head.daa_score).map_err(error)?
+            {
+                if worker_sink(&node).await? != tip { continue; }
+                return Err(expired_mining_window("previous_final", serde_json::json!(assignment), &head, view.parent,
+                    Some(pair.exec().close_blue_score), Some(pair.exec().release_from_daa)));
+            }
             continue;
         }
         // This callback exists only before signing and only for an explicit
