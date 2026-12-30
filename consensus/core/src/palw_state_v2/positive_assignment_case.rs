@@ -2090,6 +2090,17 @@ fn check_attempt_images_v2(
     Ok(())
 }
 
+// A newly committed Result has no candidate yet. Only this state is
+// equivalent to the initial Pending projection of the native Court.
+pub(super) fn assignment_claim_status_v2(row: &CaseRow) -> misaka_palw_positive_contract::messages::ClaimStatus {
+    use misaka_palw_positive_contract::messages::ClaimStatus;
+    if row.status == ClaimStatus::ResultCommitted && row.usage.witness_attempts == 0 {
+        ClaimStatus::Pending
+    } else {
+        row.status
+    }
+}
+
 fn check_replayed_court_projection_v2(
     state: &PalwChainStateV2,
     row: &CaseRow,
@@ -2100,11 +2111,9 @@ fn check_replayed_court_projection_v2(
         rows::CoverageState,
     };
     let checked = snapshot(&machine.court);
-    let status_matches = checked.status == row.status
-        || (checked.status == ClaimStatus::Pending && checked.attempts == 0 && row.status == ClaimStatus::ResultCommitted);
     let witness =
         if checked.status == ClaimStatus::PositivePassed { Some(checked.last_attempt.ok_or_else(missing)?.witness) } else { None };
-    if !status_matches
+    if checked.status != assignment_claim_status_v2(row)
         || checked.attempts != row.usage.witness_attempts
         || checked.last_attempt.map_or(WitnessStatus::Building, |attempt| attempt.status) != row.witness_status
         || witness != row.positive_witness

@@ -3,6 +3,7 @@
 //! a debit, replace populated input replay or decide whether a duty was met.
 mod carrier;
 mod duty;
+mod packets;
 mod relay;
 mod witness;
 use super::*;
@@ -27,8 +28,9 @@ pub use carrier::retained_case_transaction_v2;
 use duty::Duty;
 use misaka_palw_positive_contract::{
     assignment::{control_material::matches_assignment_control_v2, journal::AssignmentJournalHeaderV2, rows::AssignmentUseRow},
-    identity::{CaseId, PUBKEY_BYTES},
+    identity::{CaseId, PUBKEY_BYTES, WitnessId},
     journal::{CaseJournalEventKind, CaseJournalRecordView},
+    messages::{ClaimStatus, WitnessStatus},
     rows::{AcceptedOrigin, ServiceReceiptRow},
 };
 use std::{io, mem::size_of};
@@ -100,6 +102,8 @@ pub struct RetainedCaseFundingV2<'a> {
     responses: Vec<Response>,
     duties: Vec<Duty>,
     openings: witness::Openings,
+    packets: packets::Packets,
+    selected: (ClaimStatus, WitnessStatus, Option<WitnessId>),
     result: Option<misaka_palw_positive_contract::messages::MinerResultCommit>,
     contract: Digest,
     cutoff: u64,
@@ -157,9 +161,14 @@ impl<'a> RetainedCaseFundingV2<'a> {
         let cutoff = c.service.deadline.min(a.source_consent.service_before_daa);
         // Share the same rooted Result across all source openings and
         // witness attempts. A Case may have witnesses but no source payment.
+        let deadline = crate::palw_positive_assignment_horizon_v2::AssignmentLiabilityHorizonV2::court_cutoff(
+            &a.prover_consent,
+            &original.assignment_policy,
+        )
+        .map_err(|_| different())?;
         let attempts = c.usage.witness_attempts;
         let needs_result = n != 0 || attempts != 0;
-        let result_room = if needs_result { 2 * size_of::<NativeRowValue>() as u64 } else { 0 };
+        let result_room = if needs_result { (2 * size_of::<NativeRowValue>() + size_of::<packets::Packets>()) as u64 } else { 0 };
         let bytes = (n as u64)
             .checked_mul(size_of::<Response>() as u64)
             .and_then(|x| x.checked_add(result_room))
@@ -245,6 +254,12 @@ impl<'a> RetainedCaseFundingV2<'a> {
             responses,
             duties,
             openings: witness::Openings::new(attempts),
+            packets: packets::Packets::new(deadline),
+            selected: (
+                crate::palw_state_v2::positive_assignment_case::assignment_claim_status_v2(&c),
+                c.witness_status,
+                c.positive_witness,
+            ),
             contract,
             result,
             cutoff,
@@ -276,7 +291,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
                 return Err(different());
             }
             if shape.kind == 1 {
-                self.openings.observe(
+                let witness = self.openings.observe(
                     self.aux,
                     self.result.as_ref().ok_or_else(different)?,
                     h.origin,
@@ -284,6 +299,17 @@ impl<'a> RetainedCaseFundingV2<'a> {
                     limits.max_opaque_bytes,
                     &mut self.work,
                 )?;
+                self.packets.open(self.aux, &witness, h.origin, &mut self.work)?;
+            } else if shape.kind == 2 {
+                self.packets.frame(
+                    self.aux,
+                    h.origin,
+                    record.payload(),
+                    self.original.positive_policy.max_frame_bytes,
+                    &mut self.work,
+                )?;
+            } else if matches!(shape.kind, 5 | 6) {
+                self.packets.terminal(&self.binding, h.origin, record.payload())?;
             } else if matches!(shape.kind, 3 | 4) {
                 self.source(shape.kind, record.payload(), source_material(h.origin).map_err(|_| different())?)?;
             }
@@ -336,8 +362,10 @@ impl<'a> RetainedCaseFundingV2<'a> {
 
     pub fn finish(mut self) -> io::Result<()> {
         self.openings.finish()?;
+        self.packets.finish()?;
         self.check_unions()?;
-        if self.unpriced != 0
+        if self.packets.projection() != self.selected
+            || self.unpriced != 0
             || self.responses.iter().any(|r| !r.seen || r.debit.is_some())
             || self.balance.point != self.expected.point
             || self.balance.last != self.expected.last

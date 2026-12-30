@@ -174,6 +174,13 @@ pub struct AssignmentLiabilityHorizonV2 {
 }
 
 impl AssignmentLiabilityHorizonV2 {
+    pub(crate) fn court_cutoff(
+        prover: &AssignmentProverConsentV2,
+        assignment: &AssignmentPolicyV2,
+    ) -> Result<u64, AssignmentHorizonErrorV2> {
+        add(prover.build_before_daa, assignment.check_window_daa)
+    }
+
     pub(crate) fn derive(
         bundle: &AssignmentAdmissionBundleV2,
         source: &AssignmentSourceConsentV2,
@@ -190,7 +197,7 @@ impl AssignmentLiabilityHorizonV2 {
         if prover.build_before_daa > add(terms.result_before_daa, assignment.build_window_daa)? {
             return Err(AssignmentHorizonErrorV2::Window);
         }
-        let court_before = add(prover.build_before_daa, assignment.check_window_daa)?;
+        let court_before = Self::court_cutoff(prover, assignment)?;
         if court_before > bundle.future_case.service_before_daa {
             return Err(AssignmentHorizonErrorV2::Window);
         }
