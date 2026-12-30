@@ -175,7 +175,7 @@ mod tests {
         }
     }
 
-    fn reserved_filing() -> (Book, Part, [Carrier; 2]) {
+    fn reserved_filing() -> (Book, Part, [Carrier; 3]) {
         use court::{accepted::Announcement, settlement::Provider};
         let h = Hash64::from_u64_word;
         let (mut first, part) = upload::test_filing_prefix();
@@ -233,7 +233,15 @@ mod tests {
             record: Record::Publish(announcement, approvals),
             ..carrier.clone()
         };
-        (first, part, [publication, carrier])
+        let mut start = publication.clone();
+        start.tx = h(63);
+        start.at = first.times.g14.unwrap().origin;
+        let Record::Publish(a, signatures) = &mut start.record else { unreachable!() };
+        a.economic = None;
+        for signature in signatures {
+            signature.signature = vec![2];
+        }
+        (first, part, [start, publication, carrier])
     }
 
     fn journal(book: &Book, balances: &Accounts, records: &[Carrier]) -> Journal {
@@ -294,7 +302,7 @@ mod tests {
         let id = part.case;
         let source = book.entries[&id].start.source;
         let before = money::derive(&book).unwrap();
-        let mut next = records[1].clone();
+        let mut next = records[2].clone();
         next.at = part.accepted;
         next.actor = part.payer;
         next.receiver = part.fee_recipient;
@@ -325,7 +333,7 @@ mod tests {
                 3 => data[0] ^= 1,
                 4 => wrong.receiver = h(122),
                 5 => wrong.actor = h(123),
-                6 => wrong.locked = records[1].locked,
+                6 => wrong.locked = records[2].locked,
                 _ => wrong.at.ms += 1,
             }
             assert!(reopen(&[wrong], lock).is_err());
@@ -374,11 +382,13 @@ mod tests {
         missing.accepted.pop();
         assert!(missing.finish(cut).is_err());
         let mut repriced = journal(&first, &before, &records);
-        let Record::Publish(a, _) = &mut repriced.accepted[0].record else { unreachable!() };
-        let q = &mut a.lease.quotes[0].1;
-        q.providers[0].bytes -= 1;
-        q.providers[1].bytes += 1;
-        assert_eq!(q.total().unwrap(), before[&source].opening);
+        for publication in &mut repriced.accepted[..2] {
+            let Record::Publish(a, _) = &mut publication.record else { unreachable!() };
+            let q = &mut a.lease.quotes[0].1;
+            q.providers[0].bytes -= 1;
+            q.providers[1].bytes += 1;
+            assert_eq!(q.total().unwrap(), before[&source].opening);
+        }
         assert!(repriced.finish(cut).is_err());
         let mut redirected = correct.balances.clone();
         redirected.get_mut(&source).unwrap().refund = Some((h(99), 15));
@@ -386,6 +396,58 @@ mod tests {
         assert!(visit_holds(&correct.book, &records, &redirected, Some(at), |_| Ok(())).is_err());
         visit_holds(&correct.book, &records, &correct.balances, Some(Position { block: h(92), ..at }), |_| panic!("old release"))
             .unwrap();
+    }
+
+    #[test]
+    fn writer_reopens_the_same_signed_provider_at_supply_start_and_economic_publication() {
+        let h = Hash64::from_u64_word;
+        let (first, part, records) = reserved_filing();
+        let before = money::derive(&first).unwrap();
+        let cut = Observed { block: h(91), daa: 3, ms: part.accepted.ms + 1 };
+        let mut selected = journal(&first, &before, &records);
+        selected.finish(cut).unwrap();
+        let restored: Journal = borsh::from_slice(&borsh::to_vec(&selected).unwrap()).unwrap();
+        let mut held = Vec::new();
+        visit_holds(&restored.book, &restored.accepted, &restored.balances, None, |row| {
+            let [start, publication] = row.publication_origins();
+            assert_eq!((start.0, start.2), (records[0].at, records[0].tx));
+            assert_eq!((publication.0, publication.2), (records[1].at, records[1].tx));
+            assert_eq!(row.start_approval.actor, row.provider.recipient);
+            assert_eq!(row.approval.actor, row.provider.recipient);
+            assert_eq!(row.start_approval.signature, [2]);
+            assert_eq!(row.approval.signature, [1]);
+            assert_eq!(row.start_announcement.lease, row.announcement.lease);
+            held.push((row.provider_index, row.amount));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(held, [(0, 3), (1, 2)]);
+        let mut missing = journal(&first, &before, &records[1..]);
+        assert!(missing.finish(cut).is_err());
+        for mutation in 0..8 {
+            let mut changed = records.clone();
+            let Record::Publish(a, approvals) = &mut changed[0].record else { unreachable!() };
+            match mutation {
+                0 => approvals.swap(0, 1),
+                // The final provider receives zero after rounding, but
+                // remains a signer of the original coverage interval.
+                1 => approvals[2].actor = h(99),
+                2 => a.g14 = h(99),
+                3 => a.lease.retained_until_ms -= 1,
+                4 => a.lease.currency = h(99),
+                5 => changed[0].at.order += 1,
+                // A consistent replacement roster at the same price
+                // is not the roster signed at the other endpoint.
+                6 => {
+                    a.lease.providers[0] = h(26);
+                    a.lease.quotes[0].1.providers[0].recipient = h(26);
+                    approvals[0].actor = h(26);
+                }
+                _ => changed.swap(0, 1),
+            }
+            assert!(journal(&first, &before, &changed).finish(cut).is_err());
+            assert!(visit_holds(&restored.book, &changed, &restored.balances, None, |_| panic!("unbound provider")).is_err());
+        }
     }
 
     #[test]

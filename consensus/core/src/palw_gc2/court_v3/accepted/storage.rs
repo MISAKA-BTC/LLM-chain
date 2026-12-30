@@ -19,6 +19,14 @@ pub struct StorageOriginals<'a> {
     /// entry generation keeps its own source and signed allocation.
     pub latest_generation: u64,
     pub provider: settlement::Provider,
+    /// The same index in both canonical authorization lists.
+    pub provider_index: usize,
+    /// The initial G14 supply statement and this provider's own signature.
+    /// For a G14 filing these alias the filing publication. The economic
+    /// statement never starts a new lease or establishes performance.
+    pub supply_start: &'a Carrier,
+    pub start_announcement: &'a Announcement,
+    pub start_approval: &'a Approval,
     pub publication: &'a Carrier,
     pub announcement: &'a Announcement,
     pub approval: &'a Approval,
@@ -28,7 +36,60 @@ pub struct StorageOriginals<'a> {
     pub release: &'a upload::Release,
 }
 
+type SignedSupply<'a> = (&'a Carrier, &'a Announcement, &'a [Approval]);
+
+// Rejoin the actual signed statements once per publication. Native
+// admission already verified each signature. Neither a provider's place
+// in a later list nor a payment to that address can replace the initial
+// signature, including for a share rounded down to zero.
+fn check_publication(
+    book: &upload::Book,
+    (carrier, a, signatures): SignedSupply<'_>,
+    initial: Option<SignedSupply<'_>>,
+) -> io::Result<()> {
+    let lease = &a.lease;
+    if carrier.profile != book.scope.profile
+        || carrier.locked.is_some()
+        || lease.manifest != book.scope.manifest
+        || lease.until_ms != book.times.limits.lease_until_ms
+        || lease.retained_until_ms != book.times.limits.retained_until_ms
+        || a.claim != book.times.claim
+        || a.original != book.times.original
+        || lease.providers.iter().copied().ne(signatures.iter().map(|s| s.actor))
+    {
+        return Err(invalid());
+    }
+    let origin = book.times.g14.ok_or_else(invalid)?.origin;
+    match a.economic {
+        None if initial.is_none() && carrier.at == origin => Ok(()),
+        Some((certificate, start)) => {
+            let (first, statement, _) = initial.ok_or_else(invalid)?;
+            if start != first.at
+                || start != origin
+                || first.tx == carrier.tx
+                || !carrier.at.follows(start)
+                || carrier.at == start
+                || carrier.at != book.times.economic.ok_or_else(invalid)?.origin
+                || certificate != book.times.certified.ok_or_else(invalid)?.0
+                || statement.g14 != a.g14
+                || statement.lease != a.lease
+            {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+        _ => Err(invalid()),
+    }
+}
+
 impl<'a> StorageOriginals<'a> {
+    /// Locate the signed G14 start and filing publication in that order.
+    /// The accepting position selects the contributor and transaction.
+    /// A G14-only filing has one original, repeated in both roles.
+    pub fn publication_origins(&self) -> [(Position, Hash64, Hash64); 2] {
+        [self.supply_start, self.publication].map(|c| (c.at, c.source_block, c.tx))
+    }
+
     /// Derive the source's single refund independently of the provider
     /// page. Even if the payer is also a provider, only the unused amounts
     /// enter this credit. A zero refund has no payout or credit ID.
@@ -101,13 +162,15 @@ impl<'a> StorageOriginals<'a> {
         if at.is_some() && expected == 0 {
             return Ok(());
         }
-        let mut announcements = [None, None];
+        let mut announcements: [Option<SignedSupply<'a>>; 2] = [None, None];
         let mut closed = 0usize;
         for first in records {
             let (s, filing_approvals) = match &first.record {
                 Record::Publish(a, signatures) => {
                     let i = usize::from(a.economic.is_some());
-                    if announcements[i].replace((first, a, signatures)).is_some() {
+                    let supply = (first, a, signatures.as_slice());
+                    check_publication(book, supply, announcements[0])?;
+                    if announcements[i].replace(supply).is_some() {
                         return Err(invalid());
                     }
                     continue;
@@ -120,31 +183,15 @@ impl<'a> StorageOriginals<'a> {
                 continue;
             }
             let entry = book.entries.get(&s.case).ok_or_else(invalid)?;
+            let (supply_start, start_announcement, start_signatures) = announcements[0].ok_or_else(invalid)?;
             let (publication, announcement, signatures) = announcements[usize::from(s.economic)].ok_or_else(invalid)?;
             let opening = s.quote.total()?;
             let latest_generation = book.latest_generation(s.case)?;
             let lease = &announcement.lease;
             let price = lease.quotes.binary_search_by_key(&s.bytes, |q| q.0).map_err(|_| invalid())?;
-            // A same-priced lease from a sibling is not the selected
-            // provider's signed publication. Reopen the exact supply
-            // start and certificate, including the initial part charged.
-            let economic = if s.economic {
-                Some((book.times.certified.ok_or_else(invalid)?.0, book.times.g14.ok_or_else(invalid)?.origin))
-            } else {
-                None
-            };
-            if publication.profile != book.scope.profile
-                || publication.at != entry.window.origin
-                || publication.locked.is_some()
-                || announcement.economic != economic
-                || lease.manifest != book.scope.manifest
-                || lease.until_ms != book.times.limits.lease_until_ms
-                || lease.retained_until_ms != book.times.limits.retained_until_ms
-                || announcement.claim != book.times.claim
-                || announcement.original != book.times.original
+            if publication.at != entry.window.origin
                 || lease.quotes[price].1 != s.quote
                 || lease.providers.iter().copied().ne(s.quote.providers.iter().map(|p| p.recipient))
-                || signatures.len() != s.quote.providers.len()
                 || !release.failed.is_empty()
             {
                 return Err(invalid());
@@ -153,10 +200,9 @@ impl<'a> StorageOriginals<'a> {
             balance.check_successor(balance)?;
             let service = book.service_records(s.case)?;
             let ids = service.ids();
-            for (&provider, approval) in s.quote.providers.iter().zip(signatures) {
-                if approval.actor != provider.recipient {
-                    return Err(invalid());
-                }
+            for (provider_index, ((&provider, start_approval), approval)) in
+                s.quote.providers.iter().zip(start_signatures).zip(signatures).enumerate()
+            {
                 let amount = *release.fees.storage.get(&provider.recipient).ok_or_else(invalid)?;
                 if amount == 0 {
                     continue;
@@ -170,6 +216,10 @@ impl<'a> StorageOriginals<'a> {
                     amount,
                     latest_generation,
                     provider,
+                    provider_index,
+                    supply_start,
+                    start_announcement,
+                    start_approval,
                     publication,
                     announcement,
                     approval,
@@ -258,6 +308,10 @@ mod tests {
         assert!(StorageOriginals::visit(&restored, &records, Some(prior), |_| panic!("stale inventory")).is_err());
         let inventory = book.service_inventory_id(None).unwrap();
         StorageOriginals::visit(&restored, &records, Some(inventory), |item| {
+            assert_eq!(item.supply_start.tx, h(70));
+            assert_eq!(item.start_approval.signature, vec![70]);
+            assert_eq!(item.start_approval.actor, item.provider.recipient);
+            assert_eq!(item.start_announcement.economic, None);
             assert_eq!(item.publication.tx, h(71));
             assert_eq!(item.approval.signature, vec![71]);
             assert_eq!(item.latest_generation, item.entry.start.generation);
@@ -303,6 +357,26 @@ mod tests {
             }
             assert!(StorageOriginals::visit(&restored, &sibling, Some(inventory), |_| panic!("unmatched reserve")).is_err());
         }
+
+        // Prior to the economic publication, one signed G14 start
+        // supplies both roles. No second signature or reserve is owed.
+        let start_at = Position { block: h(75), ms: book.times.g14.unwrap().notice_end, ..records[2].at };
+        let (mut early, tail) = upload::test_filing_at(Some(start_at));
+        let mut initial = records[2].clone();
+        let e = &early.entries[&tail.case];
+        initial.at = e.origin;
+        initial.record = Record::First(e.start.clone(), vec![], e.parts[0].data.clone());
+        early.sweep(Position { ms: tail.accepted.ms + 1, ..at }, &[(tail.case, BTreeSet::new())].into()).unwrap();
+        let mut early_shares = 0;
+        StorageOriginals::visit(&early, &[records[0].clone(), initial], None, |item| {
+            let [start, publication] = item.publication_origins();
+            assert_eq!(start, publication);
+            assert_eq!(item.start_approval, item.approval);
+            early_shares += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(early_shares, 1);
 
         let (_, reused, prior) = upload::test_reused_slot();
         let mut old = records[2].clone();

@@ -1,6 +1,14 @@
 //! Reacquire unresolved provider reservations independently of the
 //! bounded filing display, including generations which have retired.
 use super::*;
+use kaspa_consensus_core::palw_gc2::court_v3::Position;
+
+// A publication may be carried by a contributor distinct from the
+// accepting block. Reacquire the exact transaction and signed roster.
+fn publication_location((at, contributor, transaction): (Position, Hash64, Hash64)) -> Value {
+    json!({"block":at.block, "group":at.group, "order":at.order, "ms":at.ms.to_string(),
+        "sourceBlock":contributor, "transactionId":transaction})
+}
 
 #[derive(Default)]
 struct Holds {
@@ -151,12 +159,13 @@ pub(in super::super) fn with_storage_page<T>(
                         .checked_sub(amount)
                         .and_then(|v| v.checked_sub(costs.judgment))
                         .ok_or_else(|| bad("Court refund exceeds the original credits"))?;
-                    let publication = item.publication.position();
+                    let [start, publication] = item.publication_origins();
                     let first = item.first.position();
                     slot.insert(json!({
                         "source":s.source, "depositId":item.deposit_id, "releaseId":item.release_id,
                         "releaseBlock":item.release.accepted.block, "refundTo":s.refund,
-                        "publication":{"block":publication.block, "group":publication.group, "order":publication.order},
+                        "supplyStart":publication_location(start), "publication":publication_location(publication),
+                        "g14":item.start_announcement.g14, "economicCertificate":item.announcement.economic.map(|(id, _)| id),
                         "first":{"block":first.block, "group":first.group, "order":first.order},
                         "deliverySompi":delivery.to_string(), "adjudicationSompi":costs.judgment.to_string(),
                         "reservedSompi":costs.storage.to_string(), "refundSompi":amount.to_string(), "refundCreditId":refund,
@@ -168,7 +177,8 @@ pub(in super::super) fn with_storage_page<T>(
                 Ok(json!({
                     "depositId":item.deposit_id, "releaseId":item.release_id, "lease":item.scope.suppliers,
                     "reserveId":item.reserve_id, "status":"awaitingProviderEvidence",
-                    "actor":item.provider.recipient, "reservedBytes":item.provider.bytes.to_string(),
+                    "actor":item.provider.recipient, "approvalIndex":item.provider_index,
+                    "reservedBytes":item.provider.bytes.to_string(),
                     "reservedSompi":item.amount.to_string(), "source":s.source, "payer":s.payer, "refundTo":s.refund,
                     "sourceDepositSompi":d.opening.to_string(), "sourceBurnSompi":d.burned.to_string(),
                     "sourceCreditsSompi":d.due.to_string(), "otherProviderReservesSompi":others.to_string(),
@@ -199,6 +209,19 @@ pub(in super::super) fn with_storage_page<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supplier_locations_keep_acceptance_and_contributor_distinct_at_a_tied_clock() {
+        let h = Hash64::from_u64_word;
+        let at = Position { block: h(1), group: 2, order: 3, ms: 400 };
+        let start = publication_location((at, h(5), h(6)));
+        let economic = publication_location((Position { order: 4, ..at }, h(5), h(7)));
+        assert_eq!(start["block"], json!(h(1)));
+        assert_eq!(start["sourceBlock"], json!(h(5)));
+        assert_eq!(start["ms"], economic["ms"]);
+        assert_ne!(start["order"], economic["order"]);
+        assert_ne!(start["transactionId"], economic["transactionId"]);
+    }
 
     #[test]
     fn resumed_storage_reopens_billing_only_for_visible_reservations() {
