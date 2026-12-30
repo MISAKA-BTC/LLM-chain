@@ -30,6 +30,8 @@ use kaspa_database::{
 };
 use std::io;
 
+#[path = "gc2_court_restore_direct.rs"]
+mod direct;
 #[path = "gc2_court_restore_funding.rs"]
 mod funding;
 #[path = "gc2_court_restore_material.rs"]
@@ -902,7 +904,7 @@ impl<'a> History<'a> {
         let mut material = None;
         let single = self.subject == Some(row.claim);
         let vp = self.vp;
-        self.reconcile_payments(state, &clock, reference, &account, |fee, at, body, packet| {
+        self.reconcile_payments(state, &clock, reference, &account, released.is_none(), |fee, at, body, packet| {
             if fee.response {
                 match released {
                     Some(cut) if single => cut.check_reply_v3(&account, at, body)?,
@@ -955,9 +957,11 @@ impl<'a> History<'a> {
         clock: &FilingClock,
         reference: Moe2AwardReference,
         account: &MaterialAccount,
+        retained: bool,
         mut inspect: impl FnMut(&MaterialCharge, CourtPointV3, &Block, &[u8]) -> io::Result<usize>,
     ) -> io::Result<()> {
         let FilingClock { row, history_start: origin, through, .. } = *clock;
+        self.direct_deposits(state, row, through, Some((reference, origin)), retained)?;
         // Each selected block has exactly one material transaction. Its
         // distinct ID and the canonical ordering within a request make
         // these counts exact without a second unbounded coordinate index.
@@ -1131,7 +1135,7 @@ impl<'a> History<'a> {
         let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
         let reference = state.gc2_post_custody_reference_v3(&row)?;
         let chain = self.vp.palw_network_domain_v2().as_bytes();
-        self.reconcile_payments(state, &clock, reference, &account, |_, at, body, packet| {
+        self.reconcile_payments(state, &clock, reference, &account, false, |_, at, body, packet| {
             account.check_post_custody_turn_v3(state, &row, at, chain, body, packet)
         })?;
         match history {
@@ -1246,6 +1250,7 @@ impl<'a> History<'a> {
     ) -> io::Result<()> {
         let floor = self.selected.court_history_floor_v3();
         let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
+        self.direct_deposits(state, row, through, None, false)?;
         // Neither an unpublished failure nor an older funded book can
         // exclude a later selected ruling. No earlier carrier is assured
         // on this branch, so retain its predecessor as the stopping point.

@@ -16,6 +16,12 @@ use std::collections::BTreeMap;
 #[path = "gc2_court_restore_related.rs"]
 mod related;
 
+pub(super) fn signed_leg(txs: &[Transaction], tx: &Transaction, payment: MaterialPayment) -> io::Result<Leg> {
+    payment.check_gc2_signed_debit(tx)?;
+    let index = txs.iter().position(|t| std::ptr::eq(t, tx)).ok_or_else(|| invalid("direct material payment outside its carrier"))?;
+    Leg::read(index, tx, payment)
+}
+
 pub(super) fn leg(txs: &[Transaction], tx: &Transaction, id: Hash64, charge: &MaterialCharge) -> io::Result<Leg> {
     let index = txs.iter().position(|item| std::ptr::eq(item, tx)).ok_or_else(|| invalid("material receipt points outside body"))?;
     Leg::read(index, tx, MaterialPayment { transaction: id, input: charge.input, payer: charge.payer, fee: charge.amount })

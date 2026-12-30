@@ -74,7 +74,7 @@ impl<'a> History<'a> {
         self.court_floor_endpoint(Some(CutClock::Schedule(clock)))
     }
 
-    fn court_floor_endpoint(&mut self, clock: Option<CutClock>) -> io::Result<()> {
+    pub(super) fn court_floor_endpoint(&mut self, clock: Option<CutClock>) -> io::Result<()> {
         let point = self.floor.point;
         let quota = reserve_native_requests_v1(4 * size_of::<Event>() as u64).map_err(|e| io::Error::new(ErrorKind::WouldBlock, e))?;
         self.events.try_reserve(1).map_err(|e| io::Error::new(ErrorKind::OutOfMemory, e))?;

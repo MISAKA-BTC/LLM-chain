@@ -10,6 +10,7 @@ use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, Nativ
 use crate::palw_state_v2::PalwBondKeyV2;
 use crate::tx::TransactionOutpoint;
 
+mod direct;
 pub(super) mod funding;
 mod payments;
 mod retained;
@@ -620,6 +621,31 @@ mod tests {
             route.aux.insert((TABLE, reference.clone()), paid(charge(77)));
             let direct = [add(reference, paid(charge(77))), rows[0].clone(), rows[2].clone(), add(case_key.clone(), raw)];
             check(&route, &direct, now).unwrap();
+            // A legitimate bulk release removes the physical record and
+            // byte counter, while the direct case still points at both debits.
+            let released = route.aux.remove(&(TABLE, record.clone())).unwrap();
+            let stock = (TABLE, public_key(OPENING_BYTES, claim));
+            let counter = route.aux.remove(&stock).unwrap();
+            let mut visited = 0;
+            direct::visit(&route, claim, |case, opening, paid, reference| {
+                assert_eq!((case.request, opening.key(claim)), (now.block, actor));
+                assert_eq!(debit(paid)?, charge(76));
+                assert_eq!(reference.map(debit).transpose()?, Some(charge(77)));
+                visited += 1;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(visited, 1);
+            let prior = (TABLE, [REQUEST_AT.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat());
+            route.aux.insert(prior.clone(), borsh::to_vec(&(now.block, now.daa)).unwrap());
+            direct::visit(&route, claim, |_, _, _, _| panic!("ordinary request is not an initial direct deposit")).unwrap();
+            route.aux.remove(&prior);
+            let receipt = (TABLE, pay.clone());
+            route.aux.remove(&receipt);
+            assert!(direct::visit(&route, claim, |_, _, _, _| Ok(())).is_err());
+            route.aux.insert(receipt, deposit.clone());
+            route.aux.insert(stock, counter);
+            route.aux.insert((TABLE, record.clone()), released);
             assert!(check(&route, &direct[1..], now).is_err());
             assert!(check(&route, &direct[..3], now).is_err());
             for (a, b) in [(1, 2), (2, 3)] {
