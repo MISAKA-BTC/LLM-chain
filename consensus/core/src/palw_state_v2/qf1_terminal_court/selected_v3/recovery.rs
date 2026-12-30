@@ -7,6 +7,8 @@ use crate::{
 };
 use court::settlement::{Asset, Collection, Receipt};
 
+pub(super) mod debits;
+
 fn project(
     offence: Hash64,
     owner: Hash64,
@@ -135,7 +137,7 @@ mod tests {
         Hash64::from_u64_word(n)
     }
 
-    fn debit() -> RecoveryReceipt {
+    pub(super) fn debit() -> RecoveryReceipt {
         RecoveryReceipt {
             claim: h(1),
             decision: h(2),
@@ -156,7 +158,7 @@ mod tests {
         }
     }
 
-    fn observed(r: RecoveryReceipt) -> io::Result<Collection> {
+    pub(super) fn observed(r: RecoveryReceipt) -> io::Result<Collection> {
         project(h(6), h(7), h(1), Observed { block: h(2), daa: 44, ms: 500 }, (h(4), h(3), 44), r)
     }
 

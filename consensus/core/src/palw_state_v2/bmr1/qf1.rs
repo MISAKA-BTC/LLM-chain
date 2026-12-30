@@ -256,7 +256,7 @@ fn row(tag: u8, suffix: &[u8]) -> Vec<u8> {
 fn expiry(deadline: u64, claim: Hash64, role: u8) -> Vec<u8> {
     row(EXPIRY, &[deadline.to_be_bytes().as_slice(), claim.as_byte_slice(), &[role]].concat())
 }
-fn balance_key(bond: PalwBondKeyV2) -> Vec<u8> {
+pub(in crate::palw_state_v2) fn balance_key(bond: PalwBondKeyV2) -> Vec<u8> {
     row(BALANCE, &borsh::to_vec(&bond).expect("fixed bond"))
 }
 fn duty(role: u8) -> Result<Duty, PalwStateV2Error> {

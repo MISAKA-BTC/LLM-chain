@@ -256,6 +256,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
     let now = Observed::new(&delta.point, state)?;
     let previous = clocks::previous(&delta.entries, &delta.point, now)?;
     supply::replay(route, delta, now)?;
+    let mut debits = recovery::debits::Edges::default();
     let mut inserted = BTreeMap::new();
     let mut required = BTreeSet::new();
     let mut writes = BTreeSet::new();
@@ -362,8 +363,11 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                     return Err(invalid());
                 }
                 let (_, contract) = registration(route, row.reservation)?;
-                recovery::read_selected(route, &row, Some(state))?;
+                let actual = recovery::read_selected(route, &row, Some(state))?;
                 let before = old.as_deref().map(borsh::from_slice::<Selected>).transpose()?;
+                if row.adverse.is_some() && before.is_none_or(|parent| parent.adverse.is_none()) {
+                    debits.expect(id, actual)?;
+                }
                 if let Some(parent) = before {
                     parent.checked_publication(
                         previous,
@@ -379,6 +383,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
             _ => return Err(invalid()),
         }
     }
+    debits.check(delta)?;
     if !inserted.is_empty() {
         capacity::check_live(route)?;
     }
