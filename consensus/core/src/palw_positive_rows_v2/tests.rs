@@ -501,13 +501,14 @@ pub(crate) fn signed_bundle_with_refund(
     mandatory: u64,
     native: bool,
 ) -> (ClaimIndexRow, ResultRow, CaseRow, FundingRow, WitnessRow, CoverageRow) {
-    signed_bundle_for_assignment(mandatory, native, None)
+    signed_bundle_for_assignment(mandatory, native, None, 2)
 }
 
 pub(crate) fn signed_bundle_for_assignment(
     mandatory: u64,
     native: bool,
     assignment: Option<&misaka_palw_positive_contract::assignment::rows::AssignmentRow>,
+    payer_seed: u8,
 ) -> (ClaimIndexRow, ResultRow, CaseRow, FundingRow, WitnessRow, CoverageRow) {
     use libcrux_ml_dsa::ml_dsa_87::*;
     use misaka_palw_positive_contract::funding::*;
@@ -517,7 +518,7 @@ pub(crate) fn signed_bundle_for_assignment(
     let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
     let mut r: MinerResultCommit = borsh::from_slice(&bytes).unwrap();
     let miner = generate_key_pair([1; 32]);
-    let payer = generate_key_pair([2; 32]);
+    let payer = generate_key_pair([payer_seed; 32]);
     let panel = generate_key_pair([3; 32]);
     let (policy, fired_fork, dependencies, role_assignment) = if let Some(a) = assignment {
         r.scope.network = a.bundle.terms.network;

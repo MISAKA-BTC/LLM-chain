@@ -62,8 +62,13 @@ pub(crate) fn check_replayed_custody_v2(
         return inconsistent();
     }
     reader.registered_pair(&auth, &custody)?;
-    if custody.purpose == RelayFundingPurposeV2::ProverJoin && matches!(auth.terms.target, RelayTargetV2::Continuation { .. }) {
-        reader.check_personal_registration(&auth, PersonalEdge::Register)?;
+    if matches!(auth.terms.target, RelayTargetV2::Continuation { .. }) {
+        if custody.purpose == RelayFundingPurposeV2::ProverJoin {
+            reader.check_personal_registration(&auth, PersonalEdge::Register)?;
+        } else {
+            crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2::check_replayed_predecessor_v2(aux, &auth)
+                .map_err(|_| PositiveRowErrorV2::InconsistentLinks)?;
+        }
     }
     Ok(())
 }

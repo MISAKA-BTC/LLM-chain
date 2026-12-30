@@ -11,7 +11,67 @@ use misaka_palw_positive_contract::assignment::{
     rows::AssignmentRow,
 };
 
+fn covers_poster_reserve(a: &AssignmentRow, until: u64, margin: u64) -> bool {
+    until.checked_sub(margin).is_some_and(|end| end >= a.bundle.terms.reserve_until_daa)
+}
+
 impl crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2 {
+    // Only the pending R2 insertion and its undo expose this exact cursor.
+    // A competing registration may legitimately outlive that cursor at a tip.
+    // The original Open reader still checks the full refund deadline.
+    #[inline(never)]
+    pub(crate) fn check_replayed_predecessor_v2(
+        aux: &Aux,
+        next: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+    ) -> Result<(), PalwStateV2Error> {
+        use crate::palw_positive_assignment_funds_v2::check_case_relay_continuation_account_v2;
+        use crate::palw_state_v2::positive_assignment_case::source::payments::cursor::full_package;
+        use misaka_palw_positive_contract::assignment::{
+            funding_relay::{RelayFundingPurposeV2::CaseC, RelayTargetV2},
+            rows::AssignmentStatusV2,
+        };
+        let terms = &next.terms;
+        let RelayTargetV2::Continuation { predecessor: funding, .. } = terms.target else { return Err(mismatch()) };
+        let id = terms.assignment;
+        let Some(NativeRowBody::Assignment(a)) = get(aux, NativeRowKey::Assignment(id))? else { return Err(mismatch()) };
+        let purpose = terms.funding_purpose;
+        let margin = next.policy.rollback_margin_daa;
+        match purpose {
+            PosterA => {
+                let Some(NativeRowBody::AssignmentFunding(f)) = get(aux, NativeRowKey::AssignmentFunding(id))? else {
+                    return Err(mismatch());
+                };
+                check_assignment_relay_continuation_account_v2(terms, &a, &f, next.origin).map_err(|_| mismatch())?;
+                if next.payer_key != f.payer_key
+                    || !covers_poster_reserve(&a, terms.custody_until_daa, margin)
+                    || !bound(aux, &a, &f, None)?
+                {
+                    return Err(mismatch());
+                }
+            }
+            CaseC => {
+                let AssignmentStatusV2::Consumed { case, .. } = a.status else { return Err(mismatch()) };
+                let Some(NativeRowBody::Funding(f)) = get(aux, NativeRowKey::Funding(case))? else { return Err(mismatch()) };
+                check_case_relay_continuation_account_v2(terms, &a, &f, next.origin).map_err(|_| mismatch())?;
+                let Some(NativeRowBody::Case(c)) = get(aux, NativeRowKey::Case(case))? else { return Err(mismatch()) };
+                let Some(NativeRowBody::FundingRelayAuthorization(old)) =
+                    get(aux, NativeRowKey::FundingRelayAuthorization { funding, purpose })?
+                else {
+                    return Err(mismatch());
+                };
+                let Some(NativeRowBody::FundingRelayCustody(hold)) = get(aux, NativeRowKey::FundingRelayCustody { funding, purpose })?
+                else {
+                    return Err(mismatch());
+                };
+                if next.payer_key != f.payer_key || !full_package(&a, &c, &f, None, &old, &hold)? {
+                    return Err(mismatch());
+                }
+            }
+            _ => return Err(mismatch()),
+        }
+        Ok(())
+    }
+
     /// Use the settlement owner's full bound package checks at R2 as well.
     /// The new registration cannot repair a detached or expired A reservation.
     pub fn check_poster_predecessor_v2(
@@ -24,7 +84,7 @@ impl crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2 {
         custody: &FundingRelayCustodyRowV2,
     ) -> Result<(), PalwStateV2Error> {
         if self.material != a.admission_material
-            || next.custody_until_daa.checked_sub(next_margin).is_none_or(|until| until < a.bundle.terms.reserve_until_daa)
+            || !covers_poster_reserve(a, next.custody_until_daa, next_margin)
             || !poster_package(a, f, None, auth, custody)?
         {
             return Err(mismatch());
@@ -134,10 +194,7 @@ pub(in crate::palw_state_v2) fn poster_package(
         || binding.original_funding != f.original_outpoint
         || binding.original_contract != a.bundle.id()
         || !relay_registered_before_funding_v2(auth.origin, binding.origin)
-        || custody
-            .retention_until_daa
-            .checked_sub(auth.policy.rollback_margin_daa)
-            .is_none_or(|end| end < a.bundle.terms.reserve_until_daa)
+        || !covers_poster_reserve(a, custody.retention_until_daa, auth.policy.rollback_margin_daa)
     {
         return Err(mismatch());
     }

@@ -747,7 +747,7 @@ fn bind_result_reopens_the_original_assignment_and_case_coin_before_replaying_ei
     use misaka_palw_positive_contract::messages::{ClaimStatus, MinerDataStatus, WitnessStatus};
     let (mut a, poster, ..) = journal_fixture_for(*ml::generate_key_pair([2; 32]).verification_key.as_ref());
     a.worker_key = *ml::generate_key_pair([1; 32]).verification_key.as_ref();
-    let (index, mut result, mut case, mut funds, ..) = signed_bundle_for_assignment(1, true, Some(&a));
+    let (index, mut result, mut case, mut funds, ..) = signed_bundle_for_assignment(1, true, Some(&a), 2);
     let payload =
         encode_assignment_open_v2(&[1; 17], &[2, 0, 1, 0, 8, 7], [&[7; 32], &[8; 15]], AssignmentOpenLimitsV2::within_payload(1024))
             .unwrap();

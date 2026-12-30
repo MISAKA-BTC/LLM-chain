@@ -180,6 +180,134 @@ fn bind_result_only_shares_the_exact_case_registration_within_one_action() {
     LiveRelaySignaturesV2::default().verify(&another, &key, budget).unwrap();
 }
 
+fn replay_registration(rows: &PositiveAuxRowsV2, terms: FundingRelayTermsV2, r2: AcceptedOrigin) -> Result<(), PalwStateV2Error> {
+    let (r, pending) = signed_personal_registration(terms, r2);
+    let mut prefix = rows.clone();
+    insert(&mut prefix, Body::FundingRelayAuthorization(r));
+    let v = NativeRowValue::new(Body::FundingRelayCustody(pending)).unwrap();
+    let k = v.body.key().encode();
+    let bytes = v.encode().unwrap();
+    check_replay_tail(&prefix, KERNEL_AUX_TABLE, &k, None, Some(&bytes))?;
+    prefix.insert((KERNEL_AUX_TABLE, k.clone()), bytes.clone());
+    check_replay_tail(&prefix, KERNEL_AUX_TABLE, &k, None, Some(&bytes))
+}
+
+#[test]
+fn pending_case_rotation_requires_the_selected_case_reservation_and_a_positive_debit() {
+    use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture_for;
+    use crate::palw_positive_rows_v2::tests::signed_bundle_for_assignment;
+    let PersonalRelay { auth, next, r2, spend, .. } = personal_relay_prefix();
+    let (mut a, ..) = journal_fixture_for(auth.payer_key);
+    a.worker_key = *ml::generate_key_pair([1; 32]).verification_key.as_ref();
+    a.source_consent.budget.retention_until = 480;
+    a.bundle.source_consent = a.source_consent.id();
+    let (_, _, mut c, mut f, ..) = signed_bundle_for_assignment(1, true, Some(&a), 31);
+    let original = f.original_outpoint;
+    let registered = AcceptedOrigin { accepted_tx_ordinal: 2, carrier_transaction: NativeHash64([90; 64]), ..a.origin };
+    let at = AcceptedOrigin { accepted_tx_ordinal: 1, carrier_transaction: original.transaction, ..r2 };
+    a.status = AssignmentStatusV2::Consumed { case: c.case, result: c.result };
+    a.last_event = at;
+    f.funding_origin = at;
+    f.last_settlement = None;
+    c.last_event = at;
+    c.reservation = crate::palw_positive_assignment_material_v2::assigned_case_reservation_v2(&a, at, &c, &f);
+    let first = FundingRelayTermsV2 {
+        assignment: a.id(),
+        payer_bond: a.bundle.terms.poster,
+        funding_purpose: RelayFundingPurposeV2::CaseC,
+        target: RelayTargetV2::InitialCase { result: c.result, funding_scope: f.consent.scope, consent: f.consent.id() },
+        funding_outpoint: original,
+        expected_amount: f.initial_locked,
+        ..next
+    };
+    let (old, mut hold) = signed_personal_registration(first, registered);
+    hold.binding = Some(FundingRelayBindingV2 {
+        origin: at,
+        original_funding: original,
+        original_contract: f.consent.id().0,
+        predecessor: None,
+        reservation: c.reservation,
+    });
+    let terms = FundingRelayTermsV2 {
+        target: RelayTargetV2::Continuation {
+            original_funding: original,
+            predecessor: original,
+            parent_spend: spend.carrier_transaction,
+            original_contract: f.consent.id().0,
+        },
+        expected_amount: f.initial_locked - 1,
+        funding_outpoint: next.funding_outpoint,
+        ..first
+    };
+    let mut rows = PositiveAuxRowsV2::new();
+    insert(&mut rows, Body::Assignment(a));
+    insert(&mut rows, Body::Funding(f));
+    insert(&mut rows, Body::Case(c));
+    insert(&mut rows, Body::FundingRelayAuthorization(old));
+    insert(&mut rows, Body::FundingRelayCustody(hold));
+    replay_registration(&rows, terms, r2).unwrap();
+    assert!(replay_registration(&rows, FundingRelayTermsV2 { expected_amount: first.expected_amount, ..terms }, r2).is_err());
+    c.reservation.digest.0[0] ^= 1;
+    insert(&mut rows, Body::Case(c));
+    assert!(replay_registration(&rows, terms, r2).is_err());
+}
+
+#[test]
+fn pending_poster_rotation_reopens_the_unspent_account_and_bound_pair_on_both_edges() {
+    use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture_for;
+    let PersonalRelay { auth, next, r2, spend, .. } = personal_relay_prefix();
+    let (a, f, ..) = journal_fixture_for(auth.payer_key);
+    let original = f.original_outpoint;
+    let first = FundingRelayTermsV2 {
+        assignment: a.id(),
+        payer_bond: a.bundle.terms.poster,
+        funding_purpose: RelayFundingPurposeV2::PosterA,
+        target: RelayTargetV2::InitialAssignment { bundle: a.bundle.id(), poster_nonce: a.bundle.terms.poster_nonce },
+        funding_outpoint: original,
+        expected_amount: f.initial_locked,
+        ..next
+    };
+    let registration = AcceptedOrigin {
+        accepted_daa: 9,
+        accepted_blue_score: 9,
+        accepting_block: NativeHash64([9; 64]),
+        carrier_block: NativeHash64([9; 64]),
+        carrier_transaction: NativeHash64([91; 64]),
+        ..a.origin
+    };
+    let (first_auth, mut hold) = signed_personal_registration(first, registration);
+    hold.binding = Some(FundingRelayBindingV2 {
+        origin: f.funding_origin,
+        original_funding: original,
+        original_contract: a.bundle.id(),
+        predecessor: None,
+        reservation: f.reservation,
+    });
+    let mut rows = PositiveAuxRowsV2::new();
+    insert(&mut rows, Body::Assignment(a.clone()));
+    insert(&mut rows, Body::AssignmentFunding(f.clone()));
+    insert(&mut rows, Body::FundingRelayAuthorization(first_auth));
+    let terms = FundingRelayTermsV2 {
+        target: RelayTargetV2::Continuation {
+            original_funding: original,
+            predecessor: original,
+            parent_spend: spend.carrier_transaction,
+            original_contract: a.bundle.id(),
+        },
+        expected_amount: f.initial_locked - 5,
+        funding_outpoint: next.funding_outpoint,
+        ..first
+    };
+    let replay = |rows, terms| replay_registration(rows, terms, r2);
+    assert!(replay(&rows, terms).is_err());
+    insert(&mut rows, Body::FundingRelayCustody(hold.clone()));
+    replay(&rows, terms).unwrap();
+    assert!(replay(&rows, FundingRelayTermsV2 { expected_amount: f.initial_locked, ..terms }).is_err());
+    hold.binding = None;
+    insert(&mut rows, Body::FundingRelayCustody(hold));
+    assert!(replay(&rows, terms).is_err());
+}
+
 #[test]
 fn full_poster_preflight_requires_a_rotation_after_open_covering_the_original_reserve() {
     use crate::palw_positive_assignment_funds_v2::{
