@@ -1,5 +1,6 @@
 //! G14 native fee debits and still-assigned inputs. A released but unused assignment is
 //! not a debit, and an unrelated quote is not an entitlement to a coin.
+use super::super::super::supplier_input_key;
 use super::*;
 use court::accepted::{Carrier, source};
 
@@ -42,12 +43,7 @@ impl Spent {
     // Only the new payment and new assignment belong to this edge.
     // One request may cover multiple coordinates, already coalesced
     // by the account. Never reconstruct a debit from a quiet lock.
-    pub(in super::super) fn edge(
-        &mut self,
-        account: &court::MaterialAccount,
-        now: Observed,
-        original: Observed,
-    ) -> io::Result<()> {
+    pub(in super::super) fn edge(&mut self, account: &court::MaterialAccount, now: Observed, original: Observed) -> io::Result<()> {
         if self.sealed {
             return Err(invalid());
         }
@@ -93,7 +89,18 @@ impl Spent {
             // requests and replies separately: an answer can be new even
             // when its request (possibly at the same clocks) is not.
             // This includes charges of claims outside the active calendar.
-            check_debits(route, |at, tx, point| Ok(at != now && self.overlaps(tx, source(point)?, None)))?;
+            check_debits(route, |claim, at, tx, point| {
+                if at != now {
+                    return Ok(self.overlaps(tx, source(point)?, None));
+                }
+                // append() includes older held pairs on restore. edge()
+                // projects only newly assigned pairs. Consult the child
+                // owner after all releases and handoffs, not a partially
+                // updated claim loop. A single leg can remain assigned
+                // to its own claim even after a voluntary payment.
+                let owner: Option<Hash64> = get(route, supplier_input_key(point))?;
+                Ok(owner.is_some_and(|id| id != claim && route.aux.contains_key(&(TABLE, key(RESPONSE, id)))))
+            })?;
             docket::check_consumed(route, self)?;
         }
         Ok(())
@@ -143,7 +150,7 @@ pub(in super::super) fn check_proposed(
     ordinary: TransactionOutpoint,
     deposit: Option<TransactionOutpoint>,
 ) -> io::Result<()> {
-    check_debits(route, |_, _, point| Ok(point == ordinary || Some(point) == deposit))
+    check_debits(route, |_, _, _, point| Ok(point == ordinary || Some(point) == deposit))
 }
 
 // The signed docket retains source hashes, not the original outpoints.
@@ -159,26 +166,33 @@ pub(in super::super) fn check_carried(route: &Route, txs: &BTreeSet<Hash64>, con
         }
         Ok(())
     })?;
-    check_debits(route, |_, tx, point| Ok(txs.contains(&tx) || consumed.contains(&source(point)?)))
+    check_debits(route, |_, _, tx, point| Ok(txs.contains(&tx) || consumed.contains(&source(point)?)))
 }
 
 // A future EXEC cannot use a spent material input as an original
 // funding source. Read the same paid turns as First preflight, including
 // retired claims. An assignment alone has not consumed either output.
 pub(in super::super) fn check_fee_sources(route: &Route, conflicts: impl Fn(Hash64) -> bool) -> io::Result<()> {
-    check_debits(route, |_, _, point| Ok(conflicts(source(point)?)))
+    check_debits(route, |_, _, _, point| Ok(conflicts(source(point)?)))
 }
 
-fn check_debits(route: &Route, conflicts: impl Fn(Observed, Hash64, TransactionOutpoint) -> io::Result<bool>) -> io::Result<()> {
+fn check_debits(
+    route: &Route,
+    conflicts: impl Fn(Hash64, Observed, Hash64, TransactionOutpoint) -> io::Result<bool>,
+) -> io::Result<()> {
     let prefix = [court::TAG.as_slice(), &[KIND]].concat();
     for ((_, k), raw) in route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)) {
         if !is_row(k) {
             return Err(invalid());
         }
+        // index(claim, coordinate) is fixed-width and is independent of
+        // the material payer, who can serve more than one claim.
+        let (claim, _) = k[prefix.len()..].split_first_chunk::<64>().ok_or_else(invalid)?;
+        let claim = Hash64::from_bytes(*claim);
         let duty: Duty = borsh::from_slice(raw)?;
         for (at, (main, reference)) in std::iter::once((duty.request, duty.paid)).chain(duty.reply) {
             for (tx, point, _, _) in std::iter::once(main).chain(reference) {
-                if conflicts(at, tx, point)? {
+                if conflicts(claim, at, tx, point)? {
                     return Err(invalid());
                 }
             }
@@ -342,6 +356,84 @@ mod tests {
                 assert_eq!(edge.check_edge(&route, next).is_ok(), n >= 12);
                 route.aux.insert(key.clone(), borsh::to_vec(&duty).unwrap());
                 assert!(edge.check_edge(&route, next).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_material_debit_cannot_leave_an_older_foreign_response_pair_funded_on_the_same_edge() {
+        let claim = h(20);
+        let other = h(22);
+        let coordinate = h(21);
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        // Only the existing ownership index and the projected receipts
+        // are under test. No carrier signature or new duty is created.
+        for id in [claim, other] {
+            route.aux.insert((TABLE, key(RESPONSE, id)), vec![]);
+        }
+        let now = at(7);
+        let earlier = Observed { block: h(6), ..now };
+        let paid = (fee(12), Some(fee(13)));
+        for response in [false, true] {
+            let duty = Duty {
+                owner: (h(3), PalwBondKeyV2(input(4)), 1),
+                deadline: 50,
+                request: if response { earlier } else { now },
+                paid: if response { (fee(10), None) } else { paid },
+                reply: response.then_some((now, paid)),
+                inconclusive: None,
+            };
+            route.aux.insert((TABLE, index(claim, coordinate)), borsh::to_vec(&duty).unwrap());
+            let mut account = Account::default();
+            account.record(coordinate, duty).unwrap();
+            let mut live = Spent::default();
+            live.edge(&account.receipts, now, at(5)).unwrap();
+            for (_, point, payer, _) in [paid.0, paid.1.unwrap()] {
+                let pair = [point, input(70)];
+                let owner = (TABLE, supplier_input_key(point));
+                let other_leg = (TABLE, supplier_input_key(pair[1]));
+                let held = court::ResponseFunding {
+                    original: pair,
+                    current: pair,
+                    payer,
+                    maximum: 80,
+                    remaining: 80,
+                    supplier_paid: 0,
+                    third_party_paid: 0,
+                    held: true,
+                };
+                let mut restored = Spent::default();
+                restored.append(&account.receipts).unwrap();
+                restored.append(&court::MaterialAccount { responses: Some(held), ..Default::default() }).unwrap();
+                assert!(restored.seal().is_err());
+                for k in [&owner, &other_leg] {
+                    route.aux.insert(k.clone(), borsh::to_vec(&other).unwrap());
+                }
+                assert!(live.check_edge(&route, now).is_err());
+                // Release both unspent inputs first. An unrelated output
+                // of the same transaction does not conflict with this debit.
+                route.aux.remove(&owner);
+                route.aux.remove(&other_leg);
+                let sibling = (TABLE, supplier_input_key(TransactionOutpoint::new(point.transaction_id, 256)));
+                route.aux.insert(sibling.clone(), borsh::to_vec(&other).unwrap());
+                live.check_edge(&route, now).unwrap();
+                route.aux.remove(&sibling);
+                // Detaching that release restores the original conflict.
+                route.aux.insert(owner.clone(), borsh::to_vec(&other).unwrap());
+                assert!(live.check_edge(&route, now).is_err());
+                route.aux.insert(owner.clone(), vec![1]);
+                assert!(live.check_edge(&route, now).is_err());
+                route.aux.insert(owner.clone(), borsh::to_vec(&claim).unwrap());
+                live.check_edge(&route, now).unwrap();
+                let mut own = Spent::default();
+                account.receipts.responses = Some(held);
+                own.append(&account.receipts).unwrap();
+                own.seal().unwrap();
+                account.receipts.responses = None;
+                // A legacy assignment alone is outside this projection.
+                route.aux.insert(owner.clone(), borsh::to_vec(&h(88)).unwrap());
+                live.check_edge(&route, now).unwrap();
+                route.aux.remove(&owner);
             }
         }
     }
