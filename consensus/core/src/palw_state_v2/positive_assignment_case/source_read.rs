@@ -56,6 +56,9 @@ impl NativeAssignedSourceSnapshotV2 {
 }
 
 fn matches_case_coin(funding: &FundingRow, entry: Option<&UtxoEntry>) -> bool {
+    if crate::palw_positive_assignment_funds_v2::case_service_position_v2(funding).is_err() {
+        return false;
+    }
     match (funding.current_outpoint, entry) {
         (None, None) => current_locked(funding) == Some(0),
         (Some(point), Some(entry)) => crate::palw_positive_assignment_funds_v2::case_funding_coin_matches_v2(
@@ -116,6 +119,7 @@ pub fn replay_assigned_source_projection_v2(
     let NativeRowBody::Funding(funding) = required(state, NativeRowKey::Funding(pin.case))? else {
         return Err(refuse("source read lacks its funded Case"));
     };
+    source::payments::cursor::check_head(&funding, &bundle.case, &pin.head)?;
     let material = backing.material();
     if funding.consent.scope != funding_scope(ledger.result(), ledger.service(), &funding.basis)
         || funding.basis.schedule != material.native_preimages.case_fees.id()
@@ -261,6 +265,7 @@ fn live_source_read_and_payment_require_the_same_creation_point_after_rotation()
     assert!(matches_case_coin(&funding, Some(&first)));
     assert!(!matches_case_coin(&funding, None));
     let created = AcceptedOrigin {
+        event_ordinal: 0,
         carrier_transaction: NativeHash64([91; 64]),
         accepting_block: NativeHash64([92; 64]),
         accepted_daa: original.accepted_daa + 1,
@@ -271,7 +276,7 @@ fn live_source_read_and_payment_require_the_same_creation_point_after_rotation()
     funding.fee.paid = 3;
     funding.fee.remaining -= 3;
     funding.current_outpoint = Some(current);
-    funding.last_settlement = Some(AcceptedMaterial { origin: created, digest: Digest([93; 64]) });
+    funding.last_settlement = Some(source::source_material(created).unwrap());
     let next = UtxoEntry::new(32, script, created.accepted_daa, false);
     let (_, mut tx, mut inputs, _) = crate::palw_positive_assignment_funds_v2::tentative_tests::fixture(
         &[17; misaka_palw_positive_contract::identity::PUBKEY_BYTES],
@@ -291,6 +296,15 @@ fn live_source_read_and_payment_require_the_same_creation_point_after_rotation()
         inputs[0] = coin;
         assert_eq!(conditional::locked_input(&tx, &inputs, point, created, 32, &owner), ok);
     }
+    let mut wrong = funding.clone();
+    wrong.last_settlement.as_mut().unwrap().digest.0[0] ^= 1;
+    assert!(!matches_case_coin(&wrong, Some(&next)));
+    wrong = funding.clone();
+    wrong.fee.paid -= 1;
+    wrong.fee.remaining += 1;
+    wrong.capital.remaining -= 1;
+    wrong.capital.refunded += 1;
+    assert!(!matches_case_coin(&wrong, Some(&next)));
     funding.last_settlement = None;
     assert!(!matches_case_coin(&funding, Some(&next)));
     assert!(!matches_case_coin(&funding, Some(&UtxoEntry { block_daa_score: original.accepted_daa, ..next })));

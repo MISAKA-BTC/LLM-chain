@@ -184,6 +184,9 @@ impl Changes {
             matches(state, &NativeRowBody::ServiceReceipt(*paid))?;
         }
         let aux = &state.kernel_route_state_v1()?.aux;
+        if let NativeRowBody::Funding(before) = &self.before {
+            payments::cursor::full_predecessor(aux, before, slot.assignment, slot.close.origin).ok()?;
+        }
         for line in &slot.lines {
             batch::check_marker(aux, line, slot.input, Some(slot.origin))?;
         }
@@ -230,9 +233,18 @@ impl Changes {
                 _ => None,
             })
             .collect();
+        // A Full C payment has its own slot. Even a temporary op12
+        // tail for the same Case would give the debit two histories.
+        let frozen = match &self.before {
+            NativeRowBody::Funding(f) => {
+                Some([NativeRowKey::Case(f.consent.case).encode(), NativeRowKey::JournalHead(f.consent.case).encode()])
+            }
+            _ => None,
+        };
         if paid.len() != self.responses.len().checked_add(1)?
             || delta.entries.get(end..)?.iter().any(|entry| {
-                matches!(entry, PalwDeltaEntryV2::KernelRouteRow {table: KERNEL_AUX_TABLE, key, ..} if paid.contains(key.as_slice()))
+                matches!(entry, PalwDeltaEntryV2::KernelRouteRow {table: KERNEL_AUX_TABLE, key, ..}
+                    if paid.contains(key.as_slice()) || frozen.as_ref().is_some_and(|keys| keys.contains(key)))
             })
         {
             return None;
@@ -292,7 +304,34 @@ impl Changes {
         check_change(entries.next()?, &self.before, &self.after)?;
         if slot.purpose == Purpose::CaseC {
             let (NativeRowBody::Funding(old), NativeRowBody::Funding(new)) = (&self.before, &self.after) else { return None };
-            if returned != slot.payment.returned || slot.payment.burned != 0 {
+            // The UTXO coalesces the refund. Its once markers must still
+            // return each original leg in order, including after partial
+            // payments. Equal totals alone cannot identify those rights.
+            let mut refunds = slot.lines.iter().skip(self.responses.len());
+            for (index, (before, after)) in
+                [(old.fee, new.fee), (old.capital, new.capital), (old.surplus, new.surplus)].into_iter().enumerate()
+            {
+                let amount = after.refunded.checked_sub(before.refunded)?;
+                if amount == 0 {
+                    continue;
+                }
+                let line = refunds.next()?;
+                let expected = PalwSettlementObligationV1::assignment_return_v2(
+                    slot.assignment,
+                    old.original_outpoint,
+                    u8::try_from(index + 1).ok()?,
+                    old.consent.payer,
+                    before.refunded,
+                );
+                if line.service.is_some() || line.amount != amount || line.obligation != expected {
+                    return None;
+                }
+            }
+            if refunds.next().is_some()
+                || returned != slot.payment.returned
+                || slot.payment.burned != 0
+                || (returned > 0 && slot.payment.outputs.last() != Some(&(old.consent.refund_payload, returned)))
+            {
                 return None;
             }
             payments::check_full_balance(old, new, slot.input, source_material(slot.origin).ok()?, paid, returned).ok()?;

@@ -117,6 +117,68 @@ fn case_package(
     Ok(true)
 }
 
+// Preflight, native execution and replay must agree on which output
+// the last accepted Case journal can actually spend.
+pub(in crate::palw_state_v2::positive_assignment_case) fn check_head(
+    before: &FundingRow,
+    case: &CaseRow,
+    head: &JournalHeadRow,
+) -> Result<AcceptedOrigin, PalwStateV2Error> {
+    let prior = crate::palw_positive_assignment_funds_v2::case_service_position_v2(before).map_err(|_| mismatch())?;
+    if head.case != case.case
+        || head.sequence == 0
+        || head.history.origin != case.last_event
+        || case.case != before.consent.case
+        || case.liability != before.liability
+        || (prior != case.last_event && !relay_origin_precedes_v2(prior, case.last_event))
+    {
+        return Err(mismatch());
+    }
+    Ok(prior)
+}
+
+// Both the ordinary payment and the dedicated Full interval must start
+// from the last selected Case state. A prior debit cannot come from a
+// later branch or from an event after the retained journal head.
+#[inline(never)]
+fn predecessor(
+    aux: &Aux,
+    before: &FundingRow,
+    cut: AcceptedOrigin,
+    verify: impl FnOnce(AssignmentId, &AssignmentRow, &CaseRow) -> Result<(), PalwStateV2Error>,
+) -> Result<(), PalwStateV2Error> {
+    let Some(NativeRowBody::Case(case)) = read(aux, NativeRowKey::Case(before.consent.case))? else { return Err(mismatch()) };
+    let Some(NativeRowBody::Result(result)) = read(aux, NativeRowKey::Result(case.result))? else { return Err(mismatch()) };
+    let id = AssignmentId(result.role_assignment.digest);
+    let Some(NativeRowBody::Assignment(a)) = read(aux, NativeRowKey::Assignment(id))? else { return Err(mismatch()) };
+    let Some(NativeRowBody::AssignmentUse(u)) = read(aux, NativeRowKey::AssignmentUse(id))? else { return Err(mismatch()) };
+    let Some(NativeRowBody::JournalHead(head)) = read(aux, NativeRowKey::JournalHead(case.case))? else { return Err(mismatch()) };
+    let prior = check_head(before, &case, &head)?;
+    if before.current_outpoint.is_none()
+        || a.status != (AssignmentStatusV2::Consumed { case: case.case, result: case.result })
+        || result.role_assignment.origin != a.origin
+        || (u.case, u.result, u.origin) != (case.case, case.result, before.funding_origin)
+        || u.origin != result.origin
+        || !relay_origin_precedes_v2(case.last_event, cut)
+        || !relay_origin_precedes_v2(prior, cut)
+    {
+        return Err(mismatch());
+    }
+    verify(id, &a, &case)
+}
+
+// The terminal owner has already matched every marker, first receipt and
+// refund against the reconstructed slot. Its separate close must follow the
+// unmodified Case head. This function grants no authority to an r1 delta.
+pub(in crate::palw_state_v2) fn full_predecessor(
+    aux: &Aux,
+    before: &FundingRow,
+    assignment: AssignmentId,
+    close: AcceptedOrigin,
+) -> Result<(), PalwStateV2Error> {
+    predecessor(aux, before, close, |id, _, _| if id == assignment { Ok(()) } else { Err(mismatch()) })
+}
+
 // Only the r1 source payment changes an installed C row. At this point
 // the writer has updated the first receipts and bound the successor, but
 // has not yet advanced the Case or its journal.
@@ -128,21 +190,8 @@ pub(in crate::palw_state_v2) fn replay(aux: &Aux, key: &[u8], old: &[u8], new: O
     };
     let before = decode(old)?;
     let after = decode(new.ok_or_else(mismatch)?)?;
-    let Some(NativeRowBody::Case(case)) = read(aux, NativeRowKey::Case(before.consent.case))? else { return Err(mismatch()) };
-    let Some(NativeRowBody::Result(result)) = read(aux, NativeRowKey::Result(case.result))? else { return Err(mismatch()) };
-    let id = AssignmentId(result.role_assignment.digest);
-    let Some(NativeRowBody::Assignment(a)) = read(aux, NativeRowKey::Assignment(id))? else { return Err(mismatch()) };
-    let Some(NativeRowBody::AssignmentUse(u)) = read(aux, NativeRowKey::AssignmentUse(id))? else { return Err(mismatch()) };
-    let Some(NativeRowBody::JournalHead(head)) = read(aux, NativeRowKey::JournalHead(case.case))? else { return Err(mismatch()) };
     let event = after.last_settlement.ok_or_else(mismatch)?;
-    if a.status != (AssignmentStatusV2::Consumed { case: case.case, result: case.result })
-        || result.role_assignment.origin != a.origin
-        || (u.case, u.result, u.origin) != (case.case, case.result, before.funding_origin)
-        || u.origin != result.origin
-        || head.history.origin != case.last_event
-        || !relay_origin_precedes_v2(case.last_event, event.origin)
-        || !case_progress(&before, &after)
-        || !relay_origin_precedes_v2(before.last_settlement.map_or(before.funding_origin, |m| m.origin), event.origin)
+    if !case_progress(&before, &after)
         || before.fee.paid >= after.fee.paid
         || before.fee.burned != after.fee.burned
         || before.fee.refunded != after.fee.refunded
@@ -151,13 +200,15 @@ pub(in crate::palw_state_v2) fn replay(aux: &Aux, key: &[u8], old: &[u8], new: O
     {
         return Err(mismatch());
     }
-    let had_relay = bound(aux, &a, &case, &before, None, None)?;
-    // A cooperative contract cannot be upgraded by installing an R2
-    // during replay. A required live R cannot vanish on this same CAS.
-    if after.current_outpoint.is_some() && had_relay != bound(aux, &a, &case, &after, Some(&before), None)? {
-        return Err(mismatch());
-    }
-    Ok(())
+    predecessor(aux, &before, event.origin, |_, a, case| {
+        let had_relay = bound(aux, a, case, &before, None, None)?;
+        // A cooperative contract cannot be upgraded by installing an R2
+        // during replay. A required live R cannot vanish on this same CAS.
+        if after.current_outpoint.is_some() && had_relay != bound(aux, a, case, &after, Some(&before), None)? {
+            return Err(mismatch());
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -211,12 +262,13 @@ mod tests {
             origin: result.origin,
             binding: AcceptedMaterial { origin: result.origin, digest: Digest([33; 64]) },
         };
-        let event = |n: u8| {
+        let origin = result.origin;
+        let event = move |n: u8| {
             source_material(AcceptedOrigin {
                 accepted_tx_ordinal: u32::from(n),
                 event_ordinal: 0,
                 carrier_transaction: NativeHash64([n; 64]),
-                ..result.origin
+                ..origin
             })
             .unwrap()
         };
@@ -252,6 +304,27 @@ mod tests {
         check(&aux, &next).unwrap();
         put(&mut aux, NativeRowBody::Funding(new.clone()));
         check(&aux, &next).unwrap();
+
+        // A prior partial spend must be visible in the retained Case
+        // journal even if the next carrier is later than both of them.
+        let mut later = new.clone();
+        later.fee.paid += 1;
+        later.fee.remaining -= 1;
+        later.last_settlement = Some(event(9));
+        later.current_outpoint = Some(NativeOutpoint { transaction: event(9).origin.carrier_transaction, index: 1 });
+        let again = |aux: &Aux, prior: &FundingRow| replay(aux, &key, &encode(prior), Some(&encode(&later)));
+        assert!(again(&aux, &new).is_err());
+        let save = aux.clone();
+        put(&mut aux, NativeRowBody::Case(CaseRow { last_event: event(8).origin, ..case }));
+        put(&mut aux, NativeRowBody::JournalHead(JournalHeadRow { sequence: 8, history: event(8), ..head }));
+        again(&aux, &new).unwrap();
+        let mut displaced = new.clone();
+        displaced.current_outpoint.as_mut().unwrap().transaction.0[0] ^= 1;
+        assert!(again(&aux, &displaced).is_err());
+        displaced = new.clone();
+        displaced.last_settlement.as_mut().unwrap().digest.0[0] ^= 1;
+        assert!(again(&aux, &displaced).is_err());
+        aux = save;
         let mut wrong = new.clone();
         wrong.liability.digest.0[0] ^= 1;
         assert!(check(&aux, &encode(&wrong)).is_err());

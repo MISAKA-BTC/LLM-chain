@@ -21,6 +21,7 @@ use misaka_palw_positive_contract::{
     rows::{AcceptedMaterial, BalanceLeg, NativeHash64, NativeOutpoint},
     rows::{NativeRowBody, NativeRowValue},
 };
+pub(crate) use restore::case_service_position_v2;
 use std::collections::HashMap;
 
 fn hash<T: BorshSerialize>(domain: &[u8], value: &T) -> Digest {

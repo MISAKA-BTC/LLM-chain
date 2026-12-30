@@ -26,9 +26,7 @@ pub(super) fn carrier(tx: &crate::tx::Transaction) -> Result<Digest, PalwStateV2
 pub(super) struct Projection(blake2b_simd::State);
 impl Projection {
     pub(super) fn begin(f: &FundingRow, c: &CaseRow, h: &JournalHeadRow) -> Result<Self, PalwStateV2Error> {
-        if h.case != c.case || h.sequence == 0 || h.history.origin != c.last_event || f.consent.case != c.case {
-            return Err(mismatch());
-        }
+        cursor::check_head(f, c, h)?;
         let mut state = blake2b_simd::State::new();
         borsh::to_writer(&mut state, &(f, c, h)).map_err(refuse)?;
         Ok(Self(state))
@@ -222,14 +220,10 @@ fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider:
     let last = expected.last_settlement;
     if prefix.len() < 2
         || debit.transaction == origin.carrier_transaction
-        || expected.consent.case != prior.case
         || (withdraw && !crate::palw_positive_certification_v2::positive_case_ends_certification_v2(&case))
         || case != (CaseRow { last_event: origin, ..prior })
         || !relay_origin_precedes_v2(prior.last_event, origin)
         || !relay_origin_precedes_v2(expected.last_settlement.map_or(expected.funding_origin, |m| m.origin), origin)
-        || prior_head.case != prior.case
-        || prior_head.history.origin != prior.last_event
-        || prior_head.sequence == 0
         || prior_head.sequence.checked_add(1) != Some(head.sequence)
         || head.previous != prior_head.head
         || head.case != case.case
@@ -467,7 +461,8 @@ mod tests {
     }
 
     fn rows() -> (Vec<PalwDeltaEntryV2>, AssignmentId, PrincipalId, Digest) {
-        let (_, result, prior, funding, _, _) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let (_, result, prior, mut funding, _, _) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        funding.last_settlement = None;
         let id = AssignmentId(result.role_assignment.digest);
         let provider = result.result.miner;
         let debit = funding.current_outpoint.unwrap();
@@ -493,6 +488,12 @@ mod tests {
         };
         let later = JournalHeadRow { history: event, sequence: 8, ..previous };
         assert!(Projection::begin(&funding, &prior, &later).is_err());
+        let mut displaced = funding.clone();
+        displaced.current_outpoint.as_mut().unwrap().index ^= 1;
+        assert!(Projection::begin(&displaced, &prior, &previous).is_err());
+        displaced = funding.clone();
+        displaced.liability.digest.0[0] ^= 1;
+        assert!(Projection::begin(&displaced, &prior, &previous).is_err());
         let mut expected = Projection::begin(&funding, &prior, &previous).unwrap();
         let mut entries = vec![];
         for n in [6u8, 7] {

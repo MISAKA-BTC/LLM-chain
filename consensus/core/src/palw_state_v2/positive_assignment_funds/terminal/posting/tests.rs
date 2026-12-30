@@ -84,7 +84,22 @@ fn reopen_delta(b: &TransitionBuilder<'_>, from: usize, account: &Account<'_>, s
     assert_eq!(changes.locate(slot, &delta), Some(from..b.entries.len()));
     assert_eq!(record::paid_origin(account, changes.before.clone(), changes.after.clone()), Some(Some(slot.origin)));
     let end = delta.entries.len();
-    if slot.purpose == Purpose::CaseC {
+    if let NativeRowBody::Funding(f) = &changes.before {
+        for key in [NativeRowKey::Case(f.consent.case), NativeRowKey::JournalHead(f.consent.case)] {
+            let encoded = key.encode();
+            let insert = delta.entries[..from]
+                .iter()
+                .find(|row| matches!(row, PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, .. } if key == &encoded))
+                .unwrap()
+                .clone();
+            let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = insert.clone() else { unreachable!() };
+            delta.entries.push(PalwDeltaEntryV2::KernelRouteRow { table, key, old: new, new: old });
+            delta.entries.push(insert);
+            assert!(changes.locate(slot, &delta).is_none());
+            delta.entries.truncate(end);
+        }
+    }
+    if !changes.responses.is_empty() {
         let response = delta.entries[from..end]
             .iter()
             .find(|e| matches!(e, PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, .. }))
@@ -342,8 +357,27 @@ fn worker(a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow) ->
 
 #[test]
 fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_receipts() {
-    let (a, ..) = journal_fixture();
-    let (_, _, case, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle_with_refund(10, true);
+    case_interval(true);
+}
+
+#[test]
+fn full_case_refund_only_requires_an_intact_selected_journal_and_all_original_legs() {
+    case_interval(false);
+}
+
+fn case_interval(with_responses: bool) {
+    let (mut a, ..) = journal_fixture();
+    let (_, mut result, mut case, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle_with_refund(10, true);
+    a.status = misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2::Consumed { case: case.case, result: case.result };
+    result.role_assignment = AcceptedMaterial { origin: a.origin, digest: a.id().0 };
+    let head = misaka_palw_positive_contract::rows::JournalHeadRow {
+        case: case.case,
+        sequence: 9,
+        previous: Digest([41; 64]),
+        head: Digest([42; 64]),
+        history: at(f.funding_origin, 9),
+    };
+    case.last_event = head.history.origin;
     f.last_settlement = None;
     let id = a.id();
     let params = params();
@@ -361,6 +395,8 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
         NativeRowBody::Assignment(a),
         NativeRowBody::AssignmentRole(worker.clone()),
         NativeRowBody::AssignmentUse(used),
+        NativeRowBody::Result(result),
+        NativeRowBody::JournalHead(head),
         NativeRowBody::Case(case),
         NativeRowBody::Funding(f.clone()),
     ] {
@@ -368,42 +404,44 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
     }
     let (party, recipient) = fixed_provider(&b.state.kernel_route_state_v1().unwrap().aux, id).unwrap();
     let mut units = Vec::new();
-    b.write_assignment_aux_v2(NativeRowBody::SourceUnion(misaka_palw_positive_contract::rows::SourceUnionRow {
-        case: case.case,
-        kind: SourceKind::Input,
-        source: Digest([33; 64]),
-        source_units: 3,
-        requested_units: 2,
-        completed_units: 2,
-        union: at(used.origin, 6),
-    }))
-    .unwrap();
-    for (n, unit) in [(7, 2), (8, 1)] {
-        let response = at(used.origin, n);
-        let row = ServiceReceiptRow {
+    if with_responses {
+        b.write_assignment_aux_v2(NativeRowBody::SourceUnion(misaka_palw_positive_contract::rows::SourceUnionRow {
             case: case.case,
-            result: case.result,
             kind: SourceKind::Input,
             source: Digest([33; 64]),
-            unit,
-            duty: at(used.origin, 6),
-            response,
-            provider: party,
-            bytes: 32,
-            additional_work: 1,
-            settlement: None,
-        };
-        b.write_assignment_aux_v2(NativeRowBody::ServiceReceipt(row)).unwrap();
-        units.push(Unit {
-            account: f.original_outpoint,
-            purpose: prior::FIRST_RESPONSE,
-            id: response.digest,
-            party,
-            recipient,
-            amount: 3,
-            proof: response,
-            position: n.into(),
-        });
+            source_units: 3,
+            requested_units: 2,
+            completed_units: 2,
+            union: at(used.origin, 6),
+        }))
+        .unwrap();
+        for (n, unit) in [(7, 2), (8, 1)] {
+            let response = at(used.origin, n);
+            let row = ServiceReceiptRow {
+                case: case.case,
+                result: case.result,
+                kind: SourceKind::Input,
+                source: Digest([33; 64]),
+                unit,
+                duty: at(used.origin, 6),
+                response,
+                provider: party,
+                bytes: 32,
+                additional_work: 1,
+                settlement: None,
+            };
+            b.write_assignment_aux_v2(NativeRowBody::ServiceReceipt(row)).unwrap();
+            units.push(Unit {
+                account: f.original_outpoint,
+                purpose: prior::FIRST_RESPONSE,
+                id: response.digest,
+                party,
+                recipient,
+                amount: 3,
+                proof: response,
+                position: n.into(),
+            });
+        }
     }
     let empty = BalanceLeg { initial: 0, remaining: 0, burned: 0, paid: 0, refunded: 0 };
     let account = Account {
@@ -424,6 +462,38 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
         close: at(used.origin, 20),
     };
     let slot = prepare(&account, party);
+    if !with_responses {
+        assert_eq!(slot.payment.outputs, vec![(account.refund, 35)]);
+        let changes = account.changes(&b.state, &slot).unwrap();
+        let prefix = b.state.clone();
+        let first = b.entries.len();
+        changes.write(&mut b, &slot).unwrap();
+        reopen_delta(&b, first, &account, &slot, &changes);
+        let entries = b.entries[first..].to_vec();
+        assert_eq!(entries.len(), 4);
+        assert!(payments::visit_groups(&entries, |_, _, _| Ok(())).is_err());
+        let mut swapped = entries.clone();
+        swapped.swap(0, 1);
+        let mut altered = slot.clone();
+        altered.lines.swap(0, 1);
+        assert!(changes.check_entries(&altered, &swapped).is_none());
+        let mut diverted = slot.clone();
+        diverted.payment.outputs[0].0.0[0] ^= 1;
+        assert!(changes.check_entries(&diverted, &entries).is_none());
+        let checkpoint = b.try_checkpoint().unwrap();
+        let mut shifted = head;
+        shifted.history = slot.close;
+        b.write_assignment_aux_v2(NativeRowBody::JournalHead(shifted)).unwrap();
+        assert!(changes.undo(&mut b, &slot, &entries).is_err());
+        b.restore(checkpoint);
+        changes.undo(&mut b, &slot, &entries).unwrap();
+        assert_eq!(prefix, b.state);
+        changes.write_verified(&mut b, &slot, &entries, |_| true).unwrap();
+        assert!(changes.write_verified(&mut b, &slot, &entries, |_| true).is_err());
+        changes.undo(&mut b, &slot, &entries).unwrap();
+        assert_eq!(prefix, b.state);
+        return;
+    }
     assert_eq!(slot.payment.outputs, vec![(recipient, 3), (recipient, 3), (account.refund, 29)]);
     let save = b.try_checkpoint().unwrap();
     let mut changed = worker;

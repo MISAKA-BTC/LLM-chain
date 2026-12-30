@@ -292,6 +292,27 @@ pub(super) fn funding_cursor(row: &NativeRowBody) -> Result<Option<FundingCursor
         _ => return Ok(None),
     };
     let amount = remaining?;
+    let at = position(original, current, opened, last, initial, amount)?;
+    Ok(Some(FundingCursor {
+        original: native_assignment_outpoint_v2(original),
+        current: current.map(native_assignment_outpoint_v2),
+        opened_daa: opened.accepted_daa,
+        at,
+        initial,
+        amount,
+        payer,
+        refund,
+    }))
+}
+
+fn position(
+    original: NativeOutpoint,
+    current: Option<NativeOutpoint>,
+    opened: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    last: Option<AcceptedMaterial>,
+    initial: u64,
+    amount: u64,
+) -> Result<misaka_palw_positive_contract::rows::AcceptedOrigin, AssignmentFundsErrorV2> {
     let at = last.map_or(opened, |payment| payment.origin);
     if initial == 0
         || amount > initial
@@ -305,16 +326,28 @@ pub(super) fn funding_cursor(row: &NativeRowBody) -> Result<Option<FundingCursor
     {
         return Err(AssignmentFundsErrorV2::CurrentUtxo);
     }
-    Ok(Some(FundingCursor {
-        original: native_assignment_outpoint_v2(original),
-        current: current.map(native_assignment_outpoint_v2),
-        opened_daa: opened.accepted_daa,
-        at,
-        initial,
-        amount,
-        payer,
-        refund,
-    }))
+    Ok(at)
+}
+
+// Only service payments precede the Full slot on an assigned Case.
+// This shape check is independent of the actual coin and receipt walk.
+pub(crate) fn case_service_position_v2(
+    f: &misaka_palw_positive_contract::rows::FundingRow,
+) -> Result<misaka_palw_positive_contract::rows::AcceptedOrigin, AssignmentFundsErrorV2> {
+    if f.fee.refunded != 0
+        || f.fee.burned != 0
+        || f.capital.remaining != f.capital.initial
+        || f.surplus.remaining != f.surplus.initial
+        || f.last_settlement.is_some() != (f.fee.paid != 0)
+        || f.last_settlement.is_some_and(|last| {
+            last.origin.event_ordinal != 0
+                || last.digest.0 != last.origin.carrier_transaction.0
+                || f.current_outpoint.is_some_and(|p| p.index == 0)
+        })
+    {
+        return Err(AssignmentFundsErrorV2::CurrentUtxo);
+    }
+    position(f.original_outpoint, f.current_outpoint, f.funding_origin, f.last_settlement, f.initial_locked, case_cursor_value_v2(f)?)
 }
 
 fn check_row(
