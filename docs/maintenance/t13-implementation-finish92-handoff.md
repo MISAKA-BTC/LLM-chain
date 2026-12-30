@@ -2790,3 +2790,15 @@ kaspadは既定でevmを含み標準DevnetはDAA 0発効。非搭載版の `nati
 b4ab748938からRust 16ファイル +663/−51、新規回帰6件。DB、署名、wireの追加なし。構文検査はLLMarket Rust 1059、Python 116、TOML 7、lock 1、JSON 3、proto参照一式、復旧枝Rust 26、Studio 867deaeのRust 30、TS/TSX 30。既存AGENTS.md差分は保全。合成APIは共通予算不足で8件ともプレビューのみ。
 
 99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名目録、閉鎖・再提示・Full受付、下限前のFirst入金と既払帰属、提供者別の全期間履行・失権、独立承認と既払原本・原因別解除が残る。①が型検査、ビルド、[回帰と同一会期の全46項目](t13-recovery-closure-drill.md#funds234)、R19・R63・R66を判定する。公開T13 Genesis未承認。署名、支出、配備、push、発効なし。
+
+<a id="handoff235"></a>
+## 第235回　受理時の取消条件と試行原本、保存下限の帰属、停止中の再取得
+
+- cbe0c88dc5。通常受付と未使用A口の返金再生で、原ポリシー・当時の両登録鍵・両署名を同じauthenticate_closeで検査。復元・送出は取消本文、署名欄の幅、発効済みの元条件と失効位置を照合し、余分な閉鎖や欠落も拒否。Full事前検査で入力と両読取領域を確保し、認可見積と共用する原本読取中は追加の実レコード長を予約する。対象は `selected_close_requires_the_complete_original_policy_and_only_one_timely_record`、`full_preflight_accounts_for_both_readers_before_the_separate_open_pin`、既存拡張 `retained_journal_matches_each_literal_control_to_its_original_subject_and_operation`、既存 `unused_refund_replays_the_same_selected_close_across_undo_and_replacement` と `r1_original_distinguishes_the_exact_full_relay_from_a_receipt_request`。
+- 5dcbba660e・6df1c8b716。RetainedCaseFundingV2の同じ読取でop1の元署名・記録・生成トークン・試行順、op2の著者・明細・位置・実量、op5とop6の受理時点を突合。初期担当の期限を通常受付と共有。却下された最終資料は元の課金量と終端位置を要求し、成功明細に加えない。未完の試行や失効を成功と認めず、交代前の実績を次の試行へ移さない。復元時の比較は署名認証や完全再実行、債権確定の代用にしない。対象は `retained_witness_binds_both_materials_and_exact_selected_signature_before_advancing`、`retained_attempts_span_prover_changes_and_share_the_original_work_budget`、`retained_exact_frame_reopens_the_packet_before_finish_and_rejects_missing_or_changed_bytes`、`rejected_frame_keeps_its_charge_without_a_receipt_and_expiry_keeps_the_retired_origin`、`only_a_real_expiry_changes_the_live_attempt_at_the_original_cutoff`。
+- ecc883a72e。CourtPaymentAuditV3で保存下限ブロックに発生した給付・裁定・返金を共有待ち行から一度ずつ控除し、後続の実coinbaseに突合。下限自体が先端の場合も検査。対象は `checkpoint_credits_share_one_queue_budget_and_cannot_use_the_parent_drain`、`a_first_on_the_checkpoint_must_still_cover_its_delivery_and_never_exposes_full_totals`、`exact_funded_import_requires_the_named_endpoint_and_no_rewound_child`。
+- f899a274f9。起動時に原本不足で中断した停止記録の保存を、次の選択更新を待たず既存監視から再試行。旧発行元の実プロセッサ、選択世代、取込状態と保存要求を再確認。停止解除の権限は付与しない。対象は `stopped_monitor_retries_only_the_existing_fault_intent_without_a_new_virtual_commit`、`only_local_unfinished_fault_intents_share_the_bounded_notice_scan`。
+
+9f9c1426ceからRust 23ファイル +1209/−101、新規回帰12件。DB・wire・署名形式は維持。構文確認はLLMarket Rust 1063・Python 116・TOML 7・lock 1・JSON 3・proto参照一式、復旧枝Rust 26、Studio 867deaeはRust 30・TS/TSX 30。既存AGENTS.md差分を保全。合成APIは共通予算不足で11件とも最終プレビューのみ。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は新契約の署名目録・閉鎖・再提示・Fullの通常受付、R06系5件は保存下限前のFirst実入金・既払帰属と保管者別の全期間履行・失権、R05系2件は独立配布・承認・既払原本・審査済み再計算と原因別の解除が残る。RFC-0010 §11.1で未割当のwire・domainを作らず、既存r1に新たな支払経路を開かない。通常市場のnative署名・報酬直接付与を維持。EVM非搭載ノードの有償PQ登録は選択枝の占有確認が必要で、非搭載一巡は未達。①が型検査、ビルド、[対象回帰・全46行](t13-recovery-closure-drill.md#funds235)、R19・R63・R66を判定。公開発効・署名・支出・配備・pushなし。
