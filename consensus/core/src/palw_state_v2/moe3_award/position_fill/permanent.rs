@@ -301,8 +301,8 @@ pub(super) fn check_credit(
         || account != &super::account(award, wallet)
         || borsh::from_slice::<MarketAmounts>(prev).map_err(|_| BAD)? != before
         || borsh::from_slice::<MarketAmounts>(next).map_err(|_| BAD)? != after
-        || prior > before.holders
-        || prior.checked_add(award.miner_atoms) != Some(borsh::from_slice::<u128>(credited).map_err(|_| BAD)?)
+        || miner_balance_after(prior, before.holders, award.miner_atoms).map_err(|_| BAD)?
+            != borsh::from_slice::<u128>(credited).map_err(|_| BAD)?
     {
         return Err(BAD);
     }

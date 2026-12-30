@@ -6,6 +6,15 @@ use kaspa_math::Uint256;
 
 pub(crate) mod permanent;
 
+// A pre-existing account must fit the holder total at this exact fill.
+// Use the same check before funding, when writing, and at the replay edge.
+fn miner_balance_after(held: u128, holders: u128, atoms: u128) -> Result<u128, &'static str> {
+    if held > holders {
+        return Err("MOE3 miner POSITION exceeds market holders");
+    }
+    held.checked_add(atoms).ok_or("MOE3 miner POSITION overflow")
+}
+
 impl AwardReceipt {
     /// The original nominal amount sets both market legs. The actual
     /// issuance includes only the effective Panel amount, plus the full
@@ -31,7 +40,7 @@ impl AwardReceipt {
     /// this same candidate. Verify floor(B*U/(X+B)) without another division.
     fn checked_fill(&self, block: Hash64, live: MarketAmounts, held: u128, quote: &MarketQuote) -> Result<(Self, u128), &'static str> {
         self.check_conservation()?;
-        if self.market_terminal.is_some() || held > live.holders || quote.gross_atoms >= live.inventory {
+        if self.market_terminal.is_some() || quote.gross_atoms >= live.inventory {
             return Err("MOE3 market is closed or has inconsistent POSITION balances");
         }
         let filled = Self {
@@ -66,7 +75,7 @@ impl AwardReceipt {
         if quote.after != after || after.effective_reserve().is_err() {
             return Err("MOE3 market does not conserve the purchased and returned POSITION");
         }
-        let credited = held.checked_add(quote.miner_atoms).ok_or("MOE3 miner POSITION overflow")?;
+        let credited = miner_balance_after(held, live.holders, quote.miner_atoms)?;
         Ok((filled, credited))
     }
 }
@@ -193,11 +202,11 @@ fn payment_target(
 }
 
 pub(super) fn check_capacity(
-    state: &PalwChainStateV2, claim: Hash64, receipt: &AwardReceipt, atoms: u128,
+    state: &PalwChainStateV2, claim: Hash64, receipt: &AwardReceipt, holders: u128, atoms: u128,
 ) -> Result<(), PalwStateV2Error> {
     let target = payment_target(state, claim, receipt)?;
-    state.position_value::<u128>(&account(receipt, target))?.checked_add(atoms)
-        .ok_or(PalwStateV2Error::DeltaMismatch("maturity miner POSITION overflows"))?;
+    let held = state.position_value::<u128>(&account(receipt, target))?;
+    miner_balance_after(held, holders, atoms).map_err(PalwStateV2Error::DeltaMismatch)?;
     Ok(())
 }
 
@@ -290,6 +299,26 @@ mod tests {
             expected_gross_atoms: None,
         };
         market.quote(budget, limits).unwrap().unwrap()
+    }
+
+    #[test]
+    fn maturity_capacity_rejects_a_destination_above_live_holders_before_debit() {
+        let h = Hash64::from_u64_word;
+        let (award, live) = opening();
+        let quote = price(&award, live);
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default()));
+        let check = |state: &PalwChainStateV2| check_capacity(state, h(90), &award, live.holders, quote.miner_atoms);
+        check(&state).unwrap();
+        for held in [live.holders, live.holders + 1, u128::MAX] {
+            state.kernel_route.as_mut().unwrap().aux.insert((TABLE, account(&award, None)), borsh::to_vec(&held).unwrap());
+            let before = state.state_root();
+            assert_eq!(check(&state).is_ok(), held == live.holders);
+            assert_eq!(award.checked_fill(h(91), live, held, &quote).is_ok(), held == live.holders);
+            assert_eq!(state.state_root(), before);
+        }
+        assert_eq!(miner_balance_after(10, 17, 3), Ok(13));
+        assert!(miner_balance_after(u128::MAX, u128::MAX, 1).is_err());
     }
 
     #[test]
@@ -487,6 +516,12 @@ mod tests {
             let mut wrong = b.entries.clone();
             if let PalwDeltaEntryV2::KernelRouteRow { new, .. } = &mut wrong[start + 2] {
                 *new = Some(borsh::to_vec(&99u128).unwrap());
+            }
+            assert!(check(&wrong, Some(credit)).is_err());
+            // Equal deltas cannot justify a starting balance above all holders.
+            if let PalwDeltaEntryV2::KernelRouteRow { old, new, .. } = &mut wrong[start + 2] {
+                *old = Some(borsh::to_vec(&(before.holders + 1)).unwrap());
+                *new = Some(borsh::to_vec(&(after.holders + 1)).unwrap());
             }
             assert!(check(&wrong, Some(credit)).is_err());
             b.write_kernel_row_encoded_v1(TABLE, &row(b'r', credit.claim.as_byte_slice()), Some(&a)).unwrap();
