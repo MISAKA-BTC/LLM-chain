@@ -486,6 +486,18 @@ fn full_preflight_requires_the_selected_join_coin_and_literal_registered_unlock(
     );
     let check = |tx: &Transaction, coin: &UtxoEntry| locks.full_relay_source_v2(&installed, tx, coin).unwrap();
     assert_eq!(check(&tx, &entry), Some(a.id()));
+    // The signed initial amount still matches when the entire liability
+    // is relabelled as surplus. Full requires an intact personal lock.
+    let mut changed = installed.clone();
+    let mut empty = f.clone();
+    empty.surplus.initial += empty.capital.initial;
+    empty.surplus.remaining += empty.capital.remaining;
+    empty.capital.initial = 0;
+    empty.capital.remaining = 0;
+    empty.liability_floor = 0;
+    empty.validate_shape().unwrap();
+    insert(&mut changed.kernel_route.as_mut().unwrap().aux, Body::AssignmentProverFunding(empty));
+    assert!(SelectedFundingV2::read(&changed).unwrap().full_relay_source_v2(&changed, &tx, &entry).is_err());
     for changed in [
         UtxoEntry { amount: amount - 1, ..entry.clone() },
         UtxoEntry { block_daa_score: entry.block_daa_score + 1, ..entry.clone() },
@@ -568,7 +580,7 @@ fn retained_join_requires_a_complete_live_pair_even_after_retirement_but_not_aft
 
 #[test]
 fn retained_join_rotation_checks_the_current_coin_and_original_refund_tail_independently() {
-    let PersonalRelay { mut installed, a, mut f, custody, next, r2, spend, .. } = personal_relay_prefix();
+    let PersonalRelay { mut installed, a, mut f, auth: initial, custody, next, r2, spend, .. } = personal_relay_prefix();
     let rows = &mut installed.kernel_route.as_mut().unwrap().aux;
     let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
     let original = f.original_outpoint;
@@ -600,15 +612,30 @@ fn retained_join_rotation_checks_the_current_coin_and_original_refund_tail_indep
         }
         insert(rows, Body::FundingRelayAuthorization(auth));
         insert(rows, Body::FundingRelayCustody(hold));
-        assert_eq!(open.retained_joins(rows, &a, 1, &mut 3).is_ok(), until == 510);
+        assert_eq!(open.retained_joins(rows, &a, 1, &mut 5).is_ok(), until == 510);
     }
+    assert_eq!(open.retained_joins(rows, &a, 1, &mut 4).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    // Now only the initial payer's signature ends early. A longer physical
+    // lease and the complete current pair must not extend that signature.
+    let (short, mut lease) =
+        signed_personal_registration(FundingRelayTermsV2 { custody_until_daa: 509, ..initial.terms }, initial.origin);
+    lease.retention_until_daa = 510;
+    lease.reservation = short.pending_reservation_material(510);
+    lease.binding = custody.binding;
+    lease.check_pair(&short).unwrap();
+    insert(rows, Body::FundingRelayAuthorization(short));
+    insert(rows, Body::FundingRelayCustody(lease));
+    assert_eq!(open.retained_joins(rows, &a, 1, &mut 5).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    insert(rows, Body::FundingRelayAuthorization(initial));
+    insert(rows, Body::FundingRelayCustody(custody));
     let purpose = RelayFundingPurposeV2::ProverJoin;
-    for key in [
-        NativeRowKey::FundingRelayAuthorization { funding: original, purpose },
-        NativeRowKey::FundingRelayCustody { funding: original, purpose },
-    ] {
-        rows.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
-    }
-    // This checks the live slot only. Full still needs the original Join.
-    open.retained_joins(rows, &a, 1, &mut 3).unwrap();
+    let key = NativeRowKey::FundingRelayAuthorization { funding: original, purpose };
+    rows.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
+    assert!(open.retained_joins(rows, &a, 1, &mut 5).is_err());
+    let key = NativeRowKey::FundingRelayCustody { funding: original, purpose };
+    rows.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
+    // Restoring a collected pair is not permission to release the J.
+    let mut work = 5;
+    open.retained_joins(rows, &a, 1, &mut work).unwrap();
+    assert_eq!(work, 0);
 }

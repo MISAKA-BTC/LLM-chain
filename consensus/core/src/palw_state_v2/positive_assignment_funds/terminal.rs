@@ -1359,8 +1359,12 @@ impl crate::palw_positive_assignment_funds_v2::SelectedFundingV2 {
                 let row = &self.assignment_prover[&point];
                 super::successor::check_bound_join_relay_v2(&a, row, &r, &c, None)
                     .map_err(|_| "selected Full Join differs from personal registration")?;
-                if !super::settlement::retained_reservation(row.reservation, row.last_settlement, &c) {
-                    return Err("selected Full Join differs from personal reservation");
+                // A live R2 already checks the protected capital in
+                // check_bound_join_relay_v2. The initial R checks its terms.
+                if !super::settlement::retained_reservation(row.reservation, row.last_settlement, &c)
+                    || (funding == row.original_outpoint && !super::successor::service_lock(row))
+                {
+                    return Err("selected Full Join differs from personal reservation or protected capital");
                 }
                 (row.original_outpoint, &row.payer_key, row.consent.id())
             }

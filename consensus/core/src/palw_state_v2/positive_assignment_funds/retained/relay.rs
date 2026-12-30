@@ -43,6 +43,32 @@ impl AssignmentAdmissionMaterialViewV2<'_> {
 }
 
 impl AssignmentRelayOpenV2 {
+    // Charge both lookups even for a collected pair. A single missing
+    // half never proves that the original registration was collected.
+    #[inline(never)]
+    fn retained_pair(
+        aux: &PositiveAuxRowsV2,
+        funding: NativeOutpoint,
+        purpose: Purpose,
+        work: &mut u64,
+    ) -> io::Result<Option<(Authorization, Custody)>> {
+        *work = work.checked_sub(2).ok_or_else(unavailable)?;
+        let auth = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayAuthorization { funding, purpose }.encode());
+        let hold = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode());
+        let (r, c) = match (aux.get(&auth), aux.get(&hold)) {
+            (None, None) => return Ok(None),
+            (Some(r), Some(c)) => (r, c),
+            _ => return Err(invalid()),
+        };
+        let NativeRowBody::FundingRelayAuthorization(r) = NativeRowValue::decode(&auth.1, r).map_err(|_| invalid())?.body else {
+            return Err(invalid());
+        };
+        let NativeRowBody::FundingRelayCustody(c) = NativeRowValue::decode(&hold.1, c).map_err(|_| invalid())?.body else {
+            return Err(invalid());
+        };
+        Ok(Some((r, c)))
+    }
+
     // Only a live cursor requires its current pair. Earlier rotations and
     // discharged sources remain subject to their own rollback/GC checks.
     fn live_pair(
@@ -57,14 +83,7 @@ impl AssignmentRelayOpenV2 {
         let Some(funding) = current else {
             return if amount == 0 { Ok(None) } else { Err(invalid()) };
         };
-        *work = work.checked_sub(2).ok_or_else(unavailable)?;
-        let NativeRowBody::FundingRelayAuthorization(auth) = row(aux, NativeRowKey::FundingRelayAuthorization { funding, purpose })?
-        else {
-            return Err(invalid());
-        };
-        let NativeRowBody::FundingRelayCustody(hold) = row(aux, NativeRowKey::FundingRelayCustody { funding, purpose })? else {
-            return Err(invalid());
-        };
+        let (auth, hold) = Self::retained_pair(aux, funding, purpose, work)?.ok_or_else(invalid)?;
         if amount == 0
             || auth.terms.expected_amount != amount
             || hold.funding_outpoint != funding
@@ -168,6 +187,17 @@ impl AssignmentRelayOpenV2 {
                 if !settlement::retained_reservation(f.reservation, f.last_settlement, &hold) || !successor::service_lock(&f) {
                     return Err(invalid());
                 }
+            }
+            // A longer R2 cannot repair the original personal undertaking.
+            // Restore may lack a collected old pair. Full still requires
+            // that original in its selected prefix before releasing J.
+            if f.current_outpoint.is_some_and(|point| point != f.original_outpoint)
+                && let Some((auth, hold)) = Self::retained_pair(aux, f.original_outpoint, Purpose::ProverJoin, work)?
+            {
+                if hold.binding.is_none_or(|binding| binding.predecessor.is_some()) {
+                    return Err(invalid());
+                }
+                successor::check_bound_join_relay_v2(a, &f, &auth, &hold, Some(self.refund_before)).map_err(|_| invalid())?;
             }
         }
         Ok(())

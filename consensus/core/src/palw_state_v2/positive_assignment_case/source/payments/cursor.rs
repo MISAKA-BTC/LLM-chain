@@ -117,8 +117,15 @@ fn case_package(
         return Err(mismatch());
     }
     if let Some(old) = before {
+        // This is the new output at the payment CAS. Its own event has
+        // not reached the selected Case head yet. Replay checks the old
+        // head and charges the new payment against that prefix instead.
         check_case_relay_continuation_account_v2(t, a, old, auth.origin).map_err(|_| mismatch())?;
-    } else if funds.last_settlement.is_none() {
+        return Ok(true);
+    }
+    selected_position(funds, case)?;
+    unpaid_sources(funds, case)?;
+    if funds.last_settlement.is_none() {
         check_bound_initial_case_relay_v2(auth, a, case.result, funds).map_err(|_| mismatch())?;
     } else {
         if t.expected_amount >= funds.initial_locked || !relay_origin_precedes_v2(funds.funding_origin, auth.origin) {
@@ -129,6 +136,20 @@ fn case_package(
     Ok(true)
 }
 
+// The literal relay amount does not prove that only service fees have
+// left C. Reopen the same live cursor for an R2 registration and Full
+// as for an ordinary payment, including its position in the Case.
+fn selected_position(before: &FundingRow, case: &CaseRow) -> Result<AcceptedOrigin, PalwStateV2Error> {
+    let prior = crate::palw_positive_assignment_funds_v2::case_service_position_v2(before).map_err(|_| mismatch())?;
+    if case.case != before.consent.case
+        || case.liability != before.liability
+        || (prior != case.last_event && !relay_origin_precedes_v2(prior, case.last_event))
+    {
+        return Err(mismatch());
+    }
+    Ok(prior)
+}
+
 // Preflight, native execution and replay must agree on which output
 // the last accepted Case journal can actually spend.
 pub(in crate::palw_state_v2::positive_assignment_case) fn check_head(
@@ -136,17 +157,10 @@ pub(in crate::palw_state_v2::positive_assignment_case) fn check_head(
     case: &CaseRow,
     head: &JournalHeadRow,
 ) -> Result<AcceptedOrigin, PalwStateV2Error> {
-    let prior = crate::palw_positive_assignment_funds_v2::case_service_position_v2(before).map_err(|_| mismatch())?;
-    if head.case != case.case
-        || head.sequence == 0
-        || head.history.origin != case.last_event
-        || case.case != before.consent.case
-        || case.liability != before.liability
-        || (prior != case.last_event && !relay_origin_precedes_v2(prior, case.last_event))
-    {
+    if head.case != case.case || head.sequence == 0 || head.history.origin != case.last_event {
         return Err(mismatch());
     }
-    Ok(prior)
+    selected_position(before, case)
 }
 
 // Both the ordinary payment and the dedicated Full interval must start
@@ -188,7 +202,14 @@ pub(in crate::palw_state_v2) fn full_predecessor(
     assignment: AssignmentId,
     close: AcceptedOrigin,
 ) -> Result<(), PalwStateV2Error> {
-    predecessor(aux, before, close, |id, _, _| if id == assignment { Ok(()) } else { Err(mismatch()) })
+    predecessor(aux, before, close, |id, _, case| {
+        if id != assignment {
+            return Err(mismatch());
+        }
+        // Only the live prefix owes the protected reserve. The terminal
+        // payment itself may legitimately drain every remaining leg.
+        unpaid_sources(before, case).map(|_| ())
+    })
 }
 
 // Only the r1 source payment changes an installed C row. At this point
@@ -266,6 +287,36 @@ mod tests {
     }
 
     #[test]
+    fn selected_case_rotation_and_full_reject_equal_value_capital_debits_and_late_cursors() {
+        let (_, _, mut case, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let at = AcceptedOrigin {
+            accepted_tx_ordinal: f.funding_origin.accepted_tx_ordinal + 1,
+            event_ordinal: 0,
+            carrier_transaction: NativeHash64([80; 64]),
+            ..f.funding_origin
+        };
+        case.last_event = at;
+        case.usage.fee = 2;
+        f.last_settlement = Some(source_material(at).unwrap());
+        f.current_outpoint = Some(NativeOutpoint { transaction: at.carrier_transaction, index: 1 });
+        f.fee.paid = 2;
+        f.fee.remaining -= 2;
+        assert_eq!(selected_position(&f, &case).unwrap(), at);
+        let mut changed = f.clone();
+        changed.fee.paid -= 1;
+        changed.fee.remaining += 1;
+        changed.capital.remaining -= 1;
+        changed.capital.paid += 1;
+        assert_eq!(case_cursor_value_v2(&f).unwrap(), case_cursor_value_v2(&changed).unwrap());
+        assert!(selected_position(&changed, &case).is_err());
+        let mut changed = f.clone();
+        changed.last_settlement.as_mut().unwrap().digest.0[0] ^= 1;
+        assert!(selected_position(&changed, &case).is_err());
+        case.last_event = f.funding_origin;
+        assert!(selected_position(&f, &case).is_err());
+    }
+
+    #[test]
     fn case_payment_reopens_the_same_pre_event_head_on_attach_and_detach() {
         let (_, mut result, mut case, mut old, _, _) = crate::palw_positive_rows_v2::tests::signed_bundle();
         let (mut a, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
@@ -336,8 +387,13 @@ mod tests {
         put(&mut aux, NativeRowBody::JournalHead(JournalHeadRow { sequence: 8, history: event(8), ..head }));
         again(&aux, &new).unwrap();
         let mut short = CaseRow { last_event: event(8).origin, ..case };
+        let full = |aux: &Aux| full_predecessor(aux, &new, used.assignment, event(10).origin);
+        short.usage.fee = new.fee.paid - 1;
+        put(&mut aux, NativeRowBody::Case(short));
+        assert!(full(&aux).is_err());
         short.usage.fee = new.fee.paid;
         put(&mut aux, NativeRowBody::Case(short));
+        full(&aux).unwrap();
         assert!(again(&aux, &new).is_err());
         put(&mut aux, NativeRowBody::Funding(later.clone()));
         assert!(again(&aux, &new).is_err());
