@@ -333,3 +333,19 @@ Python対象回帰は運転準備154件、ドリル342件、Genesis 7件。Rust�
 3. 短時間の初代2件は専用の有限枠で照合する。総合運転は別途6有償モデルの認可、独立原資と有限枠を固定し、同一8台・同一候補・同一会期で全46項目とTB1追加6群を判定する。準備上限3,000秒、無人運転上限43,200秒、市場12合意時間と360周期を別々に記録する。
 
 会期未開始、無人Final 0件。実機の自然当選、報酬成熟・決済・再投資、6交代、第7世代準備は未判定。公開網への適用・署名・配備・資金操作は行っていない。共通API予算の予約上限により送信なし、入出力0、採用なし。
+
+<a id="w11-28"></a>
+### 2026-12-30　W11の搬送履歴を通常の初回・後続Final観測に接続
+
+[採択済みの搬送条件](../rfc/0014-exec-schedule-and-capacity.md#tb1-control-carriage)と[受入条件](../rfc/0020-devnet-release-and-migration.md#tb1-control-carriage)を対象とする。観測側 `c609b662983c8583c99561ddd1dfb3edaf9fa944`。Rustの固定版 `177c0a4410` からの差分はPythonと文書のみ。ビルド済みの同じ6本のSHA256を照合した。
+
+|確認箇所|実装と保存先|確認済みの範囲|
+|---|---|---|
+|対象版と起点|tb1_selected_series.direct_targets で固定Genesisから搬送規則IDを導出し、初代担当とGC2を入力に固定する。W10は従来の起点を維持する|旧GenesisとW11の両間隔の読取結果を既存ノードと照合。未設定の市場や実行権は与えない|
+|選択枝|tb1_control_history.Reader が各peerの getVirtualChainFromBlock の全ページを追い、getBlock の選択親・SecurityParent・方式を検査。専用搬送は受理子を指定した tb1-control-acceptance-v1 で原本・取引順・時刻票・費用・原期限を照合する|模擬RPCで8台、ページ境界、未確定先端、1台の不一致、再編時の受理子再読取、import世代変更を検査。8台の実測は未取得|
+|予約消費|通常の初代登録と開始、同一Leaseの各独立回では同じ予約IDを参照し得る。予約IDの再登場だけで拒否した誤りを修正。別任期への転用、同一原本、支払、検証記録、取引、物理枠の重複を拒否する|direct_carriage の診断と上記Readerで同じ検査を使用。実際のUTXO消費は従来のネイティブ受理処理で検証する|
+|初回・後続Final|devnet_genesis_service.native_series で搬送の任期と両JobのEXEC凍結、EXEC・PANEL証明書、独立回を照合。通常のJob、Claim、G14、Finalの位置と区別。first-paid-final/report.json と direct/selected.json に各8台の照合結果を保持する|模擬RPCで両記録を保存し終了時に再読取。実運転の署名時間、伝播、確認Work、経済成熟、報酬は未観測|
+
+ツリー外の `../evidence/t12-devnet-succession/` に `python28fixed.log` 353件、`direct28fixed.log` 196件、`genesis28fixed.log` 9件の結果を保存した。合計558件成功。過去のRust321件は再実行件数に加算しない。集計は `verified28.json`。再読取は `inspect28.py`、`offline26c/results28.json` と各間隔の `supply28.json`。T13側 `f899a274f9` と未コミット作業を含む一時indexの仮マージは共通12ファイル、競合なし。記録は `merge28all.log`。実マージと結合版CIは未実施。共通API予約枠の不足により外部送信なし、入出力0、採用なし。
+
+[固定分割の検査](#w11-26)は1秒・2秒とも不成立。署名前の実供給保証は未取得。観測結果を将来の生成権や容量として扱わない。[再開条件](#w11-27)は維持する。新規Devnet会期、無人Final、公開作業はいずれも0件。46項目とTB1追加6群の実績には計上しない。

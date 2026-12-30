@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+## 2026-12-30　W11の初回と後続Finalの履歴照合
+
+[8台の選択履歴・受理子・費用・予約を再照合する処理と試験結果](docs/maintenance/t12-devnet-succession-progress.md#w11-28)。観測側 `c609b66298`、実行物 `177c0a4410`。容量の前提は未達で、通常速度の隔離会期は未開始。
+
 ## 2026-12-30　専用搬送の通常処理と固定配分の検査
 
 [搬送候補の生成から選択受理まで、固定配分の不足と停止条件](docs/maintenance/t12-devnet-succession-progress.md#w11-26)。[固定版のビルド、1秒・2秒の比較、最初の容量不足と再開条件](docs/maintenance/t12-devnet-succession-progress.md#w11-27)。実行物6本のSHA256と対象回帰の集計はツリー外の `../evidence/t12-devnet-succession/verified27.json` に保存した。隔離会期は未開始。
