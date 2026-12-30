@@ -294,6 +294,10 @@ fn no_payment_can_substitute_for_bind_or_reopen_a_closed_join_slot() {
 // No Case or payment is needed to retain a personal lock. The native
 // signature verifier owns authentication; this fixture compares originals.
 fn selected_provers(a: &AssignmentRow) -> (Aux, [Vec<u8>; 2]) {
+    with_retired_limits(a, 10, 500)
+}
+
+fn with_retired_limits(a: &AssignmentRow, bytes: u64, until: u64) -> (Aux, [Vec<u8>; 2]) {
     use misaka_palw_positive_contract::assignment::role_actions::AssignmentProverJoinV2;
     let mut aux = Aux::new();
     let assignment = a.id();
@@ -334,10 +338,10 @@ fn selected_provers(a: &AssignmentRow) -> (Aux, [Vec<u8>; 2]) {
             max_attempts: 1,
             max_build_work: 10,
             max_submitted_bytes: 10,
-            max_retained_bytes: 10,
+            max_retained_bytes: if tag == 80 { bytes } else { 10 },
             admission_before_daa: 100,
             service_before_daa: 150,
-            retention_until_daa: 500,
+            retention_until_daa: if tag == 80 { until } else { 500 },
             cancellation_policy: a.bundle.cancellation_policy,
         };
         let leg = |n| BalanceLeg { initial: n, remaining: n, paid: 0, refunded: 0, burned: 0 };
@@ -475,7 +479,7 @@ fn retained_paid_writer_data_follows_open_and_the_retired_join_in_either_directi
             events.reverse();
         }
         for (f, r) in events {
-            p.check_metadata_payment(&f, &r).unwrap();
+            assert_eq!(p.check_metadata_payment(&f, &r).unwrap(), None);
         }
         p.finish_services().unwrap();
         let (heap, work) = (p.heap, p.work);
@@ -506,6 +510,32 @@ fn retained_paid_writer_data_follows_open_and_the_retired_join_in_either_directi
 }
 
 #[test]
+fn retired_storage_cannot_borrow_the_next_join_capacity_or_the_poster_clock() {
+    let a = assignment();
+    let prover = bond(80);
+    let (frame, receipt) = invoice(&a, origin(5), AssignmentMetadataPurposeV2::FixedMetadataRetention, 3);
+    let paid = AssignmentSettlementRow {
+        funding: AssignmentSettlementFundingV2::Prover(prover),
+        receipt: frame.payload,
+        amount: receipt.fee,
+        ..service(&a, 6, 0, 61)
+    };
+    for order in [PaymentOrder::Export, PaymentOrder::Reopen] {
+        let read = |bytes, until| -> StoreResult<Option<u64>> {
+            let (mut aux, _) = with_retired_limits(&a, bytes, until);
+            add_row(&mut aux, NativeRowBody::AssignmentSettlement(paid));
+            let mut payments = Payments::for_history(&aux, &a, 65536, 1 << 22, order, 9, None)?;
+            payments.check_metadata_payment(&frame, &receipt)
+        };
+        // The same invoice fits the current seat, but that seat did
+        // not fund it. The earlier payer's own signed cap must suffice.
+        assert_eq!(read(5, 155).unwrap(), Some(145));
+        assert_eq!(read(5, 150).unwrap(), Some(140));
+        assert!(read(4, 155).is_err());
+    }
+}
+
+#[test]
 fn retained_paid_storage_requires_one_exact_earlier_writer_payload_before_publication() {
     use AssignmentMetadataPurposeV2::*;
     let a = assignment();
@@ -520,7 +550,7 @@ fn retained_paid_storage_requires_one_exact_earlier_writer_payload_before_public
         if matches!(order, PaymentOrder::Reopen) {
             debit(&mut p).unwrap();
         }
-        p.check_metadata_payment(&f, &r).unwrap();
+        assert_eq!(p.check_metadata_payment(&f, &r).unwrap(), Some(490));
         if matches!(order, PaymentOrder::Export) {
             debit(&mut p).unwrap();
         }
@@ -589,7 +619,7 @@ fn live_and_cold_payment_walks_bind_retired_invoices_before_an_unused_return() {
                 PaymentOrder::Reopen => events.len() - 1 - i,
             };
             let view = AssignmentJournalRecordViewV2::decode(&events[n], 65536).unwrap();
-            let (limit, data) = retained_event(&view, &mut p, aux)?;
+            let (limit, data) = retained_event(&view, &mut p, aux, None)?;
             assert_eq!(limit, (n == 1 || n == 3).then_some(5));
             if let Some((boundary, r)) = data {
                 assert_eq!(boundary.origin, view.header().origin);
@@ -687,7 +717,7 @@ fn service_ordinals_follow_debits_across_sources_including_a_two_receipt_spend()
             if matches!(order, PaymentOrder::Export) {
                 poster(&mut p)?;
             }
-            p.check_metadata_payment(&frame, &data)?;
+            assert_eq!(p.check_metadata_payment(&frame, &data)?, Some(490));
             p.finish_services()?;
             p.finish_debits()
         };

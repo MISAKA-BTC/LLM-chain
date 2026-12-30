@@ -124,7 +124,8 @@ fn write_owner(
                         if view.frame() != f {
                             return Err(invalid("snapshot frame identity"));
                         }
-                        let (personal, invoice) = retained_event(&view, &mut payments, aux).map_err(reader_store_io_error)?;
+                        let (personal, invoice) =
+                            retained_event(&view, &mut payments, aux, Some((m, &mut recorded))).map_err(reader_store_io_error)?;
                         if let Some((boundary, receipt)) = invoice {
                             let worker =
                                 *provider.get_or_insert_with(|| misaka_palw_positive_contract::identity::principal(&a.worker_key));
@@ -133,9 +134,6 @@ fn write_owner(
                             {
                                 return Err(invalid("snapshot metadata provider or predecessor"));
                             }
-                            recorded = m
-                                .remaining_metadata_work_v2(&receipt, recorded)
-                                .ok_or_else(|| invalid("snapshot metadata differs from original limits"))?;
                             if receipt.purpose == AssignmentMetadataPurposeV2::Admission {
                                 let source = if prior.kind == AssignmentJournalEventKindV2::Open {
                                     AdmissionSource::read(m, &open, None).map_err(reader_store_io_error)?

@@ -119,16 +119,29 @@ impl AssignmentAdmissionMaterialV2 {
     /// Necessary bounds only. This neither recognizes a service nor
     /// authorizes a payment from historical metadata.
     pub fn remaining_metadata_work_v2(&self, receipt: &AssignmentMetadataReceiptV2, remaining: u64) -> Option<u64> {
+        self.remaining_source_metadata_work_v2(receipt, remaining, None)
+    }
+
+    /// The journal index can identify a paid retention unit's exact
+    /// funding source. A bound is not a duration or a service finding.
+    pub fn remaining_source_metadata_work_v2(
+        &self,
+        receipt: &AssignmentMetadataReceiptV2,
+        remaining: u64,
+        source_duration: Option<u64>,
+    ) -> Option<u64> {
         receipt.check_shape(self.assignment).ok()?;
         let profile = &self.native_preimages.physical;
         let cap = match receipt.purpose {
             AssignmentMetadataPurposeV2::Admission => profile.max_admission_bytes.min(self.assignment_policy.max_frame_bytes),
             AssignmentMetadataPurposeV2::FixedMetadataRetention => {
+                let extent = self.custody.retention_until_daa.checked_sub(self.origin.accepted_daa)?;
+                let limit = profile.max_retention_daa.min(extent);
                 possible_retention_charge(
                     receipt,
                     &self.native_preimages.assignment_fees,
                     &self.native_preimages.source_policy.work,
-                    profile.max_retention_daa,
+                    source_duration.map_or(limit, |span| span.min(limit)),
                 )?;
                 profile.max_retained_bytes.min(self.assignment_policy.max_retained_bytes)
             }

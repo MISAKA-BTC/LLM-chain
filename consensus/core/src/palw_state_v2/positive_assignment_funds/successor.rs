@@ -280,6 +280,16 @@ pub(super) struct Measured {
     pub liability: u64,
 }
 impl Measured {
+    // Personal consent covers this incremental catalogue only. Reuse
+    // the original window after retirement, including a failed retention.
+    fn covered_by(self, join: &AssignmentProverJoinV2, accepted: u64, window: super::terminal::Window) -> bool {
+        accepted < window.check_at
+            && (window.check_at..=window.refund_at).contains(&join.retention_until_daa)
+            && self.retained_bytes > 0
+            && self.retained_bytes <= self.reserved
+            && self.reserved <= join.max_retained_bytes
+    }
+
     fn charge(self, prices: AssignmentFeeScheduleV2, accepted: u64, check_at: u64) -> Option<(Addition, u64)> {
         if self.reserved < self.retained_bytes {
             return None;
@@ -434,6 +444,14 @@ pub(super) struct Earlier {
 }
 
 impl Earlier {
+    pub(super) fn matches_lease(self, funds: &AssignmentProverFundingRow, window: super::terminal::Window) -> bool {
+        self.lease == funds.reservation
+            && self.liability == funds.liability
+            && self.lease.origin == funds.funding_origin
+            && self.liability.origin == funds.funding_origin
+            && self.measured.covered_by(&funds.consent, funds.funding_origin.accepted_daa, window)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn consume(
         self,
@@ -1057,7 +1075,6 @@ impl TransitionBuilder<'_> {
         )
         .ok_or_else(bad)?;
         let check_at = window.check_at;
-        let refund = window.refund_at;
         let mut left = open.limits;
         let mut last = None;
         let mut current = None;
@@ -1089,11 +1106,7 @@ impl TransitionBuilder<'_> {
                 selected_join_capital(&rows, row, window.refund_before, &role, &prior).ok_or_else(bad)?;
                 let original = prefix.earlier[i - 1];
                 open.incremental(i, original.catalogue, original.measured).ok_or_else(bad)?;
-                if original.lease != prior.reservation
-                    || original.liability != prior.liability
-                    || original.measured.reserved > prior.consent.max_retained_bytes
-                    || prior.current_outpoint.is_none_or(|p| !prefix.occupied.contains(&p))
-                {
+                if !original.matches_lease(&prior, window) || prior.current_outpoint.is_none_or(|p| !prefix.occupied.contains(&p)) {
                     return Err(bad());
                 }
                 left = original
@@ -1135,9 +1148,7 @@ impl TransitionBuilder<'_> {
         if prefix.earliest_finish < now
             || prefix.earliest_finish >= join.service_before_daa
             || join.retention_until_daa < prefix.latest_duty
-            || join.retention_until_daa > refund
-            || join.retention_until_daa < check_at
-            || now >= check_at
+            || !prefix.measured.covered_by(join, now, window)
         {
             return Err(bad());
         }
@@ -1155,7 +1166,6 @@ impl TransitionBuilder<'_> {
                 presented.retained_bytes,
             )
             || prefix.measured.bytes != u64::try_from(admission.len()).map_err(refused)?
-            || prefix.measured.reserved > join.max_retained_bytes
         {
             return Err(bad());
         }
@@ -1513,6 +1523,26 @@ mod tests {
         assert!(qualifies(8, &key, 4, 5).is_err());
         assert!(qualifies(11, &key, 4, 5).is_err());
         assert!(qualifies(10, &key, 5, 4).is_err());
+    }
+
+    #[test]
+    fn every_retired_catalogue_keeps_its_own_storage_limit_and_original_check_window() {
+        use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
+        use crate::palw_state_v2::positive_assignment_funds::terminal::Window;
+        let (row, ..) = journal_fixture();
+        let mut join = personal_join(&row, &[39; PUBKEY_BYTES]);
+        let now = row.origin.accepted_daa;
+        let window = Window::new(now + 5, now + 7, 2, 2, now + 8, now + 3, now + 2).unwrap();
+        let m = Measured { signatures: 1, replay: 9, writes: 1, bytes: 8, retained_bytes: 1, reserved: 1, liability: 0 };
+        assert!(m.covered_by(&join, now, window));
+        assert!(!m.covered_by(&join, window.check_at, window));
+        assert!(!Measured { reserved: 2, ..m }.covered_by(&join, now, window));
+        assert!(!Measured { retained_bytes: 2, ..m }.covered_by(&join, now, window));
+        assert!(!Measured { retained_bytes: 0, ..m }.covered_by(&join, now, window));
+        for (until, valid) in [(now + 2, false), (now + 3, true), (now + 5, true), (now + 6, false)] {
+            join.retention_until_daa = until;
+            assert_eq!(m.covered_by(&join, now, window), valid);
+        }
     }
 
     #[test]

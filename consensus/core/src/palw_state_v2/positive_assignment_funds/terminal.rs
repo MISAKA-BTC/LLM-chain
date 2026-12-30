@@ -1129,9 +1129,7 @@ impl History<'_> {
             let original = self.phase.fixed.entries.get(index.checked_add(1)?)?.join?;
             if funds.current_outpoint != Some(account.current)
                 || funds.original_outpoint != account.original
-                || original.lease != funds.reservation
-                || original.liability != funds.liability
-                || original.measured.reserved > funds.consent.max_retained_bytes
+                || !original.matches_lease(&funds, window)
             {
                 return None;
             }

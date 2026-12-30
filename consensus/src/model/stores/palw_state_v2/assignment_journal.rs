@@ -74,9 +74,15 @@ pub(crate) fn retained_event(
     view: &AssignmentJournalRecordViewV2<'_>,
     payments: &mut Payments<'_>,
     aux: &kaspa_consensus_core::palw_positive_rows_v2::restore::PositiveAuxRowsV2,
+    quote: Option<(&AssignmentAdmissionMaterialV2, &mut u64)>,
 ) -> StoreResult<(Option<u64>, Option<(AssignmentControlBoundaryV2, AssignmentMetadataReceiptV2)>)> {
     if let Some((boundary, receipt)) = metadata(view)? {
-        payments.check_metadata_payment(&view.frame(), &receipt)?;
+        let duration = payments.check_metadata_payment(&view.frame(), &receipt)?;
+        if let Some((material, left)) = quote {
+            *left = material
+                .remaining_source_metadata_work_v2(&receipt, *left, duration)
+                .ok_or_else(|| corrupt("metadata exceeds the source reservation, original tariff or shared work limit"))?;
+        }
         return Ok((None, Some((boundary, receipt))));
     }
     let personal = retained_control(view, payments, |key| {
@@ -693,7 +699,7 @@ impl DbPalwStateV2Store {
         let mut pending_receipt: Option<(_, _, AssignmentMetadataReceiptV2)> = None;
         // This is original accepted work, not the current archive read
         // budget. The diagnostic visitor has no authenticated Open profile.
-        let mut recorded = open.map(|(_, m)| m.custody.replay_work);
+        let mut recorded = open.map_or(0, |(_, m)| m.custody.replay_work);
         let mut raw_bytes = 0;
         for ordinal in (0..head.next_ordinal).rev() {
             let mut check = |view: &AssignmentJournalRecordViewV2<'_>| {
@@ -703,7 +709,7 @@ impl DbPalwStateV2Store {
                 if h.id() != expected || h.assignment != assignment || h.ordinal != ordinal {
                     return Err(corrupt("persisted frame chain identity"));
                 }
-                let (personal, invoice) = retained_event(view, &mut payments, aux)?;
+                let (personal, invoice) = retained_event(view, &mut payments, aux, open.map(|(_, m)| (m, &mut recorded)))?;
                 if let Some((child, boundary, child_receipt)) = pending_receipt.take() {
                     let purpose = child_receipt.purpose;
                     if !AssignmentControlBoundaryV2::metadata_position_v2(purpose, &child, h.origin) {
@@ -725,13 +731,6 @@ impl DbPalwStateV2Store {
                     }
                     if Some(receipt.provider) != worker {
                         return Err(corrupt("persisted metadata provider differs from original worker"));
-                    }
-                    if let (Some((_, material)), Some(left)) = (open, recorded) {
-                        recorded = Some(
-                            material
-                                .remaining_metadata_work_v2(&receipt, left)
-                                .ok_or_else(|| corrupt("metadata exceeds original tariff, size or shared work limit"))?,
-                        );
                     }
                     pending_receipt = Some((h, boundary, receipt));
                 }

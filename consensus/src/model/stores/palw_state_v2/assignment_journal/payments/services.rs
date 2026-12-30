@@ -20,6 +20,10 @@ pub(super) struct Proof {
     purpose: AssignmentMetadataPurposeV2,
     required: bool,
     seen: bool,
+    // Carried through the second sort so a later receipt never uses
+    // the current prover's budget or the whole physical profile.
+    max_bytes: u64,
+    max_duration: u64,
 }
 
 impl Payments<'_> {
@@ -30,7 +34,7 @@ impl Payments<'_> {
         heap: u64,
         work: u64,
         frames: u64,
-        poster: u64,
+        material: Option<&AssignmentAdmissionMaterialV2>,
     ) -> StoreResult<()> {
         self.work = bound(add(self.work, self.links.len() as u64)?, work)?;
         let n = self.links.iter().filter(|l| l.service).count();
@@ -97,6 +101,8 @@ impl Payments<'_> {
                 purpose,
                 required: purpose != AssignmentMetadataPurposeV2::Admission || (terms.version, terms.revision) != (2, 1),
                 seen: false,
+                max_bytes: 0,
+                max_duration: 0,
             });
         }
         // A later writer transaction can change the receipt digest
@@ -108,7 +114,12 @@ impl Payments<'_> {
             let mut units = [false; 2];
             let original = group[0].at;
             let mut source = None;
-            let mut left = poster;
+            let mut left = material.map_or(a.bundle.funding.max_fee, |m| m.money.fee.min(a.bundle.funding.max_fee));
+            let mut bytes = material.map_or(u64::MAX, |m| m.money.usage.retained_bytes);
+            let mut duration = terms.reserve_until_daa.checked_sub(a.origin.accepted_daa).unwrap_or_default();
+            if let Some(m) = material {
+                duration = duration.min(m.money.retention_daa);
+            }
             for proof in group {
                 if !record_fixed_service_purpose_v2(&mut units, proof.purpose) {
                     return Err(corrupt("repeated service purpose for the same original funding"));
@@ -128,12 +139,21 @@ impl Payments<'_> {
                                 return Err(corrupt("paid Join funding differs from its original role"));
                             }
                             left = f.fee.initial.min(f.consent.max_fee);
+                            bytes = f.consent.max_retained_bytes;
+                            duration = f.consent.retention_until_daa.checked_sub(f.funding_origin.accepted_daa).unwrap_or_default();
                         }
                     }
                     Some(owner) if owner != s.funding => return Err(corrupt("two sources claim the same admission")),
                     Some(_) => {}
                 }
                 left = left.checked_sub(s.amount).ok_or_else(|| corrupt("fixed services exceed original fee leg"))?;
+                if proof.purpose == AssignmentMetadataPurposeV2::FixedMetadataRetention {
+                    if duration == 0 || bytes == 0 {
+                        return Err(corrupt("paid retention has no original storage interval"));
+                    }
+                    proof.max_bytes = bytes;
+                    proof.max_duration = duration;
+                }
                 proof.at = carrier(s.receipt.origin);
             }
         }
@@ -148,10 +168,10 @@ impl Payments<'_> {
         &mut self,
         frame: &AssignmentJournalFrameRow,
         receipt: &AssignmentMetadataReceiptV2,
-    ) -> StoreResult<()> {
+    ) -> StoreResult<Option<u64>> {
         let h = &frame.header;
         let Ok(i) = self.services.binary_search_by_key(&carrier(h.origin), |p| p.at) else {
-            return Ok(()); // Unpaid metadata is not evidence of a missing debit.
+            return Ok(None); // Unpaid metadata is not evidence of a missing debit.
         };
         let proof = &mut self.services[i];
         if proof.seen {
@@ -161,7 +181,9 @@ impl Payments<'_> {
         let s = payment(link.key, link.raw)?;
         let matches = match receipt.purpose {
             AssignmentMetadataPurposeV2::Admission => h.is_receipt_of(s.receipt.origin),
-            AssignmentMetadataPurposeV2::FixedMetadataRetention => frame.payload == s.receipt,
+            AssignmentMetadataPurposeV2::FixedMetadataRetention => {
+                frame.payload == s.receipt && receipt.bytes > 0 && receipt.bytes <= proof.max_bytes
+            }
         };
         if !matches
             || proof.purpose != receipt.purpose
@@ -174,7 +196,7 @@ impl Payments<'_> {
             return Err(corrupt("paid service differs from its original metadata receipt"));
         }
         proof.seen = true;
-        Ok(())
+        Ok((proof.purpose == AssignmentMetadataPurposeV2::FixedMetadataRetention).then_some(proof.max_duration))
     }
 
     pub(in super::super) fn finish_services(&self) -> StoreResult<()> {
