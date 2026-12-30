@@ -139,9 +139,25 @@ impl LeaseSource {
 
     pub fn open(root:&Path,params:&Params,worker:&MLDSA87VerificationKey)->io::Result<Option<Self>> {
         let Some((terms, owner_public, id)) = Self::read_authority(root, params, worker)? else { return Ok(None) };
-        retain_once(root,"resident-cycle-lease-authority-v1",id.as_byte_slice())?;
-        let owner=ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-cycle-owner-87.seed"))?);
+        let mut owner_path = root.join("resident-cycle-owner-87.seed");
+        // Only W10's G1 grant uses the existing Genesis owner seed. No
+        // copy, key search or alternate filename on a missing/mismatched key.
+        if terms.version == CycleLeaseV1::RESIDENT && params.is_paid_devnet() && params.palw_tb1_direct.is_some() {
+            use kaspa_consensus_core::{palw_state_v2::palw_operator_id_v2, palw_tb1::{common_keys::channel_commitment, direct::Config}};
+            let config = Config::selected(params)?;
+            let seats = config.resolve(params)?;
+            let network = params.palw_fast_final600.ok_or_else(|| bad("direct lease requires an active profile"))?.network;
+            if terms.initial_assignment == config.selected_assignment(params, network, &seats)? {
+                let signing: &[u8; 2592] = worker.as_slice().try_into().map_err(|_| bad("wrong worker key size"))?;
+                let seat = config.seats.iter().find(|s| {
+                    s.owner == palw_operator_id_v2(owner_public.as_slice()) && s.keys[0] == channel_commitment(signing)
+                }).ok_or_else(|| bad("direct lease does not bind this Genesis owner and worker"))?;
+                owner_path = root.join(format!("bond-{}-owner.seed", seat.index));
+            }
+        }
+        let owner=ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&owner_path)?);
         if owner.verification_key.as_slice()!=owner_public.as_slice() {return Err(bad("lease runtime key differs from its explicit owner"));}
+        retain_once(root,"resident-cycle-lease-authority-v1",id.as_byte_slice())?;
         let mut me=Self{root:root.into(),terms,id,owner,attempts:Vec::new(),cursors:Default::default(),turns:Default::default(),dials:Default::default(),replies:Default::default()};
         let mut gap=false;
         for i in 0..me.terms.maximum_leases {

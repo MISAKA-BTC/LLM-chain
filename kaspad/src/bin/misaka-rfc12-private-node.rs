@@ -478,6 +478,11 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         if let Some(capacity) = params.isolated_gc2_profile().and_then(|p| p.capacity()) {
             summary["prospectiveCapacity"] = capacity.view().map_err(|e| e.to_string())?;
         }
+        if params.palw_tb1_direct.is_some() {
+            summary["consensusIdentityId"] = params.consensus_identity_id().to_string().into();
+            summary["finalityDepth"] = params.finality_depth().into();
+            summary["coinbaseSpendMaturity"] = params.coinbase_spend_maturity().into();
+        }
         summary["consensusParamsId"] = params.consensus_params_id().to_string().into();
         summary["consensusScheduleId"] = params.consensus_schedule_id().to_string().into();
         if let Some(fence) = params.palw_deferred_award_fence() {

@@ -123,11 +123,19 @@ class DirectPreflight(TestCase):
         with self.assertRaises(ValueError):
             match(self.native,fixed,self.plan,self.c)
         self.native['tb1DirectService'].update(assignment=h(520),rolePolicy=h(530),generationDescriptor=h(500))
-        self.native.update(minimalGc2Activation=dict(genesis=self.native['genesis'],activationDaa=0,publicDeployment=False),
+        self.native.update(finalityDepth=2, minimalGc2Activation=dict(genesis=self.native['genesis'],activationDaa=0,publicDeployment=False),
                     tb1Generation=dict(rules=dict(genesis=self.native['genesis'],activation_daa=0,
                         receipt_calendar=True,candidate_intent=True,bounded_role_controls=True,
                         protected_key_intake=True,shared_job_capacity=True)))
+        for term in self.c['terms'][1:]:
+            term['startEdge'] += 18
         match(self.native,fixed,self.plan,self.c)
+        with self.assertRaisesRegex(ValueError,'parent finality'):
+            match(dict(self.native,finalityDepth=3),fixed,self.plan,self.c)
+        second['startEdge'] -= 1
+        with self.assertRaisesRegex(ValueError,'before its committed term'):
+            match(self.native,fixed,self.plan,self.c)
+        second['startEdge'] += 1
         for change in (dict(faults=0),dict(serviceUntilDaa=40),dict(commonManagement=False),
                        dict(generationDescriptor=h(900)),dict(exposureSompi=300),dict(successorEvidenceUntilDaa=4)):
             with self.assertRaises(ValueError):
@@ -165,6 +173,17 @@ class DirectPreflight(TestCase):
         for report in self.review()['candidates']:
             self.assertIn('execStable',report['blocked'])
             self.assertEqual(report['pair'],[])
+
+    def test_heartbeat_only_schedule_does_not_cover_parent_finality(self):
+        # A hypothetical ordinary single Blue per 120 s. This is neither a
+        # measurement nor a conversion between DAA, Blue, and security Work.
+        rows = [dict(point(i),blue=i,realMs=i*120_000) for i in range(26)]
+        from types import SimpleNamespace
+        t = SimpleNamespace(rows=rows,begin=24)
+        w = direct.registration_window(dict(finalityDepth=600),self.c,t)
+        self.assertEqual((w['earliestParentBlue'],w['missingBlue']),(605,600))
+        self.assertFalse(w['meetsBlueFloorByOperation'])
+        self.assertEqual(w['startParent']['work'],55)
 
     def test_registration_stability_keys_and_maturity(self):
         first,second,third = self.plan['candidates']

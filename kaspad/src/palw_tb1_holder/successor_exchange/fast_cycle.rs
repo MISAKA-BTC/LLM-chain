@@ -797,6 +797,20 @@ impl Worker {
                         self.job_inputs.extend(jobs.protected_sources())?;
                     }
                     self.active = active;
+                } else if self.params.is_paid_devnet()
+                    && self.params.palw_tb1_direct.is_some()
+                    && let Some(active) = self.active.as_mut()
+                    && active.jobs.is_none()
+                    && self.root.join("resident-job-template-v2.borsh").try_exists()?
+                    && self.root.join("resident-job-order-v1.json").try_exists()?
+                {
+                    // G1 needs this same Holder running to reach Ready before
+                    // the owners can authorize the first ordered Job. Use the
+                    // cold-start verifier and reserve its inputs before intake.
+                    let jobs = jobs::JobSource::open(&self.root, &self.params, &mut active.authority)?
+                        .ok_or_else(|| bad("direct Job template disappeared during installation"))?;
+                    self.job_inputs.extend(jobs.protected_sources())?;
+                    active.jobs = Some(jobs);
                 }
                 if self.active.is_some() {
                     self.authority_wait.finish("authority_wait_us");

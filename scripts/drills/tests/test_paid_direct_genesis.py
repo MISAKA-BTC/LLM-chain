@@ -96,7 +96,14 @@ class DirectGenesis(unittest.TestCase):
             payer = hashlib.blake2b(pub(home/"direct-payer.seed"), key=b"kaspa-pq-v2/address/mldsa87").digest()
             self.assertEqual(seat[388:452], payer)
         private = [*self.root.rglob("*.seed"), *self.root.rglob("storage.key")]
-        self.assertEqual(len(private), 53)
+        self.assertEqual(len(private), 55)
+        self.assertEqual(len({p.read_bytes() for p in private}), len(private))
+        for signer in direct.JOB_SIGNERS:
+            self.assertEqual(list(self.root.rglob(signer)), [self.keys(0)/signer])
+            if signer == direct.JOB_SIGNERS[1]:
+                self.assertEqual(pub(self.keys(0)/signer), data[13236:15828])
+            else:
+                self.assertNotIn(pub(self.keys(0)/signer), data)
         for path in private:
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             material = path.read_bytes()

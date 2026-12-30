@@ -353,10 +353,24 @@ impl JobSource {
 
     pub fn open(root: &Path, params: &Params, authority: &mut authority::Authority) -> io::Result<Option<Self>> {
         let Some((signed, minimal, terms, count, id, order)) = Self::read_authority(root, params, authority)? else { return Ok(None) };
+        let mut reward = root.join("resident-job-reward-87.seed");
+        if order.is_some() && params.is_paid_devnet() && params.palw_tb1_direct.is_some() {
+            // W10 G1 funds its ordered pair from the first Genesis bond.
+            // Reuse its actual custodian without copying the signing seed.
+            use kaspa_consensus_core::{palw_state_v2::palw_operator_id_v2, palw_tb1::direct::Config};
+            let config = Config::selected(params)?;
+            let seats = config.resolve(params)?;
+            if terms.job.quote.funding_bond == seats[0].bond && config.seats[0].index == 0 {
+                if palw_operator_id_v2(&signed.keys[1]) != config.seats[0].owner {
+                    return Err(bad("direct ordered Job reward signer differs from the registered owner"));
+                }
+                reward = root.join("bond-0-owner.seed");
+            }
+        }
         ordered::Order::bind(root, id, order.as_ref())?;
         let keys = [
             ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-job-input-87.seed"))?),
-            ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-job-reward-87.seed"))?),
+            ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&reward)?),
             ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-job-original-fee-87.seed"))?),
         ];
         if keys.iter().enumerate().any(|(i, key)| key.verification_key.as_slice() != signed.keys[i]) {

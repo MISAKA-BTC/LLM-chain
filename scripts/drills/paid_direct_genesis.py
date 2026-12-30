@@ -32,6 +32,7 @@ MAX = (1 << 64) - 1
 COLLATERAL = 93_906_321_001_040  # config::premine::PALW_T12_GENESIS_BOND_COLLATERAL_SOMPI
 MANIFEST = "paid-genesis-w10.borsh"
 SUMMARY = "tb1-direct-genesis.json"
+JOB_SIGNERS = ("resident-job-input-87.seed", "bond-0-owner.seed", "resident-job-original-fee-87.seed")
 DUTY_FILES = ("common-signing-87.seed", "common-channel-EXEC-87.seed",
               "common-channel-PANEL-87.seed", "common-channel-ROLE-87.seed")
 
@@ -188,6 +189,10 @@ def prepare_w10(state, plan_path):
         payer = provision(home / "direct-payer.seed")
         seats.extend(seat_bytes(i, bonds[2*i], bonds[2*i+1], duty, payer, plan["feeCaps"][i]))
 
+    # The reward signer is the registered owner of the funding bond.
+    # Keep the two other Job keys independent of that existing identity.
+    for name in (JOB_SIGNERS[0], JOB_SIGNERS[2]):
+        provision(custody[0] / name)
     config = struct.pack("<HQ", 1, 1) + bytes(seats) + suffix
     configuration = hashlib.sha3_512(b"MISAKA/TB1/direct/genesis/v1" + RULES + config).hexdigest()
     # The original fixed manifest prefix retains only the independent MAD2 assignment.

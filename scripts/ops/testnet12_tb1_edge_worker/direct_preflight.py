@@ -374,6 +374,22 @@ def _candidate(t, plan, candidate, fleet, result):
     result['projected'] = True
 
 
+def registration_window(native, candidate, timeline):
+    """Diagnostic for the original native stability floor, even on a rejected plan."""
+    depth = unsigned(native['finalityDepth'])
+    start = unsigned(candidate['terms'][0]['startEdge'])
+    regs = list(map(unsigned,candidate['seatRegistrationEdges']))
+    require(len(set(regs)) == len(regs) == 4 and 0 < min(regs) <= max(regs) < start,
+            'missing four earlier seat registrations')
+    rows = timeline.rows
+    last, parent = rows[max(regs)], rows[start-1]
+    minimum = unsigned(last['blue']+depth+1)
+    return dict(finalityDepth=depth, lastRegistration=last, startParent=parent,
+                earliestParentBlue=minimum, missingBlue=max(0,minimum-parent['blue']),
+                blueAvailableByOperation=rows[timeline.begin]['blue'],
+                meetsBlueFloorByOperation=rows[timeline.begin]['blue'] >= minimum)
+
+
 def compare(native, plan, *, fixed=None):
     """Screen untrusted isolated projections. Never creates an execution grant."""
     service = native['tb1DirectService']
@@ -393,6 +409,7 @@ def compare(native, plan, *, fixed=None):
         try:
             if fixed is not None:
                 from .direct_readback import match
+                report['registrationWindow'] = registration_window(native,candidate,t)
                 match(native,fixed,plan,candidate)
             _candidate(t,plan,candidate,fleet,report)
         except (ValueError, KeyError, TypeError, IndexError) as exc:

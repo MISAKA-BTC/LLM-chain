@@ -436,13 +436,31 @@ impl Params {
         value.validate_candidate(&self.without_isolated_minimal_activation(), self.palw_tx_profile)
     }
 
+    // W10 pins its generation *after* Minimal. Older paid manifests install
+    // generation before P2, so it belongs to their original fingerprints.
+    // This is only the inverse of that last installation, never a rule to
+    // normalize consensus identities or to remove a historical generation.
+    fn before_direct_marker_generation(&self) -> Result<Self, String> {
+        let mut minimal = self.clone();
+        if let Some(rules) = minimal.palw_tb1_generation.take()
+            && !rules.valid(&minimal)
+        {
+            return Err("direct generation differs from its MinimalGC2 predecessor".into());
+        }
+        Ok(minimal)
+    }
+
     /// Recover only the exact fully validated predecessor of this installed
     /// first-addition descriptor. Startup metadata migration uses this narrow
     /// projection; it cannot remove arbitrary active policy or waive old pins.
     pub fn validated_isolated_minimal_predecessor_v1(&self) -> Result<Option<Self>, String> {
         let Some(value) = self.isolated_gc2_profile().and_then(|p| p.minimal_activation()) else { return Ok(None) };
         self.validate_palw_v2().map_err(|e| format!("invalid native MinimalGC2 configuration: {e}"))?;
-        let prior = self.without_isolated_minimal_activation();
+        let prior = if self.is_paid_devnet() && self.palw_tb1_direct.is_some() && self.palw_tb1_generation.is_some() {
+            self.before_direct_marker_generation()?.without_isolated_minimal_activation()
+        } else {
+            self.without_isolated_minimal_activation()
+        };
         value.validate_candidate(&prior, self.palw_tx_profile)?;
         prior.validate_palw_v2().map_err(|e| format!("invalid MinimalGC2 predecessor: {e}"))?;
         Ok(Some(prior))
@@ -549,3 +567,32 @@ pub(crate) fn fixture() -> (super::profile::Gc2Profile, IsolatedMinimalActivatio
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "private-integration-config"))]
+#[test]
+fn marker_projection_rechecks_generation_before_removing_minimal() {
+    let (base, mut value) = fixture();
+    let mut p2 = crate::config::params::DEVNET_PARAMS;
+    p2.genesis.hash = value.genesis;
+    p2.isolated_gc2 = Some(base);
+    value.prior_params_id = p2.consensus_params_id();
+    value.prior_schedule_id = p2.consensus_schedule_id();
+    value.prior_identity_id = p2.consensus_identity_id();
+    let mut current = p2.clone();
+    current.isolated_gc2 = Some(base.with_minimal_activation(value).unwrap());
+    current.palw_fast_final600 = Some(value.profile);
+    current.palw_exec_schedule = Some(value.schedule);
+    let minimal = current.before_direct_marker_generation().unwrap();
+    value.check_predecessor_fingerprints(&minimal.without_isolated_minimal_activation()).unwrap();
+    // Matching pins alone must not suffice to project an unauthenticated rule.
+    current.palw_tb1_generation = Some(serde_json::from_value(serde_json::json!({
+        "prior_params": minimal.consensus_params_id(), "prior_schedule": minimal.consensus_schedule_id(),
+        "genesis": value.genesis, "activation_daa": value.activation_daa + 1,
+        "blue_after_result": [[110,130,150,170,190,210],[60,80,100,120,140,230],[240,260,280,300,320,340]],
+        "daa_after_start": [[100,110],[112,120],[160,185]], "max_shift": 3
+    })).unwrap());
+    assert!(value.check_predecessor_fingerprints(&current.without_isolated_minimal_activation()).is_err());
+    assert!(current.before_direct_marker_generation().is_err());
+    assert!(current.validated_isolated_minimal_predecessor_v1().is_err());
+    assert!(current.palw_tb1_generation.is_some());
+}

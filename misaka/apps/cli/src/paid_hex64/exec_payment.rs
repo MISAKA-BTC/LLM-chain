@@ -71,6 +71,33 @@ async fn selected_child(
     }
     let receipt = state.tb1_exec_close_receipt(origin).ok_or("paid EXEC has no selected receipt")?;
     let packet = ExecCloseCarrier::accepted_paid_transactions_v1(close, &receipt, state, params)?;
+    let ids: Vec<_> = packet.iter().map(|tx| tx.id()).collect();
+    Ok(match selected_acceptance(client, params, state, close, tip, &ids).await? {
+        Acceptance::Child(_) => Payment::Accepted,
+        Acceptance::Hold(reason) => reason,
+    })
+}
+
+pub enum Acceptance {
+    Child(Hash64),
+    Hold(Payment),
+}
+
+/// Bind the selected parent's actual signed transactions to its immediate
+/// accepting child. The caller verifies the origin body and pins the tip
+/// and import session across all reads.
+pub async fn selected_acceptance(
+    client: &KaspaRpcClient,
+    params: &Params,
+    state: &PalwChainStateV2,
+    close: &Block,
+    tip: Hash64,
+    ids: &[Hash64],
+) -> Result<Acceptance, Box<dyn Error>> {
+    let origin = close.hash();
+    if origin == tip {
+        return Ok(Acceptance::Hold(Payment::WaitingForChild));
+    }
     let page = read_with_transport_retry(|| client.get_virtual_chain_from_block_v2(origin, Some(RpcDataVerbosityLevel::Low), Some(0)))
         .await?;
     let parent = state.last_point().ok_or("missing paid EXEC selected point")?.block;
@@ -83,8 +110,8 @@ async fn selected_child(
         page.chain_block_accepted_transactions.len(),
         page.chain_block_accepted_transactions.first().and_then(|g| g.chain_block_header.hash),
     )? {
-        history::Head::Moved => return Ok(Payment::SelectionChanged),
-        history::Head::Unavailable => return Ok(Payment::HistoryUnavailable),
+        history::Head::Moved => return Ok(Acceptance::Hold(Payment::SelectionChanged)),
+        history::Head::Unavailable => return Ok(Acceptance::Hold(Payment::HistoryUnavailable)),
         history::Head::Child(hash) => hash,
     };
     let first = &page.chain_block_accepted_transactions[0];
@@ -96,7 +123,7 @@ async fn selected_child(
         return Err("paid EXEC child hash mismatch".into());
     }
     if !context.is_chain_block {
-        return Ok(Payment::SelectionChanged);
+        return Ok(Acceptance::Hold(Payment::SelectionChanged));
     }
     if context.selected_parent_hash != origin {
         return Err("paid EXEC payment does not follow the close".into());
@@ -112,7 +139,6 @@ async fn selected_child(
     if first.accepted_transactions.len() as u64 > bound {
         return Err("paid EXEC acceptance exceeds the native block bound".into());
     }
-    let ids: Vec<_> = packet.iter().map(|tx| tx.id()).collect();
     let body: Vec<_> = close.transactions.iter().map(|tx| (tx.id(), hashing::tx::hash(tx))).collect();
     let rows = first.accepted_transactions.iter().map(|tx| {
         let row = tx.verbose_data.as_ref().ok_or("missing paid EXEC acceptance details")?;
@@ -122,8 +148,8 @@ async fn selected_child(
             signed: row.hash.ok_or("missing signed EXEC hash")?,
         })
     });
-    let complete = history::check(origin, close.header.accepted_id_merkle_root, header.accepted_id_merkle_root, &body, &ids, rows)?;
-    Ok(if complete { Payment::Accepted } else { Payment::Incomplete })
+    let complete = history::check(origin, close.header.accepted_id_merkle_root, header.accepted_id_merkle_root, &body, ids, rows)?;
+    Ok(if complete { Acceptance::Child(child) } else { Acceptance::Hold(Payment::Incomplete) })
 }
 
 #[derive(Debug)]

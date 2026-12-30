@@ -42,13 +42,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod status;
+
 #[derive(clap::Args, Debug)]
 pub(crate) struct Args {
     #[arg(long)]
     pinned_block: Hash64,
     /// One seat's existing custody, owner, operator and fee mandates.
-    #[arg(long)]
-    setup: PathBuf,
+    #[arg(long, required_if_eq_any = [("action","register"),("action","start")])]
+    setup: Option<PathBuf>,
     #[arg(long, value_enum)]
     action: Action,
     /// Omit both options for a read-only inspection. Seat 0 also binds the start input.
@@ -62,6 +64,7 @@ pub(crate) struct Args {
 enum Action {
     Register,
     Start,
+    Status,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +122,30 @@ impl<'a> Scope<'a> {
         };
         direct::check_app(self.config, &self.seats, self.assignment, i, &app).map_err(error)?;
         Ok(app)
+    }
+
+    fn check_row(&self, state: &PalwChainStateV2, i: usize, row: &direct::Registration) -> CliResult {
+        let point = state.last_point().ok_or_else(|| error("missing direct parent"))?;
+        let seat = self.seats.get(i).ok_or_else(|| error("wrong direct seat"))?;
+        let b = &row.binding;
+        if b.network != self.network
+            || b.assignment != self.assignment
+            || usize::from(b.seat) != i
+            || b.operator != seat.operator
+            || b.bond != seat.bond
+            || binding_keys(b) != row.application.keys
+            || row.paid == 0
+            || row.paid > row.application.mandate.join.cap
+            || row.transaction == Hash64::default()
+            || row.block == Hash64::default()
+            || row.daa < self.config.open_daa
+            || row.daa >= self.config.start_until_exclusive
+            || row.daa > point.daa_score
+            || row.blue > point.blue_score
+        {
+            return Err(error("selected direct registration differs from the Genesis duty"));
+        }
+        direct::check_app(self.config, &self.seats, self.assignment, i, &row.application).map_err(error)
     }
 
     fn validate_window(&self, params: &Params, state: &PalwChainStateV2, clock: (u64, u64), starting: bool) -> CliResult {
@@ -241,6 +268,8 @@ struct Stability {
     point: Hash64,
     anchor: Hash64,
     parent_finality_point: Hash64,
+    #[serde(default)]
+    source_commit: Option<String>,
     stable: bool,
 }
 
@@ -253,7 +282,7 @@ impl Stability {
     }
 }
 
-async fn stable(node: &NodeView, tip: Hash64, block: Hash64) -> CliResult {
+async fn observe_stability(node: &NodeView, tip: Hash64, block: Hash64) -> Result<Stability, CliError> {
     let result = node
         .client
         .get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
@@ -265,7 +294,15 @@ async fn stable(node: &NodeView, tip: Hash64, block: Hash64) -> CliResult {
     if !result.available || !result.found {
         return Err(error("native registration stability unavailable"));
     }
-    serde_json::from_str::<Stability>(&result.view_json).map_err(error)?.require(tip, block)
+    let status = serde_json::from_str::<Stability>(&result.view_json).map_err(error)?;
+    if status.point != tip || status.anchor != block || status.parent_finality_point == Hash64::default() {
+        return Err(error("different selected finality observation"));
+    }
+    Ok(status)
+}
+
+async fn stable(node: &NodeView, tip: Hash64, block: Hash64) -> CliResult {
+    observe_stability(node, tip, block).await?.require(tip, block)
 }
 
 struct Reviewed {
@@ -305,7 +342,6 @@ async fn review(
     let mut used = HashSet::new();
     let mut live = HashMap::new();
     let mut candidate = None;
-    let point = state.last_point().ok_or_else(|| error("missing direct parent"))?;
     for (i, seat) in scope.seats.iter().enumerate() {
         let existing = state.tb1_direct_registration(i as u8).map_err(error)?;
         let new = proposed.filter(|app| app.participant == *seat);
@@ -314,23 +350,7 @@ async fn review(
             (None, None) => return Err(error("direct start needs four selected registrations")),
             (Some(_), Some(_)) => return Err(error("direct registration already accepted")),
             (Some(row), None) => {
-                let b = &row.binding;
-                if b.network != scope.network
-                    || b.assignment != scope.assignment
-                    || usize::from(b.seat) != i
-                    || b.operator != seat.operator
-                    || b.bond != seat.bond
-                    || binding_keys(b) != row.application.keys
-                    || row.paid == 0
-                    || row.paid > row.application.mandate.join.cap
-                    || row.transaction == Hash64::default()
-                    || row.block == Hash64::default()
-                    || row.daa < scope.config.open_daa
-                    || row.daa > point.daa_score
-                    || row.blue > point.blue_score
-                {
-                    return Err(error("selected direct registration differs from the Genesis duty"));
-                }
+                scope.check_row(state, i, &row)?;
                 if starting {
                     stable(node, tip, row.block).await?;
                     if i == 0 {
@@ -458,8 +478,21 @@ fn approval(setup: &Setup, app: &Application, join: &Funding, start: &Funding) -
     ))
 }
 
+impl Args {
+    fn read_only(&self) -> CliResult {
+        if self.action != Action::Status || self.setup.is_some() || self.approved.is_some() || self.output_packet.is_some() {
+            return Err(error("read-only status accepts only a pinned block"));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
-    let setup: Setup = load(&args.setup)?;
+    if args.action == Action::Status {
+        args.read_only()?;
+        return status::run(ctx, args.pinned_block).await;
+    }
+    let setup: Setup = load(args.setup.as_deref().ok_or_else(|| error("direct action requires seat setup"))?)?;
     let starting = args.action == Action::Start;
     let node = wallet::connect(ctx).await?;
     let scope = Scope::new(&node.params)?;
@@ -620,7 +653,7 @@ mod tests {
     #[test]
     fn old_genesis_and_stale_or_unstable_anchors_are_not_start_authority() {
         assert!(Scope::new(&kaspa_consensus_core::config::params::palw_t12_shipped_params()).is_err());
-        let mut status = Stability { point: h(1), anchor: h(2), parent_finality_point: h(3), stable: true };
+        let mut status = Stability { point: h(1), anchor: h(2), parent_finality_point: h(3), source_commit: None, stable: true };
         status.require(h(1), h(2)).unwrap();
         assert!(status.require(h(2), h(2)).is_err());
         assert!(status.require(h(1), h(1)).is_err());

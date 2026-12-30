@@ -68,12 +68,23 @@ def match(native, fixed, plan, candidate):
             and candidate['commonManagement'] is fixed['commonManagement'], 'different Genesis start contract')
     for proposed, actual in zip(candidate['registrations'],fixed['registrations'],strict=True):
         require(all(proposed[k] == value for k,value in actual.items()), 'seat, keys, fee cap or bond differ from Genesis')
+    # calc_finality_point stops *before* the first selected block whose
+    # Blue score reaches parent.blue - depth. Equality is still too early.
+    rows = plan['opportunities']
+    start = unsigned(candidate['terms'][0]['startEdge'])
+    depth = unsigned(native['finalityDepth'])
+    require(start > 0 and depth > 0, 'missing direct start parent or native finality depth')
+    parent_blue = unsigned(rows[start-1]['blue'])
     for edge in candidate['seatRegistrationEdges']:
-        require(plan['opportunities'][unsigned(edge)]['daa'] >= plan['activationDaa'],
-                'registration before the resident generation is active')
+        at = rows[unsigned(edge)]
+        require(at['daa'] >= plan['activationDaa'], 'registration before the resident generation is active')
+        require(parent_blue > unsigned(at['blue']) + depth, 'registration outside native parent finality')
     span = fixed['successorUntilDaa'] - fixed['serviceUntilDaa']
     for i,term in enumerate(candidate['terms']):
         until = fixed['serviceUntilDaa'] + i*span
+        if i:
+            require(unsigned(rows[unsigned(term['startEdge'])]['daa']) >= until-span,
+                    'successor would serve before its committed term')
         evidence = fixed['evidenceUntilDaa'] if not i else fixed['successorEvidenceUntilDaa'] + (i-1)*span
         require(unsigned(term['serviceUntilDaa']) == until and unsigned(term['evidenceUntilDaa']) == evidence
                 and (i or unsigned(term['faults']) == fixed['faults']), 'different service, evidence or fault bounds')

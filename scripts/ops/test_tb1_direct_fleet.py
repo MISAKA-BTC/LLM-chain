@@ -1,0 +1,155 @@
+"""Local read and permission tests only. No real ledger, network or signatures."""
+from copy import deepcopy
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import patch
+from tempfile import TemporaryDirectory
+import time
+
+from test_tb1_direct_preflight import h, scenario
+from testnet12_tb1_edge_worker import direct_fleet as fleet
+
+
+class DirectFleet(TestCase):
+    def setUp(self):
+        self.nodes = list(range(8))
+        self.seats = scenario(60)['registrations']
+        self.native = dict(network='devnet-1',genesis=h(400),build=dict(sourceCommit='a'*40),
+            consensusParamsId='b'*64,consensusScheduleId='c'*64,manifestSha256='d'*64,
+            capacityPolicy=h(404),coinbaseSpendMaturity=5,tb1Generation=dict(rules=dict(activation_daa=1)),
+            tb1DirectService=dict(configuration=h(401),assignment=h(402)))
+        self.view = dict(self.native,action='status',readOnly=True,signed=False,submitted=False,
+            sourceCommit='a'*40,block=h(301),pinnedBlock=h(301),parent=h(300),committedParent=h(300),
+            committedRoot=h(302),stateRoot=h(303),committedParentStateRoot=h(303),configuration=h(401),
+            assignment=h(402),virtualDaa=7,daa=6,parentDaa=5,registrations=[None]*4,
+            legacyRecoveryUsed=False,start=None)
+        self.rows = [dict(self.view,importEpoch=i) for i in self.nodes]
+        self.coins = []
+        for s in self.seats:
+            for key in ('join','registration'):
+                p = s[key]
+                p['matureDaa'] = 6
+                self.coins.append(dict(outpoint=f"{p['transactionId']}:{p['index']}",present=True,
+                    isCoinbase=True,amount=100,scriptVersion=0,scriptHex='76c440'+s['payer']+'88a6',
+                    blockDaaScore=1))
+
+    def rpc(self,i,method,args=None):
+        if method == 'getPalwAcceptanceReads':
+            self.assertEqual(args,dict(reserveBlocks=[],outpoints=[p['outpoint'] for p in self.coins]))
+            return dict(sink=self.rows[i]['block'],virtualDaa=self.rows[i]['virtualDaa'],
+                        available=True,reserveBalances=[],outpoints=deepcopy(self.coins))
+        return dict(genesisHash=h(400),consensusParamsId='b'*64,consensusScheduleId='c'*64,
+                    p2pId=f'peer-{i}',sink=self.rows[i]['block'],isSynced=True)
+
+    def snapshot(self):
+        return fleet.snapshot(lambda i,*args:self.rows[i],self.native,h(301))
+
+    def test_import_epoch_is_local_but_committed_root_is_common(self):
+        rows,view = self.snapshot()
+        self.assertEqual(view,self.view)
+        self.assertEqual(rows,self.rows)
+        self.rows[7]['committedRoot'] = h(700)
+        with self.assertRaises(ValueError):
+            self.snapshot()
+
+    def test_no_cross_peer_mixing(self):
+        self.assertEqual(fleet.common_tip(self.nodes,self.native,self.rpc)[1],h(301))
+        with self.assertRaises(ValueError):
+            fleet.common_tip([0]*8,self.native,self.rpc)
+        self.rows[6]['block'] = h(299)
+        with self.assertRaises(fleet.Pending):
+            fleet.common_tip(self.nodes,self.native,self.rpc)
+        with self.assertRaises(fleet.Pending):
+            fleet.selected_fees(self.nodes,self.view,self.seats,self.rpc)
+
+    def test_reject_unpaid_or_changed_maturity_at_any_seat(self):
+        fee = fleet.selected_fees(self.nodes,self.view,self.seats,self.rpc)
+        self.assertEqual(fee[3]['registration']['acceptingDaa'],1)
+        for changed in (dict(present=False),dict(amount=101),dict(isCoinbase=1),
+                        dict(blockDaaScore=2),dict(scriptHex=self.coins[0]['scriptHex'])):
+            def rpc(*args):
+                result = self.rpc(*args)
+                if args[0] == 7:
+                    result['outpoints'][7].update(changed)
+                return result
+            with self.assertRaises(ValueError):
+                fleet.selected_fees(self.nodes,self.view,self.seats,rpc)
+        self.coins[4]['blockDaaScore'] = 2
+        with self.assertRaisesRegex(ValueError,'maturity'):
+            fleet.selected_fees(self.nodes,self.view,self.seats,self.rpc)
+
+    def test_four_previews_bind_both_payer_inputs_per_seat(self):
+        self.view['seats'] = fleet.selected_fees(self.nodes,self.view,self.seats,self.rpc)
+        fixed = dict(startUntilDaa=15,serviceUntilDaa=88,evidenceUntilDaa=100,exposureSompi=100)
+        def review(i,*args):
+            self.assertNotIn('--approved',args)
+            return dict(signed=False,submitted=False,approval=h(500+i),action='register',seat=i,
+                genesis=h(400),configuration=h(401),assignment=h(402),registrations=[h(0)]*4,
+                pinnedBlock=h(301),committedParent=h(300),candidateDaa=7,startUntilExclusive=15,
+                serviceUntilExclusive=88,evidenceUntilExclusive=100,exposureSompi=100,
+                joinInput=self.view['seats'][i]['join']['point'],joinFeeCap=50,
+                startInput=self.view['seats'][i]['registration']['point'],startFeeCap=50)
+        args = Path('/unused'),self.native,self.view,fixed,self.seats
+        self.assertEqual(fleet.previews(*args,review),[h(500+i) for i in range(4)])
+        with self.assertRaisesRegex(ValueError,'mandate'):
+            fleet.previews(*args,lambda i,*a:dict(review(i,*a),startFeeCap=51))
+        self.view['registrations'][0] = dict(id=h(100))
+        with self.assertRaisesRegex(ValueError,'lost original'):
+            fleet.previews(*args,review)
+
+    def test_selected_start_receipt_uses_carrier_and_its_original_child(self):
+        self.view['registrations'] = [dict(stable=True,id=h(200+i)) for i in range(4)]
+        self.view['start'] = dict(block=h(100),acceptedChild=h(101),selectedRoot=h(102),
+            paymentAuthority=h(103),reservations=h(104),transactionId=h(105),registrations=[h(200+i) for i in range(4)])
+        result = fleet.receipt(self.view)
+        self.assertEqual((result['parent'],result['child'],result['root']),(h(100),h(101),h(102)))
+        self.view['registrations'][3]['stable'] = False
+        with self.assertRaises(ValueError):
+            fleet.receipt(self.view)
+
+    def test_missing_original_transaction_never_recreated(self):
+        with TemporaryDirectory() as tmp:
+            obj = fleet.Fleet.__new__(fleet.Fleet)
+            obj.network = Path(tmp)
+            target = obj.network/'node-1/keys/direct-register-transaction.json'
+            target.parent.mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                obj.local_transaction(0,'register',dict(transactionId=h(888)),h(889))
+            self.assertFalse(target.exists())
+
+    def test_retry_only_pending_read(self):
+        cli = fleet.LocalCli([dict(ports=dict(borsh=9988))],['test'],None,lambda:None,time.monotonic()+5)
+        with patch.object(fleet.subprocess,'run') as run:
+            run.return_value.returncode = 1
+            run.return_value.stderr = b'awaiting the selected child of a pending direct control'
+            with self.assertRaises(fleet.Pending):
+                cli(0,'mining','tb1-direct','--action','status')
+            with self.assertRaises(RuntimeError):
+                cli(0,'mining','tb1-direct','--action','register')
+            run.return_value.stderr = b'invalid authority'
+            with self.assertRaises(RuntimeError):
+                cli(0,'mining','tb1-direct','--action','status')
+
+    def test_readback_rejects_one_changed_parent_or_capacity_policy(self):
+        for key in ('committedParentStateRoot','capacityPolicy','configuration','sourceCommit'):
+            with self.subTest(key=key):
+                old = self.rows[2][key]
+                self.rows[2][key] = h(999)
+                with self.assertRaises(ValueError):
+                    self.snapshot()
+                self.rows[2][key] = old
+
+    def test_no_step_on_repeated_tip_or_before_activation(self):
+        obj = fleet.Fleet.__new__(fleet.Fleet)
+        obj.guard = lambda:None
+        obj.last = None
+        obj.nodes,obj.native,obj.rpc = self.nodes,self.native,self.rpc
+        obj.fixed = dict(openDaa=8,startUntilDaa=10)
+        calls = []
+        def read(i,*args):
+            self.assertEqual(args[-1],'status')
+            calls.append(i)
+            return self.rows[i]
+        self.assertFalse(obj.step(read))
+        self.assertFalse(obj.step(read))
+        self.assertEqual(sorted(calls),self.nodes)

@@ -1,0 +1,304 @@
+"""Selected W10 setup inside the bounded paid supervisor. No independent run clock."""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+from devnet_verification import unique
+from protected_claim_observation import hash64, unsigned, require
+from testnet12_mad2_payments import canonical, private_directory, retained
+from . import direct_setup
+from .direct_preflight import compare
+from .direct_readback import readback
+from paid_direct_genesis import MANIFEST
+
+
+class Pending(Exception):
+    """The branch moved or has not committed the carrier yet."""
+
+
+def same(rows):
+    require(len(rows) == 8 and all(canonical(r) == canonical(rows[0]) for r in rows[1:]),
+            'eight independent selected observations required')
+    return rows[0]
+
+
+def common_tip(nodes, native, rpc):
+    peers, tips = [], set()
+    require(len(nodes) == 8, 'expected eight W10 nodes')
+    for node in nodes:
+        status = rpc(node, 'getPalwNodeStatus')
+        require(status['genesisHash'] == native['genesis'] and all(
+            status[k] == native[k] for k in ('consensusParamsId','consensusScheduleId')), 'foreign W10 peer')
+        if rpc(node, 'getServerInfo')['isSynced'] is not True:
+            raise Pending('sync')
+        peer = rpc(node,'getInfo')['p2pId']
+        require(isinstance(peer,str) and peer and peer not in peers, 'repeated W10 peer')
+        peers.append(peer)
+        tips.add(hash64(rpc(node,'getBlockDagInfo')['sink']))
+    if len(tips) != 1:
+        raise Pending('different selected points')
+    return peers, tips.pop()
+
+
+def snapshot(cli, native, tip):
+    def observe(i):
+        row = cli(i,'mining','tb1-direct','--pinned-block',tip,'--action','status')
+        require(row['action'] == 'status' and row['readOnly'] is True and row['signed'] is False
+                and row['submitted'] is False and row['block'] == row['pinnedBlock'] == tip
+                and row['stateRoot'] == row['committedParentStateRoot']
+                and row['parent'] == row['committedParent'] and hash64(row['committedRoot'])
+                and hash64(row['capacityPolicy']) == native['capacityPolicy']
+                and row['configuration'] == native['tb1DirectService']['configuration']
+                and unsigned(row['coinbaseSpendMaturity']) == unsigned(native['coinbaseSpendMaturity'])
+                and unsigned(row['parentDaa']) <= unsigned(row['daa']) <= unsigned(row['virtualDaa']),
+                'invalid direct CLI status')
+        direct_setup.action(native,row)
+        return row
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        rows = list(pool.map(observe,range(8)))
+    # Import sessions are local to each node. The CLI checks for changes
+    # across its reads. Retain them individually with the original responses.
+    view = same([{k:v for k,v in row.items() if k != 'importEpoch'} for row in rows])
+    return rows, view
+
+
+def selected_fees(nodes, view, seats, rpc):
+    fields = ('join','registration')
+    inputs = [s[k] for s in seats for k in fields]
+    points = [f"{hash64(x['transactionId'])}:{unsigned(x['index'],32)}" for x in inputs]
+    require(len(points) == len(set(points)) == 8, 'need eight distinct initial fee inputs')
+    reads = []
+    for node in nodes:
+        data = rpc(node,'getPalwAcceptanceReads',dict(reserveBlocks=[],outpoints=points))
+        if data['sink'] != view['block'] or unsigned(data['virtualDaa']) != view['virtualDaa']:
+            raise Pending('fee snapshot moved')
+        require(data['available'] is True and data['reserveBalances'] == [] and
+                [r['outpoint'] for r in data['outpoints']] == points, 'missing or reordered fee inputs')
+        reads.append(data['outpoints'])
+    coins = same(reads)
+    result = [dict(seat=i) for i in range(4)]
+    for i,(proposal,coin) in enumerate(zip(inputs,coins,strict=True)):
+        seat = i//2
+        daa = unsigned(coin['blockDaaScore'])
+        require(coin['present'] is True and unsigned(coin['scriptVersion'],16) == 0
+                and coin['scriptHex'] == '76c440'+hash64(seats[seat]['payer'])+'88a6'
+                and unsigned(coin['amount']) == unsigned(proposal['availableSompi'])
+                and type(coin['isCoinbase']) is bool, 'unavailable or changed W10 payer output')
+        mature = daa + (view['coinbaseSpendMaturity'] if coin['isCoinbase'] else 0)
+        require(mature <= unsigned(proposal['matureDaa']), 'fee maturity later than reserved')
+        if view['daa'] < proposal['matureDaa']:
+            raise Pending('fee maturity')
+        result[seat][fields[i%2]] = dict(point={k:proposal[k] for k in ('transactionId','index')},
+            output=dict(value=coin['amount'],scriptPublicKey='0000'+coin['scriptHex']),
+            unspent=True,mature=True,acceptingDaa=daa)
+    return result
+
+
+def previews(network, native, view, fixed, seats, cli):
+    """Bind all four previews before the first signature. Never approve new fees on retry."""
+    require(view['registrations'] == [None]*4 and view['start'] is None, 'lost original direct setup')
+    grants = []
+    for i,seat in enumerate(seats):
+        path = network/f'node-{i+1}/keys/direct-setup.json'
+        report = cli(i,'mining','tb1-direct','--pinned-block',view['block'],'--action','register','--setup',str(path))
+        direct_setup.check_review(native,fixed,view,report,i,'register')
+        for key,field in [('join','join'),('start','registration')]:
+            proposal = seat[field]
+            require(canonical(report[key+'Input']) == canonical(view['seats'][i][field]['point'])
+                    and unsigned(report[key+'FeeCap']) == proposal['capSompi'], 'changed initial payment mandate')
+        grants.append(hash64(report['approval']))
+    require(len(set(grants)) == 4, 'reused direct grant')
+    return grants
+
+
+def receipt(row):
+    start = row['start']
+    require(all(s['stable'] is True for s in row['registrations']) and row['legacyRecoveryUsed'] is False,
+            'unconfirmed direct registration')
+    return dict(mode='direct',assignment=row['assignment'],configuration=row['configuration'],
+                parent=hash64(start['block']),child=hash64(start['acceptedChild']),root=hash64(start['selectedRoot']),
+                paymentAuthority=hash64(start['paymentAuthority']),reservations=hash64(start['reservations']),
+                startTransaction=hash64(start['transactionId']),registrations=start['registrations'],
+                startConsumed=True,legacyRecoveryUsed=row['legacyRecoveryUsed'])
+
+
+class LocalCli:
+    def __init__(self, nodes, command, rpc, guard, until):
+        self.nodes, self.command, self.rpc, self.guard, self.until = nodes, command, rpc, guard, until
+
+    def observe(self,i,view,key):
+        self.guard()
+        row = self.rpc(self.nodes[i],'getPalwFenceSchedule',dict(view=view,key=key))
+        require(row['available'] is True and row['found'] is True, 'missing native schedule observation')
+        return json.loads(row['viewJson'],object_pairs_hook=unique)
+
+    def __call__(self,i,*args):
+        self.guard()
+        port = self.nodes[unsigned(i)]['ports']['borsh']
+        cmd = [self.command[0],'--network','devnet-1','--rpc',f'127.0.0.1:{port}',*self.command[1:],*args]
+        remaining = self.until-time.monotonic()
+        require(remaining > 0, 'direct preparation expired')
+        proc = subprocess.run(cmd,stdin=subprocess.DEVNULL,capture_output=True,timeout=min(60,remaining))
+        self.guard()
+        if proc.returncode:
+            if args[-2:] == ('--action','status') and any(reason in proc.stderr for reason in (
+                    b'awaiting the selected child of a pending direct control',
+                    b'waiting for immediate selected acceptance of direct TB1 transaction',
+                    b'direct status tip or acceptance read changed',
+                    b'selected tip, virtual DAA or import session changed',b'recovery review tip changed')):
+                raise Pending('uncommitted or moving direct selection')
+            raise RuntimeError(f'W10 CLI {args[:2]} exited {proc.returncode}')
+        return json.loads(proc.stdout,object_pairs_hook=unique)
+
+
+def pinned_document(path, digest=None):
+    require(not path.is_symlink() and path.is_file() and path.stat().st_size <= 32<<20, 'invalid W10 input')
+    raw = path.read_bytes()
+    require(digest is None or sha256(raw).hexdigest() == digest, 'different W10 plan')
+    return json.loads(raw,object_pairs_hook=unique)
+
+
+class Fleet:
+    """The supervisor owns process lifetime, session lock and the original cutoff."""
+    def __init__(self, observer, pin, nodes, rpc):
+        from paid_autonomous_four import direct_cli_args, checked_file
+        observer.check_inputs()
+        manifest = observer.plan
+        require(observer.clock and len(nodes) == 8 and manifest['clock'] == {'mode':'wall'}
+                and pin['network'] == 'devnet-1' and pin['chainClockMode'] == 'wall',
+                'direct setup requires a bounded wall-clock fleet')
+        self.obs, self.nodes, self.rpc = observer, nodes, rpc
+        self.auth = auth = manifest['directService']
+        require(set(auth) == {'serviceSha256','candidateIndex','residentSha256'}, 'unexpected direct service controls')
+        args = direct_cli_args(manifest)
+        require(args[0] == '--paid-devnet-profile' and args[2] == pin['manifestSha256'], 'different W10 profile')
+        self.network = root = Path(args[1]).parent
+        private_directory(root)
+        require(root/MANIFEST == Path(args[1]), 'noncanonical W10 network')
+        self.plan = plan = pinned_document(root/'direct-service-plan.json',auth['serviceSha256'])
+        resident = pinned_document(root/'direct-resident-plan.json',auth['residentSha256'])
+        self.index = index = unsigned(auth['candidateIndex'])
+        require(resident['servicePlanSha256'] == auth['serviceSha256'] and unsigned(resident['candidateIndex']) == index
+                and canonical(plan['launch']) == canonical({k:v for k,v in manifest.items() if k != 'directService'})
+                and all(k in pin and canonical(v) == canonical(pin[k]) for k,v in plan['pin'].items()),
+                'different launch, paid inventory or selected direct terms')
+        self.native = native = pinned_document(root/'after.json')
+        require(all(k in pin and canonical(v) == canonical(pin[k]) for k,v in native.items()),
+                'direct installation does not match current native inspection')
+        self.fixed = readback(native,(root/MANIFEST).read_bytes())
+        report = compare(native,plan,fixed=self.fixed)
+        require(report['candidates'][index]['projected'] is True and
+                (not observer.clock.long or report['longScenarioFits']), 'direct launch opportunity unavailable')
+        from .direct_resident import verify_inputs
+        verify_inputs(root,auth['residentSha256'])
+        self.seats = plan['candidates'][index]['registrations']
+        self.directory = observer.ledger.parent/'direct'
+        self.directory.mkdir(mode=0o700,exist_ok=True)
+        private_directory(self.directory)
+        raw = observer.ledger.read_bytes()
+        require(json.loads(raw,object_pairs_hook=unique)['directGenesis'] == native['genesis'],
+                'expected a W10 verification ledger')
+        self.binding = dict(genesis=native['genesis'],launchSha256=observer.digest,ledgerSha256=sha256(raw).hexdigest())
+        self.command = [str(checked_file(manifest['workerBinary'])),*args]
+        self.last = None
+
+    def guard(self):
+        self.healthy()
+        for root in (self.network,self.directory):
+            room = shutil.disk_usage(root)
+            require(room.free > max((12<<30)+(512<<20),room.total//20+9_770_922), 'insufficient W10 retention space')
+        require(self.obs.digest == sha256(self.obs.path.read_bytes()).hexdigest()
+                and sha256(self.obs.ledger.read_bytes()).hexdigest() == self.binding['ledgerSha256'],
+                'W10 session changed during preparation')
+
+    def grants(self, view, cli, check):
+        path = self.directory/'original-grants.json'
+        if not os.path.lexists(path):
+            require(view['registrations'] == [None]*4 and view['start'] is None, 'missing original setup authorization')
+            initial = dict(view,seats=selected_fees(self.nodes,view,self.seats,self.rpc))
+            check()
+            direct_setup.install(self.network,selected=initial,plan_sha256=self.auth['serviceSha256'],
+                                 candidate_index=self.index)
+            grants = previews(self.network,self.native,initial,self.fixed,self.seats,cli)
+            check()
+            retained(path,canonical(dict(**self.binding,selected=initial,grants=grants)))
+        record = pinned_document(path)
+        require(all(record[k] == v for k,v in self.binding.items()), 'wrong original setup session')
+        retained(path,canonical(record))
+        # A previous grant may survive spent inputs, never changed terms.
+        initial = record['selected']
+        expected = direct_setup.records(self.network,self.native,self.fixed,
+                                        self.plan['candidates'][self.index],initial)
+        for name,value in expected:
+            require(name.is_file(), 'missing initial fee or seat setup')
+            retained(name,canonical(value))
+        grants = record['grants']
+        require(len(grants) == len(set(map(hash64,grants))) == 4, 'wrong original approvals')
+        for i,row in enumerate(view['registrations']):
+            if row:
+                require(row['payer'] == self.seats[i]['payer'] and 0 < unsigned(row['paidSompi'])
+                        <= self.seats[i]['join']['capSompi'], 'registration payer or actual fee changed')
+                self.local_transaction(i,'register',row,grants[i])
+        if view['start']:
+            self.local_transaction(0,'start',view['start'],grants[0])
+        return grants
+
+    def local_transaction(self,i,kind,row,grant):
+        path = self.network/f'node-{i+1}/keys/direct-{kind}-transaction.json'
+        require(path.is_file(), 'unattributed direct transaction')
+        retained(path,canonical(dict(transactionId=hash64(row['transactionId']),grant=grant)))
+
+    def step(self, cli):
+        from . import direct_resident
+        self.guard()
+        peers, tip = common_tip(self.nodes,self.native,self.rpc)
+        def check():
+            self.guard()
+            if common_tip(self.nodes,self.native,self.rpc) != (peers,tip):
+                raise Pending('selected snapshot changed')
+        if self.last == (peers,tip):
+            return False
+        rows, view = snapshot(cli,self.native,tip)
+        check()
+        decision = direct_setup.action(self.native,view)
+        if decision['kind'] == 'wait' or view['daa'] < self.fixed['openDaa']:
+            require(view['daa'] < self.fixed['startUntilDaa'], 'expired W10 start window')
+            self.last = peers,tip
+            return False
+        grants = self.grants(view,cli,check)
+        check()
+        result = direct_setup.drive(self.network,self.native,self.fixed,view,grants,cli,check)
+        if result['kind'] == 'resident':
+            records = [receipt(row) for row in rows]
+            same(records)
+            check()
+            path = self.directory/f'selected-{tip}.json'
+            if not path.exists():
+                retained(path,canonical(dict(**self.binding,observations=dict(zip(peers,rows,strict=True)))))
+            retained(self.directory/'start.json',canonical(dict(**self.binding,
+                peers=dict(zip(self.plan['peers'],records,strict=True)))))
+            require(view['daa'] < self.fixed['serviceUntilDaa'], 'first service already expired')
+            result = direct_resident.drive(self.network,self.native,view,self.auth['residentSha256'],cli,check)
+            check()
+            require(result['kind'] in ('await-lease','await-ready','resident-ready'), 'unexpected resident preparation status')
+            if result['kind'] == 'resident-ready':
+                return True
+        self.last = peers,tip
+        return False
+
+    def prepare(self, healthy):
+        self.healthy = healthy
+        cli = LocalCli(self.nodes,self.command,self.rpc,self.guard,self.obs.prepare_until)
+        while True:
+            try:
+                if self.step(cli):
+                    return
+            except Pending:
+                pass
+            self.guard()
+            time.sleep(.5)

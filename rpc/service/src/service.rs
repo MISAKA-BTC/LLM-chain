@@ -5292,13 +5292,19 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let anchor = anchor.parse::<Hash64>().map_err(|_| RpcError::General("invalid recovery anchor".into()))?;
             let session = self.consensus_manager.consensus().unguarded_session();
             let daa = session.async_get_header(tip).await.map_err(|e| RpcError::General(e.to_string()))?.daa_score;
-            if !self.config.params.palw_common_recovery_active_at(daa) {
+            // A direct Genesis needs read-only build and finality observations
+            // during setup. The observation grants no recovery or signing right.
+            let direct = self.config.params.palw_tb1_direct.is_some();
+            if !direct && !self.config.params.palw_common_recovery_active_at(daa) {
                 return Ok(GetPalwFenceScheduleResponse::default());
             }
             let (finality, stable) = session.spawn_blocking(move |api| api.palw_tb1_recovery_anchor(tip, anchor)).await
                 .map_err(|e| RpcError::General(e.to_string()))?;
-            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: daa,
-                view_json: serde_json::json!({"point":tip, "anchor":anchor, "parentFinalityPoint":finality, "stable":stable}).to_string() });
+            let mut view = serde_json::json!({"point":tip, "anchor":anchor, "parentFinalityPoint":finality, "stable":stable});
+            if direct {
+                view["sourceCommit"] = serde_json::json!(self.system_info.git_hash.as_deref().map(faster_hex::hex_string));
+            }
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: daa, view_json: view.to_string() });
         }
         if request.view == "tb1-role-lease-page" {
             use kaspa_consensus_core::Hash64;

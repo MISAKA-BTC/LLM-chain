@@ -130,13 +130,32 @@ def generation_pin(record, genesis=None):
     return [GENERATION_FLAG, str(path), record['sha256']], dict(rules=rules, id=rule_id, inputSha256=record['sha256'], **extra)
 
 
-def check_generation_argv(argv, expected):
+def check_generation_argv(argv, expected, *, direct=None):
     offsets = [i for i, arg in enumerate(argv) if arg.split('=', 1)[0] == GENERATION_FLAG]
     require((not expected and not offsets)
             or (expected and len(offsets) == 1 and offsets[0] >= 5 and argv[offsets[0]:offsets[0]+3] == expected),
             'node argv omits or changes the TB1 generation rules')
+    if direct is not None:
+        require(expected and offsets == [5 + len(direct.node)], 'missing or misplaced W10 generation rules')
     if expected:
-        check_profile_selectors(argv)
+        check_profile_selectors(argv, direct=direct)
+
+
+def direct_cli_args(manifest):
+    """Global worker flags for a pinned W10 fleet, without kaspad's DB inventory."""
+    from paid_direct_profile import direct_profile
+    from t12_paid_profiles import pinned_json
+    from tb1_common_recovery_request import check_role_release_order
+    topology = pinned_json(manifest['topology'])
+    direct = direct_profile(manifest, topology)
+    require(direct is not None, 'expected a W10 direct service launch')
+    flags, metadata = generation_pin(manifest['tb1Generation'], manifest['genesis'])
+    check_role_release_order(metadata['rules'], None)
+    for node in topology['node']:
+        check_falcon_argv(node['argv'], [])
+        check_role_release_argv(node['argv'], [])
+        check_generation_argv(node['argv'], flags, direct=direct)
+    return ['--paid-devnet-profile', *direct.profile[1:], *direct.reader, *flags]
 
 
 def check_generation_metadata(native, expected):
@@ -146,10 +165,16 @@ def check_generation_metadata(native, expected):
         check_role_release_order(expected['rules'], native.get('commonRoleReleaseV2'))
 
 
-def check_profile_selectors(argv):
+def check_profile_selectors(argv, *, direct=None):
     conflicting = {'--paid-devnet-node', '--print-paid-devnet-genesis', '--gc2-isolated-profile',
                    '--gc2-capacity', '--minimal-gc2-activation', '--gc2-bootstrap-sources'}
-    require(not any(arg.split('=', 1)[0] in conflicting for arg in argv[5:]),
+    offset = 5
+    if direct is not None:
+        offset += len(direct.node)
+        require(argv[:offset] == ['--paid-devnet-node', *direct.profile, *direct.node],
+                'node argv omits or changes the W10 profile pins')
+        conflicting.update(('--paid-native-pq', '--initial-p2-terms', '--stage-paid-p2-prefix', '--paid-devnet-profile'))
+    require(not any(arg.split('=', 1)[0] in conflicting for arg in argv[offset:]),
             'node argv contains an additional profile selector')
 
 
@@ -502,6 +527,10 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
     require(topology.get('roleReleaseV2') == manifest.get('roleReleaseV2'), 'launch and topology ROLE release pins differ')
     require(topology.get('tb1Generation') == manifest.get('tb1Generation'), 'launch and topology TB1 generation pins differ')
     require(topology.get('paidFalcon') == manifest.get('paidFalcon'), 'launch and topology Falcon pins differ')
+    from paid_direct_profile import direct_profile
+    direct = direct_profile(manifest, topology)
+    gc2_node = direct.node if direct else ()
+    gc2_client = direct.reader if direct else ()
     falcon_args, falcon_metadata = falcon_pin(manifest.get('paidFalcon'), manifest['genesis'])
     generation_args, generation_metadata = generation_pin(manifest.get('tb1Generation'), manifest['genesis'])
     role_args, role_metadata = role_release_pin(manifest.get('roleReleaseV2'), manifest['genesis'])
@@ -511,13 +540,15 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
     for node in topology['node']:
         check_falcon_argv(node['argv'], falcon_args)
         check_role_release_argv(node['argv'], role_args)
-        check_generation_argv(node['argv'], generation_args)
+        check_generation_argv(node['argv'], generation_args, direct=direct)
     pin = json.loads(_preflight_output(
-        [exe, '--print-paid-devnet-genesis', *profile, *falcon_args, *role_args, *generation_args],
+        [exe, '--print-paid-devnet-genesis', *profile, *gc2_node, *falcon_args, *role_args, *generation_args],
         60, preparation_deadline))
     require(pin.get('falconTrial') == falcon_metadata, 'native Falcon metadata differs')
     check_role_release_metadata(pin, role_metadata)
     check_generation_metadata(pin, generation_metadata)
+    if direct is not None:
+        direct.check_native(pin)
     for key in ('network', 'manifestSha256', 'genesis', 'consensusParamsId', 'consensusScheduleId'):
         expected = network if key == 'network' else manifest[key]
         require(pin[key] == expected, f'node inspection differs for {key}')
@@ -581,6 +612,7 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
     require(manifest['sourceCommit'] in version, 'worker build commit differs')
     help_text = _preflight_output([cli, '--help'], 30, preparation_deadline, text=True)
     require('--paid-devnet-profile' in help_text and (not role_args or ROLE_RELEASE_FLAG in help_text)
+            and all(flag in help_text for flag in gc2_client[::3])
             and (not falcon_args or FALCON_FLAG in help_text) and (not generation_args or GENERATION_FLAG in help_text),
             'worker lacks the pinned paid-devnet profile options')
     workers = []
@@ -647,7 +679,7 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
         seat = worker['node']
         require(type(seat) is int and 0 <= seat < len(nodes), 'worker needs a local node index')
         command = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[seat]['ports']['borsh']}",
-                   '--paid-devnet-profile', *profile[1:], *falcon_args, *role_args, *generation_args, 'mining']
+                   '--paid-devnet-profile', *profile[1:], *gc2_client, *falcon_args, *role_args, *generation_args, 'mining']
         if worker['command'] == 'mine-paid-series':
             series, output, expected = series_workers[i]
             worker_jobs.append(expected)
@@ -792,7 +824,7 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
     else:
         require(independent_worker_funding(grants, reserved), 'authorized workers have conflicting carrier funding inputs')
     review = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[observers[0]]['ports']['borsh']}",
-              '--paid-devnet-profile', *profile[1:], *falcon_args, *role_args, *generation_args, 'mining', 'review-continuous-awards', '--peers',
+              '--paid-devnet-profile', *profile[1:], *gc2_client, *falcon_args, *role_args, *generation_args, 'mining', 'review-continuous-awards', '--peers',
               *(f"127.0.0.1:{nodes[index]['ports']['borsh']}" for index in observers[1:])]
     pin['awardJobs'] = {str(i): dict(slot=job[1], model=models[job]) for i, job in award_jobs.items()}
     if decisions:
@@ -1244,6 +1276,11 @@ def spawn_node(argv, env):
 
 
 def supervise(pin, nodes, specs, workers, award_workers, review, report, restart=None, delay=None, reorg=None, fresh=False, timing=None, *, first_final=None):
+    direct = None
+    if 'tb1DirectService' in pin:
+        from testnet12_tb1_edge_worker.direct_fleet import Fleet
+        require(first_final is not None, 'W10 requires a bound session')
+        direct = Fleet(first_final, pin, nodes, rpc)
     clock = getattr(first_final, 'clock', None)
     long_clock = clock if clock and clock.long else None
     require(not long_clock or report is None, 'long runs cannot stop after a pair of awards')
@@ -1347,6 +1384,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             healthy()
             require(time.monotonic() < deadline, 'nodes did not synchronize before worker startup')
             time.sleep(.5)
+        if direct is not None:
+            direct.prepare(healthy)
         baseline = None
         if fresh or pin.get('modelDecisions'):
             from paid_model_admission_fleet import TipMoved

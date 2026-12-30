@@ -66,6 +66,8 @@ class PaidFourFixture(unittest.TestCase):
         opening = dict(tokenRoot="a"*128, source="b"*128, tokenizer="c"*128)
         def output(cmd, **_):
             if '--print-paid-devnet-genesis' in cmd:
+                if 'directService' in self.manifest:
+                    self.assertEqual(cmd[6:], launch.read(self.manifest['topology']['path'])['node'][0]['argv'][5:17])
                 if 'paidFalcon' in self.manifest:
                     f = self.manifest['paidFalcon']
                     self.assertEqual(cmd[6:9], [launch.FALCON_FLAG, f['path'], f['sha256']])
@@ -82,7 +84,8 @@ class PaidFourFixture(unittest.TestCase):
                     return 'tb1-ready-fixture v1 ' + 'a' * 40
                 return 'misaka v1 ' + 'a' * 40
             if '--help' in cmd:
-                return '--paid-devnet-profile --paid-falcon --common-role-release-v2 --tb1-generation-rules'
+                return ('--paid-devnet-profile --paid-falcon --common-role-release-v2 --tb1-generation-rules '
+                        '--gc2-isolated-profile --minimal-gc2-activation')
             self.assertEqual(cmd[-1], '--inspect-authority')
             if 'mine-paid-series' in cmd:
                 jobs = launch.read(cmd[cmd.index('--manifest') + 1])['assignments']
@@ -513,6 +516,123 @@ class PaidFourFixture(unittest.TestCase):
                 self.assertEqual(argv.count(expected[0]), 1)
                 offset = argv.index(expected[0])
                 self.assertEqual(argv[offset:offset+3], expected)
+
+    def direct_fixture(self):
+        from paid_direct_genesis import MANIFEST
+        self.extend_to_eight_nodes()
+        flags, topology = self.generation_fixture(
+            receipt_calendar=True, restart=dict(normal_until_offset=4, from_offset=8, until_offset=10),
+            edge_commitments=[c*128 for c in 'abc'], candidate_intent=True, bounded_role_controls=True,
+            protected_key_intake=True, shared_job_capacity=True)
+        economics = self.file('economics.json', {})
+        override = patch('mac_paid_devnet_genesis.RELEASE_PROFILE_SHA256', economics['sha256'])
+        override.start()
+        self.addCleanup(override.stop)
+        wire = self.root / MANIFEST
+        data = bytearray(102246)
+        data[:8] = b'MSKPDW10'
+        data[28:60] = bytes.fromhex(economics['sha256'])
+        wire.write_bytes(data)
+        self.pin['manifestSha256'] = self.manifest['manifestSha256'] = digest = launch.sha256_file(wire)
+        profile = topology['profile'] = ['devnet-1', str(wire), digest, economics['path']]
+        p2 = self.root / 'profile'
+        p2.write_bytes(b'MSKGC203fixture')
+        minimal = dict(genesis=self.pin['genesis'], base_profile_id='f'*128, activation_daa=140)
+        policy = self.file('policy', dict(release=dict(minimal=minimal, tx={'fixture': True}), market={'fixture': True}))
+        sources = self.file('sources', dict(version=1, sources=list(range(4)),
+                                            journalBaseline=str(self.root / 'baseline'), journalBaselineSha256='c'*64))
+        node, client = [], []
+        for name, option, pin in [
+            ('gc2IsolatedProfile', '--gc2-isolated-profile', dict(path=str(p2), sha256=launch.sha256_file(p2))),
+            ('gc2BootstrapSources', '--gc2-bootstrap-sources', sources),
+            ('minimalGc2Activation', '--minimal-gc2-activation', policy),
+        ]:
+            topology[name] = self.manifest[name] = pin
+            node.extend([option, pin['path'], pin['sha256']])
+            if name != 'gc2BootstrapSources':
+                client.extend(node[-3:])
+        for i, peer in enumerate(topology['node']):
+            store = self.root / f'node-{i+1}' / 'p2-db'
+            store.mkdir(parents=True)
+            peer['argv'][1:] = [*profile, *node, *flags, '--archival', '--utxoindex', '--devnet',
+                                f'--appdir={store}', *peer['argv'][7:-3]]
+        self.manifest['topology'] = self.file('nodes', topology)
+        service = self.file('direct-service-plan.json', dict(kind='tb1-direct-preflight-v1', launch=self.manifest,
+                            sourceCommit=self.manifest['sourceCommit'], genesis=self.pin['genesis'], candidates=[{}],
+                            activationDaa=141, configuration='d'*128, rulesId='e'*128))
+        resident = self.file('direct-resident-plan.json', dict(kind='tb1-direct-resident-v1', candidateIndex=0,
+                                                              servicePlanSha256=service['sha256']))
+        self.manifest['directService'] = dict(candidateIndex=0, serviceSha256=service['sha256'], residentSha256=resident['sha256'])
+        self.pin.update(tb1DirectService=dict(configuration='d'*128, rulesId='e'*128, assignment='a'*128,
+                                              rolePolicy='b'*128, generationDescriptor='c'*128),
+                        fourDbBootstrapInventory=[{}]*4,
+                        isolatedGc2=dict(profileId='f'*128, execAnnex=dict(activationDaa=140)),
+                        minimalGc2Activation=dict(inputPath=policy['path'], inputSha256=policy['sha256'], publicDeployment=False,
+                                                  marketTrial=dict(paramsId='4'*64, scheduleId='5'*64),
+                                                  genesis=self.pin['genesis'], baseProfileId='f'*128, activationDaa=140))
+        return topology, client+flags
+
+    def test_direct_pins_all_nodes_workers_and_read_only_final(self):
+        from t12_paid_final import ordinary_profile
+        topology, flags = self.direct_fixture()
+        _, _, specs, workers, _, review = self.prepare()
+        self.assertEqual([argv[1:] for argv, _, _ in specs], [row['argv'] for row in topology['node']])
+        prefix = launch.direct_cli_args(self.manifest)
+        self.assertEqual(prefix, ['--paid-devnet-profile', *topology['profile'][1:], *flags])
+        for argv in [*workers, review]:
+            self.assertEqual(argv[argv.index(prefix[0]):argv.index('mining')], prefix)
+            self.assertNotIn('--gc2-bootstrap-sources', argv)
+        plan = self.file('launch', self.manifest)
+        reader, ports = ordinary_profile(Path(plan['path']))
+        self.assertEqual(ports, [38002, 38012, 38022, 38032])
+        self.assertEqual(reader['args'], [*topology['profile'][1:], '--ordinary-paid-final', *flags])
+
+    def test_direct_rejects_missing_duplicate_or_conflicting_pins(self):
+        from paid_direct_profile import direct_profile
+        topology, flags = self.direct_fixture()
+        direct = direct_profile(self.manifest, topology)
+        args = topology['node'][-1]['argv']
+        for changed in [args[:8]+args[11:], args[:9]+['different']+args[10:], args+args[8:11],
+                        args + ['--gc2-isolated-profile=foreign'], args + ['--gc2-capacity'],
+                        args[:5]+args[8:11]+args[5:8]+args[11:], args[:14]+args[17:]+args[14:17]]:
+            with self.assertRaises(ValueError):
+                launch.check_generation_argv(changed, flags[-3:], direct=direct)
+        with self.assertRaisesRegex(ValueError, 'additional profile selector'):
+            launch.check_generation_argv(args, flags[-3:])
+        with self.assertRaises(ValueError):
+            launch.direct_cli_args(dict(self.manifest, directService=None))
+        with self.assertRaises(ValueError):
+            launch.direct_cli_args(dict(self.manifest, clock=dict(mode='accelerated')))
+        with self.assertRaises(ValueError):
+            launch.direct_cli_args(dict(self.manifest, sourceProducer=0))
+        self.pin['fourDbBootstrapInventory'].pop()
+        with self.assertRaisesRegex(ValueError, 'native W10'):
+            self.prepare()
+        (self.root / 'direct-resident-plan.json').write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'changed W10 input'):
+            launch.direct_cli_args(self.manifest)
+
+    def test_direct_rejects_predecessor_db_as_paid_store(self):
+        topology, _ = self.direct_fixture()
+        args = topology['node'][-1]['argv']
+        args[args.index(f"--appdir={self.root / 'node-8/p2-db'}")] = f"--appdir={self.root / 'node-8/db'}"
+        self.manifest['topology'] = self.file('nodes', topology)
+        with self.assertRaisesRegex(ValueError, 'archival P2 prefix'):
+            self.prepare()
+
+    def test_direct_rejects_side_effects_during_db_audit(self):
+        topology, _ = self.direct_fixture()
+        sources = launch.read(self.manifest['gc2BootstrapSources']['path'])
+        sources.update(inventoryReport=str(self.root / 'report'))
+        self.manifest['gc2BootstrapSources'] = topology['gc2BootstrapSources'] = self.file('sources', sources)
+        self.manifest['topology'] = self.file('nodes', topology)
+        with self.assertRaisesRegex(ValueError, 'four bootstrap sources'):
+            self.prepare()
+
+    def test_direct_descriptors_excluded_from_legacy_genesis(self):
+        self.manifest['directService'] = {}
+        with self.assertRaisesRegex(ValueError, 'require W10 Genesis'):
+            self.prepare()
 
     def test_generation_argv_rejects_missing_extra_or_mixed_profiles(self):
         flags, topology = self.generation_fixture()

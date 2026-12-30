@@ -122,6 +122,19 @@ def action(native, view):
     return dict(kind='start',seat=0)
 
 
+def check_review(native,fixed,view,review,i,kind):
+    ids = [r['id'] if r else '0'*128 for r in view['registrations']]
+    require(review['signed'] is False and review['submitted'] is False and hash64(review['approval'])
+            and review['action'] == kind and review['seat'] == i and review['genesis'] == native['genesis']
+            and review['configuration'] == native['tb1DirectService']['configuration']
+            and review['assignment'] == view['assignment'] and review['registrations'] == ids
+            and review['pinnedBlock'] == view['block'] and review['committedParent'] == view['parent']
+            and unsigned(review['candidateDaa']) < review['startUntilExclusive'] == fixed['startUntilDaa']
+            and review['serviceUntilExclusive'] == fixed['serviceUntilDaa']
+            and review['evidenceUntilExclusive'] == fixed['evidenceUntilDaa']
+            and review['exposureSompi'] == fixed['exposureSompi'], 'direct review differs from selected setup')
+
+
 def drive(network, native, fixed, view, grants, cli, guard):
     """Invoke the existing isolated node-local CLI with immutable per-seat grants.
 
@@ -144,16 +157,8 @@ def drive(network, native, fixed, view, grants, cli, guard):
     setup = home/'direct-setup.json'
     args = ['mining','tb1-direct','--pinned-block',view['block'],'--action',kind,'--setup',str(setup)]
     review = cli(i,*args)
-    ids = [r['id'] if r else '0'*128 for r in view['registrations']]
-    require(review['signed'] is False and review['submitted'] is False and review['approval'] == grants[i]
-            and review['action'] == kind and review['seat'] == i and review['genesis'] == native['genesis']
-            and review['configuration'] == native['tb1DirectService']['configuration']
-            and review['assignment'] == view['assignment'] and review['registrations'] == ids
-            and review['pinnedBlock'] == view['block'] and review['committedParent'] == view['parent']
-            and unsigned(review['candidateDaa']) < review['startUntilExclusive'] == fixed['startUntilDaa']
-            and review['serviceUntilExclusive'] == fixed['serviceUntilDaa']
-            and review['evidenceUntilExclusive'] == fixed['evidenceUntilDaa']
-            and review['exposureSompi'] == fixed['exposureSompi'], 'direct review differs from selected setup')
+    check_review(native,fixed,view,review,i,kind)
+    require(review['approval'] == grants[i], 'changed original direct grant')
     # Retain the same authorization across selected-tip changes. An interrupted
     # signature is governed by the native journal, never a new enrollment.
     retained(home/'direct-grant.json',canonical(dict(grant=grants[i],assignment=view['assignment'])))

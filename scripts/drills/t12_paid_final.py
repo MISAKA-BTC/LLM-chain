@@ -93,6 +93,8 @@ def ordinary_profile(launch):
             "Final reader does not support Falcon")
     require(plan.get("roleReleaseV2") == topology.get("roleReleaseV2"), "different ROLE release pins")
     require(plan.get("tb1Generation") == topology.get("tb1Generation"), "different generation pins")
+    from paid_direct_profile import direct_profile
+    direct = direct_profile(plan, topology)
     role_flags, role = role_release_pin(plan.get("roleReleaseV2"), plan["genesis"])
     flags, generation = generation_pin(plan.get("tb1Generation"), plan["genesis"])
     if generation is not None:
@@ -100,10 +102,11 @@ def ordinary_profile(launch):
     for node in topology["node"]:
         check_falcon_argv(node["argv"], [])
         check_role_release_argv(node["argv"], role_flags)
-        check_generation_argv(node["argv"], flags)
+        check_generation_argv(node["argv"], flags, direct=direct)
     nodes = topology["node"]
     ports = observer_ports([nodes[i] for i in observation_indices(plan, len(nodes))])
-    options = ["--ordinary-paid-final", *role_flags, *flags] if role_flags or flags or plan.get("firstPaidFinal", {}).get("selectedSeries") is True else []
+    ordinary = role_flags or flags or plan.get("firstPaidFinal", {}).get("selectedSeries") is True
+    options = ["--ordinary-paid-final", *(direct.reader if direct else ()), *role_flags, *flags] if ordinary else []
     isolated = dict(genesis=plan["genesis"], params=plan["consensusParamsId"], schedule=plan["consensusScheduleId"],
                     args=[wire, digest, economics, *options], ordinary=True)
     if "longRunLimits" in plan or "fleetRegistry" in plan:

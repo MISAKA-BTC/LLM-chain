@@ -9705,3 +9705,14 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 基点 `f66ca4e632`。[初代の開始と同一任期の独立回](docs/rfc/0006-tb1-randomness-and-release.md#genesis-service)、[日程・容量の事前検査](docs/rfc/0014-exec-schedule-and-capacity.md#genesis-service)、[受入条件](docs/rfc/0020-devnet-release-and-migration.md#genesis-service)を採択した。次の実装ではGenesis設定、開始取引と選択台帳、通常Holder・worker、再編・両IBD、RPC、起動前検査を同じ版に結ぶ。旧日程の換算結果を新版の実測や起動許可にしない。任期の比較候補は未確定で、公開T12の規則・発効点は変更しない。
 
 合成例によるGPT API review（入力SHA256 `b2da15a9a18eb9f9d1e1ce3683aa3a25a58000bda4eaa319c64a659a82566892`）は共通予算の予約枠不足で送信前停止。入出力0、採用なし。手元の照合で直接起動と失効復旧の排他、選択起点、独立Jobの並行性を明記した。
+
+### 2026-12-30　W10の初代登録と有償監督処理の接続
+
+基点 `348a9547dc`。隔離devnet-1のみ。実動の前に[開始条件と未確認事項](docs/maintenance/t12-devnet-succession-progress.md#w10-fleet)を確認する。新規台帳に同じ固定候補、8台、46行と追加6群、5統合試験を記載する。起動前検査は成立機会を判定し、署名済み入力と実測原本で各段階を別々に判定する。旧会期は合算しない。
+
+|段階|入口と担当|保存・復元と実測|
+|---|---|---|
+|初期設定|paid_direct_genesis、direct_launch、4DBの通常監査|Genesis、独立鍵、監査原本、P2とMinimalの採択親。marker読取時にW10の世代規則を再検査し、導入と逆順で親を照合|
+|4席の登録と開始|paid_autonomous_four.supervise、direct_fleet、mining tb1-direct、direct_setup|8台の同じ選択点、8原資、元の許可と支払記録。4登録、開始の受理子と予約を direct/start.json と選択点別の観測原本に照合|
+|同一任期の2件|direct_resident、通常Holderのfast_cycle、Miner、G14、isolated_final|署名済みのLease、Ready、Jobの原本、Job1の選択Final後のJob2と新しい独立乱数を照合。再起動・再編・IBDと4台の同一Claimの確認は実機で行う|
+|資金循環と交代|採択モデルの通常報酬・市場・ROLE運転、tb1_session|受賞から決済・再投資、6交代と第7世代、全6モデル、実時間12時間・市場360周期はすべて未実証|
