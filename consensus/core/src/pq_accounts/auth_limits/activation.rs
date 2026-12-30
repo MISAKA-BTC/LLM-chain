@@ -126,17 +126,27 @@ fn minimal_reward_capacity(profile: u16, active: bool, needs_anchor: bool) -> Re
     Ok(())
 }
 
+// A funded qualification followed by even one signature (the carrier
+// payer or the first C1 vote). This lower bound may refuse an operation,
+// never admit one in lieu of opening its complete selected history.
+pub(super) fn funded_qualification_floor() -> std::io::Result<()> {
+    use crate::palw_state_v2::gc2_dealer_publication::MINIMUM_QUALIFICATION_CHECKS;
+    let unit = super::Scheme::MlDsa87.cost();
+    if !unit.times(MINIMUM_QUALIFICATION_CHECKS)?.add_checked(unit)?.fits(super::TX_MAX) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "GC2 funded qualification exceeds AUTH_LIMITS_V1"));
+    }
+    Ok(())
+}
+
 // selected_profile closes enrollment, not grants. The signed release
 // deadline and original retention interval belong to each accepted
 // funding contract. IsolatedDealerDescriptor does not bound them by
 // enroll_until_daa. There is no proof of discharge in the release row.
 fn dealer_capacity(version: u16, enroll_until: u64, from: u64) -> Result<(), &'static str> {
-    use crate::palw_state_v2::gc2_dealer_publication::MINIMUM_QUALIFICATION_CHECKS;
     if version != 2 {
         return Ok(());
     }
-    let unit = super::Scheme::MlDsa87.cost();
-    if !unit.times(MINIMUM_QUALIFICATION_CHECKS).and_then(|q| q.add_checked(unit)).is_ok_and(|p| p.fits(super::TX_MAX)) {
+    if funded_qualification_floor().is_err() {
         return Err(if from < enroll_until {
             "new GC2 funded qualifications exceed AUTH_LIMITS_V1"
         } else {

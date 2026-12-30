@@ -565,6 +565,78 @@ mod tests {
     }
 
     #[test]
+    fn freeze_inputs_failed_calls_and_selected_rechecks_share_the_block_unit_boundary() {
+        use crate::pq_accounts::{
+            FREEZE_MAGIC,
+            auth_limits::{BLOCK_MAX, SignedFields, SourceTotals, recheck_exec_signature, with_source_preparation},
+        };
+        // Framing only. A valid preflight confers no vote, release or spend.
+        let mut freeze = source(1);
+        freeze.inputs[0].signature_script.truncate(native::MAGIC.len() + KEY_PAIR_BYTES + 4627);
+        freeze.inputs[0].sig_op_count = 1;
+        freeze.subnetwork_id = SUBNETWORK_ID_PALW_LIFECYCLE;
+        freeze.payload = FREEZE_MAGIC.to_vec();
+        freeze.payload.extend(1u64.to_be_bytes());
+        for seat in 0..3u8 {
+            freeze.payload.push(seat);
+            freeze.payload.resize(freeze.payload.len() + 29_792, 0);
+        }
+        assert_eq!(native_static(&freeze).unwrap().units, 100);
+        let outer = Scheme::Falcon512.cost();
+        let inner = Scheme::SlhShake256s.cost();
+        let fields = borsh::to_vec(&(inner, inner)).unwrap();
+        let declared = Declaration::read(SignedFields::InternalAndF003, &fields).unwrap();
+        let extra = envelope(true, F003_VERIFY_GAS - 1, 897 + 666);
+        let mut legacy = Block::default();
+        legacy.reserve_existing_evm(&extra).unwrap();
+        let reserve = |meter: &mut Block, failed: bool| {
+            for _ in 0..19 {
+                meter.reserve_native(&freeze).unwrap();
+            }
+            for _ in 0..4 {
+                let mut work = meter.reserve(outer, declared).unwrap();
+                if failed {
+                    work.charge(Scheme::SlhShake256s, 1, true).unwrap();
+                    assert!(work.charge(Scheme::MlDsa87, 1, true).is_err());
+                    assert!(work.finish().is_err());
+                } else {
+                    assert_eq!(work.finish().unwrap(), Usage::default());
+                }
+            }
+        };
+        let read_exec = |meter: &mut Block| {
+            with_source_preparation(Some(meter), || {
+                for _ in 0..4 {
+                    assert!(recheck_exec_signature(|| true));
+                }
+            })
+            .unwrap();
+        };
+        let mut quoted = Block::default();
+        reserve(&mut quoted, false);
+        let mut selected = SourceTotals::default();
+        assert!(selected.include(&quoted));
+        let mut rechecks = Block::default();
+        read_exec(&mut rechecks);
+        assert!(selected.include(&rechecks));
+        assert!(!selected.include(&legacy));
+        // A failed child CALL and subsequent replay must keep exactly
+        // the candidate's reservation, even with spare checks and bytes.
+        let exact = quoted.used().add_checked(rechecks.used()).unwrap();
+        assert_eq!(exact.units, BLOCK_MAX.units);
+        assert!(exact.checks + outer.checks <= BLOCK_MAX.checks);
+        assert!(exact.auth_bytes + outer.auth_bytes <= BLOCK_MAX.auth_bytes);
+        for failed in [true, false] {
+            let mut replay = Block::default();
+            reserve(&mut replay, failed);
+            read_exec(&mut replay);
+            assert_eq!(replay.used(), exact);
+            assert!(replay.reserve_existing_evm(&extra).is_err());
+            assert_eq!(replay.used(), exact);
+        }
+    }
+
+    #[test]
     fn strict_stream_and_template_count_duplicate_rows_past_the_gas_prefix() {
         let genesis = Hash64::from_u64_word(31);
         let raw = envelope(true, F003_VERIFY_GAS - 1, 897 + 666);
