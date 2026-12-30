@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     palw_native_resource_v1::{NativeCoverageV1, NativeDemandLeaseV1, TirNativeRequestsV1, reserve_native_pending_requests_v1},
     palw_positive_assignment_case_material_v2::assigned_case_native_carrier_matches_v2,
+    palw_positive_assignment_funds_v2::assignment_tx_precedes_v2,
     palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
     palw_positive_common_replay_v2::LocalCheckedCourtFactV2,
     palw_positive_contract_v2::PreparedCheck,
@@ -277,7 +278,7 @@ struct ProverUsage {
 
 impl NativeAssignedPanelStepV2 {
     fn opening(&self, previous: Option<ProverUsage>, record_bytes: u64) -> Option<ProverUsage> {
-        use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as before;
+        use crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2 as before;
         if record_bytes == 0 || !before(self.admission.origin, self.origin) {
             return None;
         }
@@ -299,7 +300,7 @@ impl NativeAssignedPanelStepV2 {
         if original != usage.admission
             || original != self.admission
             || opened != usage.opened
-            || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(opened, self.origin)
+            || !assignment_tx_precedes_v2(opened, self.origin)
             || usage.attempts > self.max_attempts
             || signed_bytes == 0
             || signed_bytes > self.max_signed_bytes
@@ -752,7 +753,7 @@ fn find_prover_step(
             continue;
         }
         role.authenticate(a).map_err(refuse)?;
-        if role.origin.accepted_daa > origin.accepted_daa {
+        if !assignment_tx_precedes_v2(role.origin, origin) {
             return Err(refuse("role begins after the actual event prefix"));
         }
         if role.retired && purpose != AssignedProverUseV2::Frame {
@@ -828,7 +829,7 @@ fn find_prover_step(
         });
     }
     let active = head.finish().map_err(refuse)?;
-    if !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(active, origin) {
+    if !assignment_tx_precedes_v2(active, origin) {
         return Err(refuse("active prover is outside the actual Case event prefix"));
     }
     Ok(resolved)
@@ -1080,15 +1081,7 @@ impl<'a> NativeAssignedArchiveV2<'a> {
                 return Err(refuse("actual native archive scope/link/origin"));
             }
             if let Some(prior) = last.map(|p| p.head.history.origin) {
-                let later = if prior.accepting_block == header.origin.accepting_block {
-                    prior.accepted_daa == header.origin.accepted_daa
-                        && prior.accepted_blue_score == header.origin.accepted_blue_score
-                        && (prior.accepted_tx_ordinal, prior.event_ordinal)
-                            < (header.origin.accepted_tx_ordinal, header.origin.event_ordinal)
-                } else {
-                    prior.accepted_blue_score < header.origin.accepted_blue_score && prior.accepted_daa <= header.origin.accepted_daa
-                };
-                if !later {
+                if !assignment_tx_precedes_v2(prior, header.origin) {
                     return Err(refuse("archive actual accepted-prefix ordering"));
                 }
             }

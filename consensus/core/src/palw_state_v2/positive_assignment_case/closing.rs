@@ -777,7 +777,11 @@ mod tests {
 
     #[test]
     fn continued_frames_keep_original_admission_and_personal_caps_across_replacement() {
-        let position = |ordinal: u32| AcceptedOrigin { accepted_tx_ordinal: ordinal, ..material(1).origin };
+        let position = |ordinal: u32| AcceptedOrigin {
+            accepted_tx_ordinal: ordinal,
+            carrier_transaction: NativeHash64([ordinal as u8; 64]),
+            ..material(1).origin
+        };
         let old = material(1);
         let replacement = AcceptedMaterial { origin: position(3), ..material(4) };
         let step = |admission, ordinal| NativeAssignedPanelStepV2 {
@@ -791,6 +795,9 @@ mod tests {
             max_signed_bytes: 10_000,
             before_daa: 9,
         };
+        let mut duplicate = step(old, 2);
+        duplicate.origin.carrier_transaction = old.origin.carrier_transaction;
+        assert!(duplicate.opening(None, 6_000).is_none());
         let first = step(old, 2).opening(None, 6_000).unwrap();
         let old_frame = step(old, 4);
         let second = old_frame.frame(first, old, position(2), 9_000).unwrap();

@@ -9,7 +9,8 @@ use super::super::positive_assignment::CheckedInitialFundingRelayV2;
 use super::terminal::FixedTariff;
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
-    AssignmentFeeScheduleV2, check_join_owner_v2, qualify_assignment_prover_funding_output_v2, relay_origin_precedes_v2,
+    AssignmentFeeScheduleV2, assignment_tx_precedes_v2, check_join_owner_v2, qualify_assignment_prover_funding_output_v2,
+    relay_origin_precedes_v2,
 };
 use crate::palw_positive_assignment_material_v2::{AssignmentFixedCatalogueV2 as Fixed, AssignmentJoinInventoryV2};
 use misaka_palw_positive_contract::{
@@ -130,10 +131,7 @@ pub(in crate::palw_state_v2) fn selected_work(
     case: Option<&misaka_palw_positive_contract::rows::CaseRow>,
     at: AcceptedOrigin,
 ) -> Result<SelectedWork, ContractError> {
-    let prior = |event: AcceptedOrigin| {
-        relay_origin_precedes_v2(event, at)
-            && (event.accepting_block != at.accepting_block || event.accepted_tx_ordinal < at.accepted_tx_ordinal)
-    };
+    let prior = |event| assignment_tx_precedes_v2(event, at);
     if !prior(row.last_event) {
         return Err(ContractError::Identity);
     }
@@ -183,13 +181,10 @@ fn active_at(seats: &[Seat], at: AcceptedOrigin) -> Option<Seat> {
     // an incomparable position and fall back to the outgoing prover.
     for seat in seats.iter().rev() {
         let since = seat.admission.origin;
-        if since.accepting_block == at.accepting_block && since.accepted_tx_ordinal == at.accepted_tx_ordinal {
-            return None;
-        }
-        if relay_origin_precedes_v2(since, at) {
+        if assignment_tx_precedes_v2(since, at) {
             return Some(*seat);
         }
-        if !relay_origin_precedes_v2(at, since) {
+        if !assignment_tx_precedes_v2(at, since) {
             return None;
         }
     }
@@ -220,7 +215,7 @@ fn next_seat(
         || ordinal > join_limit
         || ordinal.checked_add(3)? > candidate_limit
         || head.bond == bond
-        || !relay_origin_precedes_v2(head.admission.origin, admission.origin)
+        || !assignment_tx_precedes_v2(head.admission.origin, admission.origin)
     {
         return None;
     }
@@ -673,10 +668,10 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
             return None;
         }
         if f.consent.case.is_some() {
-            if !relay_origin_precedes_v2(used.origin, at) {
+            if !assignment_tx_precedes_v2(used.origin, at) {
                 return None;
             }
-        } else if !relay_origin_precedes_v2(at, used.origin) {
+        } else if !assignment_tx_precedes_v2(at, used.origin) {
             return None;
         }
     }
@@ -1151,7 +1146,7 @@ mod tests {
         use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
         let (mut row, ..) = journal_fixture();
         let mut join = personal_join(&row, &[39; PUBKEY_BYTES]);
-        let at = |n| AcceptedOrigin { accepted_tx_ordinal: n, ..row.origin };
+        let at = |n: u32| AcceptedOrigin { accepted_tx_ordinal: n, carrier_transaction: NativeHash64([n as u8; 64]), ..row.origin };
         let first = at(2);
         let debit = at(3);
         let handover = at(4);

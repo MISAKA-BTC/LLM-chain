@@ -235,6 +235,10 @@ mod service_capacity_tests {
         assert!(order_join_origins(&mut [origin(1), sibling]).is_err());
         let duplicate = AcceptedOrigin { carrier_transaction: NativeHash64([10; 64]), ..origin(2) };
         assert!(order_join_origins(&mut [origin(2), duplicate]).is_err());
+        let nested = AcceptedOrigin { event_ordinal: 1, ..duplicate };
+        assert!(order_join_origins(&mut [origin(2), nested]).is_err());
+        let reused = AcceptedOrigin { carrier_transaction: origin(1).carrier_transaction, ..origin(2) };
+        assert!(order_join_origins(&mut [origin(1), reused]).is_err());
         let following = AcceptedOrigin { accepted_blue_score: 14, ..sibling };
         order_join_origins(&mut [following, origin(1)]).unwrap();
     }
@@ -277,9 +281,9 @@ mod service_capacity_tests {
 }
 
 fn order_join_origins(origins: &mut [AcceptedOrigin]) -> Result<(), PalwStateV2Error> {
-    use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2;
+    use crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2;
     origins.sort_unstable_by_key(|p| (p.accepted_blue_score, p.accepted_tx_ordinal, p.event_ordinal));
-    if origins.windows(2).any(|w| !relay_origin_precedes_v2(w[0], w[1])) {
+    if origins.windows(2).any(|w| !assignment_tx_precedes_v2(w[0], w[1])) {
         return Err(refusal("duplicate or unordered Assignment join position"));
     }
     Ok(())

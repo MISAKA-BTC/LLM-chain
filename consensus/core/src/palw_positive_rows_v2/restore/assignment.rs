@@ -2,7 +2,7 @@
 use super::*;
 mod payments;
 pub(crate) mod source;
-use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2;
+use crate::palw_positive_assignment_funds_v2::{assignment_tx_precedes_v2, relay_origin_precedes_v2};
 use crate::palw_settlement_once_v1::PalwSettlementObligationV1;
 // Settlement keys are grouped by leg and party, not by acceptance time.
 // One carrier can close several legs. Never infer the final cursor from
@@ -500,8 +500,8 @@ impl Reader<'_> {
     ) -> Result<(), PositiveRowErrorV2> {
         match (bound, signed_case) {
             (None, false) => {}
-            (Some(binding), false) if relay_origin_precedes_v2(origin, binding) => {}
-            (Some(binding), true) if relay_origin_precedes_v2(binding, origin) => {}
+            (Some(binding), false) if assignment_tx_precedes_v2(origin, binding) => {}
+            (Some(binding), true) if assignment_tx_precedes_v2(binding, origin) => {}
             _ => return inconsistent(),
         }
         self.control_frame(assignment, origin, AssignmentJournalEventKindV2::JoinProver)
@@ -513,7 +513,7 @@ impl Reader<'_> {
         funded: AcceptedOrigin,
         last: AcceptedMaterial,
     ) -> Result<(), PositiveRowErrorV2> {
-        if !relay_origin_precedes_v2(funded, last.origin)
+        if !assignment_tx_precedes_v2(funded, last.origin)
             || self.control_payload(assignment, last.origin, AssignmentJournalEventKindV2::Settlement)? != last
         {
             return inconsistent();
@@ -666,7 +666,12 @@ mod tests {
     fn restored_join_requires_exact_carrier_and_the_signed_side_of_the_case_boundary() {
         use AssignmentJournalEventKindV2::{BindResult, JoinProver};
         let id = AssignmentId(d(1));
-        let event = |n| AcceptedOrigin { accepted_tx_ordinal: n, ..origin() };
+        let event = |n: u32| AcceptedOrigin {
+            accepted_tx_ordinal: n,
+            carrier_transaction: NativeHash64([n as u8; 64]),
+            event_ordinal: 0,
+            ..origin()
+        };
         let mut aux = PositiveAuxRowsV2::new();
         let mut insert = |body| {
             let value = NativeRowValue::new(body).unwrap();
@@ -691,6 +696,8 @@ mod tests {
         let binding = Some(event(2));
         check(event(1), binding, false).unwrap();
         check(event(3), binding, true).unwrap();
+        let alias = AcceptedOrigin { carrier_transaction: event(3).carrier_transaction, ..event(2) };
+        assert!(check(event(3), Some(alias), true).is_err());
         assert!(check(event(3), binding, false).is_err());
         assert!(check(event(1), binding, true).is_err());
         assert!(check(event(3), None, true).is_err());
@@ -702,7 +709,12 @@ mod tests {
     #[test]
     fn settlement_rows_require_their_own_journal_carrier_and_latest_account_event() {
         let id = AssignmentId(d(1));
-        let at = |n| AcceptedOrigin { accepted_tx_ordinal: n, ..origin() };
+        let at = |n: u32| AcceptedOrigin {
+            accepted_tx_ordinal: n,
+            carrier_transaction: NativeHash64([n as u8; 64]),
+            event_ordinal: 0,
+            ..origin()
+        };
         let mut aux = PositiveAuxRowsV2::new();
         let mut insert = |body| {
             let v = NativeRowValue::new(body).unwrap();

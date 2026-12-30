@@ -2,7 +2,7 @@
 //! in the same control. Validate the original direction on both edges.
 //! Nothing here grants admission or interprets an r1 Join as a new Open.
 use super::*;
-use crate::palw_positive_assignment_funds_v2::{check_join_owner_v2, relay_origin_precedes_v2};
+use crate::palw_positive_assignment_funds_v2::{assignment_tx_precedes_v2, check_join_owner_v2};
 use misaka_palw_positive_contract::assignment::{
     AssignmentRoleV2,
     rows::{AssignmentJournalFrameRow, AssignmentRoleAuthorizationV2, AssignmentStatusV2},
@@ -55,7 +55,7 @@ impl<'a> Handover<'a> {
         let NativeRowBody::Assignment(mut a) = old else { return Err(mismatch()) };
         let previous = a.last_event;
         let event = frame.header.origin;
-        if a.id() != frame.header.assignment || a.status != AssignmentStatusV2::Open || !relay_origin_precedes_v2(previous, event) {
+        if a.id() != frame.header.assignment || a.status != AssignmentStatusV2::Open || !assignment_tx_precedes_v2(previous, event) {
             return Err(mismatch());
         }
         a.status = crate::palw_positive_assignment_funds_v2::unused_close_status_v2(
@@ -77,7 +77,7 @@ impl<'a> Handover<'a> {
         let (old, new) = change(self.assignment)?;
         let NativeRowBody::Assignment(mut a) = old else { return Err(mismatch()) };
         let previous = a.last_event;
-        if a.id() != frame.header.assignment || !relay_origin_precedes_v2(previous, event) {
+        if a.id() != frame.header.assignment || !assignment_tx_precedes_v2(previous, event) {
             return Err(mismatch());
         }
         let NativeRowBody::AssignmentRole(role) = fresh(self.successor)? else { return Err(mismatch()) };
@@ -152,7 +152,7 @@ pub(super) fn check_role(aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>, key: &[u8], raw
             };
             if used.binding.origin != used.origin
                 || (used.case, used.result) != (case, result)
-                || !relay_origin_precedes_v2(used.origin, role.origin)
+                || !assignment_tx_precedes_v2(used.origin, role.origin)
             {
                 return Err(mismatch());
             }

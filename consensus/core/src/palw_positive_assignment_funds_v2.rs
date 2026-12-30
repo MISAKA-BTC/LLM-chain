@@ -67,6 +67,17 @@ pub(crate) fn relay_origin_precedes_v2(
     }
 }
 
+/// Open, Join and a Case operation are separate native carriers. A
+/// larger event index cannot create a handover within the same spend.
+pub(crate) fn assignment_tx_precedes_v2(
+    earlier: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    later: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> bool {
+    earlier.carrier_transaction != later.carrier_transaction
+        && (earlier.accepting_block != later.accepting_block || earlier.accepted_tx_ordinal < later.accepted_tx_ordinal)
+        && relay_origin_precedes_v2(earlier, later)
+}
+
 /// RFC-0010 §9. Registration must be present in the selected parent
 /// before funding. Same-block order suffices for an idempotent retry of R,
 /// but cannot turn it into authority for an initial or successor lock.
@@ -303,7 +314,7 @@ pub(crate) fn check_join_owner_v2(
         || role.bundle != assignment.bundle.id()
         || role.role != AssignmentRoleV2::Prover
         || role.bond != join.prover
-        || !relay_origin_precedes_v2(assignment.origin, role.origin)
+        || !assignment_tx_precedes_v2(assignment.origin, role.origin)
         || join.case.is_some_and(|(case, result)| assignment.status != (AssignmentStatusV2::Consumed { case, result }))
         || join.max_attempts > assignment.prover_consent.max_attempts.min(assignment.source_consent.budget.witness_attempts)
         || funds.consent != *join

@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     palw_native_resource_v1::reserve_native_pending_requests_v1,
-    palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as precedes,
+    palw_positive_assignment_funds_v2::assignment_tx_precedes_v2 as precedes,
     palw_positive_court_v2::coordinator::assignment_body::{
         PositiveAssignmentNativeOperationV2 as Op, decode_assignment_body_v2, scan_assignment_body_v2,
     },
@@ -73,9 +73,6 @@ fn join_link(
 // An equal DAA alone is neither a predecessor nor a successor.
 fn before_handover(event: AcceptedOrigin, next: Option<AcceptedOrigin>) -> Result<bool, PalwStateV2Error> {
     let Some(join) = next else { return Ok(true) };
-    if event.accepting_block == join.accepting_block && event.accepted_tx_ordinal == join.accepted_tx_ordinal {
-        return Err(refusal("Case and prover change share a transaction"));
-    }
     if precedes(event, join) {
         Ok(true)
     } else if precedes(join, event) {
@@ -365,7 +362,7 @@ mod tests {
     #[test]
     fn accepted_tenures_preserve_empty_intervals_and_do_not_consume_a_successors_first_case_event() {
         let (row, ..) = journal_fixture();
-        let at = |n: u32| AcceptedOrigin { accepted_tx_ordinal: n, ..row.origin };
+        let at = |n: u32| AcceptedOrigin { accepted_tx_ordinal: n, carrier_transaction: NativeHash64([n as u8; 64]), ..row.origin };
         let mut events = [2, 3, 7, 8].into_iter().peekable();
         let mut seen = Vec::new();
         for (seat, until) in [(1, Some(4)), (4, Some(6)), (6, Some(9)), (9, None)] {
@@ -407,11 +404,35 @@ mod tests {
     }
 
     #[test]
+    fn prover_cannot_use_a_second_event_or_relabel_its_carrier_to_start_work() {
+        let (row, ..) = journal_fixture();
+        let role = open_prover(&row);
+        let work = AcceptedOrigin {
+            accepted_tx_ordinal: row.origin.accepted_tx_ordinal + 1,
+            carrier_transaction: NativeHash64([42; 64]),
+            ..row.origin
+        };
+        assert!(active_at(&role, role.clone(), work));
+        for invalid in [
+            AcceptedOrigin { carrier_transaction: row.origin.carrier_transaction, ..work },
+            AcceptedOrigin { accepted_tx_ordinal: row.origin.accepted_tx_ordinal, event_ordinal: 1, ..work },
+            AcceptedOrigin { accepting_block: NativeHash64([43; 64]), ..work },
+        ] {
+            assert!(!active_at(&role, role.clone(), invalid));
+            assert!(before_handover(row.origin, Some(invalid)).is_err());
+        }
+    }
+
+    #[test]
     fn unused_close_and_replacement_reopen_the_same_incumbent_before_retirement() {
         use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
         let (row, ..) = journal_fixture();
         let initial = open_prover(&row);
-        let event = AcceptedOrigin { accepted_tx_ordinal: row.origin.accepted_tx_ordinal + 1, ..row.origin };
+        let event = AcceptedOrigin {
+            accepted_tx_ordinal: row.origin.accepted_tx_ordinal + 1,
+            carrier_transaction: NativeHash64([41; 64]),
+            ..row.origin
+        };
         let mut state = PalwChainStateV2::genesis();
         state.kernel_route = Some(PalwKernelRouteStateV1::new(
             palw_kernel_route_policy_v1(Hash64::from_u64_word(7), Hash64::from_u64_word(8)),
@@ -442,7 +463,11 @@ mod tests {
     fn historical_prover_prefix_allows_later_retirement_but_never_another_lease_or_signer() {
         let (row, ..) = journal_fixture();
         let original = open_prover(&row);
-        let later = AcceptedOrigin { accepted_tx_ordinal: row.origin.accepted_tx_ordinal + 1, ..row.origin };
+        let later = AcceptedOrigin {
+            accepted_tx_ordinal: row.origin.accepted_tx_ordinal + 1,
+            carrier_transaction: NativeHash64([41; 64]),
+            ..row.origin
+        };
         let mut selected = original.clone();
         selected.retired = true;
         assert!(active_at(&selected, original.clone(), later));

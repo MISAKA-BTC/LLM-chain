@@ -126,8 +126,11 @@ impl ProverHead {
     }
 
     fn record(&mut self, open: AcceptedOrigin, at: AcceptedOrigin, joined: bool, retired: bool) -> Result<(), PositiveRowErrorV2> {
-        use crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2 as before;
+        use crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2 as before;
         let wrong = PositiveRowErrorV2::InconsistentLinks;
+        if at.event_ordinal != 0 {
+            return Err(wrong);
+        }
         if joined {
             if !before(open, at) {
                 return Err(wrong);
@@ -153,7 +156,7 @@ impl ProverHead {
     pub(crate) fn finish(self) -> Result<AcceptedOrigin, PositiveRowErrorV2> {
         let active = self.active.ok_or(PositiveRowErrorV2::MissingRequiredRow)?;
         if !self.initial
-            || self.last_retired.is_some_and(|r| !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(r, active))
+            || self.last_retired.is_some_and(|r| !crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(r, active))
         {
             return Err(PositiveRowErrorV2::InconsistentLinks);
         }
@@ -282,6 +285,8 @@ mod assignment_journal_extent_tests {
     #[test]
     fn active_prover_is_the_last_accepted_join_independent_of_bond_order() {
         let mut events = [frame(0, Digest([0; 64]), AssignmentJournalEventKindV2::Open, 10).header.origin; 3];
+        events[1].carrier_transaction = NativeHash64([4; 64]);
+        events[2].carrier_transaction = NativeHash64([5; 64]);
         events[1].accepted_tx_ordinal = 1;
         events[2].accepted_tx_ordinal = 2;
         let check = |order: &[usize], flags: [bool; 3]| {
