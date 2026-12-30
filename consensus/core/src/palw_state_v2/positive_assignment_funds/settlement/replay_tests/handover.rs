@@ -882,9 +882,26 @@ fn bind_result_reopens_the_original_assignment_and_case_coin_before_replaying_ei
             write(None, Body::Funding(funds.clone())),
             write(None, Body::AssignmentJournalFrame(frame)),
             write(Some(Body::AssignmentJournalHead(head)), Body::AssignmentJournalHead(tail)),
+            write(
+                None,
+                Body::JournalHead(misaka_palw_positive_contract::rows::JournalHeadRow {
+                    case: used.case,
+                    sequence: 1,
+                    previous: Digest([0; 64]),
+                    head: Digest([23; 64]),
+                    history: AcceptedMaterial { origin: event, digest: Digest([24; 64]) },
+                }),
+            ),
         ],
     };
     visit_financial_controls(&delta, |_, _| panic!("binding must not emit a payment")).unwrap();
+    let mut wrong_head = delta.clone();
+    mutate(wrong_head.entries.last_mut().unwrap(), |r| {
+        let Body::JournalHead(h) = r else { panic!() };
+        h.history.origin.accepted_tx_ordinal += 1;
+    });
+    assert!(check_delta(&wrong_head).is_err());
+    assert!(check_prefix(&PalwChainStateV2::genesis(), delta.point, &delta.entries[..8]).is_err());
     for i in 0..delta.entries.len() {
         let mut broken = delta.clone();
         broken.entries.remove(i);

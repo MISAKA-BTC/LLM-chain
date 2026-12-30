@@ -87,6 +87,7 @@ impl<'a> Handover<'a> {
         self,
         frame: &AssignmentJournalFrameRow,
         entries: &[PalwDeltaEntryV2],
+        initial_head: Option<&PalwDeltaEntryV2>,
     ) -> Result<AcceptedOrigin, PalwStateV2Error> {
         if !self.assignment.zip(entries.first()).is_some_and(|(a, b)| std::ptr::eq(a, b)) {
             return Err(mismatch());
@@ -94,6 +95,10 @@ impl<'a> Handover<'a> {
         let (old, new) = change(self.assignment)?;
         let NativeRowBody::Assignment(mut a) = old else { return Err(mismatch()) };
         let NativeRowBody::AssignmentUse(used) = fresh(entries.get(1))? else { return Err(mismatch()) };
+        let NativeRowBody::JournalHead(head) = fresh(initial_head)? else { return Err(mismatch()) };
+        if head.case != used.case || head.sequence != 1 || head.previous != Digest([0; 64]) || head.history.origin != used.origin {
+            return Err(mismatch());
+        }
         let event = frame.header.origin;
         let previous = a.last_event;
         if a.id() != frame.header.assignment

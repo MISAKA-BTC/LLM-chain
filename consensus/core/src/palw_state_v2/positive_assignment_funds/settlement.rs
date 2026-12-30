@@ -879,6 +879,134 @@ pub(in crate::palw_state_v2) fn check_selected_entries(
     visit_entries(Some(state), point, entries, |_, _| Ok(()))
 }
 
+// A new witness precedes its initial coverage. A successfully checked
+// relation similarly precedes the update, while failed frames and Finish
+// need no new packet. No such payment evidence is a standalone prefix.
+#[inline(never)]
+fn check_coverage_step(entries: &[PalwDeltaEntryV2], i: usize, lead: Option<usize>) -> Result<(), PalwStateV2Error> {
+    let [
+        PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new: Some(raw) },
+        PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key: ck, old: Some(_), new: Some(updated) },
+        ..,
+    ] = &entries[i..]
+    else {
+        return Err(mismatch());
+    };
+    let NativeRowBody::Coverage(c) = native(key, raw)? else { return Err(mismatch()) };
+    let NativeRowBody::Case(case) = native(ck, updated)? else { return Err(mismatch()) };
+    if (c.case, c.result, c.plan, c.mandatory_relations, c.last_event)
+        != (case.case, case.result, case.coverage.plan, case.coverage.mandatory_relations, case.last_event)
+    {
+        return Err(mismatch());
+    }
+    let first = if let Some(bytes) = old {
+        let NativeRowBody::Coverage(prior) = native(key, bytes)? else { return Err(mismatch()) };
+        if prior.next_relation == c.next_relation {
+            return if lead.is_none() { Ok(()) } else { Err(mismatch()) };
+        }
+        if prior.next_relation.checked_add(1) != Some(c.next_relation) {
+            return Err(mismatch());
+        }
+        Some(prior.next_relation)
+    } else {
+        None
+    };
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: None, new: Some(raw) }) =
+        lead.filter(|n| n.checked_add(1) == Some(i)).and_then(|n| entries.get(n))
+    else {
+        return Err(mismatch());
+    };
+    match (first, native(key, raw)?) {
+        (None, NativeRowBody::Witness(w))
+            if w.origin == c.last_event
+                && w.witness.id() == c.witness
+                && w.witness.case == c.case
+                && w.witness.result == c.result
+                && c.next_relation == 0 =>
+        {
+            Ok(())
+        }
+        (Some(n), NativeRowBody::PacketReceipt(r)) if (r.witness, r.first_relation, r.origin) == (c.witness, n, c.last_event) => {
+            Ok(())
+        }
+        _ => Err(mismatch()),
+    }
+}
+
+// A request, first delivery, witness or Finish advances the same Case
+// cursor as an op12 debit. A prefix ending in the middle of that write
+// must never be the basis of a later payment or handover.
+#[inline(never)]
+fn case_step(entries: &[PalwDeltaEntryV2], payment: bool) -> Result<(AcceptedOrigin, usize), PalwStateV2Error> {
+    use crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2;
+    use crate::palw_positive_certification_v2::POSITIVE_CERTIFICATION_TABLE_V2;
+    let pair = |index: usize| {
+        let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(a), new: Some(b) }) = entries.get(index)
+        else {
+            return Err(mismatch());
+        };
+        Ok((native(key, a)?, native(key, b)?))
+    };
+    let (NativeRowBody::Case(prior), NativeRowBody::Case(case)) = pair(0)? else { return Err(mismatch()) };
+    let at = case.last_event;
+    if prior.result != case.result || !assignment_tx_precedes_v2(prior.last_event, at) {
+        return Err(mismatch());
+    }
+    let mut end = 1;
+    let mut source = false;
+    match entries.get(end) {
+        Some(PalwDeltaEntryV2::KernelRouteRow { table: POSITIVE_CERTIFICATION_TABLE_V2, old: Some(_), new: Some(_), .. })
+            if crate::palw_positive_certification_v2::positive_case_ends_certification_v2(&case) =>
+        {
+            end += 1;
+        }
+        Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new: Some(raw) })
+            if !payment && matches!(key_kind(key)?, NativeRowKey::SourceUnion { .. }) =>
+        {
+            source = true;
+            let NativeRowBody::SourceUnion(union) = native(key, raw)? else { return Err(mismatch()) };
+            let previous = old
+                .as_deref()
+                .map(|row| match native(key, row)? {
+                    NativeRowBody::SourceUnion(u) => Ok(u),
+                    _ => Err(mismatch()),
+                })
+                .transpose()?;
+            end += 1;
+            let receipt = if let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: None, new: Some(row) }) =
+                entries.get(end)
+            {
+                let NativeRowBody::ServiceReceipt(first) = native(key, row)? else { return Err(mismatch()) };
+                end += 1;
+                Some(first)
+            } else {
+                None
+            };
+            crate::palw_state_v2::positive_assignment_materials::check_source_change(&prior, &case, previous, union, receipt)?;
+        }
+        _ => {}
+    }
+    // A Court frame can advance its own wire/attempt counters. It
+    // cannot accrue source debt by omitting the whole source group.
+    if !source
+        && (case.usage.fee != prior.usage.fee
+            || case.usage.rounds != prior.usage.rounds
+            || case.usage.unique_source_bytes != prior.usage.unique_source_bytes)
+    {
+        return Err(mismatch());
+    }
+    let (NativeRowBody::JournalHead(old), NativeRowBody::JournalHead(head)) = pair(end)? else { return Err(mismatch()) };
+    if head.case != case.case
+        || old.history.origin != prior.last_event
+        || head.history.origin != at
+        || old.sequence.checked_add(1) != Some(head.sequence)
+        || head.previous != old.head
+    {
+        return Err(mismatch());
+    }
+    Ok((at, end))
+}
+
 fn visit_entries(
     state: Option<&PalwChainStateV2>,
     point: PalwBlockContextV2,
@@ -894,6 +1022,9 @@ fn visit_entries(
     let mut join = handover::Handover::default();
     let mut bind_at = None;
     let mut registration = None;
+    let mut work_lead = None;
+    let mut case_debit = None;
+    let mut case_head = None;
     let mut prior_ordinal = None;
     let mut observe = |origin: AcceptedOrigin, receipt_parent: Option<AcceptedOrigin>| {
         if origin.accepting_block.0 != point.block.as_bytes()
@@ -964,12 +1095,37 @@ fn visit_entries(
             NativeRowKey::FundingRelayCustody { .. } => {
                 binding_span(point, key, new.as_deref().ok_or_else(mismatch)?, &entries[..i], &entries[i + 1..], start.is_some())?;
             }
-            NativeRowKey::Funding(_) if old.is_some() => {
+            NativeRowKey::Funding(case) if old.is_some() => {
                 let NativeRowBody::Funding(after) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
                     return Err(mismatch());
                 };
-                observe(after.last_settlement.ok_or_else(mismatch)?.origin, None)?;
+                let at = after.last_settlement.ok_or_else(mismatch)?.origin;
+                if case_debit.replace((i.checked_add(1).ok_or_else(mismatch)?, case, at)).is_some() {
+                    return Err(mismatch());
+                }
             }
+            NativeRowKey::Witness(_) | NativeRowKey::PacketReceipt { .. } => {
+                if old.is_some() || new.is_none() || work_lead.replace(i).is_some() {
+                    return Err(mismatch());
+                }
+            }
+            NativeRowKey::Coverage(_) => check_coverage_step(entries, i, work_lead.take())?,
+            NativeRowKey::Case(case) if old.is_some() => {
+                let (at, offset) = case_step(&entries[i..], case_debit.is_some())?;
+                if case_debit.take().is_some_and(|d| d != (i, case, at))
+                    || case_head.replace(i.checked_add(offset).ok_or_else(mismatch)?).is_some()
+                {
+                    return Err(mismatch());
+                }
+                observe(at, None)?;
+            }
+            NativeRowKey::JournalHead(_) => {
+                if case_head.take() != Some(i) {
+                    return Err(mismatch());
+                }
+            }
+            NativeRowKey::SourceUnion { .. } if case_head.is_none() => return Err(mismatch()),
+            NativeRowKey::ServiceReceipt { .. } if old.is_none() && case_head.is_none() => return Err(mismatch()),
             NativeRowKey::AssignmentProverFunding { assignment, .. } if old.is_some() => {
                 if opening.is_some() || join.incomplete() || pending.is_some() {
                     return Err(mismatch());
@@ -1087,7 +1243,10 @@ fn visit_entries(
                     // native position once, without emitting a payment.
                     observe(frame.header.origin, None)?;
                     let from = bind_at.take().ok_or_else(mismatch)?;
-                    if prior != Some(group.bind(&frame, &entries[from..i])?) {
+                    // The op9 carrier owns both journal heads. There is
+                    // no executable checkpoint between the two writes.
+                    let at = i.checked_add(2).ok_or_else(mismatch)?;
+                    if case_head.replace(at).is_some() || prior != Some(group.bind(&frame, &entries[from..i], entries.get(at))?) {
                         return Err(mismatch());
                     }
                     continue;
@@ -1135,6 +1294,9 @@ fn visit_entries(
     }
     if opening.is_some()
         || bind_at.is_some()
+        || work_lead.is_some()
+        || case_debit.is_some()
+        || case_head.is_some()
         || expected_head.is_some()
         || join.incomplete()
         || registration.is_some()
