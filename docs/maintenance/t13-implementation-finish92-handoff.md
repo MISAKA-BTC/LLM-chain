@@ -3438,3 +3438,17 @@ LLMarket Rust 1137、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝
 83a46cdf04からRust 30ファイル +1261/−217、新規回帰9件。DB・wire・署名形式の変更なし。Studio 867deae。構文と差分、LLMarket 348a9547dc・Studio 44faee8への仮マージは成功。合成APIは共通予算不足で8件プレビューのみ。①が型検査・ビルド・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds279)、R19独立監査、R63資源実測、R66性能を担当。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。R01系9件は§11の交代目録署名と搬送、最終再提示、全口閉鎖、Full通常受付、R06系5件は提供者別の全期間履行、失権、全額精算と外部IssuedSuccessの元UTXO・成熟、R05系2件は実配布、独立承認、支払原本、審査済み読取器・最終再計算器と原因別解除が残る。旧r1の受付権限、EVM非搭載時の[有償PQ起動条件](#handoff259)、公開発効は変更していない。
+
+<a id="handoff280"></a>
+## 第280回　native市場の到達点とA口・GC2の実支出
+
+[市場7行と対象回帰](#handoff259)は静的確認済み。通常のnative送金と市場売買で利用者にEVM口座、EVM Gas、ブリッジ、市場用Falcon登録を求めない。新契約は成熟、責任解除と内部購入成立後に登録済み報酬先へPOSITIONを直接加算。売却・LMC受領・再使用と両IBDの同一会期実証は未実施。仮マージ先でもpaid_native_pq.rs、daemon.rs、consensus/mod.rsの既存所有者の占有確認が必要で、EVM非搭載時の有償Falcon・native PQ登録を伴う起動は未達。D07と既存のEVM機能を維持。
+
+- 43f4da43cb。旧処理は直前のA支払IDと入力を追跡。現在は既存のAssignmentFundingProjectionV2を元の受理差分から取り出し、AとJの各支払直前と最終状態で同じ署名原資、4費目、留保、出力を照合。Openの初期値判定を共有し、JではAの残高を進めない。①は `interleaved_poster_history_requires_the_exact_written_reserves_and_tranches`、`expired_poster_refund_replays_both_legs_and_the_same_selected_cursor`、`personal_service_replays_one_atomic_debit_with_the_selected_r2_and_literal_worker_output` で同額の内訳相違、撤回・再適用とJの分離を確認。
+- 8790581de3。G14OEXH1の主・参照費用を選択・順逆差分とVPの実支出照合に接続。解決後に同じ入力を予約する際も元差分を再読。①は `paid_exhaustion_reopens_two_fees_without_creating_supply_or_a_delivery`、`resolving_a_capacity_notice_does_not_release_its_fees_for_another_first`、`capacity_notice_keeps_its_single_coordinate_separate_from_an_offered_delivery` で支払と履行を分離。容量不足を個人の不履行としない。
+- d982f328bd。SDKの原本取得不能を維持し、CLIのassignment-refund-quoteで既払またはJoinを指定した照会のみ任意の追跡を許す。Cの再見積と署名・配信直前も保留する。①は `nested_account_reads_preserve_only_the_typed_history_hold`、`incomplete_full_coins_can_be_reread_but_changed_signed_packets_cannot`、`assignment_history_follow_is_bounded_and_never_extends_a_live_quote`、`missing_assignment_history_is_not_a_refund_receipt_or_a_new_permission` で通常のエラーや不一致を再試行せず、世代変更で破棄することを確認。
+- b34a99c174。停止中の旧発行者審査で一時資源不足を再読。①は `stopped_review_waits_for_a_read_but_never_repeats_a_handoff_write`、`stopped_handoff_retries_only_reads_and_never_reenters_staging`、`adoption_never_extends_the_original_window_on_restart_or_clock_failure` で原期限と承認の再照合、書込後の停止維持を確認。
+
+5c3ebe45aaからRust 28ファイル +929/−144、新規回帰10件。DB・wire・署名形式は維持。Studio 867deae。構文・差分検査、LLMarket 348a9547dc・Studio 44faee8への仮マージは成功。合成APIは共通予算不足で8件プレビューのみ。型検査・ビルド・[全46行とTB1追加6群](t13-recovery-closure-drill.md#funds280)、R19独立監査、R63資源実測、R66性能は①が担当。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。R01系9件は§11の交代目録署名と搬送、最終再提示、全口閉鎖、Full通常受付。R06系5件は解決済み申告の全件追跡と保存下限外の実入金、提供者別全期間履行、失権、全額精算と外部IssuedSuccessの元UTXO・成熟。R05系2件は実配布、独立承認、支払原本、審査済み読取器・最終再計算器と原因別解除。旧r1の受付権限と公開条件は維持。
