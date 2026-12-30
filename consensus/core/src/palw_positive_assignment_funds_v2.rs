@@ -300,6 +300,21 @@ pub(crate) fn remaining_assignment_attempts_v2(original: u32, source: u32, case:
     original.min(source).min(case).checked_sub(consumed).filter(|n| *n > 0).ok_or(ContractError::Budget)
 }
 
+/// Reopen the original op13 and the exact native coin. A later
+/// continuation or a second output to the same key is not the Join.
+pub(crate) fn matches_join_funding_tx_v2(
+    funds: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
+    tx: &Transaction,
+) -> bool {
+    let coin = funds.original_outpoint;
+    let Some(output) = tx.outputs.get(coin.index as usize) else { return false };
+    let Some(body) = tx.payload.strip_prefix(&[1, 0, 176]) else { return false };
+    coin.transaction.0 == tx.id().as_bytes()
+        && output.value == funds.initial_locked
+        && payload(output) == Some(Digest(kaspa_hashes::blake2b_512_address_payload(&funds.payer_key).as_bytes()))
+        && crate::palw_positive_funding_relay_v2::canonical_equal(&(2u16, 1u16, 13u8, &funds.consent, &funds.payer_signature), body)
+}
+
 /// Common to the close census, live Case and cold restore. A separate payer
 /// row is insufficient unless the actual role owns this lease and coin.
 pub(crate) fn check_join_owner_v2(
@@ -1866,11 +1881,13 @@ pub(crate) fn poster_reserves_preserved_v2(
     capital: BalanceLeg,
     protected: [u64; 3],
 ) -> bool {
-    let covered =
-        |floor: u64, retained: u64, released: Option<u64>| released.is_some_and(|amount| retained >= floor.saturating_sub(amount));
-    covered(before.worker_reserve, protected[0], before.worker.remaining.checked_sub(worker.remaining))
-        && covered(before.earned_service_due, protected[1], fee.paid.checked_sub(before.fee.paid))
-        && covered(before.liability_floor, protected[2], before.capital.remaining.checked_sub(capital.remaining))
+    reserve_covered_v2(before.worker_reserve, protected[0], before.worker.remaining.checked_sub(worker.remaining))
+        && reserve_covered_v2(before.earned_service_due, protected[1], fee.paid.checked_sub(before.fee.paid))
+        && reserve_covered_v2(before.liability_floor, protected[2], before.capital.remaining.checked_sub(capital.remaining))
+}
+
+pub(crate) fn reserve_covered_v2(floor: u64, retained: u64, released: Option<u64>) -> bool {
+    released.is_some_and(|amount| retained >= floor.saturating_sub(amount))
 }
 
 /// Actual populated UTXO data for one accepted transaction. This stays

@@ -1821,6 +1821,11 @@ impl VirtualStateProcessor {
             charge_archive_work_v2(&mut remaining_work, work)
         };
         match &boundary {
+            NativeArchiveBoundaryV2::Assignment(b, frame, _) if frame.header.kind == AssignmentJournalEventKindV2::JoinProver => {
+                charge_debit(4)?;
+                b.check_archived_join_v2((&prefix, current_state), &delta, *frame, tx, &populated.entries)
+                    .map_err(|e| debit_fault_v2(e, "retained Join differs from original Full carrier"))?;
+            }
             NativeArchiveBoundaryV2::Assignment(b, frame, result_prefix)
                 if frame.header.kind == AssignmentJournalEventKindV2::Settlement =>
             {

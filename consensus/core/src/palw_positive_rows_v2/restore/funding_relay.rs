@@ -28,6 +28,14 @@ pub(crate) fn check_replayed_custody_v2(
     };
     if let Some(previous) = old {
         custody.check_pair(&auth)?;
+        // The initial J is already present when its pending R is bound,
+        // and still present immediately before undo removes that binding.
+        if custody.purpose == RelayFundingPurposeV2::ProverJoin {
+            let account = reader.bound_join(&auth, &custody)?;
+            if account.last_settlement.is_some() || account.current_outpoint != Some(account.original_outpoint) {
+                return inconsistent();
+            }
+        }
         let Some(binding) = custody.binding.take() else { return inconsistent() };
         if !relay_registered_before_funding_v2(auth.origin, binding.origin)
             || !crate::palw_positive_funding_relay_v2::canonical_equal(
@@ -82,6 +90,26 @@ pub(crate) fn check_replayed_case_funding_v2(aux: &PositiveAuxRowsV2, funds: &Fu
 }
 
 impl Reader<'_> {
+    #[inline(never)]
+    fn bound_join(
+        &mut self,
+        auth: &FundingRelayAuthorizationRowV2,
+        row: &FundingRelayCustodyRowV2,
+    ) -> Result<AssignmentProverFundingRow, PositiveRowErrorV2> {
+        let assignment = auth.terms.assignment;
+        let prover = auth.terms.payer_bond;
+        let NativeRowBody::Assignment(a) = self.required(NativeRowKey::Assignment(assignment))? else {
+            return Err(PositiveRowErrorV2::WrongRowKind);
+        };
+        let NativeRowBody::AssignmentProverFunding(account) =
+            self.required(NativeRowKey::AssignmentProverFunding { assignment, prover })?
+        else {
+            return Err(PositiveRowErrorV2::WrongRowKind);
+        };
+        crate::palw_state_v2::check_bound_join_relay_v2(&a, &account, auth, row, None)?;
+        Ok(account)
+    }
+
     fn no_other_relay_purpose(&mut self, funding: NativeOutpoint, purpose: RelayFundingPurposeV2) -> Result<(), PositiveRowErrorV2> {
         for other in [RelayFundingPurposeV2::PosterA, RelayFundingPurposeV2::CaseC, RelayFundingPurposeV2::ProverJoin] {
             if other == purpose {
@@ -150,16 +178,7 @@ impl Reader<'_> {
                     if row.purpose == RelayFundingPurposeV2::ProverJoin =>
                 {
                     let assignment = auth.terms.assignment;
-                    let prover = auth.terms.payer_bond;
-                    let NativeRowBody::Assignment(a) = self.required(NativeRowKey::Assignment(assignment))? else {
-                        return Err(PositiveRowErrorV2::WrongRowKind);
-                    };
-                    let NativeRowBody::AssignmentProverFunding(account) =
-                        self.required(NativeRowKey::AssignmentProverFunding { assignment, prover })?
-                    else {
-                        return Err(PositiveRowErrorV2::WrongRowKind);
-                    };
-                    crate::palw_state_v2::check_bound_join_relay_v2(&a, &account, &auth, row, None)?;
+                    let account = self.bound_join(&auth, row)?;
                     if binding.predecessor.is_some() {
                         self.control_frame(assignment, binding.origin, AssignmentJournalEventKindV2::Settlement)?;
                         self.validate_predecessor(&auth, binding)?;
@@ -182,6 +201,20 @@ impl Reader<'_> {
                     }
                 }
                 _ => return inconsistent(),
+            }
+        } else if let RelayTargetV2::InitialProver { prover, .. } = auth.terms.target {
+            // A competing unaccepted proposal may remain pending. The
+            // exact coin already installed by this Join cannot be pending.
+            let key = NativeRowKey::AssignmentProverFunding { assignment: auth.terms.assignment, prover }.encode();
+            add(&mut self.report.reference_reads, 1)?;
+            let aux = self.aux;
+            if let Some(raw) = aux.get(&(KERNEL_AUX_TABLE, key.clone())) {
+                let NativeRowBody::AssignmentProverFunding(f) = self.decode(&key, raw)? else {
+                    return Err(PositiveRowErrorV2::WrongRowKind);
+                };
+                if f.original_outpoint == row.funding_outpoint {
+                    return inconsistent();
+                }
             }
         }
         self.no_other_relay_purpose(row.funding_outpoint, row.purpose)

@@ -309,6 +309,80 @@ fn join_replay_preserves_retired_duties_and_requires_the_entire_signed_transitio
 }
 
 #[test]
+fn personal_coin_reopens_the_literal_join_body_output_and_registered_payer() {
+    use crate::palw_positive_assignment_funds_v2::matches_join_funding_tx_v2 as matches;
+    let (_, a, prior, head) = open();
+    let entries = handover(&a, &prior, head, 31);
+    let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(raw), .. } = &entries[3] else { panic!() };
+    let Body::AssignmentProverFunding(mut f) = native(key, raw).unwrap() else { panic!() };
+    let (_, _, mut tx, _) = journal_fixture();
+    tx.payload = vec![1, 0, 176];
+    tx.payload.extend(
+        borsh::to_vec(&PositiveAssignmentNativeBodyV2 {
+            version: 2,
+            revision: 1,
+            operation: PositiveAssignmentNativeOperationV2::JoinAssignmentProver { consent: f.consent, signature: f.payer_signature },
+        })
+        .unwrap(),
+    );
+    let payer = kaspa_hashes::blake2b_512_address_payload(&f.payer_key);
+    tx.outputs[0] =
+        crate::tx::TransactionOutput::new(f.initial_locked, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&payer.as_bytes()));
+    tx.finalize();
+    f.original_outpoint.transaction = NativeHash64(tx.id().as_bytes());
+    assert!(matches(&f, &tx));
+    let mut changed = f.clone();
+    changed.payer_signature[0] ^= 1;
+    assert!(!matches(&changed, &tx));
+    changed = f.clone();
+    changed.initial_locked -= 1;
+    assert!(!matches(&changed, &tx));
+    changed = f.clone();
+    changed.payer_key = a.worker_key;
+    assert!(!matches(&changed, &tx));
+    tx.payload.push(0);
+    tx.finalize();
+    f.original_outpoint.transaction = NativeHash64(tx.id().as_bytes());
+    assert!(!matches(&f, &tx));
+}
+
+#[test]
+fn join_archive_preserves_the_original_lease_after_retirement_and_rejects_repriced_service() {
+    use crate::palw_state_v2::apply_delta_v2;
+    let (rows, a, prior, head) = open();
+    let state = parent(rows);
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0).unwrap();
+    let delta = PalwStateDeltaV2 { point: point(a.origin), entries: handover(&a, &prior, head, 31) };
+    let next = apply_delta_v2(&state, &delta, &params).unwrap();
+    let read = |i: usize| {
+        let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(raw), .. } = &delta.entries[i] else { panic!() };
+        native(key, raw).unwrap()
+    };
+    let Body::Assignment(assignment) = read(0) else { panic!() };
+    let Body::AssignmentRole(prover) = read(2) else { panic!() };
+    let Body::AssignmentJournalFrame(frame) = read(4) else { panic!() };
+    let Body::AssignmentJournalHead(tip) = read(5) else { panic!() };
+    let second = PalwStateDeltaV2 { point: delta.point, entries: handover(&assignment, &prover, tip, 32) };
+    let later = apply_delta_v2(&next, &second, &params).unwrap();
+    let original = archive::join_image((&state, &next), &delta, 0, frame).unwrap();
+    assert_eq!(archive::join_image((&state, &later), &delta, 0, frame).unwrap(), original);
+    assert!(archive::join_image((&state, &later), &delta, 1, frame).is_err());
+    assert!(archive::join_image((&next, &later), &delta, 0, frame).is_err());
+    let mut changed = later.clone();
+    edit(&mut changed.kernel_route.as_mut().unwrap().aux, Body::AssignmentProverFunding(original.clone()).key(), |body| {
+        let Body::AssignmentProverFunding(f) = body else { panic!() };
+        f.earned_service_due -= 1;
+    });
+    assert!(archive::join_image((&state, &changed), &delta, 0, frame).is_err());
+    let mut repriced = delta.clone();
+    mutate(&mut repriced.entries[3], |body| {
+        let Body::AssignmentProverFunding(f) = body else { panic!() };
+        f.liability_floor -= 1;
+    });
+    assert!(archive::join_image((&state, &later), &repriced, 0, frame).is_err());
+}
+
+#[test]
 fn restored_join_cannot_raise_a_signed_work_limit_even_with_matching_role_and_funding() {
     use crate::palw_state_v2::apply_delta_v2;
     let (rows, a, prior, head) = open();
@@ -452,8 +526,13 @@ fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
     };
     // R after Open at the same DAA. F follows in another accepting block.
     let registration = AcceptedOrigin { accepted_tx_ordinal: 2, carrier_transaction: NativeHash64([20; 64]), ..a.origin };
+    let mut before = rows.clone();
+    let previous = head;
     head.origin = at(30, 0, 11);
-    for e in signed_handover(&a, &prior, head, 31, |join| join.retention_until_daa = 480) {
+    let mut entries = signed_handover(&a, &prior, head, 31, |join| join.retention_until_daa = 480);
+    let PalwDeltaEntryV2::KernelRouteRow { old, .. } = entries.last_mut().unwrap() else { panic!() };
+    *old = Some(NativeRowValue::new(Body::AssignmentJournalHead(previous)).unwrap().encode().unwrap());
+    for e in entries.iter().cloned() {
         let PalwDeltaEntryV2::KernelRouteRow { table, key, new: Some(after), .. } = e else { panic!() };
         rows.insert((table, key), after);
     }
@@ -541,6 +620,42 @@ fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
     insert(&mut rows, Body::FundingRelayAuthorization(auth.clone()));
     insert(&mut rows, Body::FundingRelayCustody(custody.clone()));
     validate_positive_aux_restore_v2(&rows).unwrap();
+    {
+        use crate::palw_state_v2::{apply_delta_prefix_v2, apply_delta_v2, revert_delta_v2};
+        let pending = FundingRelayCustodyRowV2 { binding: None, ..custody.clone() };
+        insert(&mut before, Body::FundingRelayAuthorization(auth.clone()));
+        insert(&mut before, Body::FundingRelayCustody(pending.clone()));
+        let state = parent(before);
+        let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0).unwrap();
+        let mut missing = rows.clone();
+        insert(&mut missing, Body::FundingRelayCustody(pending.clone()));
+        assert!(validate_positive_aux_restore_v2(&missing).is_err());
+        entries.insert(4, write(Some(Body::FundingRelayCustody(pending)), Body::FundingRelayCustody(custody.clone())));
+        let delta = PalwStateDeltaV2 { point: point(f.funding_origin), entries };
+        let next = apply_delta_v2(&state, &delta, &params).unwrap();
+        assert_eq!(&next.kernel_route.as_ref().unwrap().aux, &rows);
+        let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(raw), .. } = &delta.entries[5] else { panic!() };
+        let Body::AssignmentJournalFrame(frame) = native(key, raw).unwrap() else { panic!() };
+        assert_eq!(archive::join_image((&state, &next), &delta, 0, frame).unwrap(), f);
+        for cut in 1..delta.entries.len() {
+            assert!(apply_delta_prefix_v2(&state, &delta, cut, &params).is_err());
+        }
+        let undo = revert_delta_v2(&next, &delta, &params).unwrap();
+        assert_eq!(undo.state_root(), state.state_root());
+        assert_eq!(apply_delta_v2(&undo, &delta, &params).unwrap().state_root(), next.state_root());
+        let mut omitted = delta.clone();
+        omitted.entries.remove(4);
+        assert!(apply_delta_v2(&state, &omitted, &params).is_err());
+        assert!(revert_delta_v2(&next, &omitted, &params).is_err());
+        assert!(archive::join_image((&state, &next), &omitted, 0, frame).is_err());
+        let mut altered = delta.clone();
+        mutate(&mut altered.entries[4], |r| {
+            let Body::FundingRelayCustody(c) = r else { panic!() };
+            c.binding.as_mut().unwrap().reservation.digest.0[0] ^= 1;
+        });
+        assert!(apply_delta_v2(&state, &altered, &params).is_err());
+        assert!(revert_delta_v2(&next, &altered, &params).is_err());
+    }
     let mut wrong = custody.clone();
     wrong.binding.as_mut().unwrap().reservation.digest = Digest([99; 64]);
     insert(&mut rows, Body::FundingRelayCustody(wrong));

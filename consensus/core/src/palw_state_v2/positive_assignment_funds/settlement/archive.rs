@@ -1,4 +1,4 @@
-//! Cross-check retained op12 events against their *own* native debit in
+//! Cross-check retained op12 and op13 events against their native coins in
 //! the original accepting delta. The archive loader has already checked
 //! membership, the selected parent, Full, populated entries and prefix root.
 //! No payment is authorized by this comparison.
@@ -139,7 +139,151 @@ pub(in crate::palw_state_v2) fn interval<'a>(
     Err(mismatch())
 }
 
+// At a later tip only a real debit can move this cursor. The grouped
+// settlement walk separately reconciles each intervening payout and refund.
+#[inline(never)]
+fn retained_join(
+    original: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
+    mut current: misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
+) -> Result<bool, PalwStateV2Error> {
+    use crate::palw_positive_assignment_funds_v2::{assignment_tx_precedes_v2, reserve_covered_v2};
+    if &current == original {
+        return Ok(true);
+    }
+    current.validate_shape().map_err(|_| mismatch())?;
+    let last = current.last_settlement.ok_or_else(mismatch)?;
+    if !assignment_tx_precedes_v2(original.funding_origin, last.origin)
+        || !advances([original.fee, original.capital, original.surplus], [current.fee, current.capital, current.surplus])
+        || !reserve_covered_v2(
+            original.earned_service_due,
+            current.earned_service_due,
+            current.fee.paid.checked_sub(original.fee.paid),
+        )
+        || !reserve_covered_v2(
+            original.liability_floor,
+            current.liability_floor,
+            original.capital.remaining.checked_sub(current.capital.remaining),
+        )
+    {
+        return Err(mismatch());
+    }
+    current.current_outpoint = original.current_outpoint;
+    current.last_settlement = original.last_settlement;
+    current.fee = original.fee;
+    current.capital = original.capital;
+    current.surplus = original.surplus;
+    current.earned_service_due = original.earned_service_due;
+    current.liability_floor = original.liability_floor;
+    (&current == original).then_some(false).ok_or_else(mismatch)
+}
+
+// Reuse the forward/undo handover validator. Bound the scan to one
+// Assignment, two roles, one fresh J, optional R binding, frame and head.
+// No subsequent event may supply a missing row from this checkpoint.
+#[inline(never)]
+pub(super) fn join_image(
+    (prefix, selected): (&PalwChainStateV2, &PalwChainStateV2),
+    delta: &PalwStateDeltaV2,
+    start: u64,
+    frame: AssignmentJournalFrameRow,
+) -> Result<misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow, PalwStateV2Error> {
+    let before = &prefix.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
+    let after = &selected.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
+    if frame.header.kind != AssignmentJournalEventKindV2::JoinProver {
+        return Err(mismatch());
+    }
+    check_preceding_frame(before, &frame)?;
+    let tail = delta.entries.get(usize::try_from(start).map_err(|_| mismatch)?..).ok_or_else(mismatch)?;
+    let mut account = None;
+    let mut bound = false;
+    for (i, entry) in tail.iter().take(7).enumerate() {
+        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new: Some(new) } = entry else {
+            return Err(mismatch());
+        };
+        if key.len() > misaka_palw_positive_contract::rows::MAX_NATIVE_KEY_BYTES {
+            return Err(mismatch());
+        }
+        let address = (KERNEL_AUX_TABLE, key.clone());
+        if before.get(&address) != old.as_ref() {
+            return Err(mismatch());
+        }
+        let current = || after.get(&address).ok_or_else(mismatch);
+        match key_kind(key)? {
+            NativeRowKey::Assignment(_) if i < 4 => {}
+            NativeRowKey::AssignmentRole { .. } if i < 4 => {
+                let NativeRowBody::AssignmentRole(mut role) = native(key, current()?)? else { return Err(mismatch()) };
+                // Only the incoming role may have retired in the meantime.
+                if old.is_none() {
+                    role.retired = false;
+                }
+                if native(key, new)? != NativeRowBody::AssignmentRole(role) {
+                    return Err(mismatch());
+                }
+            }
+            NativeRowKey::AssignmentProverFunding { .. } if i < 4 => {
+                let NativeRowBody::AssignmentProverFunding(f) = native(key, new)? else { return Err(mismatch()) };
+                let NativeRowBody::AssignmentProverFunding(now) = native(key, current()?)? else { return Err(mismatch()) };
+                let live = retained_join(&f, now)?;
+                account = Some((f, live));
+            }
+            NativeRowKey::FundingRelayCustody { funding, purpose: purpose @ RelayFundingPurposeV2::ProverJoin } if i == 4 => {
+                let (f, live) = account.as_ref().ok_or_else(mismatch)?;
+                let read = |kind: NativeRowKey| {
+                    let k = (KERNEL_AUX_TABLE, kind.encode());
+                    native(&k.1, before.get(&k).ok_or_else(mismatch)?)
+                };
+                let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(frame.header.assignment))? else {
+                    return Err(mismatch());
+                };
+                let NativeRowBody::FundingRelayAuthorization(auth) =
+                    read(NativeRowKey::FundingRelayAuthorization { funding, purpose })?
+                else {
+                    return Err(mismatch());
+                };
+                let NativeRowBody::FundingRelayCustody(mut custody) = native(key, new)? else { return Err(mismatch()) };
+                crate::palw_state_v2::check_bound_join_relay_v2(&a, f, &auth, &custody, None).map_err(|_| mismatch())?;
+                custody.binding = None;
+                if native(key, old.as_deref().ok_or_else(mismatch)?)? != NativeRowBody::FundingRelayCustody(custody) {
+                    return Err(mismatch());
+                }
+                retained_relay(before, after, funding, purpose, new, *live)?;
+                bound = true;
+            }
+            NativeRowKey::AssignmentJournalFrame { .. } if i == 4 + usize::from(bound) => {
+                if current()? != new || native(key, new)? != NativeRowBody::AssignmentJournalFrame(frame) {
+                    return Err(mismatch());
+                }
+            }
+            NativeRowKey::AssignmentJournalHead(id) if id == frame.header.assignment && i == 5 + usize::from(bound) => {
+                check_selected_entries(prefix, delta.point, &tail[..=i])?;
+                let (f, _) = account.ok_or_else(mismatch)?;
+                return Ok(f);
+            }
+            _ => return Err(mismatch()),
+        }
+    }
+    Err(mismatch())
+}
+
 impl AssignmentControlBoundaryV2 {
+    /// A selected role and an unspent coin cannot substitute for the
+    /// original Full transaction and its accepted handover.
+    pub fn check_archived_join_v2(
+        &self,
+        states: (&PalwChainStateV2, &PalwChainStateV2),
+        delta: &PalwStateDeltaV2,
+        frame: AssignmentJournalFrameRow,
+        tx: &Transaction,
+        populated: &[crate::tx::UtxoEntry],
+    ) -> Result<(), PalwStateV2Error> {
+        self.check_populated_data(tx, populated, self.fee).map_err(|_| mismatch())?;
+        if self.origin != frame.header.origin || self.assignment != frame.header.assignment {
+            return Err(mismatch());
+        }
+        let funds = join_image(states, delta, self.before_delta_end, frame)?;
+        crate::palw_positive_assignment_funds_v2::matches_join_funding_tx_v2(&funds, tx).then_some(()).ok_or_else(mismatch)
+    }
+
     /// Compare the actual outputs with every original A tranche, including
     /// the single combined refund and the optional continuation. The input
     /// and fee have already been validated at this same archive boundary.
@@ -168,7 +312,7 @@ impl AssignmentControlBoundaryV2 {
             NativeRowKey::AssignmentJournalHead(self.assignment),
         )?;
         let mut seen = false;
-        visit_entries(delta.point, entries, |start, end| {
+        visit_entries(Some(prefix), delta.point, entries, |start, end| {
             if start != 0 || end != entries.len() || seen {
                 return Err(mismatch());
             }

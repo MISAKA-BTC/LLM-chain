@@ -35,14 +35,10 @@ pub(super) fn check_join_carriage(
     };
     let funding = f.original_outpoint;
     let purpose = RelayFundingPurposeV2::ProverJoin;
-    let output = tx.outputs.get(funding.index as usize).ok_or_else(missing_assignment_history)?;
     if before.read(key).map_err(refusal)?.is_some()
         || prefix.bond(&native_bond(role.bond)).is_none_or(|b| b.pubkey.as_slice() != role.key.as_slice())
-        || funding.transaction.0 != tx.id().as_bytes()
+        || !crate::palw_positive_assignment_funds_v2::matches_join_funding_tx_v2(&f, tx)
         || (require_relay && (f.current_outpoint != Some(funding) || f.last_settlement.is_some()))
-        || f.initial_locked != output.value
-        || crate::mldsa87_primitives::p2pkh_mldsa87_payload(&output.script_public_key)
-            != Some(kaspa_hashes::blake2b_512_address_payload(&role.key))
     {
         return Err(refusal("personal funding or registered key differs at join"));
     }

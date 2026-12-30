@@ -631,6 +631,7 @@ fn marker_owner(
     }
 }
 
+#[cfg(test)]
 pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
     visit_payments(delta, |_, _| Ok(()))
 }
@@ -643,7 +644,7 @@ pub(in crate::palw_state_v2) fn visit_payments(
     delta: &PalwStateDeltaV2,
     visit: impl FnMut(usize, usize) -> Result<(), PalwStateV2Error>,
 ) -> Result<(), PalwStateV2Error> {
-    visit_entries(delta.point, &delta.entries, visit)
+    visit_entries(None, delta.point, &delta.entries, visit)
 }
 
 /// A retained executed prefix ends *between* native events. An incomplete
@@ -655,7 +656,7 @@ pub(in crate::palw_state_v2) fn check_prefix(
     point: PalwBlockContextV2,
     entries: &[PalwDeltaEntryV2],
 ) -> Result<(), PalwStateV2Error> {
-    visit_entries(point, entries, |_, _| Ok(()))?;
+    check_selected_entries(parent, point, entries)?;
     crate::palw_state_v2::positive_assignment_case::source::payments::check_prefix(parent, point, entries)
 }
 
@@ -746,9 +747,30 @@ fn binding_span(
                 _ => return Err(mismatch()),
             }
         }
-        // A J binding needs its own authenticated Join; neither an Open
-        // nor a Case payment may be interpreted as one.
-        (ProverJoin, _) => return Err(mismatch()),
+        (ProverJoin, None) => {
+            // Only the original signed handover can consume the pending R.
+            // Handover::finish checks the two roles and the complete lease.
+            let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: None, new: Some(raw) }) = prefix.last()
+            else {
+                return Err(mismatch());
+            };
+            let NativeRowBody::AssignmentProverFunding(f) = native(key, raw)? else { return Err(mismatch()) };
+            let NativeRowBody::AssignmentJournalFrame(frame) = fresh(0)? else { return Err(mismatch()) };
+            if poster_payment
+                || frame.header.kind != AssignmentJournalEventKindV2::JoinProver
+                || frame.header.assignment != f.assignment
+                || frame.header.origin != b.origin
+                || f.funding_origin != b.origin
+                || f.original_outpoint != c.funding_outpoint
+                || f.original_outpoint != b.original_funding
+                || f.reservation != b.reservation
+                || f.consent.id() != b.original_contract
+            {
+                return Err(mismatch());
+            }
+        }
+        // A rotation needs its own proved payment, never an initial Join.
+        (ProverJoin, Some(_)) => return Err(mismatch()),
     }
     Ok(())
 }
@@ -773,7 +795,41 @@ pub(in crate::palw_state_v2) fn check_frame_head(
     Ok(prior.map(|h| h.origin))
 }
 
+#[inline(never)]
+fn check_join_pair(
+    state: &PalwChainStateV2,
+    key: &[u8],
+    raw: &[u8],
+    following: Option<&PalwDeltaEntryV2>,
+) -> Result<(), PalwStateV2Error> {
+    let NativeRowBody::AssignmentProverFunding(f) = native(key, raw)? else {
+        return Err(mismatch());
+    };
+    let aux = &state.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
+    let funding = f.original_outpoint;
+    let purpose = misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin;
+    let auth = NativeRowKey::FundingRelayAuthorization { funding, purpose }.encode();
+    let custody = NativeRowKey::FundingRelayCustody { funding, purpose }.encode();
+    let present = aux.contains_key(&(KERNEL_AUX_TABLE, auth));
+    let binds = matches!(following, Some(PalwDeltaEntryV2::KernelRouteRow {
+                        table: KERNEL_AUX_TABLE, key, old: Some(_), new: Some(_)
+                    }) if key == &custody);
+    if present != binds || aux.contains_key(&(KERNEL_AUX_TABLE, custody)) != binds {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+pub(in crate::palw_state_v2) fn check_selected_entries(
+    state: &PalwChainStateV2,
+    point: PalwBlockContextV2,
+    entries: &[PalwDeltaEntryV2],
+) -> Result<(), PalwStateV2Error> {
+    visit_entries(Some(state), point, entries, |_, _| Ok(()))
+}
+
 fn visit_entries(
+    state: Option<&PalwChainStateV2>,
     point: PalwBlockContextV2,
     entries: &[PalwDeltaEntryV2],
     mut visit: impl FnMut(usize, usize) -> Result<(), PalwStateV2Error>,
@@ -842,6 +898,14 @@ fn visit_entries(
             kind @ (NativeRowKey::Assignment(_)
             | NativeRowKey::AssignmentRole { .. }
             | NativeRowKey::AssignmentProverFunding { .. }) => {
+                // R must precede F by an accepting block. On either edge
+                // its two keys survive this handover. An omitted binding
+                // must not make an R-backed F look like a legacy Join.
+                if matches!(kind, NativeRowKey::AssignmentProverFunding { .. })
+                    && let Some(state) = state
+                {
+                    check_join_pair(state, key, new.as_deref().ok_or_else(mismatch)?, entries.get(i + 1))?;
+                }
                 join.observe(kind, entry)?;
             }
             NativeRowKey::AssignmentFunding(id) if old.is_some() => {
