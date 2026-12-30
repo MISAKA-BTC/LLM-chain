@@ -254,6 +254,22 @@ fn pending_case_rotation_requires_the_selected_case_reservation_and_a_positive_d
     assert!(longer.retained_case(&rows, &a, &mut 4).is_err());
     replay_registration(&rows, terms, r2).unwrap();
     assert!(replay_registration(&rows, FundingRelayTermsV2 { expected_amount: first.expected_amount, ..terms }, r2).is_err());
+    // The current output is gone. C's original registration still
+    // protects rollback and must cover the Open independently.
+    f.current_outpoint = None;
+    let at = AcceptedOrigin { accepted_daa: 490, ..spend };
+    f.last_settlement = Some(AcceptedMaterial { origin: at, digest: Digest(at.carrier_transaction.0) });
+    for leg in [&mut f.fee, &mut f.capital, &mut f.surplus] {
+        leg.refunded = leg.remaining;
+        leg.remaining = 0;
+    }
+    let mut discharged = rows.clone();
+    insert(&mut discharged, Body::Funding(f));
+    let mut work = 3;
+    open.retained_case(&discharged, &a, &mut work).unwrap();
+    assert_eq!(work, 0);
+    assert_eq!(open.retained_case(&discharged, &a, &mut 2).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(longer.retained_case(&discharged, &a, &mut 3).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     c.reservation.digest.0[0] ^= 1;
     insert(&mut rows, Body::Case(c));
     assert!(replay_registration(&rows, terms, r2).is_err());
@@ -545,7 +561,7 @@ fn full_preflight_requires_the_selected_join_coin_and_literal_registered_unlock(
 
 #[test]
 fn retained_join_requires_a_complete_live_pair_even_after_retirement_but_not_after_discharge() {
-    let PersonalRelay { mut installed, a, mut role, mut f, spend, .. } = personal_relay_prefix();
+    let PersonalRelay { mut installed, a, mut role, f, spend, .. } = personal_relay_prefix();
     let rows = &mut installed.kernel_route.as_mut().unwrap().aux;
     role.retired = true;
     insert(rows, Body::AssignmentRole(role));
@@ -562,6 +578,14 @@ fn retained_join_requires_a_complete_live_pair_even_after_retirement_but_not_aft
     }
     // Only a zero-balance cursor stops requiring the current pair.
     // The separate settlement walk still verifies the actual refunds.
+    discharge_personal_join(rows, f, spend);
+    let mut work = 3;
+    open.retained_joins(rows, &a, 1, &mut work).unwrap();
+    assert_eq!(work, 0);
+    assert_eq!(open.retained_joins(rows, &a, 1, &mut 2).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}
+
+fn discharge_personal_join(rows: &mut PositiveAuxRowsV2, mut f: AssignmentProverFundingRow, spend: AcceptedOrigin) {
     f.current_outpoint = None;
     let at = AcceptedOrigin { accepted_daa: 490, ..spend };
     f.last_settlement = Some(AcceptedMaterial { origin: at, digest: Digest(at.carrier_transaction.0) });
@@ -575,7 +599,22 @@ fn retained_join_requires_a_complete_live_pair_even_after_retirement_but_not_aft
     }
     f.validate_shape().unwrap();
     insert(rows, Body::AssignmentProverFunding(f));
-    open.retained_joins(rows, &a, 1, &mut 1).unwrap();
+}
+
+#[test]
+fn discharged_join_still_checks_the_original_signed_refund_end_until_pair_collection() {
+    let PersonalRelay { mut installed, a, f, spend, .. } = personal_relay_prefix();
+    let rows = &mut installed.kernel_route.as_mut().unwrap().aux;
+    let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
+    let funding = f.original_outpoint;
+    let purpose = RelayFundingPurposeV2::ProverJoin;
+    discharge_personal_join(rows, f, spend);
+    open.retained_joins(rows, &a, 1, &mut 3).unwrap();
+    let longer = AssignmentRelayOpenV2 { refund_before: 501, ..open };
+    assert_eq!(longer.retained_joins(rows, &a, 1, &mut 3).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    let key = NativeRowKey::FundingRelayAuthorization { funding, purpose };
+    rows.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
+    assert_eq!(open.retained_joins(rows, &a, 1, &mut 3).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
 }
 
 #[test]

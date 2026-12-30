@@ -69,6 +69,25 @@ impl AssignmentRelayOpenV2 {
         Ok(Some((r, c)))
     }
 
+    // Reopen the first undertaking when it is no longer the live coin.
+    // A discharged source can still retain both rows for rollback.
+    fn prior_origin(
+        aux: &PositiveAuxRowsV2,
+        purpose: Purpose,
+        original: NativeOutpoint,
+        current: Option<NativeOutpoint>,
+        work: &mut u64,
+    ) -> io::Result<Option<(Authorization, Custody)>> {
+        if current == Some(original) {
+            return Ok(None);
+        }
+        let pair = Self::retained_pair(aux, original, purpose, work)?;
+        if pair.as_ref().is_some_and(|(_, hold)| hold.binding.is_none_or(|b| b.predecessor.is_some())) {
+            return Err(invalid());
+        }
+        Ok(pair)
+    }
+
     // Only a live cursor requires its current pair. Earlier rotations and
     // discharged sources remain subject to their own rollback/GC checks.
     fn live_pair(
@@ -134,7 +153,8 @@ impl AssignmentRelayOpenV2 {
     }
 
     pub(in crate::palw_state_v2) fn retained_case(self, aux: &PositiveAuxRowsV2, a: &AssignmentRow, work: &mut u64) -> io::Result<()> {
-        let AssignmentStatusV2::Consumed { case, .. } = a.status else { return Err(invalid()) };
+        use crate::palw_positive_assignment_funds_v2::{check_bound_initial_case_relay_v2, relay_covers_refund_v2};
+        let AssignmentStatusV2::Consumed { case, result } = a.status else { return Err(invalid()) };
         *work = work.checked_sub(1).ok_or_else(unavailable)?;
         let NativeRowBody::Funding(f) = row(aux, NativeRowKey::Funding(case))? else { return Err(invalid()) };
         if let Some((auth, hold)) = Self::live_pair(
@@ -149,6 +169,22 @@ impl AssignmentRelayOpenV2 {
             *work = work.checked_sub(1).ok_or_else(unavailable)?;
             let NativeRowBody::Case(c) = row(aux, NativeRowKey::Case(case))? else { return Err(invalid()) };
             self.check_case_predecessor_v2(a, &c, &f, &auth, &hold).map_err(|_| invalid())?;
+        }
+        // The structural walk checked the original reservation without
+        // the Open. A longer R2 cannot extend the first payer's signature.
+        if let Some((auth, hold)) = Self::prior_origin(aux, Purpose::CaseC, f.original_outpoint, f.current_outpoint, work)? {
+            hold.check_pair(&auth).map_err(|_| invalid())?;
+            check_bound_initial_case_relay_v2(&auth, a, result, &f).map_err(|_| invalid())?;
+            if auth.payer_key != f.payer_key
+                || !relay_covers_refund_v2(
+                    hold.covered_until_daa(&auth),
+                    auth.policy.rollback_margin_daa,
+                    a.source_consent.budget.retention_until,
+                    Some(self.refund_before),
+                )
+            {
+                return Err(invalid());
+            }
         }
         Ok(())
     }
@@ -191,12 +227,7 @@ impl AssignmentRelayOpenV2 {
             // A longer R2 cannot repair the original personal undertaking.
             // Restore may lack a collected old pair. Full still requires
             // that original in its selected prefix before releasing J.
-            if f.current_outpoint.is_some_and(|point| point != f.original_outpoint)
-                && let Some((auth, hold)) = Self::retained_pair(aux, f.original_outpoint, Purpose::ProverJoin, work)?
-            {
-                if hold.binding.is_none_or(|binding| binding.predecessor.is_some()) {
-                    return Err(invalid());
-                }
+            if let Some((auth, hold)) = Self::prior_origin(aux, Purpose::ProverJoin, f.original_outpoint, f.current_outpoint, work)? {
                 successor::check_bound_join_relay_v2(a, &f, &auth, &hold, Some(self.refund_before)).map_err(|_| invalid())?;
             }
         }
