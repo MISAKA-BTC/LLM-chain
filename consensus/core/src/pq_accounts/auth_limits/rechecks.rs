@@ -116,6 +116,21 @@ pub fn with_source_preparation<T>(reserved: Option<&mut Block>, prepare: impl Fn
     prepare_from(block, Usage::default(), None, prepare)
 }
 
+/// The holder funds either reservation version with exactly one ML-DSA-87
+/// input. Before the coin is selected, price that input in the same operation
+/// as all enrollment attempts. This disposable preview never reserves a real
+/// coin or changes the later source and accepting block reservations.
+pub fn with_schedule_opening_preview<T>(meter: Option<Block>, packet: &[u8], preview: impl FnOnce() -> T) -> io::Result<T> {
+    use crate::palw_state_v2::exec_carrier::control::{RESERVE, RESERVE_V2};
+    let Some(mut block) = meter else { return Ok(preview()) };
+    if !matches!(packet.first_chunk::<8>(), Some(RESERVE | RESERVE_V2)) {
+        return Err(invalid());
+    }
+    let paid = super::palw::price(packet)?.add_checked(Scheme::MlDsa87.cost())?;
+    block.reserve(paid, Declaration::default())?.finish()?;
+    prepare_from(&mut block, paid, None, preview)
+}
+
 /// The accepting mergeset already reserved every physical input. Carry
 /// that cost into the operation ceiling without debiting the block again.
 pub(super) fn with_paid_control<T>(block: &mut Block, tx: &crate::tx::Transaction, admit: impl FnOnce() -> T) -> io::Result<T> {

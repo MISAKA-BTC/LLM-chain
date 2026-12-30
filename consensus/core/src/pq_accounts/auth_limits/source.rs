@@ -784,6 +784,43 @@ mod tests {
     }
 
     #[test]
+    fn schedule_opening_preview_and_paid_replay_count_the_same_payer_before_any_signature_retry() {
+        use crate::pq_accounts::auth_limits::{ChunkBudget, rechecks::signatures, with_schedule_opening_preview};
+        for version in [false, true] {
+            let tx = schedule_source(version);
+            let mut paid = Block::default();
+            paid.reserve_native(&tx).unwrap();
+            // Four seats need four pairs. Failed earlier copies still cost
+            // a pair, so five retransmissions cannot fit with the input.
+            for reads in [8, 16, 17, 18] {
+                let walk = || {
+                    for _ in 0..reads / 2 {
+                        signatures(2)?;
+                    }
+                    signatures(reads % 2)
+                };
+                for _ in 0..2 {
+                    let preview = with_schedule_opening_preview(Some(Block::default()), &tx.payload, walk);
+                    let replay = ChunkBudget::new(paid.clone());
+                    let actual = replay.schedule_control_preparation(&tx, walk);
+                    assert_eq!(preview.is_ok(), reads <= 17);
+                    assert_eq!(preview.is_ok(), actual.is_ok());
+                    if reads <= 17 {
+                        preview.unwrap().unwrap();
+                        actual.unwrap().unwrap();
+                        assert_eq!(replay.into_meter().used(), Scheme::MlDsa87.cost().times(1 + reads as u64).unwrap());
+                    } else {
+                        assert_eq!(replay.into_meter().used(), paid.used());
+                    }
+                }
+                with_schedule_opening_preview(None, &tx.payload, walk).unwrap().unwrap();
+            }
+            let truncated = &tx.payload[..tx.payload.len() - 1];
+            assert!(with_schedule_opening_preview(Some(Block::default()), truncated, || panic!("malformed opening")).is_err());
+        }
+    }
+
+    #[test]
     fn paid_schedule_replays_charge_stale_attempts_and_keep_the_input_in_the_operation_limit() {
         use crate::pq_accounts::auth_limits::{BLOCK_MAX, ChunkBudget, TX_MAX, rechecks::signatures};
         let tx = schedule_source(true);

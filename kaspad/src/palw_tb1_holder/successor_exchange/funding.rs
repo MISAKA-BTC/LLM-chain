@@ -2164,7 +2164,8 @@ impl Exchange {
             // Reprice no expired opening: repeat native TX eligibility (including
             // the protected calendar) after fee selection and before any debit.
             let opening = &prepared.unsigned_transaction().payload;
-            if opening.starts_with(kaspa_consensus_core::palw_state_v2::exec_carrier::control::RESERVE_V2) {
+            use kaspa_consensus_core::palw_state_v2::exec_carrier::control::{RESERVE, RESERVE_V2};
+            if opening.starts_with(RESERVE) || opening.starts_with(RESERVE_V2) {
                 let intent = schedule_reservation_intent(&name).ok_or_else(|| invalid("unnamed SCHEDULE reservation"))?;
                 clock.check(native)?;
                 if native.palw_schedule_reservation_preview(tip, opening)? != Some((assignment, intent)) {
@@ -2295,7 +2296,8 @@ impl CandidateGuard {
 
     pub(in crate::palw_tb1_holder) fn for_packet(packet: &[u8], generation: Option<u64>) -> io::Result<Self> {
         use kaspa_consensus_core::palw_tb1::{common_keys, common_rebootstrap, common_role::handover, vss_public};
-        let clock_bound = [kaspa_consensus_core::palw_state_v2::exec_carrier::control::RESERVE_V2,
+        use kaspa_consensus_core::palw_state_v2::exec_carrier::control::{RESERVE, RESERVE_V2};
+        let clock_bound = [RESERVE, RESERVE_V2,
             kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::TAG, b"TB1SFR01", b"TB1REL03", b"TB1CRT01", b"TB1PCF01", b"TB1CRA01",
             b"TB1CRF01", handover::TAG, handover::authorization::TAG, common_rebootstrap::KEY_BOUND_TAG,
             kaspa_consensus_core::palw_tb1::common_role::intent::JOIN, kaspa_consensus_core::palw_tb1::common_role::intent::WITHDRAW,
@@ -2510,6 +2512,24 @@ mod tests {
             assert_eq!(key.check(&Generation(current)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         }
         assert!(CandidateGuard::for_packet(b"unrelated", None).unwrap().check(&Generation(None)).is_ok());
+    }
+
+    #[test]
+    fn both_schedule_openings_keep_the_quoted_generation_until_dispatch() {
+        use kaspa_consensus_core::palw_state_v2::exec_carrier::control::{CANCEL, RELEASE, RESERVE, RESERVE_V2};
+        struct View(u64);
+        impl ConsensusApi for View {
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(self.0) }
+        }
+        for tag in [RESERVE, RESERVE_V2] {
+            assert!(CandidateGuard::for_packet(tag, None).is_err());
+            let guard = CandidateGuard::for_packet(tag, Some(4)).unwrap();
+            guard.check(&View(4)).unwrap();
+            assert_eq!(guard.check(&View(5)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        for tag in [CANCEL, RELEASE] {
+            assert!(CandidateGuard::for_packet(tag, None).unwrap().0.is_none());
+        }
     }
 
     #[test]
