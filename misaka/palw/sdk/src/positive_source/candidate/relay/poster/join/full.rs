@@ -275,11 +275,15 @@ pub(super) async fn check(
         .await?;
     drop(before);
     if latest.parent == accepting {
+        continuity::across_join(&established.funding, &a.funding, at)?;
         if latest.parent_daa != at.accepted_daa {
             return Err(missing());
         }
     } else {
         let after = Box::pin(registration::after_settlement(client, params, accepting, at.accepted_daa)).await?;
+        let poster = continuity::read(&after, f.assignment)?;
+        continuity::across_join(&established.funding, &poster, at)?;
+        continuity::retained(&poster, at, &a.funding)?;
         if funding(&after, f)?.as_ref() != f {
             return Err(missing());
         }

@@ -53,6 +53,7 @@ fn missing() -> io::Error {
 fn journal(view: &PalwStateCarriageVerifiedV1, assignment: AssignmentId) -> io::Result<PositiveAssignmentRowsV2> {
     let rows = PositiveRowsV2::new(&view.state);
     let a = rows.assignment(assignment).map_err(|_| missing())?;
+    continuity::visible(view, &a.funding)?;
     let keys = view.state.kernel_route_state_v1().ok_or_else(missing)?.aux.len();
     let limit = u64::try_from(keys).map_err(|_| missing())?.min(u64::from(u32::MAX));
     let record = u64::from(u32::MAX) + ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;

@@ -7,7 +7,7 @@ use kaspa_wrpc_client::KaspaRpcClient;
 use misaka_palw_positive_contract::{
     assignment::{
         AssignmentId,
-        rows::{AssignmentSettlementFundingV2, AssignmentSettlementLegV2, AssignmentSettlementRow},
+        rows::{AssignmentFundingRow, AssignmentSettlementFundingV2, AssignmentSettlementLegV2, AssignmentSettlementRow},
     },
     identity::Digest,
     native::NativeRowKey,
@@ -82,9 +82,14 @@ struct RetainedReturn {
 
 // Compare the original refund rows with the current committed journal.
 // Later payments may advance the cursor. They cannot change an old row.
-fn receipt_rows(view: &PalwStateCarriageVerifiedV1, assignment: AssignmentId, expected: Hash64) -> io::Result<RetainedReturn> {
+fn receipt_rows(
+    view: &PalwStateCarriageVerifiedV1,
+    assignment: AssignmentId,
+    expected: Hash64,
+) -> io::Result<(RetainedReturn, Box<AssignmentFundingRow>)> {
     let rows = PositiveRowsV2::new(&view.state);
     let a = rows.assignment(assignment).map_err(|_| missing())?;
+    poster::continuity::visible(view, &a.funding)?;
     let payer = a.funding.authorization.payer;
     let aux = &view.state.kernel_route_state_v1().ok_or_else(missing)?.aux;
     let mut payments = Vec::with_capacity(2);
@@ -119,7 +124,7 @@ fn receipt_rows(view: &PalwStateCarriageVerifiedV1, assignment: AssignmentId, ex
         return Err(missing());
     }
     let evidence = poster::close::selected(view, &a.journal, first.receipt, Some(first.origin))?;
-    Ok(RetainedReturn { status: a.assignment.status, payments, evidence })
+    Ok((RetainedReturn { status: a.assignment.status, payments, evidence }, Box::new(a.funding)))
 }
 
 /// Inspect a specific historical transaction in the caller's current read
@@ -192,7 +197,7 @@ async fn selected(
     }
     committed_assignment_clock(params, &latest, tip, assignment)?;
     let id = AssignmentId(Digest(assignment.as_bytes()));
-    let retained = receipt_rows(&latest, id, expected)?;
+    let (retained, selected_funding) = receipt_rows(&latest, id, expected)?;
     let payment = retained.payments.first().ok_or_else(missing)?.origin;
     let accepting = Hash64::from_bytes(payment.accepting_block.0);
     drop(latest);
@@ -253,7 +258,9 @@ async fn selected(
     // A later settlement can rotate the current cursor again. Reconcile
     // the original two tranches at the first committed post-state only.
     let (after, child_header) = Box::pin(after_with_header(client, params, accepting, payment.accepted_daa)).await?;
-    if receipt_rows(&after, id, expected)? != retained
+    let (posted, paid_funding) = receipt_rows(&after, id, expected)?;
+    poster::continuity::retained(&paid_funding, payment, &selected_funding)?;
+    if posted != retained
         || spend.payment_at(params, &after, &child_header, publication, &signed)? != (payment, registration)
         || &crate::resident_job::live_publication(client, params, publication.selected_block()).await? != publication
     {

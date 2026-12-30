@@ -2,6 +2,7 @@
 //! observation can price an R2, but never replace the native Open, close,
 //! registration carrier or fee replay. No signatures are produced here.
 pub(super) mod close;
+pub(super) mod continuity;
 mod join;
 mod open;
 use super::*;

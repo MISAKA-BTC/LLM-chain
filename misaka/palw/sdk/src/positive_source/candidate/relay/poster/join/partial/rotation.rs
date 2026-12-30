@@ -3,13 +3,13 @@
 use super::super::relay_history::Pair;
 use super::*;
 use kaspa_consensus_core::palw_positive_assignment_funds_v2::{AssignmentLegDebitV2, debit_assignment_leg_v2};
-use misaka_palw_positive_contract::rows::BalanceLeg;
+use misaka_palw_positive_contract::{assignment::rows::AssignmentFundingRow, rows::BalanceLeg};
 
 #[derive(Default)]
 pub(super) struct Trace {
     spent: Vec<Pair>,
     // The exact bound pair committed immediately after the last partial.
-    installed: Option<(Pair, Box<AssignmentProverFundingRow>)>,
+    installed: Option<(Pair, Box<AssignmentProverFundingRow>, Box<AssignmentFundingRow>)>,
 }
 
 // A later receipt may increase the accrued amount. Between two adjacent
@@ -158,11 +158,13 @@ impl Trace {
         group: &[AssignmentSettlementRow],
     ) -> io::Result<()> {
         postings(&before, group, false)?;
+        let poster = continuity::read(&before, latest.assignment)?;
         let mut old = prefix(&before, latest, cursor)?;
         let end = open.map(|o| o.relay.refund_before_daa());
         let previous =
             Box::pin(relay_history::read(client, params, publication, &before, &a.assignment, &old, cursor.debit, end)).await?;
-        if let Some((pair, prior)) = self.installed.take() {
+        if let Some((pair, prior, posted)) = self.installed.take() {
+            continuity::retained(&posted, cursor.at, &poster)?;
             if pair != previous {
                 return Err(missing());
             }
@@ -185,6 +187,12 @@ impl Trace {
         if after.parent_daa != next.at.accepted_daa || full::funding(after, &old)? != old {
             return Err(missing());
         }
+        if view.parent == accepting {
+            continuity::across_join(&poster, &a.funding, next.at)?;
+        } else {
+            let posted = continuity::read(after, latest.assignment)?;
+            continuity::across_join(&poster, &posted, next.at)?;
+        }
         let bound = relay_history::pair(after, next.debit)?.ok_or_else(missing)?;
         if bound.0 != auth || bound.1.binding.is_none_or(|b| b.origin != next.at || b.predecessor != Some(cursor.debit)) {
             return Err(missing());
@@ -193,7 +201,7 @@ impl Trace {
         // The following debit (or finish) verifies the signatures and
         // actual registered carrier once, against this exact bound pair.
         postings(after, group, true)?;
-        self.installed = Some((bound, old));
+        self.installed = Some((bound, old, poster));
         self.spent.push(previous);
         Ok(())
     }
@@ -210,7 +218,8 @@ impl Trace {
         open: Option<open::Original>,
         lines: Vec<AssignmentSettlementRow>,
     ) -> io::Result<Checked> {
-        let current = if let Some((installed, prior)) = self.installed {
+        let current = if let Some((installed, prior, poster)) = self.installed {
+            continuity::retained(&poster, prior.last_settlement.ok_or_else(missing)?.origin, &a.funding)?;
             same_cursor(prior, f)?;
             let point = f.current_outpoint.ok_or_else(missing)?;
             let end = open.map(|o| o.relay.refund_before_daa());
