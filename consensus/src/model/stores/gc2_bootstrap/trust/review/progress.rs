@@ -20,6 +20,7 @@ pub(in crate::model::stores::gc2_bootstrap::trust) enum Progress {
     SelectedHistory,
     Notices,
     PaymentBinding,
+    PaymentReader,
     PaidCommitment,
     Obligations,
     Payments,
@@ -52,7 +53,7 @@ impl Progress {
             Self::CorrectedProfile => "correctedProfileAndVerifier",
             Self::SelectedHistory => "stableSelectedHistory",
             Self::Notices => "originalNoticeReplay",
-            Self::PaidCommitment => "independentPaidCommitmentVerifier",
+            Self::PaymentReader | Self::PaidCommitment => "independentPaidCommitmentVerifier",
             Self::PaymentBinding => "independentPaidOriginals",
             Self::Obligations => "retainedObligationsAndExternalReservations",
             Self::Payments => "originalPaymentEdges",
@@ -74,6 +75,22 @@ impl Progress {
 impl Guard {
     pub(in crate::model::stores::gc2_bootstrap::trust) fn reviewing(&self, progress: Progress) {
         *self.review_progress.lock().unwrap_or_else(|e| e.into_inner()) = progress;
+    }
+
+    // A missing history permit invalidates selected observations, but
+    // cannot supply absent local originals or a missing release reader.
+    pub(in crate::model::stores::gc2_bootstrap::trust) fn awaiting_review_reader(&self) {
+        let mut step = self.review_progress.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(
+            *step,
+            Progress::Originals
+                | Progress::IncompleteOriginal
+                | Progress::PhysicalInputs
+                | Progress::PaymentBinding
+                | Progress::PaymentReader
+        ) {
+            *step = Progress::AwaitReader;
+        }
     }
 
     pub(in crate::model::stores::gc2_bootstrap::trust) fn review_status(&self) -> serde_json::Value {

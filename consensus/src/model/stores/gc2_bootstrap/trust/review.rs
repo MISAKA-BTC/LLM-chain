@@ -375,6 +375,16 @@ pub(crate) fn retained_notice_anchor(params: &Params) -> io::Result<Option<Manif
     Ok(Some(guard.manifest))
 }
 
+// A local inventory is a prerequisite for selected replay. It cannot
+// attest payment, authorize a handoff or supply a substitute commitment.
+struct ReviewInputs {
+    approved: &'static Approved<'static>,
+    originals: sources::Sources,
+    target: ManifestV1,
+    export: ReviewTip,
+    paid: payments::Opening<'static>,
+}
+
 impl Guard {
     fn approval(&self, input: &Request) -> io::Result<&'static Approved<'static>> {
         let record = lookup(APPROVED, self.release, &input.sha256, false)?;
@@ -403,17 +413,25 @@ impl Guard {
         Ok(approved)
     }
 
+    fn review_inputs(&self, input: &Request) -> io::Result<ReviewInputs> {
+        self.reviewing(Progress::Approval);
+        let approved = self.approval(input)?;
+        self.reviewing(Progress::PhysicalInputs);
+        let originals = sources::Sources::capture(self, input, approved)?;
+        self.reviewing(Progress::Originals);
+        let (target, export) = approved.check(self, input)?;
+        self.reviewing(Progress::PaymentBinding);
+        let paid = payments::independent(approved)?;
+        paid.preflight(self, target, export.block)?;
+        Ok(ReviewInputs { approved, originals, target, export, paid })
+    }
+
     pub(super) fn review_originals(&self) -> io::Result<()> {
         let Some(input) = &self.review else { return Ok(()) };
-        self.reviewing(Progress::Approval);
-        let record = self.approval(input)?;
-        self.reviewing(Progress::PhysicalInputs);
-        let originals = sources::Sources::capture(self, input, record)?;
-        self.reviewing(Progress::Originals);
-        let (target, _) = record.check(self, input)?;
+        let ReviewInputs { approved, originals, target, .. } = self.review_inputs(input)?;
         self.reviewing(Progress::RetainedIssuer);
         self.stopped_origin(target)?;
-        originals.confirm(self, input, record)?;
+        originals.confirm(self, input, approved)?;
         self.reviewing(Progress::AwaitReader);
         kaspa_core::warn!(
             "[gc2-bootstrap] recovery originals matched; issuer held pending selected replay and payment reconciliation"
@@ -790,12 +808,7 @@ impl Guard {
     ) -> io::Result<()> {
         let native = reader.api();
         let input = self.review.as_ref().ok_or_else(|| invalid("missing local recovery record"))?;
-        self.reviewing(Progress::Approval);
-        let approved = self.approval(input)?;
-        self.reviewing(Progress::PhysicalInputs);
-        let originals = sources::Sources::capture(self, input, approved)?;
-        self.reviewing(Progress::Originals);
-        let (target, export) = approved.check(self, input)?;
+        let ReviewInputs { approved, originals, target, export, paid } = self.review_inputs(input)?;
         self.reviewing(Progress::CorrectedProfile);
         let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
         // Each verifier is bound to its own release. An old executable
@@ -823,10 +836,7 @@ impl Guard {
         // appointment, C1, accepted position or admissible-parent replay.
         self.reviewing(Progress::Notices);
         let remaining = remediation::recheck(self, approved, target, export.block, cut, params, reader)?;
-        self.reviewing(Progress::PaymentBinding);
-        let paid = payments::independent(approved)?;
-        self.reviewing(Progress::PaidCommitment);
-        let _ = paid.require_verifier()?;
+        self.reviewing(Progress::Payments);
         let replay = paid.replay(self, target, approved, &export, cut, params, reader)?;
         let new_ms = replay.authenticated;
         // An independently approved snapshot cannot override a selected
@@ -848,6 +858,7 @@ impl Guard {
         })?;
         self.reviewing(Progress::PhysicalInputs);
         originals.confirm(self, input, approved)?;
+        self.reviewing(Progress::Obligations);
         if !visited {
             return Err(super::unavailable("review changed across selected replay"));
         }

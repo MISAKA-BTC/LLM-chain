@@ -425,7 +425,7 @@ impl Watch {
     /// is now unavailable or has been replaced.
     pub fn awaiting_selected_reader(self) {
         if self.recovery_requested() {
-            self.0.reviewing(super::review::Progress::AwaitReader);
+            self.0.awaiting_review_reader();
         }
     }
 

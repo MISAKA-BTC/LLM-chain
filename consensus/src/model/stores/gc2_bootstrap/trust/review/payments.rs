@@ -100,9 +100,17 @@ impl<'a> Opening<'a> {
         self.verifier.ok_or_else(|| super::super::unavailable("missing approved paid commitment verifier"))
     }
 
+    // On a stopped reader check that all originals can be opened before
+    // requesting native history. Never run the corrected verifier here.
+    pub(super) fn preflight(self, owner: &Guard, corrected: ManifestV1, export: Hash64) -> io::Result<()> {
+        self.inventory(owner.manifest, corrected, export)?;
+        let _ = self.require_verifier().inspect_err(|_| owner.reviewing(Progress::PaymentReader))?;
+        Ok(())
+    }
+
     // Return the number of direct edges which must remain selected even
     // after a reorg displaces the separately approved physical export.
-    fn recompute(self, old: ManifestV1, corrected: ManifestV1, export: Hash64) -> io::Result<usize> {
+    fn inventory(self, old: ManifestV1, corrected: ManifestV1, export: Hash64) -> io::Result<usize> {
         if (old.digest()?, corrected.digest()?) != (self.key.old, self.key.corrected) {
             return Err(invalid("paid commitment belongs to another reviewed generation"));
         }
@@ -112,7 +120,13 @@ impl<'a> Opening<'a> {
         let path = through_export(old.block, corrected.block, export, self.payments, |_| Ok(()), || {})?;
         let boundary = *path.get(&corrected.block).ok_or_else(|| invalid("missing protected payment position"))?;
         self.prior_external.paid_suffix(self.corrected_external, &path, 0, boundary)?;
-        let paid = self.corrected_external.paid_suffix(installed, &path, boundary, self.payments.len())?;
+        self.corrected_external.paid_suffix(installed, &path, boundary, self.payments.len())
+    }
+
+    fn recompute(self, old: ManifestV1, corrected: ManifestV1, export: Hash64) -> io::Result<usize> {
+        // The final inventory is reconstructed from the selected reader.
+        // Do not reuse a preflight result from the independent originals.
+        let paid = self.inventory(old, corrected, export)?;
         let compute = self.require_verifier()?;
         let observed =
             compute(old, corrected, export, self.payments, self.prior_external, self.corrected_external, self.exported_external)?;
@@ -226,6 +240,60 @@ fn a_paid_pin_needs_an_independent_opening_for_both_issuers_record_and_export() 
         ..separate
     };
     assert!(lookup(&[opening, later], key, h(8)).is_ok());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn stopped_payment_preflight_requires_both_legs_and_the_independent_reader_before_native_replay() {
+    use super::super::tests::local;
+    let temp = kaspa_database::utils::get_kaspa_tempdir();
+    let owner = local(temp.path());
+    owner.seal(true).unwrap();
+    owner.publish_companion().unwrap();
+    let prior = owner.manifest;
+    owner.stop_conflict(prior, ManifestV1 { expires_ms: 19, ..prior }).unwrap();
+    let h = Hash64::from_u64_word;
+    let target = ManifestV1 { block: h(60), generation: 2, previous: owner.operator, ..prior };
+    let export = h(61);
+    let edges = [
+        Edge { parent: prior.block, block: target.block, coinbase: h(62), drain: &[] },
+        Edge { parent: target.block, block: export, coinbase: h(63), drain: &[] },
+    ];
+    let empty = External { locks: &[], payouts: &[] };
+    let opening = Opening {
+        key: Binding {
+            old: owner.operator,
+            corrected: target.digest().unwrap(),
+            record_sha256: "record",
+            generation_sha256: "generation",
+            commitment: h(64),
+        },
+        verifier: Some(|_, _, _, _, _, _, _| panic!("preflight cannot attest payment")),
+        payments: &edges,
+        prior_external: empty,
+        corrected_external: empty,
+        exported_external: Some((export, empty)),
+    };
+    for missing in [
+        Opening { payments: &edges[1..], ..opening },
+        Opening { payments: &edges[..1], ..opening },
+        Opening { exported_external: None, ..opening },
+        Opening { key: Binding { corrected: h(65), ..opening.key }, ..opening },
+    ] {
+        owner.reviewing(Progress::PaymentBinding);
+        assert!(missing.preflight(&owner, target, export).is_err());
+        owner.awaiting_review_reader();
+        assert_eq!(*owner.review_progress.lock().unwrap(), Progress::PaymentBinding);
+    }
+    let missing = Opening { verifier: None, ..opening };
+    assert_eq!(missing.preflight(&owner, target, export).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    owner.awaiting_review_reader();
+    assert_eq!(*owner.review_progress.lock().unwrap(), Progress::PaymentReader);
+    opening.preflight(&owner, target, export).unwrap();
+    owner.reviewing(Progress::IssuerSwitch);
+    owner.awaiting_review_reader();
+    assert_eq!(*owner.review_progress.lock().unwrap(), Progress::AwaitReader);
+    assert!(owner.is_held() && owner.permit().is_err());
 }
 
 #[cfg(test)]
