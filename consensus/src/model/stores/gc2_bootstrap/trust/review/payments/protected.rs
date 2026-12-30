@@ -37,7 +37,7 @@ pub(super) fn check_opened_row(
 // accepting state must agree even if a later receipt already exists.
 pub(super) fn check_reservation(block: Hash64, daa: u64, prior: &v2::LockRow, lock: &v2::LockRow) -> io::Result<()> {
     if block != lock.block || daa != lock.daa || *prior != (v2::LockRow { paid: None, ..*lock }) {
-        return Err(invalid("reaccepted payout differs from its original reservation or clock"));
+        return Err(invalid("payout differs from its original reservation or clock"));
     }
     Ok(())
 }
@@ -103,15 +103,44 @@ impl<'a> Settlements<'a> {
             .flat_map(|(receipt, _)| [receipt.prefix.block, receipt.block])
             .filter(|block| !self.snapshots.contains_key(block))
             .collect();
+        // The paid projection still identifies the original reservation.
+        // On a displaced export only paid rows and locks on the common
+        // prefix survive. Replacements are checked separately below.
+        let retained = || {
+            inherited.iter().flat_map(|origin| {
+                let (rows, selected) = match origin {
+                    Inherited::Selected(rows, _) => (rows, None),
+                    Inherited::Displaced { rows, selected, .. } => (rows, Some(selected)),
+                };
+                rows.payouts.iter().filter(move |row| row.paid.is_some() || selected.is_none_or(|set| set.contains(&row.block)))
+            })
+        };
+        let mut reservations = BTreeSet::new();
+        for row in retained() {
+            if let Some(point) = self.snapshots.get(&row.block) {
+                check_reservation(point.block, point.daa, point.payout(row.request.id()?)?, row)?;
+            } else {
+                reservations.insert(row.block);
+            }
+        }
         let mut groups = BTreeMap::new();
         for path in &self.replayed {
-            if wanted.is_empty() {
+            if wanted.is_empty() && reservations.is_empty() {
                 break;
             }
             for edge in *path {
-                if wanted.remove(&edge.block) {
+                let reservation = reservations.remove(&edge.block);
+                if wanted.remove(&edge.block) || reservation {
                     groups.insert(edge.block, Requests::new());
                 }
+            }
+        }
+        // Only open archived reservations on a retained edge. A matching
+        // request in a later settlement cannot extend the replay window
+        // backwards past the first approved point.
+        for row in retained() {
+            if let Some(group) = groups.get_mut(&row.block) {
+                group.insert(row.request.id()?, OpeningRow::Reservation(row));
             }
         }
         // An obligation still pending at the last shared point can
@@ -171,21 +200,12 @@ impl<'a> Settlements<'a> {
         if groups.is_empty() {
             return Ok(groups);
         }
-        for origin in inherited {
-            let (rows, selected) = match origin {
-                Inherited::Selected(rows, _) => (rows, None),
-                Inherited::Displaced { rows, selected, .. } => (rows, Some(selected)),
-            };
-            for row in rows.payouts {
-                if row.paid.is_none() && selected.is_some_and(|set| !set.contains(&row.block)) {
-                    continue;
-                }
-                let id = row.request.id()?;
-                if let Some((receipt, _)) = self.receipts.get(&id) {
-                    for block in [receipt.prefix.block, receipt.block] {
-                        if let Some(group) = groups.get_mut(&block) {
-                            group.insert(id, OpeningRow::Settlement(row, receipt));
-                        }
+        for row in retained() {
+            let id = row.request.id()?;
+            if let Some((receipt, _)) = self.receipts.get(&id) {
+                for block in [receipt.prefix.block, receipt.block] {
+                    if let Some(group) = groups.get_mut(&block) {
+                        group.insert(id, OpeningRow::Settlement(row, receipt));
                     }
                 }
             }
@@ -208,7 +228,7 @@ impl<'a> Settlements<'a> {
         inherited: &'b [Inherited<'b>],
     ) -> io::Result<BTreeMap<Hash64, (Hash64, u64)>> {
         let mut verified = BTreeMap::new();
-        if self.receipts.is_empty() && self.reaccepted.is_empty() {
+        if self.receipts.is_empty() && self.reaccepted.is_empty() && self.replayed.is_empty() {
             return Ok(verified);
         }
         owner.reviewing(Progress::ProtectedPayments);
@@ -337,6 +357,57 @@ mod tests {
                 assert!(history.plan(&origins, |_, _| panic!()).unwrap().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn reviewed_reservations_reopen_the_original_unpaid_state_only_on_retained_edges() {
+        let h = Hash64::from_u64_word;
+        let (lock, receipt) = payout_fixture();
+        let paid = v2::LockRow { paid: Some(receipt), ..lock };
+        let pending = v2::LockRow { request: v2::Request { nonce: 2, source: h(61), ..lock.request }, ..lock };
+        let detached = v2::LockRow { block: h(62), intent_tx: h(63), ..pending };
+        let earlier = v2::LockRow { request: v2::Request { nonce: 3, source: h(64), ..lock.request }, block: h(65), ..lock };
+        let rows = [paid, pending, earlier];
+        let rejected = [detached];
+        let origins = [
+            Inherited::Selected(External { locks: &[], payouts: &rows }, h(66)),
+            Inherited::Displaced { rows: External { locks: &[], payouts: &rejected }, selected: BTreeSet::new(), through: h(67) },
+        ];
+        let edges = [
+            Edge { parent: h(67), block: lock.block, coinbase: h(68), drain: &[] },
+            Edge { parent: h(67), block: detached.block, coinbase: h(69), drain: &[] },
+        ];
+        let mut history = Settlements::default();
+        history.replayed.extend([&edges[..1], &edges[1..]]);
+        let id = lock.request.id().unwrap();
+        history.observe(id, &paid, receipt).unwrap();
+        let plan = history.plan(&origins, |_, _| panic!()).unwrap();
+        assert_eq!(plan.len(), 1);
+        let requests = &plan[&lock.block];
+        assert_eq!(requests.len(), 2);
+        let read = |row, daa| {
+            check_opening(lock.block, requests, lock.block, h(70), daa, |key| {
+                if key == id {
+                    Ok(row)
+                } else {
+                    assert_eq!(key, pending.request.id()?);
+                    Ok(Some(pending))
+                }
+            })
+        };
+        read(Some(lock), lock.daa).unwrap();
+        assert!(read(Some(lock), lock.daa + 1).is_err());
+        for wrong in [None, Some(paid), Some(v2::LockRow { intent_tx: h(71), ..lock })] {
+            assert!(read(wrong, lock.daa).is_err());
+        }
+
+        let single = [paid];
+        let original = [lock];
+        let origins = [Inherited::Selected(External { locks: &[], payouts: &single }, h(66))];
+        history.snapshots.insert(lock.block, Snapshot { block: lock.block, daa: lock.daa, rows: &original });
+        assert!(history.plan(&origins, |_, _| panic!()).unwrap().is_empty());
+        history.snapshots.get_mut(&lock.block).unwrap().daa += 1;
+        assert!(history.plan(&origins, |_, _| panic!()).is_err());
     }
 
     #[test]
@@ -559,6 +630,16 @@ mod tests {
         let error = ledger.open_payment_points(&owner, Reader::Online(&native), cut, &origins).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(*owner.review_progress.lock().unwrap(), Progress::AcceptedPayments);
+
+        // An approved pending lock on a retained edge needs its original
+        // accepting state even when no receipt has ever been issued.
+        let reservation = [Edge { parent: h(36), block: lock.block, coinbase: h(38), drain: &[] }];
+        let mut unpaid = Settlements::default();
+        unpaid.replayed.push(&reservation);
+        let native = Absent { tip: cut.tip, expected: lock.block };
+        let error = unpaid.open_payment_points(&owner, Reader::Online(&native), cut, &origins).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(*owner.review_progress.lock().unwrap(), Progress::ProtectedPayments);
 
         // A reaccepted request can still be unpaid. An unavailable
         // reservation block must hold the same cold review for retry.
