@@ -233,7 +233,7 @@ impl<'a> History<'a, ()> {
         // cancellation or failure cannot legitimize consuming reservations
         // that were still needed at admission. The poster is not a Join.
         let rows = PositiveRowsV2::new(self.prefix);
-        let limits = extension.check_open(&rooted.assignment, &rows, entries.len().checked_sub(1)?).ok()?;
+        let (limits, terminal) = extension.check_open(&rooted.assignment, &rows, entries.len().checked_sub(1)?).ok()?;
         // Do not allocate or project a closing archive when the selected
         // Open/Join is missing its own native service event. The same
         // pair is checked again on the actual closing prefix.
@@ -257,7 +257,7 @@ impl<'a> History<'a, ()> {
             prefix: self.prefix,
             open: self.open,
             journal: self.journal,
-            phase: AtClose { context, close, fixed, reserved, crossing: None },
+            phase: AtClose { context, close, fixed, reserved, terminal, crossing: None },
         };
         let request = history.full_archive(self.prefix)?;
         request.native_terminal_headroom_v2()?;

@@ -241,9 +241,9 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
     /// original physical profile after the ordinary journal allocation.
     /// Spare capacity is only an upper bound, never a grant of storage.
     pub fn native_terminal_headroom_v2(&self) -> Option<u64> {
-        let reserved = self.history.phase.reserved;
-        self.history.open.terminal_reservation_v2(reserved, self.history.phase.fixed.limits)?;
-        Some(reserved)
+        // first_archive validated the full signed inventory, including
+        // unfilled slots. Only the dedicated reservation is available.
+        Some(self.history.phase.reserved)
     }
 
     /// The writer's closure occupies the first position. Its inventory

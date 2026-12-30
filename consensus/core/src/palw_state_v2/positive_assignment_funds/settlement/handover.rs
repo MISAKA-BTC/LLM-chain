@@ -320,7 +320,7 @@ pub(super) fn check_role(aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>, key: &[u8], raw
             Some(c)
         }
     };
-    super::super::successor::selected_work(&a, &join, a.prover_consent.max_attempts, case.as_ref(), role.origin)
+    super::super::successor::selected_work(&a, &join, a.prover_consent.max_attempts, case.as_ref(), role.origin, get)
         .map_err(|_| mismatch())?;
     role.authenticate(&a).map_err(|_| mismatch())
 }

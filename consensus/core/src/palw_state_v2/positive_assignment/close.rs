@@ -622,8 +622,8 @@ impl NativeAssignmentRulesV2 {
                     self.positive_policy().max_attempts,
                     None,
                     c.origin(),
-                )
-                .map_err(refusal)?;
+                    |_| Err(missing_assignment_history()),
+                )?;
                 // The cooperative profile also needs the original registered
                 // key and F output. Only RequiresR has a prior relay pair.
                 let after = records[index + 1].carriage().prefix_state().map_err(|_| missing_assignment_history())?;

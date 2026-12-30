@@ -716,6 +716,9 @@ pub(in crate::palw_state_v2) struct AtClose<'a> {
     close: AcceptedMaterial,
     context: &'a PalwBlockContextV2,
     fixed: metadata::Originals<'a>,
+    // Recomputed from the original Open on every restore. The spendable
+    // prefix excludes later Joins and cannot define physical headroom.
+    terminal: crate::palw_positive_assignment_material_v2::AssignmentTerminalEstimateV2,
     crossing: Option<metadata::selection::Crossing>,
     reserved: u64,
 }
@@ -1024,7 +1027,6 @@ impl History<'_> {
         {
             return None;
         }
-        let plan = self.open.terminal_reservation_v2(self.phase.reserved, self.phase.fixed.limits)?;
         let p = &self.open.assignment_policy;
         let h = AssignmentLiabilityHorizonV2::derive(
             &row.bundle,
@@ -1208,7 +1210,7 @@ impl History<'_> {
             &frozen,
             &self.phase.fixed,
         )?;
-        closure.check_terminal_plan(&plan)?;
+        closure.check_terminal_plan(&self.phase.terminal)?;
         inspect(closed, &completed, candidate, frozen, closure)
     }
 }

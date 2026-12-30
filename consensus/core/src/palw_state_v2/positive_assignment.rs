@@ -1251,8 +1251,9 @@ impl TransitionBuilder<'_> {
         } else {
             None
         };
-        let work =
-            selected_work(row, consent, rules.positive_policy().max_attempts, case.as_ref(), action.origin()).map_err(refusal)?;
+        let work = selected_work(row, consent, rules.positive_policy().max_attempts, case.as_ref(), action.origin(), |key| {
+            Ok(PositiveRowsV2::new(&self.state).read(key).map_err(refusal)?.ok_or_else(missing_assignment_history)?.body)
+        })?;
         self.require_absent_assignment_key_v2(NativeRowKey::AssignmentRole {
             assignment: id,
             role: AssignmentRoleV2::Prover,
