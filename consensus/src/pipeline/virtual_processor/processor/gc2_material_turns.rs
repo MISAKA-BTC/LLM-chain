@@ -12,6 +12,9 @@ use kaspa_consensus_core::{
 use kaspa_database::prelude::StoreError;
 use std::{collections::BTreeMap, sync::atomic::Ordering};
 
+#[path = "gc2_material_turn_checkpoint.rs"]
+mod checkpoint;
+
 type Key = (Hash64, u32);
 type At = (Hash64, u64);
 type Lease = Option<NativeDemandLeaseV1>;
@@ -33,6 +36,7 @@ struct Input {
     last: u64,
     live: bool,
     next: Option<Key>,
+    checkpoint_creation: Option<u64>,
     lease: Lease,
 }
 
@@ -69,7 +73,8 @@ impl Pending {
         }
         let mut unresolved = false;
         for (point, gross) in points.into_iter().zip(amounts) {
-            let mut input = Input { payer, gross, first: at, last: at.1, live: false, next: None, lease: None };
+            let mut input =
+                Input { payer, gross, first: at, last: at.1, live: false, next: None, checkpoint_creation: None, lease: None };
             if let Some(coin) = read(&point)? {
                 if !input.matches(&coin) {
                     return Err(invalid("funded supplier turn differs from the selected coin"));
@@ -196,14 +201,22 @@ pub(super) fn check(
             if link.block() != at.0 || parent == at.0 {
                 return Err(invalid("supplier debit left the selected path"));
             }
-            vp.reopen_debits_v3(
+            if let Err(error) = vp.reopen_debits_v3(
                 link,
                 at.1,
                 None,
                 &mut pending,
                 |p, removed, point, coin| p.rewind(at.1, removed, point, coin),
                 Pending::finish_edge,
-            )?;
+            ) {
+                if checkpoint::missing_delta(&error, at.0)
+                    && let Some(older) = checkpoint::reopen(vp, &mut pending, at)?
+                {
+                    at = older;
+                    continue;
+                }
+                return Err(error);
+            }
             at = (parent, vp.headers_store.get_daa_score(parent).map_err(reader_store_io_error)?);
         }
         pending.finish()
