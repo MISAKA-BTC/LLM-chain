@@ -2692,3 +2692,16 @@ kaspadの既定機能にevmが含まれ、DEVNET_PARAMSはDAA 0発効。非搭�
 * R05・R17。dbdbd02477。独立審査時点で未払の依頼が復帰後に決済された場合、選択確定前に実受理点と取込以後の署名位置を照合。欠落・不一致は両発行元を停止。候補破棄時は判定も破棄。回帰 `live_recovered_writer_opens_only_new_receipts_and_their_selected_signatures`、`live_recovery_groups_new_payments_by_actual_block_and_discards_partial_plans`。配布、承認、独立原本の実データと原因別の解除条件が残る。
 
 e10ec3a166からRust 20ファイル +804/−155、新規回帰8件、既存1件拡張。新たな資産台帳、UTXO種別、署名形式、DB・wire変更なし。構文確認はLLMarket Rust 1029、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。既存のAGENTS.md変更を保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。型検査、ビルド、回帰実行・実動、R19独立監査、R63資源実測、R66性能は①へ引継ぎ。公開署名、資金操作、配備、push、公開発効なし。
+
+<a id="handoff228"></a>
+## 第228回　登録料金のPruned同期と剪定中断後の再開
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。[①の全46項目と追加手順](t13-recovery-closure-drill.md#funds228)。新規Genesisの通常経路に限定し、T12の移行・旧契約の権限変更なし。
+
+* R01系9行、0a33203c29。従来のPALWスナップショットにはop14の署名2行と料金ダイジェストがあるが、空の同期先で必要な実料金の内訳がなかった。PruningPointPalwStateMessageに任意のrelayCharges（14）を1フィールド追加。圧縮・行ストリームの最終応答に、登録キー順で元の4金額を各32バイト、合計最大2 MiBまで付加。既存の送信量・復号量の上限にも含める。登録本文は重複送信せず、検査済みの2行から同じbytesを組み立てる。PQ前身、旧非圧縮応答、途中のchunk、取得不可の通知には混入不可。
+* 受信側は同じimport sessionでヘッダの確定値と復元行を検査し、各料金のダイジェスト、既存原本、署名対、実DB quotaを確認。tip・snapshot・既存登録原本を同じバッチで保存する。UTXO取込完了まで不安定状態を維持。旧応答ではローカルの元料金が必須。剪定途中の再起動では、まだ完了していない保持点をGC許可に使わず、登録2行と保存料金から欠けた重複本文だけを再構成。登録権・支払・残高は作らない。通常のGC条件に変更なし。
+* 新規回帰 `relay_snapshot_admits_exact_partitions_without_peer_supplied_counts`、`relay_fee_sidecar_shares_wire_and_decoded_limits_with_the_snapshot`。既存 `positive_initial_relay_burns_once_through_the_native_node` に空DB・異なる内訳・中断・再試行・回収後復元を追加。通信側は `rfc37_real_peer_serves_bounded_chunks_and_imports_the_same_native_state`、`rfc37_real_peer_wrong_preimage_stops_before_requesting_the_next_chunk`、`rfc37_malformed_unavailable_reply_cannot_trigger_a_codec_downgrade` を拡張。通信fixtureの合成料金は送受信だけを検査する。未完はAssignmentとCaseの独立journal再取得、A・Jの署名済み目録・期間末の再提示・終端枠と実支払までの接続。
+* R06系5行、26af0b974e。承認が剪定済みで初Publishと終端が保存範囲ならretained_suppliersから入金・実支払履歴へ戻る。承認・C1の失われたBlueを補わず、同じ位置のFirstは親まで調べる。回帰 `pruned_supplier_approval_still_reopens_the_first_publish_above_the_pinned_floor`、`pruned_approval_keeps_retained_certificate_cut_separate_from_publication`。原本不足時は保留。全期間の保管履行・失権の署名原本、保管料払出し・返金が残る。
+* R05・R17、b757232f58。起動前の通知審査で同一の取込・選択世代を照合して長い履歴を分割読取。再検査は読取に限定。回帰 `cold_notice_reacquires_both_routes_and_accepts_only_a_complete_replay_on_one_cut`、`retained_notice_header_preserves_resource_holds_without_retrying_other_failures`。実配布・独立承認・既払原本、原因別の解除が残る。
+
+74941af903からRust 20ファイル +811/−84、proto 1ファイル +4。新規回帰6件。既存のDBキー・料金形式・署名・UTXOを使用。構文確認はLLMarket Rust 1036、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。messages.protoとその参照をprotocで構文確認。Studio 867deae。既存AGENTS.md変更は保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。型検査・ビルド・回帰実行・両IBD実動、EVM非搭載の全経路、R19独立監査・R63資源実測・R66性能は①が判定する。公開署名、資金操作、配備、push、発効なし。
