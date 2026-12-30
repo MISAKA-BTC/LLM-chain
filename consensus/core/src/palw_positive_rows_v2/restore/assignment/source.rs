@@ -207,12 +207,19 @@ impl Reader<'_> {
             .take_while(|((table, key), _)| *table == KERNEL_AUX_TABLE && key.starts_with(&prefix))
             .count();
         add(&mut self.report.reference_reads, u64::try_from(n).map_err(|_| ContractError::Budget)?)?;
+        // The latest request may be pending or fully overlap an older
+        // duty. In both cases it still occupies one native carrier. Append
+        // these first: the 3-Event nonce allowance above covers growth for
+        // each union, then the exact additional reservation per receipt.
         let mut events = Vec::new();
+        self.assigned_unions(u, last, cutoff, |row| {
+            FundingCarriers::append(&mut events, (row.union.origin, Action::Request(row.kind, row.source)))
+        })?;
         events.try_reserve_exact(n.checked_mul(3).ok_or(ContractError::Budget)?).map_err(|_| ContractError::Budget)?;
         let mut debits = Vec::new();
         debits.try_reserve_exact(n).map_err(|_| ContractError::Budget)?;
         // Only the logical length is part of replay. Allocators may round
-        // capacity up, and the immutable key range bounds pushes to n.
+        // capacity up; at most 3 events and one debit follow per receipt.
         let mut unpaid = 0u64;
         let f = self.visit_sources(u, provider, |r, paid| {
             if r.response.origin.accepted_daa >= cutoff
@@ -467,10 +474,11 @@ mod tests {
         let check = |aux: &PositiveAuxRowsV2| audit(aux, 2, u64::MAX);
         aux.extend([write(receipt(1, event(12))), write(receipt(2, event(11)))]);
         assert!(matches!(check(&aux), Err(PositiveRowErrorV2::MissingRequiredRow)));
-        for n in [9, 10, 14] {
+        for n in [9, 10, 11, 12, 14] {
             aux.extend([write(NativeRowBody::SourceUnion(SourceUnionRow { union: event(n), ..requested(u.case, 2) }))]);
-            // A later overlap does not replace either original response duty.
-            assert_eq!(check(&aux).is_ok(), n >= 10);
+            // A later overlap does not replace either original response
+            // duty or occupy its response transaction.
+            assert_eq!(check(&aux).is_ok(), matches!(n, 10 | 14));
         }
         check(&aux).unwrap();
         assert!(audit(&aux, 1, u64::MAX).is_err());
@@ -486,6 +494,49 @@ mod tests {
             aux.extend([write(receipt(2, event(11)))]);
             check(&aux).unwrap();
         }
+    }
+
+    #[test]
+    fn pending_union_keeps_its_own_request_position_without_receipts() {
+        let (_, result, _, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let u = AssignmentUseRow {
+            assignment: AssignmentId(d(9)),
+            case: f.consent.case,
+            result: result.result.id(),
+            origin: f.funding_origin,
+            binding: AcceptedMaterial { origin: f.funding_origin, digest: d(12) },
+        };
+        f.last_settlement = None;
+        let first = requested(u.case, 0);
+        let next = SourceUnionRow { source: d(6), union: event(11), ..first };
+        let check = |other| {
+            let mut aux = PositiveAuxRowsV2::new();
+            let mut put = |body| {
+                let row = NativeRowValue::new(body).unwrap();
+                aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
+            };
+            put(NativeRowBody::Funding(f.clone()));
+            put(NativeRowBody::SourceUnion(first));
+            put(NativeRowBody::SourceUnion(other));
+            Reader { aux: &aux, report: PositiveRestoreReportV2::default() }.assigned_source_payments(
+                &u,
+                PrincipalId(d(6)),
+                0,
+                event(12).origin,
+                u64::MAX,
+                &mut FundingCarriers::default(),
+            )
+        };
+        check(next).unwrap();
+        assert!(check(SourceUnionRow { union: first.union, ..next }).is_err());
+        assert!(check(SourceUnionRow { kind: SourceKind::ArtifactInventory, ..first }).is_err());
+        let mut moved = next;
+        moved.union.origin.accepted_tx_ordinal = first.union.origin.accepted_tx_ordinal;
+        assert!(check(moved).is_err());
+        let mut reused = first.union;
+        reused.origin.accepted_tx_ordinal = next.union.origin.accepted_tx_ordinal;
+        assert!(check(SourceUnionRow { union: reused, ..next }).is_err());
+        check(next).unwrap();
     }
 
     #[test]
@@ -578,6 +629,12 @@ mod tests {
         f.last_settlement = Some(event(60));
         f.current_outpoint = Some(coin(60, 1));
         insert(&mut aux, NativeRowBody::Funding(f.clone()));
+        // A fully overlapping request still has to be a different
+        // transaction from every prior payment, including a middle spend.
+        for n in [40, 41, 10] {
+            insert(&mut aux, NativeRowBody::SourceUnion(SourceUnionRow { union: event(n), ..requested(u.case, 5) }));
+            assert_eq!(check(&aux).is_ok(), n != 40);
+        }
         // An otherwise connected chain must end inside this Case journal.
         assert!(at(&aux, event(59).origin).is_err());
         let shifted = AcceptedOrigin { accepted_tx_ordinal: 61, ..event(60).origin };
