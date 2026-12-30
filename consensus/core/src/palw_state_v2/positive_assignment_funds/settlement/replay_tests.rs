@@ -333,6 +333,18 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     let check = |prefix: &PalwChainStateV2, d: &PalwStateDeltaV2, b: AssignmentControlBoundaryV2| {
         b.check_archived_assignment_debit_v2((prefix, &confirmed), d, (frame, None), &tx, &populated, None)
     };
+    let before = crate::palw_positive_rows_v2::PositiveRowsV2::new(&parent).assignment(quoted.assignment).unwrap();
+    let posted = |state, tx: &crate::tx::Transaction, fee| quoted.posted_return(state, &before, tx, &populated, fee);
+    assert_eq!(posted(&confirmed, &tx, 10).unwrap(), event);
+    assert_eq!(posted(&replayed, &tx, 10).unwrap(), event);
+    assert!(posted(&reverted, &tx, 10).is_err());
+    assert!(posted(&confirmed, &tx, 9).is_err());
+    assert!(posted(&confirmed, &changed, 3).is_err());
+    for entry in &delta.entries[..4] {
+        let mut torn = confirmed.clone();
+        apply_delta_entry(&mut torn, entry, true).unwrap();
+        assert!(posted(&torn, &tx, 10).is_err());
+    }
     assert!(quote(&confirmed, now).is_err());
     assert!(quoted.check_draft(&confirmed, now, &tx, &populated, 10).is_err());
     assert_eq!(quoted.check_draft(&reverted, now, &tx, &populated, 10).unwrap(), successor);

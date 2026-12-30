@@ -212,6 +212,83 @@ impl PalwChainStateV2 {
 }
 
 impl UnusedAssignmentRefundQuoteV2 {
+    /// Reconcile an observed first return with its pre-spend account.
+    /// This is not admission. The caller must also authenticate the signed
+    /// carrier at the returned position and the selected parent state.
+    pub fn posted_return(
+        &self,
+        state: &PalwChainStateV2,
+        before: &crate::palw_positive_rows_v2::assignment::PositiveAssignmentRowsV2,
+        tx: &Transaction,
+        entries: &[crate::tx::UtxoEntry; 2],
+        fee: u64,
+    ) -> Result<AcceptedOrigin, PalwStateV2Error> {
+        let rows = PositiveRowsV2::new(state);
+        let current = rows.assignment(self.assignment).map_err(refusal)?;
+        let last = current.funding.last_settlement.ok_or_else(missing_assignment_history)?;
+        let journal = &before.journal;
+        let read = |ordinal| {
+            let key = NativeRowKey::AssignmentJournalFrame { assignment: self.assignment, ordinal };
+            let Some(NativeRowBody::AssignmentJournalFrame(frame)) = rows.read(key).map_err(refusal)?.map(|v| v.body) else {
+                return Err(missing_assignment_history());
+            };
+            Ok(frame)
+        };
+        let closed = read(journal.next_ordinal.checked_sub(1).ok_or_else(missing_assignment_history)?)?;
+        closed.validate_shape().map_err(refusal)?;
+        let frame = read(journal.next_ordinal)?;
+        let mut expected = before.assignment.clone();
+        expected.last_event = last.origin;
+        let f = &before.funding;
+        if before.use_row.is_some()
+            || current.use_row.is_some()
+            || expected != current.assignment
+            || expected.status != self.status
+            || f.last_settlement.is_some()
+            || f.current_outpoint != Some(f.original_outpoint)
+            || self.debit != crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(f.original_outpoint)
+            || self.worker != f.worker.remaining
+            || self.surplus != f.surplus.remaining
+            || self.recipient.as_bytes() != f.authorization.refund_payload.0
+            || before.assignment.last_event != journal.origin
+            || self.receipt.origin != journal.origin
+            || self.receipt != closed.payload
+            || closed.header.id() != journal.last_frame
+            || close_status(closed.header.kind, closed.header.origin.accepted_daa, expected.bundle.terms.result_before_daa)?
+                != self.status
+            || frame.header.kind != AssignmentJournalEventKindV2::Settlement
+            || frame.payload != last
+            || frame.append_to(Some(journal), self.before_daa).map_err(refusal)? != current.journal
+            || last.origin.carrier_transaction.0 != tx.id().as_bytes()
+            || last.origin.event_ordinal != 0
+            || self.partial_payload()? != tx.payload
+        {
+            return Err(refusal("selected payment changed the unused return or its close"));
+        }
+        super::super::positive_assignment_funds::check_partial_window_v2(self.receipt, last.origin.accepted_daa, self.before_daa)?;
+        // Bound the comparison to the observed record and journal length.
+        // Only the native writer may apply the original admission limits.
+        let plan = qualify_unconsumed_assignment_refund_v2(
+            f.clone(),
+            self.receipt,
+            tx,
+            &[entries[0].amount, entries[1].amount],
+            last.origin.accepted_daa,
+            u64::from(frame.header.payload_bytes),
+            u32::try_from(current.journal.next_ordinal).map_err(refusal)?,
+        )
+        .map_err(refusal)?;
+        plan.check_populated_debit_v2(tx, entries, fee).map_err(refusal)?;
+        if plan.returned_now != self.returned
+            || plan.continued_now != self.continued
+            || plan.project_funding_v2(last).map_err(refusal)? != current.funding
+        {
+            return Err(refusal("selected refund or its protected continuation differs"));
+        }
+        check_return_postings(state, &plan, last)?;
+        Ok(last.origin)
+    }
+
     /// Cooperative return only. The accepted close is the sole receipt.
     /// This can never be the empty Full carrier signed by the relay.
     pub fn partial_payload(&self) -> Result<Vec<u8>, PalwStateV2Error> {
@@ -267,6 +344,44 @@ impl UnusedAssignmentRefundQuoteV2 {
         state.check_assignment_debit_points_v2(tx, Some(next))?;
         Ok(next)
     }
+}
+
+fn check_return_postings(
+    state: &PalwChainStateV2,
+    plan: &AssignmentSpendPlanV2,
+    last: misaka_palw_positive_contract::rows::AcceptedMaterial,
+) -> Result<(), PalwStateV2Error> {
+    let rows = PositiveRowsV2::new(state);
+    let id = plan.old.assignment;
+    // In this journal the first return follows only Open, joins and
+    // Cancel/Expire. Worker and surplus share one output but must keep
+    // separate, consecutive row identities and distinct once markers.
+    let route = state.kernel_route_state_v1().ok_or_else(missing_assignment_history)?;
+    exact_unused_payment_count(state, id, plan.authorization.dues.len())?;
+    for (ordinal, due) in plan.authorization.dues.iter().enumerate() {
+        let key = NativeRowKey::AssignmentSettlement { assignment: id, leg: due.kind, party: due.party, ordinal: ordinal as u64 };
+        let Some(NativeRowBody::AssignmentSettlement(payment)) = rows.read(key).map_err(refusal)?.map(|v| v.body) else {
+            return Err(missing_assignment_history());
+        };
+        let once = due.obligation(&plan.old)?;
+        if payment.funding != AssignmentSettlementFundingV2::Poster
+            || payment.assignment != id
+            || payment.ordinal != ordinal as u64
+            || payment.leg != due.kind
+            || payment.party != due.party
+            || payment.once.origin != last.origin
+            || payment.origin != last.origin
+            || payment.amount != due.amount
+            || payment.recipient != due.recipient
+            || payment.receipt != due.receipt
+            || Some(payment.debit) != plan.old.current_outpoint
+            || payment.once.digest.0 != once.id_v1()
+        {
+            return Err(refusal("unused return does not match the original payment ordinal"));
+        }
+        super::super::positive_assignment_funds::validate_assignment_once_reference_v2(&route.aux, &payment).map_err(refusal)?;
+    }
+    Ok(())
 }
 
 fn check_first_return(
@@ -561,30 +676,7 @@ impl NativeAssignmentRulesV2 {
         if plan.accepted_funding_row_v2(&frame, view.payload()).map_err(refusal)? != current.funding {
             return Err(refusal("unused return changed continuation, reserved balances or source"));
         }
-        // In this journal the first return follows only Open, joins and
-        // Cancel/Expire. Worker and surplus share one output but must keep
-        // separate, consecutive row identities and distinct once markers.
-        let route = state.kernel_route_state_v1().ok_or_else(missing_assignment_history)?;
-        exact_unused_payment_count(state, id, plan.authorization.dues.len())?;
-        for (ordinal, due) in plan.authorization.dues.iter().enumerate() {
-            let key = NativeRowKey::AssignmentSettlement { assignment: id, leg: due.kind, party: due.party, ordinal: ordinal as u64 };
-            let Some(NativeRowBody::AssignmentSettlement(payment)) = rows.read(key).map_err(refusal)?.map(|v| v.body) else {
-                return Err(missing_assignment_history());
-            };
-            let once = super::super::positive_assignment_funds::obligation(&plan.old, due)?;
-            if payment.funding != AssignmentSettlementFundingV2::Poster
-                || payment.origin != last.origin
-                || payment.amount != due.amount
-                || payment.recipient != due.recipient
-                || payment.receipt != due.receipt
-                || Some(payment.debit) != plan.old.current_outpoint
-                || payment.once.digest.0 != once.id_v1()
-            {
-                return Err(refusal("unused return does not match the original payment ordinal"));
-            }
-            super::super::positive_assignment_funds::validate_assignment_once_reference_v2(&route.aux, &payment).map_err(refusal)?;
-        }
-        Ok(())
+        check_return_postings(state, &plan, last)
     }
 
     pub(in crate::palw_state_v2) fn qualify_unconsumed_return_v2(

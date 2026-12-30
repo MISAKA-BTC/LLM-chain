@@ -43,6 +43,21 @@ pub fn committed_assignment_refund_quote(
     selected: &RpcHeader,
     assignment: Hash64,
 ) -> io::Result<UnusedAssignmentRefundQuoteV2> {
+    let now = committed_assignment_clock(params, view, selected, assignment)?;
+    let quote = unused_assignment_refund_quote_v2(&view.state, AssignmentId(Digest(assignment.as_bytes())), now)
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    if quote.receipt.origin.accepted_daa > view.parent_daa {
+        return Err(changed());
+    }
+    Ok(quote)
+}
+
+pub(crate) fn committed_assignment_clock(
+    params: &Params,
+    view: &PalwStateCarriageVerifiedV1,
+    selected: &RpcHeader,
+    assignment: Hash64,
+) -> io::Result<u64> {
     let now = quote_clock(selected, view.parent, view.parent_daa, view.committed_root)?;
     if assignment == Hash64::default()
         || view.state.last_point().map(|p| (p.block, p.daa_score)) != Some((view.parent, view.parent_daa))
@@ -54,12 +69,7 @@ pub fn committed_assignment_refund_quote(
     if opening.inner_root != view.state_root || opening.committed_root() != view.committed_root {
         return Err(changed());
     }
-    let quote = unused_assignment_refund_quote_v2(&view.state, AssignmentId(Digest(assignment.as_bytes())), now)
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    if quote.receipt.origin.accepted_daa > view.parent_daa {
-        return Err(changed());
-    }
-    Ok(quote)
+    Ok(now)
 }
 
 /// Only the first three variants reflect a complete read in this generation.

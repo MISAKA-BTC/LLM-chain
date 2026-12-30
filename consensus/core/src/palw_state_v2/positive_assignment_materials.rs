@@ -1261,7 +1261,7 @@ mod settlement_tests {
             rows::AcceptedMaterial,
         };
         let due = &plan.authorization.dues[0];
-        let once = super::super::positive_assignment_funds::obligation(&funding, due).unwrap();
+        let once = due.obligation(&funding).unwrap();
         let marker = PalwSettlementOnceRowV1 {
             version: PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
             obligation: once,

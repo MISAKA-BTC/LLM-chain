@@ -2383,6 +2383,12 @@ impl AssignmentSpendPlanV2 {
         {
             return Err(AssignmentFundsErrorV2::Payload);
         }
+        self.project_funding_v2(accepted)
+    }
+
+    /// Arithmetic projection only. Native admission separately checks
+    /// the frame envelope and exact pre-event boundary above.
+    pub(crate) fn project_funding_v2(&self, accepted: AcceptedMaterial) -> Result<AssignmentFundingRow, AssignmentFundsErrorV2> {
         let mut new = self.old.clone();
         new.worker = self.new.worker;
         new.fee = self.new.fee;

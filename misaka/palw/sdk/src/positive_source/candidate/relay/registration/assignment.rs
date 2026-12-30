@@ -2,8 +2,10 @@
 //! the original poster deposit nor one of the two inputs of the op12.
 use super::*;
 use crate::positive_source::assignment::{VirtualCoins, observed_virtual_coins};
+use kaspa_consensus_core::palw_positive_rows_v2::{PositiveRowsV2, assignment::PositiveAssignmentRowsV2};
 use kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1;
 use kaspa_rpc_core::RpcHeader;
+use misaka_palw_positive_contract::rows::AcceptedOrigin;
 
 pub struct AssignmentRegistrationPlan {
     terms: FundingRelayTermsV2,
@@ -168,6 +170,11 @@ impl SavedAssignmentRegistration<'_> {
 /// this signing request. This still confers no writer or submission grant.
 pub struct AssignmentRefundSpend {
     draft: AssignmentRefundDraft,
+    before: Box<PositiveAssignmentRowsV2>,
+    spend_fee: u64,
+    registration: Transaction,
+    registration_coin: UtxoEntry,
+    registration_cap: u64,
     storage: u64,
     key: [u8; PUBKEY_BYTES],
 }
@@ -182,6 +189,73 @@ impl AssignmentRefundSpend {
             return Err(invalid());
         }
         Ok(execution::partial_hashes(&self.draft.spend, &self.draft.debit_entry, &self.draft.fee_entry))
+    }
+
+    /// Require the selected first return, each nonempty refund tranche
+    /// and the same paid successor. A missing UTXO is never a receipt.
+    /// Repeat on a new publication. This does not claim finality.
+    pub async fn selected_payment(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        view: &PalwStateCarriageVerifiedV1,
+        selected: &RpcHeader,
+        publication: &PositionPublication,
+        signed: &Transaction,
+    ) -> io::Result<AcceptedOrigin> {
+        use crate::positive_source::assignment::committed_assignment_clock;
+        use kaspa_consensus_core::palw_state_v2::bound_poster_relay_v2;
+        let q = &self.draft.quote;
+        let id = Hash64::from_bytes(q.assignment.0.0);
+        committed_assignment_clock(params, view, selected, id)?;
+        let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        if self.draft.successor.contract_network.0 != network.as_bytes()
+            || !publication.matches_params(params)
+            || publication.selected_block() != selected.hash
+            || publication.selected_daa().is_some_and(|daa| daa != selected.daa_score)
+        {
+            return Err(unavailable());
+        }
+        self.verify_payer_spend(signed)?;
+        let origin = q
+            .posted_return(
+                &view.state,
+                &self.before,
+                signed,
+                &[self.draft.debit_entry.clone(), self.draft.fee_entry.clone()],
+                self.spend_fee,
+            )
+            .map_err(|_| unavailable())?;
+        if origin.accepted_daa > view.parent_daa {
+            return Err(unavailable());
+        }
+        let current = PositiveRowsV2::new(&view.state).assignment(q.assignment).map_err(|_| unavailable())?;
+        let (auth, mut custody) =
+            bound_poster_relay_v2(&view.state, &current.assignment, &current.funding).map_err(|_| unavailable())?;
+        poster::selected_pair(params, &auth, &custody, &self.key, view.parent_daa)?;
+        let binding = custody.binding.take().ok_or_else(unavailable)?;
+        if binding.origin != origin
+            || binding.predecessor != Some(self.before.funding.original_outpoint)
+            || auth.terms != self.draft.successor
+            || auth.quote != self.draft.metadata
+        {
+            return Err(unavailable());
+        }
+        let saved = SavedAssignmentRegistration {
+            signed: &self.registration,
+            entry: &self.registration_coin,
+            gross_cap: self.registration_cap,
+        };
+        poster::reopen(client, params, publication, auth.origin, |tx| {
+            funding_relay_carrier_matches_v2(&custody.registration_body(&auth), &tx.payload)
+                && saved.check(params, &auth, &custody, tx, q.debit, self.draft.spend.inputs[1].previous_outpoint).is_ok()
+        })
+        .await?;
+        poster::reopen(client, params, publication, origin, |tx| signed == tx && tx.mass() == self.storage).await?;
+        if &crate::resident_job::live_publication(client, params, selected.hash).await? != publication {
+            return Err(unavailable());
+        }
+        Ok(origin)
     }
 
     pub fn verify_payer_spend(&self, signed: &Transaction) -> io::Result<()> {
@@ -205,7 +279,17 @@ pub async fn resume_assignment_refund(
     if draft.registration != Some(saved.signed.id()) {
         return Err(unavailable());
     }
-    Ok(AssignmentRefundSpend { storage: draft.spend.mass(), draft, key })
+    let before = Box::new(PositiveRowsV2::new(&view.state).assignment(draft.quote.assignment).map_err(|_| unavailable())?);
+    Ok(AssignmentRefundSpend {
+        before,
+        spend_fee: fees.spend_fee,
+        registration: saved.signed.clone(),
+        registration_coin: saved.entry.clone(),
+        registration_cap: saved.gross_cap,
+        storage: draft.spend.mass(),
+        draft,
+        key,
+    })
 }
 
 #[cfg(test)]
@@ -220,7 +304,6 @@ fn poster_registration_prices_three_distinct_coins_and_resumes_only_the_literal_
     use misaka_palw_positive_contract::{
         assignment::{AssignmentId, funding_relay::RelayTemplateV2},
         identity::{Digest, principal},
-        rows::AcceptedOrigin,
     };
     let params = SIMNET_PARAMS;
     let fence = relay_probe::relay_fence(0);

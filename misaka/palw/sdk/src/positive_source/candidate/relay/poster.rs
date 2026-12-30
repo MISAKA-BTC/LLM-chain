@@ -77,7 +77,7 @@ fn draft(
     Ok(tx)
 }
 
-fn selected_pair(
+pub(super) fn selected_pair(
     params: &Params,
     auth: &Authorization,
     custody: &Custody,
@@ -103,7 +103,7 @@ fn selected_pair(
 
 // An observed UTXO is not evidence of the selected acceptance of a
 // registration or cancellation. Use the same ordered carrier proof as C.
-async fn reopen(
+pub(super) async fn reopen(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
     publication: &PositionPublication,
