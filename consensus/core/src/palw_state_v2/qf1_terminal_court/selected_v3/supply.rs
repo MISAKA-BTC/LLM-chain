@@ -211,6 +211,8 @@ pub(super) fn observe(
         }
         account.record(actor, next).map_err(mismatch)?;
         if prior != Some(next) {
+            payments::check_coordinate(route, &builder.entries, builder.entries.len(), row.claim, actor, prior, next)
+                .map_err(origin::failure)?;
             builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&next))?;
         }
     }
@@ -266,18 +268,10 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
             let duty: Duty = get(route, k.clone())?.ok_or_else(invalid)?;
             let prior = if let Some((i, old)) = writes.remove(&k) {
                 let prior = old.map(borsh::from_slice::<Duty>).transpose()?;
-                let changed = |key: Vec<u8>| {
-                    delta.entries[..i]
-                        .iter()
-                        .any(|e| matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,old:None,new:Some(_)} if k==&key))
-                };
-                if prior == Some(duty)
-                    || prior.is_none()
-                        && !changed([REQUEST_SUPPLIER.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat())
-                    || prior.and_then(|p| p.reply) != duty.reply && !changed(public_key(OPENING_REPLY, actor))
-                {
+                if prior == Some(duty) {
                     return Err(invalid());
                 }
+                payments::check_coordinate(route, &delta.entries, i, claim, actor, prior, duty)?;
                 payments::NativeFees::bind(&mut native_fees, &delta.entries, i, now, claim, prior, duty)?;
                 prior
             } else {
@@ -426,6 +420,63 @@ mod tests {
             reply: None,
             inconclusive: None,
         }
+    }
+
+    #[test]
+    fn a_resumed_supply_answer_closes_only_the_original_paid_coordinate() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        use crate::palw_qf1::TreeKind;
+        use crate::palw_tb1::panel_material::PublicOpening;
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let claim = h(10);
+        let actor = PublicOpening { tree: TreeKind::Trace, index: 3, tile: None }.key(claim);
+        let request = duty();
+        let initial = PanelMaterialCase {
+            request: request.request.block,
+            deadline: request.deadline,
+            attempt: [9; 32],
+            root: h(42),
+            count: 9,
+            index: 3,
+            pending: true,
+        };
+        let scoped = |tag: &[u8]| [tag, claim.as_byte_slice(), actor.as_byte_slice()].concat();
+        let put = |route: &mut Route, key: Vec<u8>, value| {
+            let old = route.aux.insert((TABLE, key.clone()), value);
+            Entry::KernelRouteRow { table: TABLE, new: route.aux.get(&(TABLE, key.clone())).cloned(), key, old }
+        };
+        let start = [
+            put(&mut route, scoped(REQUEST_SUPPLIER), borsh::to_vec(&request.owner).unwrap()),
+            put(&mut route, scoped(REQUEST_AT), borsh::to_vec(&(request.request.block, request.request.daa)).unwrap()),
+            put(&mut route, material_key(claim, actor), borsh::to_vec(&initial).unwrap()),
+        ];
+        let open = |rows: &[Entry], i| payments::check_coordinate(&route, rows, i, claim, actor, None, request);
+        open(&start, start.len()).unwrap();
+        assert!(open(&[start[0].clone(), start[2].clone()], 2).is_err());
+        assert!(open(&start, 2).is_err());
+        let mut resumed: Duty = borsh::from_slice(&borsh::to_vec(&request).unwrap()).unwrap();
+        let reply = at(13, 99);
+        resumed.advance(reply, Some((reply, (charge(55), None))), 100).unwrap();
+        let answered = PanelMaterialCase { pending: false, ..initial.clone() };
+        let finish = [
+            put(&mut route, public_key(OPENING_REPLY, actor), borsh::to_vec(&reply.block).unwrap()),
+            put(&mut route, material_key(claim, actor), borsh::to_vec(&answered).unwrap()),
+        ];
+        let close = |rows: &[Entry]| payments::check_coordinate(&route, rows, rows.len(), claim, actor, Some(request), resumed);
+        close(&finish).unwrap();
+        assert!(close(&finish[..1]).is_err());
+        assert!(close(&[start[0].clone(), finish[0].clone(), finish[1].clone()]).is_err());
+        for changed in [
+            PanelMaterialCase { root: h(52), ..initial.clone() },
+            PanelMaterialCase { pending: false, ..initial.clone() },
+            PanelMaterialCase { deadline: initial.deadline + 1, ..initial.clone() },
+        ] {
+            let mut wrong = finish.clone();
+            let Entry::KernelRouteRow { old, .. } = &mut wrong[1] else { unreachable!() };
+            *old = Some(borsh::to_vec(&changed).unwrap());
+            assert!(close(&wrong).is_err());
+        }
+        close(&finish).unwrap();
     }
 
     #[test]

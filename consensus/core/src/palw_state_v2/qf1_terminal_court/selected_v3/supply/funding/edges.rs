@@ -125,7 +125,37 @@ pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_edge(
         let Entry::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         let (old, new) = (old.as_deref(), new.as_deref());
         turn.observe(route, k, old, new)?;
-        if k.starts_with(SUPPLIER_INPUT_OWNER) {
+        if k.len() == 129 && k[0] == b'M' {
+            // A later direct deposit, an empty turn and a calendar sweep
+            // do not rewrite the pending case. Only the original request
+            // or its actual reply can have written this coordinate.
+            let claim = Hash64::from_bytes(k[1..65].try_into().map_err(|_| invalid())?);
+            if !tracked(route, claim) {
+                continue;
+            }
+            let actor = Hash64::from_bytes(k[65..].try_into().map_err(|_| invalid())?);
+            if let Some(duty) = get::<Duty>(route, index(claim, actor))?
+                && (new.is_none() || duty.reply.map_or(duty.request, |r| r.0).block != delta.point.block)
+            {
+                return Err(invalid());
+            }
+        } else if k.len() == 136 && (k.starts_with(REQUEST_SUPPLIER) || k.starts_with(REQUEST_AT)) {
+            // Removing the owner would also remove this actor from the
+            // active supplier scan. Keep the original attribution even
+            // after a lot is released or its calendar is archived.
+            let claim = Hash64::from_bytes(k[8..72].try_into().map_err(|_| invalid())?);
+            if !tracked(route, claim) {
+                continue;
+            }
+            let actor = Hash64::from_bytes(k[72..].try_into().map_err(|_| invalid())?);
+            let mirrored: Option<Duty> = get(route, index(claim, actor))?;
+            if k.starts_with(REQUEST_AT) && mirrored.is_none() {
+                continue; // ordinary openings need not assign a supplier
+            }
+            if old.is_some() || new.is_none() || mirrored.is_none_or(|d| d.request.block != delta.point.block) {
+                return Err(invalid());
+            }
+        } else if k.starts_with(SUPPLIER_INPUT_OWNER) {
             for (insert, raw) in [(false, old), (true, new)] {
                 let Some(raw) = raw else { continue };
                 let claim = borsh::from_slice(raw)?;
@@ -202,6 +232,42 @@ mod tests {
 
     fn keys(pair: &[Vec<u8>; 2]) -> BTreeSet<&[u8]> {
         pair.iter().map(Vec::as_slice).collect()
+    }
+
+    #[test]
+    fn retired_supplier_cannot_disappear_from_the_request_index() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        let h = Hash64::from_u64_word;
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let (claim, actor) = (h(3), h(4));
+        let edge = |tag: &[u8], old, new| PalwStateDeltaV2 {
+            point: Point { block: h(5), daa_score: 9, blue_score: 11, subsidy: 0 },
+            entries: vec![Entry::KernelRouteRow {
+                table: TABLE,
+                key: [tag, claim.as_byte_slice(), actor.as_byte_slice()].concat(),
+                old,
+                new,
+            }],
+        };
+        let remove = edge(REQUEST_SUPPLIER, Some(vec![1]), None);
+        check_edge(&route, &remove).unwrap(); // no GC2 contract
+        route.aux.insert((TABLE, key(RESPONSE, claim)), vec![]);
+        assert!(check_edge(&route, &remove).is_err());
+        assert!(check_edge(&route, &edge(REQUEST_SUPPLIER, None, Some(vec![1]))).is_err());
+        let opening = edge(REQUEST_AT, None, Some(vec![2]));
+        check_edge(&route, &opening).unwrap(); // unassigned opening
+        let duty = Duty {
+            owner: (h(10), PalwBondKeyV2(TransactionOutpoint::new(h(11), 0)), 2),
+            deadline: 50,
+            request: Observed { block: h(6), daa: 8, ms: 10 },
+            paid: ((h(7), TransactionOutpoint::new(h(8), 0), h(9), 1), None),
+            reply: None,
+            inconclusive: None,
+        };
+        route.aux.insert((TABLE, index(claim, actor)), borsh::to_vec(&duty).unwrap());
+        assert!(check_edge(&route, &edge(REQUEST_AT, Some(vec![2]), Some(vec![3]))).is_err());
+        assert!(check_edge(&route, &opening).is_err());
+        assert!(check_edge(&route, &edge(b"M", Some(vec![4]), Some(vec![5]))).is_err());
     }
 
     #[test]

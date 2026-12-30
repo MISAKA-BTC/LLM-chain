@@ -2,6 +2,60 @@
 //! receipt alone cannot justify borrowing a debit from an earlier edge.
 use super::*;
 
+// A fee can cover multiple coordinates. Each accepted request must still
+// create its own owner, original position and pending case. An answer
+// must close that same case, changing only pending. The selected child
+// alone cannot show whether a different parent commitment was replaced.
+pub(super) fn check_coordinate(
+    route: &Route,
+    entries: &[Entry],
+    mirror: usize,
+    claim: Hash64,
+    actor: Hash64,
+    prior: Option<Duty>,
+    duty: Duty,
+) -> io::Result<()> {
+    let answering = match (prior, duty.reply) {
+        (None, None) => false,
+        (Some(old), Some(_)) if old.reply.is_none() => true,
+        (Some(old), None) if old.reply.is_none() => return Ok(()), // inconclusive at lock, no new native service
+        _ => return Err(invalid()),
+    };
+    let scoped = |tag: &[u8]| [tag, claim.as_byte_slice(), actor.as_byte_slice()].concat();
+    let keys = [scoped(REQUEST_SUPPLIER), scoped(REQUEST_AT), public_key(OPENING_REPLY, actor), material_key(claim, actor)];
+    let mut seen = [false; 4];
+    for (i, entry) in entries.iter().enumerate() {
+        let Entry::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
+        let Some(n) = keys.iter().position(|k| k == key) else { continue };
+        if i >= mirror || std::mem::replace(&mut seen[n], true) || route.aux.get(&(TABLE, key.clone())) != new.as_ref() {
+            return Err(invalid());
+        }
+        let raw = new.as_deref().ok_or_else(invalid)?;
+        if n == 3 {
+            let mut case: PanelMaterialCase = borsh::from_slice(raw)?;
+            if case.pending == answering || case.request != duty.request.block || case.deadline != duty.deadline {
+                return Err(invalid());
+            }
+            if answering {
+                case.pending = true;
+                if old.as_ref() != Some(&borsh::to_vec(&case)?) {
+                    return Err(invalid());
+                }
+                continue;
+            }
+        }
+        if old.is_some() {
+            return Err(invalid());
+        }
+    }
+    // derive() binds the child values to the registered lot, the exact
+    // response block and the accepted material bytes.
+    if seen != [!answering, !answering, answering, true] {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub(super) struct NativeFees {
     claim: Hash64,
     response: bool,
