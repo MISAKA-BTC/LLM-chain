@@ -9757,3 +9757,7 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - 開始親・開始・受理子と登録時の安定条件を edge_contract/anchor/initial で再取得。選択位置のリセット、別枝、別の開始は拒否する。
 - 初回だけ開始の権限で受ける実費と後続署名枠の下限を fast_cycle、carriage_block/budget と direct_carriage で確認。初回行を台帳差分に保管し、署名・IO・搬送・原本保管を引き続き検査する。
 - ROLE公開・証明書の重なりを別途診断する。選択済みの分離根拠、資金と市場保管の受領がない部分を余力に含めない。全工程の前払い予約・通常供給が確認できるまで未起動とする。
+
+### W12 固定版の結果と再開地点
+
+[実装範囲・各軸の不足・回帰・証跡](docs/maintenance/t12-devnet-succession-progress.md#w12-31)。Rust `75d6d40a0a` の型検査・635件・隔離用6本とPython `0a982cefb9` の573件は成功。構造検査4構成の選択位置実績0。次は初期の署名・支払付き一括予約と通常供給の読戻し、開設事前授権と保管受領を接続する。選択済み供給の確認前は会期・Finalの合格に算入しない。
