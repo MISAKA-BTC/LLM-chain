@@ -11,6 +11,7 @@ use kaspa_consensus_core::{
 use serde::{Deserialize, Serialize};
 use std::io;
 
+pub mod relay;
 pub const VIEW: &str = "positive-source-payment-v2";
 /// Same op and query. Opt in so old strict readers never receive new fields.
 pub const ACCOUNTING_VIEW: &str = "positive-source-accounting-v2";
@@ -572,10 +573,10 @@ impl NextObservation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn h(i: u8) -> Hash64 {
+    pub(super) fn h(i: u8) -> Hash64 {
         Hash64::from_bytes([i; 64])
     }
-    fn query() -> Query {
+    pub(super) fn query() -> Query {
         Query { selected_parent: h(1), request: h(2), result: h(3), unit: 0 }
     }
     fn selected() -> Selected {
@@ -700,7 +701,7 @@ mod tests {
         assert!(decode(&n).is_err());
     }
 
-    fn priced() -> Selected {
+    pub(super) fn priced() -> Selected {
         use kaspa_consensus_core::{
             palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2, palw_positive_source_read_v2::SourceQuantityV2,
         };

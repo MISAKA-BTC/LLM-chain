@@ -1,8 +1,12 @@
-//! Own-node accounting. The RPC carries no source material or signature.
+//! Own-node accounting. Only the opt-in relay view returns selected
+//! signed registration and Open originals to an operator. No key material.
 use super::{GetPalwFenceScheduleResponse, RpcCoreService, RpcError, RpcResult};
 use crate::resident_observation::import_epoch;
 use kaspa_consensus_core::palw_positive_source_read_v2::{PositiveSourceReadErrorV2 as E, source_ids, source_result_id};
-use kaspa_rpc_core::positive_source::{ACCOUNTING_VIEW, MAX_BYTES, NEXT_VIEW, NextObservation, NextQuery, Observation, Query};
+use kaspa_rpc_core::positive_source::{
+    ACCOUNTING_VIEW, MAX_BYTES, NEXT_VIEW, NextObservation, NextQuery, Observation, Query,
+    relay::{self, RelayQuery, VIEW_RELAY},
+};
 
 impl RpcCoreService {
     pub(super) async fn positive_source_view(&self, key: &str, view: &str) -> RpcResult<GetPalwFenceScheduleResponse> {
@@ -10,11 +14,12 @@ impl RpcCoreService {
             return Err(RpcError::General("Assigned Case source history requires operator RPC".into()));
         }
         let invalid = |_| RpcError::General("invalid selected source query".into());
-        let accounting = view == ACCOUNTING_VIEW;
+        let relay = (view == VIEW_RELAY).then(|| RelayQuery::parse(key)).transpose().map_err(invalid)?;
+        let accounting = view == ACCOUNTING_VIEW || relay.is_some();
         let (target, exact) = if view == NEXT_VIEW {
             (NextQuery::parse(key).map_err(invalid)?, None)
         } else {
-            let q = Query::parse(key).map_err(invalid)?;
+            let q = if let Some(r) = relay { r.source } else { Query::parse(key).map_err(invalid)? };
             (NextQuery { selected_parent: q.selected_parent, result: q.result }, Some(q))
         };
         let genesis = self.config.params.genesis.hash;
@@ -39,9 +44,22 @@ impl RpcCoreService {
                     }
                     let observed = if let Some(q) = exact {
                         let (request, result) = source_ids(q.request, q.result);
-                        api.palw_positive_source_payment_v2(request, result, q.unit).map(Some)
+                        if let Some(r) = relay {
+                            api.palw_positive_source_relay_page_v2(
+                                target.selected_parent,
+                                request,
+                                result,
+                                q.unit,
+                                r.pending,
+                                r.offset,
+                            )
+                            .map(|(v, p, page)| Some((v, p, Some(page))))
+                        } else {
+                            api.palw_positive_source_payment_v2(request, result, q.unit).map(|(v, p)| Some((v, p, None)))
+                        }
                     } else {
                         api.palw_positive_next_source_payment_v2(target.selected_parent, source_result_id(target.result))
+                            .map(|a| a.map(|(v, p)| (v, p, None)))
                     };
                     if import_epoch(api).ok() != Some(before)
                         || api.palw_producer_read_generation_v1() != Some(generation)
@@ -49,15 +67,24 @@ impl RpcCoreService {
                     {
                         return Err(E::StaleView);
                     }
-                    let Some((v, p)) = observed? else { return Ok(None) };
+                    let Some((v, p, page)) = observed? else { return Ok(None) };
                     if v.generation != generation || v.selected_parent != target.selected_parent {
                         return Err(E::StaleView);
                     }
-                    Ok(Some((v, p, before)))
+                    Ok(Some((v, p, before, page)))
                 })();
+                let mut page = None;
+                let answer = answer.map(|a| {
+                    a.map(|(v, p, epoch, originals)| {
+                        page = originals;
+                        (v, p, epoch)
+                    })
+                });
                 if let Some(q) = exact {
                     let o = Observation::derive_view(genesis, q, answer.and_then(|a| a.ok_or(E::Missing)), accounting);
-                    (o.envelope(), serde_json::to_string(&o))
+                    let envelope = o.envelope();
+                    let encoded = if let Some(r) = relay { relay::encode(r, o, page.as_ref()) } else { serde_json::to_string(&o) };
+                    (envelope, encoded)
                 } else {
                     let o = NextObservation::derive(genesis, target, answer);
                     (o.envelope(), serde_json::to_string(&o))
@@ -66,7 +93,7 @@ impl RpcCoreService {
             .await;
         let (found, now_daa) = envelope;
         let view_json = encoded.map_err(|_| RpcError::General("source summary unavailable".into()))?;
-        if view_json.len() > MAX_BYTES {
+        if view_json.len() > if relay.is_some() { relay::MAX_RELAY_JSON } else { MAX_BYTES } {
             return Err(RpcError::General("source summary too large".into()));
         }
         // A hold has no accepted view clock. Its diagnostic may be read

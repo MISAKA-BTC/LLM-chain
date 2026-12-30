@@ -1,5 +1,6 @@
 //! Own-node source read session. Every operation checks native publication,
 //! import generation, rooted Case prefix and actual unspent funding again.
+mod relay;
 use super::VirtualStateProcessor;
 use crate::model::stores::utxo_set::UtxoSetStoreReader;
 use kaspa_consensus_core::{
@@ -12,6 +13,7 @@ use kaspa_consensus_core::{
     },
     palw_state_v2::{NativeAssignedCaseBackingV2, NativeAssignedSourceSnapshotV2, PalwStateV2Error, replay_assigned_source_lookup_v2},
 };
+use kaspa_consensus_core::{palw_positive_source_read_v2::CaseRelayPageV2, tx::TransactionOutpoint};
 use kaspa_database::prelude::StoreResultExt;
 use misaka_palw_positive_contract::{
     identity::{RequestId, ResultId},
@@ -34,7 +36,7 @@ impl VirtualStateProcessor {
         request: RequestId,
         result: ResultId,
     ) -> Result<Box<dyn PositiveSourceReadV2>, E> {
-        let (read, _) = self.selected_source_v2(result, Some((request, None)), None)?.ok_or(E::Missing)?;
+        let (read, _, _) = self.selected_source_v2(result, Some((request, None)), None, None)?.ok_or(E::Missing)?;
         read.check_current()?;
         Ok(Box::new(read))
     }
@@ -45,7 +47,7 @@ impl VirtualStateProcessor {
         result: ResultId,
         unit: u64,
     ) -> Result<(PositiveSourceViewIdV2, PositiveSourcePaymentV2), E> {
-        let (read, payment) = self.selected_source_v2(result, Some((request, Some(unit))), None)?.ok_or(E::Missing)?;
+        let (read, payment, _) = self.selected_source_v2(result, Some((request, Some(unit))), None, None)?.ok_or(E::Missing)?;
         // A receipt can be observed after the service deadline. This method
         // never returns a responder handle or permits a late response.
         read.check_selected()?;
@@ -57,7 +59,7 @@ impl VirtualStateProcessor {
         parent: Hash64,
         result: ResultId,
     ) -> Result<Option<(PositiveSourceViewIdV2, PositiveSourcePaymentV2)>, E> {
-        let Some((read, payment)) = self.selected_source_v2(result, None, Some(parent))? else { return Ok(None) };
+        let Some((read, payment, _)) = self.selected_source_v2(result, None, Some(parent), None)? else { return Ok(None) };
         let payment = payment.ok_or(E::Missing)?;
         if !matches!(
             payment.charge,
@@ -69,12 +71,28 @@ impl VirtualStateProcessor {
         Ok(Some((read.view, payment)))
     }
 
+    pub(crate) fn positive_source_relay_page_v2(
+        self: &Arc<Self>,
+        parent: Hash64,
+        request: RequestId,
+        result: ResultId,
+        unit: u64,
+        pending: Option<TransactionOutpoint>,
+        offset: usize,
+    ) -> Result<(PositiveSourceViewIdV2, PositiveSourcePaymentV2, CaseRelayPageV2), E> {
+        let (read, payment, page) =
+            self.selected_source_v2(result, Some((request, Some(unit))), Some(parent), Some((pending, offset)))?.ok_or(E::Missing)?;
+        read.check_selected()?;
+        Ok((read.view, payment.ok_or(E::Missing)?, page.ok_or(E::Missing)?))
+    }
+
     fn selected_source_v2(
         self: &Arc<Self>,
         result: ResultId,
         lookup: Option<(RequestId, Option<u64>)>,
         expected_parent: Option<Hash64>,
-    ) -> Result<Option<(NativePositiveSourceReadV2, Option<PositiveSourcePaymentV2>)>, E> {
+        relay: Option<(Option<TransactionOutpoint>, usize)>,
+    ) -> Result<Option<(NativePositiveSourceReadV2, Option<PositiveSourcePaymentV2>, Option<CaseRelayPageV2>)>, E> {
         let (generation, virtual_state) = self.lkg_virtual_state.load_versioned();
         let now = virtual_state.daa_score;
         if !self.palw_lifecycle_kind_fences.positive_court_reserved_active_at_v2(now) {
@@ -143,7 +161,19 @@ impl VirtualStateProcessor {
                 generation,
             },
         };
-        Ok(Some((read, payment)))
+        let page = if let Some((pending, offset)) = relay {
+            let p = payment.as_ref().ok_or(E::Missing)?;
+            if !matches!(
+                p.charge,
+                kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceChargeV2::Earned { payment: None, .. }
+            ) {
+                return Err(E::Binding);
+            }
+            Some(self.source_relay_page_v2(&state, &backing, p, now, pending, offset)?)
+        } else {
+            None
+        };
+        Ok(Some((read, payment, page)))
     }
 
     fn positive_source_import_epoch_v2(&self) -> Result<u64, E> {

@@ -3,8 +3,10 @@
 //! The production implementation has a private constructor in consensus and
 //! rechecks its selected state/accepted prefix before EVERY authorize/status.
 //! Kaspad obtains it from its actual ConsensusProxy, never from peer DTOs.
+mod relay;
 use crate::{BlockHash, Hash64};
 use misaka_palw_positive_contract::messages::{AggregateBudget, MinerDataStatus, MinerResultCommit, SourceRequest};
+pub use relay::{CASE_RELAY_PAGE_BYTES_V2, CASE_RELAY_READ_BYTES_V2, CaseRelayInputsV2, CaseRelayPageV2, CaseRelayPairV2};
 
 /// Native-resolved snapshot identity; not a peer's branch label or a credit
 /// token. Generation comes from the actual native/import owner, not a row.

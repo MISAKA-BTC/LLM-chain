@@ -518,6 +518,26 @@ pub trait ConsensusApi: Send + Sync {
         Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Unavailable)
     }
 
+    /// One page of existing originals for an unpaid Case. Operator read only.
+    fn palw_positive_source_relay_page_v2(
+        &self,
+        _parent: crate::Hash64,
+        _request: misaka_palw_positive_contract::identity::RequestId,
+        _result: misaka_palw_positive_contract::identity::ResultId,
+        _unit: u64,
+        _pending: Option<crate::tx::TransactionOutpoint>,
+        _offset: usize,
+    ) -> Result<
+        (
+            crate::palw_positive_source_read_v2::PositiveSourceViewIdV2,
+            crate::palw_positive_source_read_v2::PositiveSourcePaymentV2,
+            crate::palw_positive_source_read_v2::CaseRelayPageV2,
+        ),
+        crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Unavailable)
+    }
+
     /// Find the oldest unpaid first response under the selected Result at one
     /// publication. This does not acquire or extend the responder duty.
     fn palw_positive_next_source_payment_v2(

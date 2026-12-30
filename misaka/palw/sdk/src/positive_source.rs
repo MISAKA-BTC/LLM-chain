@@ -57,5 +57,35 @@ async fn protected_read(
     Ok(reply)
 }
 
+// Only the candidate verifier consumes these bytes. No individual page
+// or decoded row proves acceptance of a carrier or owns a payment right.
+async fn selected_relay_inputs(
+    client: &(impl RpcApi + ?Sized),
+    report: &Observation,
+    pending: Option<kaspa_consensus_core::tx::TransactionOutpoint>,
+) -> io::Result<kaspa_consensus_core::palw_positive_source_read_v2::CaseRelayInputsV2> {
+    use kaspa_consensus_core::palw_positive_source_read_v2::CaseRelayInputsV2;
+    use kaspa_rpc_core::positive_source::relay::{self, RelayQuery, VIEW_RELAY};
+    let held = || io::Error::new(io::ErrorKind::WouldBlock, "unpaid selected Case accounting required");
+    let s = report.status.as_ref().map_err(|_| held())?;
+    if !matches!(s.charge, Charge::Unpaid { .. }) {
+        return Err(held());
+    }
+    let paid_units = s.basis.as_ref().ok_or_else(held)?.paid.units;
+    let mut bytes = Vec::new();
+    let mut total = None;
+    loop {
+        let q = RelayQuery { source: report.query, pending, offset: bytes.len() };
+        let request = GetPalwFenceScheduleRequest { view: VIEW_RELAY.into(), key: q.key()? };
+        let reply = protected_read(client, report.genesis, report.query.selected_parent, request).await?;
+        let n = relay::append(&reply, report, pending, total, &mut bytes)?;
+        if n == bytes.len() {
+            break;
+        }
+        total = Some(n);
+    }
+    CaseRelayInputsV2::decode(&bytes, pending, paid_units)
+}
+
 mod candidate;
 pub use candidate::{CaseRelayArchive, CaseRelayPlan, CaseRelayWindow, PaymentCandidate, selected_source_candidate};
