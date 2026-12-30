@@ -267,14 +267,21 @@ def direct_targets(plan):
                 and re.fullmatch('[0-9a-f]{64}',extension) and int(extension,16),
                 'unapproved resident continuation')
     # The launch already pins both plans. A digest of the launch inside its own service plan is circular.
+    from paid_direct_genesis import MAX_WIRE
+    from tb1_control_history import contract
+    candidate = service['candidates'][auth['candidateIndex']]
+    control = contract(_file(Path(profile.profile[1]), MAX_WIRE), plan['manifestSha256'],
+                       profile.minimal['base_profile_id'], max(service['activationDaa'],candidate['openDaa']),
+                       candidate['terms'][0]['seats'])
     return dict(genesis=plan['genesis'],model=model,decision=hash64(config['decision']),profile=hash64(config['profile']),
+                **({'carriage':control} if control else {}),
                 slots=len(config['job']['original_fee_inputs']),peers=service['peers'],residentSha256=auth['residentSha256'],
                 otherDecisions={hash64(m):hash64(d['decision']) for m,d in service['models'].items()
                                 if 'longRunLimits' in plan and m not in (model,BASE)},
                 params=plan['consensusParamsId'],schedule=plan['consensusScheduleId'],continuationSha256=extension)
 
 
-def _resident_read(peer, scope, tip, first, count, start, check):
+def _resident_read(peer, scope, tip, first, count, start, check, reader=None):
     """No transactions. Query the exact same selected sink throughout the native reads."""
     from palw_fleet_pin import identity, selected
     from devnet_genesis_service import native_digest,target_offers
@@ -334,11 +341,11 @@ def _resident_read(peer, scope, tip, first, count, start, check):
                 return None
             points.add(block)
     check()
-    chain = peer.call('getVirtualChainFromBlock',dict(startHash=start,includeAcceptedTransactionIds=False))
-    added = chain['addedChainBlockHashes']
-    require(not chain['removedChainBlockHashes'] and tip['block'] in added and identity(peer) == pin,
-            'selected path lost direct start or changed import epoch')
-    blocks = [start,*added[:added.index(tip['block'])+1]]
+    from tb1_control_history import path
+    require(('carriage' in scope) == (reader is not None), 'missing or unexpected W11 reader')
+    full = path(peer, scope['genesis'] if reader else start, tip['block'], check)
+    require(start in full[:-1] and identity(peer) == pin, 'selected path lost direct start or changed import epoch')
+    blocks = full[full.index(start):]
     points.add(blocks[1])
     for claim in claims.values():
         if claim['nativeFinal']:
@@ -351,6 +358,9 @@ def _resident_read(peer, scope, tip, first, count, start, check):
         headers.append(selected(peer,block))
     body = dict(cycles=cycles,claims=claims,blocks=blocks,tip=tip,points=headers,
                 nativePostStateRoot=root,activation=activation)
+    if reader:
+        body['carriage'] = reader.collect(peer, pin, tip['block'], full, check)
+        require(identity(peer) == pin and selected(peer,tip['block']) == tip, 'changed W11 checkpoint or import')
     return pin['peer'],dict(importEpoch=pin['importEpoch'],selectedSha256=native_digest(body)),body
 
 
@@ -365,6 +375,7 @@ def _resident_pair(local, root, scope, guard, pins):
     def save(name,value):
         path = root/name
         raw = _encode(value)
+        require(len(raw) <= 32<<20, 'selected evidence exceeds the shutdown reader limit')
         _publish(path,raw,lambda _:None)
         return sha256(raw).hexdigest()
 
@@ -377,6 +388,10 @@ def _resident_pair(local, root, scope, guard, pins):
     anchor = hash64(grant['initialSourceAnchor'])
     binding = {k:scope[k] for k in ('genesis','launchSha256','ledgerSha256')}
     observers = [identity(p) for p in local]
+    readers = {}
+    if 'carriage' in scope:
+        from tb1_control_history import Reader
+        readers = {id(p):Reader(pin,scope['carriage']) for p,pin in zip(local,observers,strict=True)}
     peers = [o['peer'] for o in observers]
     bound_observers(start,peers,scope['peers'],live=True)
     def sink(p):
@@ -393,16 +408,24 @@ def _resident_pair(local, root, scope, guard, pins):
                     continue
                 tip = selected(local[0],head)
                 def observe(p):
-                    return _resident_read(p,scope,tip,first,count,anchor,guard)
+                    return _resident_read(p,scope,tip,first,count,anchor,guard,readers.get(id(p)))
                 tasks = []
                 try:
-                    # Only the first observer scans for readiness. A hit requires all eight actual reads.
-                    initial = observe(local[0])
-                    if initial is None:
-                        previous = head
-                        continue
-                    tasks = [pool.submit(observe,p) for p in local[1:]]
-                    rows = [initial,*[task.result() for task in tasks]]
+                    # W11 must not serialize two long history scans against a moving sink.
+                    if readers:
+                        tasks = [pool.submit(observe,p) for p in local]
+                        rows = [task.result() for task in tasks]
+                        initial = rows[0]
+                        if initial is None:
+                            previous = head
+                            continue
+                    else:
+                        initial = observe(local[0])
+                        if initial is None:
+                            previous = head
+                            continue
+                        tasks = [pool.submit(observe,p) for p in local[1:]]
+                        rows = [initial,*[task.result() for task in tasks]]
                 except (WsRpcError,ValueError):
                     for task in tasks:
                         task.exception()

@@ -218,7 +218,7 @@ class History(TestCase):
             if stage in c.CONTROL:
                 slot = (clock-1_000_000)//1_000
                 who = self.rule['order'][slot%4]
-                carrier.update(slot=slot,firstSlot=0,endSlot=50_000,stampMs=clock+10,activeMask=15,seat=who,
+                carrier.update(term=h(1),slot=slot,firstSlot=0,endSlot=50_000,stampMs=clock+10,activeMask=15,seat=who,
                                operator=self.rule['operators'][who],deadlineMs=9_000_000,deadlineDaa=120,
                                purpose=stage,round=h(9500+n) if n else None,measurement=dict.fromkeys(c.DELAYS,1),
                                timeVotes=[dict(seat=q,timeMs=clock+11) for q in range(3)])
@@ -317,6 +317,16 @@ class History(TestCase):
         self.assertNotIn('positions',self.measure(None))
         self.peers.pop()
         self.assertNotIn('positions',self.measure())
+
+    def test_one_term_can_share_a_grant_but_cannot_reuse_an_invoice_or_reassign_it(self):
+        controls = [r['carrier'] for r in self.rows if r['lane']=='control']
+        for carrier in controls:
+            carrier['reservation'] = h(71)
+        self.assertEqual(len(self.measure()['positions']),37)
+        for change in [dict(term=h(8)), *[{k:controls[0][k]} for k in
+                       ('fees','validationReceipt','transactions','original')]]:
+            with self.subTest(change=change),patch.dict(controls[1],change),self.assertRaises(ValueError):
+                c._route(self.rows,self.rule,h(1019))
 
     def test_one_wrong_native_child_or_payment_blocks_all_eight_observers(self):
         old=self.peers[6].call

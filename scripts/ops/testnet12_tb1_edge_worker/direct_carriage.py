@@ -5,8 +5,7 @@ read must be supplied by the pinned native history reader, independently
 of any plan. The old W10 bootstrap has no such authority. Even a complete
 retrospective comparison cannot grant a future slot or a public activation.
 """
-import json
-from devnet_verification import unique
+import tb1_control_history as control_history
 from hashlib import sha3_512
 from paid_direct_genesis import CARRIAGE, CARRIAGE_DOMAIN, STAGE, carriage_wire
 
@@ -212,30 +211,12 @@ def diagnostic(native,plan=None,candidate=None,report=None):
 
 def _slot(rule,carrier,parent,point,prior):
     """Recompute the non-signature part of carriage::prepare on a checked original."""
-    k = unsigned(carrier['slot'])
-    first = unsigned(carrier['firstSlot'])
-    end = unsigned(carrier['endSlot'])
-    stamp = unsigned(carrier['stampMs'])
-    mask = unsigned(carrier['activeMask'],4)
-    begin = rule['originMs']+k*rule['intervalMs']
-    seat = rule['order'][(k-first)%4]
-    require(prior<k and first<=k<end<=rule['slotLimit'] and mask.bit_count()>=rule['quorum']
-            and mask&(1<<seat) and seat==unsigned(carrier['seat'])
-            and carrier['operator']==rule['operators'][seat]
-            and begin+rule['skewMs']<=stamp<begin+rule['intervalMs']-rule['skewMs']-_latency(rule)
-            and rule['originMs']<=parent['clockMs']<stamp<unsigned(carrier['deadlineMs'])<(1<<64)-1
+    k = control_history.slot(rule,carrier,prior,initial=True)
+    require(rule['originMs']<=parent['clockMs']<carrier['stampMs']
             and point['clockMs']<carrier['deadlineMs']
             and rule['activationDaa']<=point['daa']<unsigned(carrier['deadlineDaa'])<(1<<64)-1
-            and point['work']==parent['work'], 'expired, repeated, overweight or unassigned control slot')
-    voters = carrier['timeVotes']
-    require(len(voters)==rule['quorum'] and [v['seat'] for v in voters]==sorted({v['seat'] for v in voters}),
-            'repeated or unordered control votes')
-    for vote in voters:
-        at = unsigned(vote['timeMs'])
-        require(mask&(1<<unsigned(vote['seat'],2)) and begin<=at<begin+rule['intervalMs']
-                and parent['clockMs']<at<carrier['deadlineMs']
-                and stamp-rule['skewMs']<=at<=stamp+rule['skewMs']+rule['propagationMs'],
-                'control vote outside the native slot')
+            and point['work']==parent['work'] and all(parent['clockMs']<v['timeMs'] for v in carrier['timeVotes']),
+            'expired, repeated, overweight or unassigned control slot')
     require(all(unsigned(carrier['measurement'][k])<=rule[k] for k in DELAYS),
             'measured control latency exceeds original bounds')
     return k
@@ -272,7 +253,7 @@ def _route(rows,rule,tip):
     seen = set()
     slots = -1
     effects = {}
-    used,fees,reservations,txs = set(),set(),set(),set()
+    charged = control_history.Consumption()
     positions = []
     for i,row in enumerate(rows):
         require(unsigned(row['edge'])==i and hash64(row['block']) not in seen and hash64(row['stateRoot']),
@@ -294,16 +275,10 @@ def _route(rows,rule,tip):
         carrier = row['carrier']
         if dedicated or row['effects']:
             original = hash64(carrier['original'])
-            packet = set(map(hash64,carrier['transactions']))
-            require(original not in used and hash64(carrier['fees']) not in fees
-                    and hash64(carrier['reservation']) not in reservations and hash64(carrier['authority'])
-                    and hash64(carrier['validationReceipt']) and packet
-                    and len(packet)==len(carrier['transactions']) and packet.isdisjoint(txs),
-                    'missing, empty or reused native original')
-            txs.update(packet)
-            used.add(original)
-            fees.add(carrier['fees'])
-            reservations.add(carrier['reservation'])
+            # The native reservation covers a term or Lease, while ordinary
+            # one-shot payments still require their own reservation.
+            charged.add(carrier,('control',hash64(carrier['term'])) if dedicated else ('ordinary',original))
+            packet = carrier['transactions']
             remaining = _stock(carrier)
             if dedicated:
                 purpose = carrier['purpose']
@@ -410,8 +385,8 @@ def _check_pair(rows,events,plan,candidate,head,history,finals,observed):
 
 
 
-CONTROL_VIEW = 'tb1-control-acceptance-v1'
-RECEIPT_FIELDS = ('original','validationReceipt','authority','fees','reservation','round','transactions',
+CONTROL_VIEW = control_history.VIEW
+RECEIPT_FIELDS = ('term','original','validationReceipt','authority','fees','reservation','round','transactions',
                   'slot','seat','stampMs','operator','activeMask','firstSlot','endSlot','deadlineMs',
                   'deadlineDaa','timeVotes','purpose')
 
@@ -419,16 +394,8 @@ RECEIPT_FIELDS = ('original','validationReceipt','authority','fees','reservation
 def control_receipt(peer,pin,tip,rule,row,child):
     # Independent of the timing journal. This call rebuilds the original
     # from GC2, its parent UTXOs and the accepting child's ordered fold.
-    reply = peer.call('getPalwFenceSchedule',dict(view=CONTROL_VIEW,key=tip+'/'+child['block']))
-    require(reply['available'] is True and reply['found'] is True, 'missing selected control receipt')
-    raw = reply['viewJson']
-    require(type(raw) is str and len(raw.encode())<=512*1024,'oversized control receipt')
-    doc = json.loads(raw,object_pairs_hook=unique)
-    require(doc['kind']==CONTROL_VIEW and unsigned(doc['version'])==1 and doc['readOnly'] is True
-            and doc['found'] is True and doc['selectedBlock']==tip and doc['genesis']==rule['genesis']
-            and doc['importEpoch']==str(pin['importEpoch']) and doc['accepting']==child['block'],
-            'different control receipt scope')
-    state = doc['state']
+    require(pin['genesis']==rule['genesis'], 'different control receipt Genesis')
+    state = control_history.read_receipt(peer,pin,tip,child['block'])
     expected = dict(rulesId=rule['rulesId'],carrier=row['block'],parent=row['parent'],parentStateRoot=row['parentStateRoot'],
                     daa=row['daa'],blue=row['blue'],accepting=child['block'],acceptingDaa=child['daa'],
                     acceptingBlue=child['blue'],acceptingClockMs=child['clockMs'])
@@ -512,7 +479,7 @@ def measure(native,plan,index,*,history,start,resident,peers,read_native,guard):
         for position in positions:
             if position['lane']=='control':
                 row = rows[position['edge']]
-                require(row['daa']>=first_allowed and row['securityParent']==row['parent']
+                require(row['carrier']['term']==head['assignment'] and row['daa']>=first_allowed and row['securityParent']==row['parent']
                         and row['gc2Profile']==hash64(native['isolatedGc2']['profileId']),
                         'control before activation or different GC2 SecurityParent')
         blocks = [r['block'] for r in rows]

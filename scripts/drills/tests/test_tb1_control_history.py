@@ -1,0 +1,206 @@
+"""Selected RPC, original accounting and GC2 history. No node is started."""
+from copy import deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import devnet_genesis_service as direct
+import paid_direct_genesis as paid
+import tb1_control_history as control
+import tb1_selected_series as series
+from test_tb1_selected_series import h, direct_history
+from palw_fleet_pin import identity
+
+
+class Chain:
+    def __init__(self, name, scope, body):
+        self.name, self.scope, self.body = name, scope, body
+        self.path = [scope['genesis'],h(998),h(999),*body['blocks']]
+        self.calls = []
+        self.controls = {h(999):'registration',h(1000):'start',h(1002):'lease',
+                         h(1005):'execFreeze',h(1006):'execCertificate',h(1008):'panelCertificate'}
+        self.modified = {}
+
+    def call(self, method, args=None):
+        scope, body = self.scope, self.body
+        if method == 'getInfo':
+            return dict(isSynced=True,p2pId=self.name)
+        if method == 'getPalwNodeStatus':
+            return dict(importSessionAvailable=True,pruningImportStable=True,importSessionPhase='idle',
+                        consensusParamsId=scope['params'],consensusScheduleId=scope['schedule'],
+                        genesisHash=scope['genesis'],importSessionEpoch=1)
+        if method == 'getBlockDagInfo':
+            return dict(sink=self.path[-1])
+        if method == 'getVirtualChainFromBlock':
+            i = self.path.index(args['startHash'])
+            return dict(addedChainBlockHashes=self.path[i+1:i+5],removedChainBlockHashes=[])
+        if method == 'getBlock':
+            block = args['hash']
+            i = self.path.index(block)
+            n = max(0,i-3)
+            gc2 = dict(securityParent=self.path[i-1],contractId=h(800))
+            txs = [h(57)] if block == h(1000) else [h(900+i)]
+            if self.controls.get(block) == 'execFreeze':
+                txs.append(h(810))
+            return dict(block=dict(header=dict(version=3,hash=block,daaScore=n,blueScore=10*n,
+                        timestamp=10000+i*1000+10,powAlgoId=11 if block in self.controls else 8,
+                        gc2Extension=gc2,palwStateRoot=h(500+n),utxoCommitment=h(99)),
+                        verboseData=dict(hash=block,selectedParentHash=self.path[i-1],isChainBlock=True,
+                                         isHeaderOnly=False,transactionIds=[h(600+i),*txs])))
+        assert method == 'getPalwFenceSchedule'
+        tip,subject,*sequence = args['key'].split('/')
+        if args['view'] == control.VIEW:
+            self.calls.append(subject)
+            i = self.path.index(subject)-1
+            carrier = self.path[i]
+            purpose = self.controls[carrier]
+            original = self.call('getBlock',dict(hash=carrier))['block']
+            child = self.call('getBlock',dict(hash=subject))['block']['header']
+            header = original['header']
+            seat = i%4
+            stamp = header['timestamp']
+            state = dict(rulesId=scope['carriage']['rulesId'],carrier=carrier,parent=self.path[i-1],
+                         accepting=subject,parentStateRoot=header['palwStateRoot'],daa=header['daaScore'],
+                         blue=header['blueScore'],acceptingBlue=child['blueScore'],acceptingDaa=child['daaScore'],
+                         acceptingClockMs=stamp+5,term=h(1),authority=h(71),reservation=h(56),
+                         transactions=original['verboseData']['transactionIds'][1:],purpose=purpose,
+                         original=h(3000+i),fees=h(4000+i),validationReceipt=h(5000+i),
+                         slot=i,firstSlot=0,endSlot=5000,stampMs=stamp,operator=h(101+seat),
+                         seat=seat,activeMask=15,deadlineDaa=80,deadlineMs=90000,
+                         round=None if purpose in control.INITIAL else h(207 if purpose=='panelCertificate' else 205),
+                         timeVotes=[dict(seat=k,timeMs=stamp+1) for k in range(3)],
+                         spent=dict(feeSompi=20,computeMass=200,transientMass=300,signatures=13,verification=13,
+                                    io=20100,transport=20000,retained=18543,storageMass=0))
+            state.update(self.modified.get(carrier,{}))
+            extra = dict(accepting=subject)
+        else:
+            state = body['cycles'][int(sequence[0])-5] if sequence else body['claims'][subject]
+            extra = dict(selectedBlue='190',selectedDaa='19',nativePostStateRoot=h(96),
+                         nativeMinimalActivation=h(95),configuredMinimalActivation=h(95),
+                         consensusParamsId=scope['params'],consensusScheduleId=scope['schedule'])
+        doc = dict(kind=args['view'],state=state,selectedBlock=tip,found=True,readOnly=True,version=1,
+                   importEpoch='1',genesis=scope['genesis'],**extra)
+        return dict(available=True,found=True,nowDaa=19,viewJson=json.dumps(doc))
+
+
+class ControlHistory(TestCase):
+    def setUp(self):
+        self.start,self.resident,self.history = direct_history(dict(genesis=h(5),ledgerSha256='1'*64,launchSha256='2'*64))
+        self.scope = self.history['scope']
+        self.body = self.history['selected']
+        self.seats = [h(101+i) for i in range(4)]
+        self.suffix = paid.carriage_wire(dict(version=1,originMs=10000,intervalMs=1000,slotLimit=5000,
+            order=[0,1,2,3],faults=1,quorum=3,skewMs=10,signatureMs=50,propagationMs=100,verificationMs=50))
+        wire = b'MSKPDW11'+bytes(paid.WIRE_SIZE-8)+self.suffix
+        self.rule = control.contract(wire,sha256(wire).hexdigest(),h(800),0,self.seats)
+        self.scope['carriage'] = self.rule
+        self.peers = [Chain(p,self.scope,self.body) for p in self.scope['peers']]
+        self.peer = self.peers[0]
+        self.pin = identity(self.peer)
+        self.reader = control.Reader(self.pin,self.rule)
+
+    def capture(self):
+        return self.reader.collect(self.peer,self.pin,self.peer.path[-1],self.peer.path,lambda:None)
+
+    def verify(self, trace):
+        self.body['carriage'] = trace
+        for record in self.history['observers'].values():
+            record['selectedSha256'] = direct.native_digest(self.body)
+        return direct.native_series(self.history,self.start,self.resident,self.scope,self.scope['peers'],2)
+
+    def test_no_w11_by_launch_override(self):
+        raw = b'MSKPDW10'+bytes(paid.WIRE_SIZE-8)
+        self.assertIsNone(control.contract(raw,sha256(raw).hexdigest(),h(800),0,self.seats))
+        with self.assertRaises(ValueError):
+            control.contract(raw,'0'*64,h(800),0,self.seats)
+        with self.assertRaises(ValueError):
+            direct.native_series(self.history,self.start,self.resident,self.scope,self.scope['peers'],2)
+
+    def test_eight_paged_reads_and_both_finals_share_a_native_grant(self):
+        from palw_fleet_pin import selected
+        def observe(peer):
+            return series._resident_read(peer,self.scope,selected(peer,h(1019)),5,2,h(1000),
+                            lambda:None,control.Reader(identity(peer),self.rule))
+        rows = [observe(p) for p in self.peers]
+        self.history.update(selected=rows[0][2],observers={key:r for key,r,_ in rows})
+        self.assertEqual(len(rows[0][2]['carriage']['controls']),6)
+        self.assertEqual(len(direct.native_series(self.history,self.start,self.resident,self.scope,self.scope['peers'],2)),2)
+        self.peers[-1].modified[h(999)] = dict(fees=h(456))
+        self.history['observers']['7'] = observe(self.peers[-1])[1]
+        with self.assertRaisesRegex(ValueError,'inconsistent observer'):
+            direct.native_series(self.history,self.start,self.resident,self.scope,self.scope['peers'],2)
+
+    def test_pair_observer_persists_and_reopens_both_eight_peer_reads(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'direct').mkdir()
+            for name,value in ((direct.START,self.start),(direct.RESIDENT,self.resident)):
+                (root/name).write_text(json.dumps(value))
+            runtime = {k:v for k,v in self.scope.items() if k not in ('lease','initialEnd')}
+            series._resident_pair(self.peers,root,runtime.copy(),lambda:None,lambda:None)
+            def read(name, limit=4<<20, *, expected=None):
+                data = (root/name).read_bytes()
+                self.assertLessEqual(len(data),limit)
+                if expected:
+                    self.assertEqual(sha256(data).hexdigest(),expected)
+                return json.loads(data)
+            first, pair = read('first-selected.json'), read('selected-pair.json')
+            self.assertEqual(len(direct.checked_snapshots(read,runtime,self.scope['peers'],first,pair)),2)
+            self.assertEqual([len(p.calls) for p in self.peers],[6]*8)
+            for name in ('first-paid-final/report.json',direct.HISTORY):
+                report = read(name)
+                self.assertEqual(len(report['selected']['carriage']['controls']),6)
+                self.assertEqual(len(report['observers']),8)
+                self.assertNotIn('signingAuthorized',report)
+
+    def test_new_child_reloads_its_parent_receipt_on_reorg(self):
+        self.capture()
+        self.peer.calls.clear()
+        self.capture()
+        self.assertEqual(self.peer.calls,[])
+        self.peer.path[4] = h(2001)
+        new = self.capture()
+        self.assertEqual(self.peer.calls[0],h(2001))
+        self.assertEqual(new['controls'][1]['state']['accepting'],h(2001))
+        with self.assertRaisesRegex(ValueError,'import epoch'):
+            self.reader.collect(self.peer,dict(self.pin,importEpoch=2),self.peer.path[-1],self.peer.path,lambda:None)
+
+    def test_checked_path_and_tip_carrier_without_child(self):
+        self.peer.controls[h(1019)] = 'execShares'
+        self.assertEqual(len(self.capture()['controls']),6)
+        for page in ([],[h(5)]):
+            with patch.object(self.peer,'call',return_value=dict(addedChainBlockHashes=page,removedChainBlockHashes=[])):
+                with self.assertRaises(ValueError):
+                    control.path(self.peer,h(5),h(1019),lambda:None)
+
+    def test_control_is_bound_to_native_certificate_and_round(self):
+        for index,change in [(3,dict(round=h(207))), (4,dict(round=h(305))),
+                             (4,dict(purpose='panelCertificate')), (5,dict(term=h(875))),
+                             (2,dict(activeMask=7)), (2,dict(spent=dict(self.capture()['controls'][2]['state']['spent'],
+                                                                    signatures=12,verification=12)))]:
+            trace = deepcopy(self.capture())
+            trace['controls'][index]['state'].update(change)
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                self.verify(trace)
+
+    def test_repeated_uses_or_changed_deadlines_do_not_survive_digest_recalculation(self):
+        original = self.capture()
+        self.assertEqual(len(self.verify(original)),2)
+        first = original['controls'][0]['state']
+        for change in [dict(slot=first['slot']),dict(term=h(89)),dict(accepting=h(33)),dict(activeMask=3),dict(reservation=h(111)),
+                       dict(deadlineDaa=1),dict(deadlineMs=13015),dict(timeVotes=[]),
+                       *[{k:first[k]} for k in ('original','validationReceipt','fees')]]:
+            modified = deepcopy(original)
+            modified['controls'][1]['state'].update(change)
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                self.verify(modified)
+        for key in ('controls','algorithms','prefix'):
+            modified = deepcopy(original)
+            modified[key].pop()
+            with self.assertRaises(ValueError):
+                self.verify(modified)
