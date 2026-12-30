@@ -2250,3 +2250,20 @@ GPT-6.3 Astraの合成入力。implementはxhigh、別会話のreviewはhigh。�
 | 238 使用量 review | `6b36dd50b93033817807090416e45971fd133671d73cd9a9cfb5fb560efa1713` | 0 | 0（0） | 0 | プレビューのみ |
 
 課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。
+
+## 239　C口の取引IDと原見積、P登録鍵、J初回、First署名と復旧世代
+
+GPT-6.3 Astraの合成入力。implementはxhigh、別会話のreviewはhigh。最終8件のプレビューとSHA256を再照合。残5.092032米ドルが共通予約額5.25米ドルに届かず未送信。回答・採用なし。[実装と回帰](t13-implementation-finish92-handoff.md#handoff239)は手元で作成。独立監査は別判定。
+
+| 担当と工程 | SHA256 | 入力 | 出力（推論） | 推定米ドル | 状態 |
+|---|---|---:|---:|---:|---|
+| 239 主 implement | `b8560dcfecea8096768ffef7ce4d42d21706888a6a121032d67071de545568e2` | 0 | 0（0） | 0 | プレビューのみ |
+| 239 主 review | `f3ac33bb5c3ea2866f3a6885dce83471f65f0e8a21cdbcd654d8aa9ad4d86382` | 0 | 0（0） | 0 | プレビューのみ |
+| 239 Court implement | `fe3b0fd6b9ea09e00f769910c66ad4780c5808ca21740b072a127515efdcc325` | 0 | 0（0） | 0 | プレビューのみ |
+| 239 Court review | `cf893fe6c1edaf69457e05281b18f2de94d15edd7ecad1ac0c0d7ba1d80823f0` | 0 | 0（0） | 0 | プレビューのみ |
+| 239 復旧 implement | `950a69acaa5d69a25117cc71ec0ca418bfabcf66887cdcad4849d2ff53d82cec` | 0 | 0（0） | 0 | プレビューのみ |
+| 239 復旧 review | `d7c8ff0c0b7f191c0b430cd00aeca34086567da42b9ba47c837127417b1c31a7` | 0 | 0（0） | 0 | プレビューのみ |
+| 239 使用量 implement | `6eff5ab7850c0697c6f2ad93e1f8ad4816fc25cf3d47ea5b92ddc88229b694ff` | 0 | 0（0） | 0 | プレビューのみ |
+| 239 使用量 review | `9f02c9f26d7e64a638afffcd12aa43714a2d44c7e60f28d6ff71b47bc0a6b928` | 0 | 0（0） | 0 | プレビューのみ |
+
+課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。

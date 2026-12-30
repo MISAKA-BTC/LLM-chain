@@ -2840,3 +2840,17 @@ f6d2ccfd17からRust 21ファイル +665/−238。構文確認はLLMarket Rust 1
 2eb86b2c20からRust 15ファイル +524/−78、新規回帰6件。静的確認はLLMarket Rust 1066、Python 116、TOML 7、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30。既存AGENTS.mdを保全。[合成API](t13-recovery-closure-api.md)は共通予算の予約不足で8件ともプレビューのみ。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は新規交代目録、非供給役務の給付、閉鎖・Full等、R06系5件は保存下限前の実入金、提供者別の全期間履行・失権等、R05系2件は独立配布・承認・審査済み再計算と原因別解除等が残る。未割当のwireや権限は追加せず、保管料は留保。①は型検査、ビルド、[回帰・全46行](t13-recovery-closure-drill.md#funds238)、R19・R63・R66を別判定する。公開署名・支出・発効・配備・pushなし。
+
+<a id="handoff239"></a>
+## 第239回　Caseの実取引、原見積と登録鍵
+
+- 4f2608002d。取引全体を再確保せず、通常の入力・出力のハッシュ処理でC口のop9・12のIDを再計算する。保存前と先行記録、再起動・同期の復元で照合。署名、sigop数、massは従来通り非coinbase IDの外で検査。対象は `test_transaction_hashing`、`retained_transaction_recomputes_each_input_output_and_change_before_trusting_cached_id`、`assigned_op9_journal_survives_reopen_and_allows_append`、`assigned_op12_journal_recomputes_change_even_when_the_record_head_is_fresh`。
+- 98955e43c6。元のP候補を一度走査し、実選出の全席を登録原本に結合。worker鍵、運営者、登録時期と物理票の署名鍵を照合し、資料要求者にも同じ表を使用。資格と担保額の可変部分は元時点の通常実行で判定。対象は `retained_p_reopens_physical_registrations_once_even_after_retirement`、`p_terminal_case_requires_its_exact_result_scope_and_liability`。
+- b3f29f8785。受付と復元が元の資料量、全試行と保管期限に対応する見積、feeとcapitalの下限を共有。未要求分も残す。対象は `retained_case_reprices_each_leg_and_protects_unrequested_catalog_after_partial_debit`。
+- e337f979b2。Cの選択位置・既払とJの初回登録・現R2を照合。J初回の旧ペアが両方回収済みなら従来の復元を維持し、Fullは原本再取得まで保留。対象は `selected_case_rotation_and_full_reject_equal_value_capital_debits_and_late_cursors`、`case_payment_reopens_the_same_pre_event_head_on_attach_and_detach`、`full_preflight_requires_the_selected_join_coin_and_literal_registered_unlock`、`retained_join_rotation_checks_the_current_coin_and_original_refund_tail_independently`。
+- cb960f67c6。保存下限以前のFirst本文が残るとき、専用入力の署名と額、退役した元入力の再出現を検査。署名だけで実在と手数料額を補わない。対象は `retained_first_signature_binds_the_dedicated_amount_without_assuming_the_fee_coin`、`archived_first_only_skips_its_own_pruned_contributor_and_retries_other_reads`。
+- 7bc2b77068。復旧後の支払が全件済みでも直前の確定世代と同一選択点の3つの実行結果を照合。対象は `fully_settled_recovery_still_needs_the_committed_writer_but_no_historical_lock_read`、`writer_continuity_uses_only_the_immediate_committed_confirmation`。
+
+247fae4354からRust 24ファイル +842/−147、新規回帰8件。静的確認はLLMarket Rust 1068、Python 116、TOML 7、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30。既存AGENTS.mdを保全。[合成API](t13-recovery-closure-api.md)は共通予算の予約不足で8件ともプレビューのみ。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・役務別再提示、閉鎖とFull通常受付、R06系5件は保存下限前の実入金・既払帰属と保管者別の全期間履行・失権、R05系2件は独立配布・承認・既払原本、審査済み再計算・原因別解除等が残る。旧契約に未採択の権限を追加せず、通常市場・既存EVMの条件を維持。①が型検査、ビルド、[対象回帰・全46行](t13-recovery-closure-drill.md#funds239)、R19・R63・R66を判定する。公開署名・支出・配備・push・発効なし。
