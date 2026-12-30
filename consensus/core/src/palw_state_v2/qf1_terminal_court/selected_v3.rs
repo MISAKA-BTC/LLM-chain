@@ -478,7 +478,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
     paid.finish()?;
     recovery::distribution::check(&builder.state, &builder.entries, point).map_err(origin::failure)?;
     let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?;
-    supply::check_material_changes(route, &builder.entries).map_err(origin::failure)?;
+    supply::check_material_changes(route, &builder.entries, now, &mut spent).map_err(origin::failure)?;
     spent.check_edge(route, now).map_err(origin::failure)
 }
 

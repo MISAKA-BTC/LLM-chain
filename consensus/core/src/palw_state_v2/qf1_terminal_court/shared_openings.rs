@@ -49,6 +49,16 @@ impl Tree {
     }
 }
 
+/// Decode only canonical shared leaves. Nodes do not identify a
+/// particular supplier and can be shared by several disclosures.
+pub(super) fn record_position(key: &[u8]) -> Option<PublicOpening> {
+    if key.len() != RECORD_KEY_LEN || !key.starts_with(RECORD) {
+        return None;
+    }
+    let tree = Tree { kind: key[72], position: u32::from_be_bytes(key[73..77].try_into().ok()?) };
+    tree.opening(u64::from_be_bytes(key[77..].try_into().ok()?))
+}
+
 fn walk(mut at: u64, mut count: u64, mut visit: impl FnMut(u8, u64) -> Result<(), &'static str>) -> Result<(), &'static str> {
     if at >= count || count > (1u64 << MAX_TRACE_PATH_DEPTH) {
         return Err("invalid shared opening tree shape");
@@ -387,10 +397,8 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> std::io::Resu
             if super::local_evidence_contract(route, claim).is_none() {
                 return Err(bad());
             }
-            let tree = Tree { kind: key[72], position: u32::from_be_bytes(key[73..77].try_into().map_err(|_| bad())?) };
-            let index = u64::from_be_bytes(key[key.len() - 8..].try_into().map_err(|_| bad())?);
             if tag == RECORD {
-                let opening = tree.opening(index).ok_or_else(bad)?;
+                let opening = record_position(key).ok_or_else(bad)?;
                 let actor = opening.key(claim);
                 if route.aux.contains_key(&(TABLE, opening_part_key(claim, actor))) {
                     return Err(bad());
@@ -411,6 +419,8 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> std::io::Resu
                 payload.extend(path);
                 case.check_public_reply(claim, actor, Some(descriptor), &payload).ok_or_else(bad)?;
             } else {
+                let tree = Tree { kind: key[72], position: u32::from_be_bytes(key[73..77].try_into().map_err(|_| bad())?) };
+                let index = u64::from_be_bytes(key[key.len() - 8..].try_into().map_err(|_| bad())?);
                 let level = key[77];
                 if raw.len() != 64 || usize::from(level) >= MAX_TRACE_PATH_DEPTH || (index ^ 1) > (u64::MAX >> level) {
                     return Err(bad());

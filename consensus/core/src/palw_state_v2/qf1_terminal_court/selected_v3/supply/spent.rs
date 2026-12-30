@@ -82,6 +82,22 @@ impl Spent {
         Ok(())
     }
 
+    // A late deposit spends its own payment inputs. Include them in
+    // this edge's collision check, never in the supplier's earnings.
+    pub(super) fn deposit(&mut self, (main, reference): Charges) -> io::Result<()> {
+        if self.sealed {
+            return Err(invalid());
+        }
+        let count = 1 + usize::from(reference.is_some());
+        self.inputs.try_reserve(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
+        self.ids.try_reserve(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
+        for (tx, input, _, _) in std::iter::once(main).chain(reference) {
+            self.inputs.push(source(input)?);
+            self.ids.push(tx);
+        }
+        Ok(())
+    }
+
     pub(in super::super) fn check_edge(&mut self, route: &Route, now: Observed) -> io::Result<()> {
         self.seal()?;
         if !self.inputs.is_empty() {
