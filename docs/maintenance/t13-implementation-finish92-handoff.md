@@ -3337,3 +3337,15 @@ RFC-0016 §11.9の市場利用者向け経路はM01〜M04、S12、C03、R27の7�
 - 6945e7de13。独立復旧で旧固定点の署名用内部rootを実読取し、選択中と退避済みの両方で支払を再計算。管理ファイルの照合だけではwriterへ渡さない。①は `reviewed_replay_uses_the_old_inner_signing_root_and_rejects_another_root_before_attestation` を確認。
 
 a937061b53からRust 23ファイル +935/−115、回帰7件追加。DB・wire・署名形式は維持。Studioは867deae。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済みの交代目録・最終再提示、全口閉鎖とFull通常受付。R06系5件は全期間履行と個別失権・全額精算、IssuedSuccessの元原資と成熟。R05系2件は実配布原本、独立承認、審査済み読取器と最終再計算器、未採択の原因別解除が残る。市場利用者のnative経路とEVM非搭載での有償PQ起動は[前回](#handoff270)と同じ。①は型検査・ビルド、[全46項目・TB1追加6群](t13-recovery-closure-drill.md#funds271)、R19独立監査、R63資源実測、R66性能を担当。
+
+<a id="handoff272"></a>
+## 第272回　交代前の保管量、Jの途中支出、供給枠と復旧予約
+
+[EVMを使わない市場の範囲](#handoff270)を再確認。M01〜M04・S12・C03・R27は静的確認済み。新契約の直接付与は元Jobの登録先、成熟・責任解除・内部購入が条件。注文者はML-DSA-87の本人入力を使用する。有償Falcon・native PQ登録を伴うノードには既存のEVM占有照会が必要。EVM非搭載での同構成は起動不可。利用者の一巡と復元の実証は未実施。
+
+- c39c4d4fc0。AのOpen、退任J自身の署名と受理時刻から保管量と期限を照合。順逆の支払履歴とPruned書出しで同じ単位と上限を使用。①は `every_retired_catalogue_keeps_its_own_storage_limit_and_original_check_window`、`retired_storage_cannot_borrow_the_next_join_capacity_or_the_poster_clock`、`retained_paid_storage_requires_one_exact_earlier_writer_payload_before_publication` を確認。
+- 9d2a931d1b。SDKの現在JとFullで各部分支払の選択親から役務費・元本・余剰・交代元と後継拘束を突合。A返金も一回消費を確認。①は `joined_rotation_preserves_unpaid_service_and_limits_batched_payees`、`joined_rotation_cannot_release_personal_capital_or_surplus` を確認。旧Open欠落時は返金期間を推定せず、中間親不足時は再取得を待つ。同一ブロック内の権利発生と予約の独立再現は未完。
+- 96647b6c2a。GC2で担当の元の枠を応答または期限処理まで維持。再編時も元の予約者を照合。①は `covered_supplier_keeps_the_original_turn_until_answer_or_sweep_and_never_borrows_a_retry`、`funded_assessment_keeps_the_original_lot_and_retires_without_default_after_a_reply` を確認。
+- 0fb3001567。切り離した枝の未払予約を共通親と元のポリシーで再検査。V1で不存在の番号を補わず、原本不足は保留。①は `detached_reservations_recheck_shared_fee_inputs_and_wait_for_the_exact_original_policy`、`detached_legacy_source_uses_the_retained_commitment_without_guessing_an_index` を確認。
+
+3091700601からRust 25ファイル +961/−128、回帰7件追加。Studioは867deaeを維持。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・最終再提示、全口閉鎖とFull通常受付。R06系5件は全期間の提供者別履行・失権と全額精算、IssuedSuccessの元UTXOと成熟・burn。R05系2件は独立承認・配布原本、審査済み読取器・再計算器、原因別解除。①は型検査・ビルド、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds272)、R19独立監査、R63資源実測、R66性能を担当。
