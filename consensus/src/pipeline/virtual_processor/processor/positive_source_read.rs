@@ -1,5 +1,6 @@
 //! Own-node source read session. Every operation checks native publication,
 //! import generation, rooted Case prefix and actual unspent funding again.
+mod fee;
 mod relay;
 use super::VirtualStateProcessor;
 use crate::model::stores::utxo_set::UtxoSetStoreReader;

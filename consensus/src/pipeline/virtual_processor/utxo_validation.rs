@@ -84,6 +84,7 @@ use std::iter::once;
 mod gc2_stage;
 mod bond_declarations;
 mod market_exit;
+mod ordinary_fee;
 #[cfg(feature = "private-integration-config")]
 pub(crate) mod recovery_funds;
 pub(super) mod moe3_debits;
@@ -492,6 +493,13 @@ pub(crate) struct PalwEscrowSpendLocksV1 {
 }
 
 impl PalwEscrowSpendLocksV1 {
+    fn reserved_for_settlement(&self, point: &TransactionOutpoint) -> bool {
+        self.provisional.contains(point)
+            || self.protected_outpoints.contains(point)
+            || self.rows.contains_key(point)
+            || self.funding.contains_live(point)
+    }
+
     fn is_empty(&self) -> bool {
         self.rows.is_empty()
             && self.provisional.is_empty()
@@ -503,13 +511,7 @@ impl PalwEscrowSpendLocksV1 {
     /// Recheck all inputs after a tip change, including an ordinary fee
     /// input that has since become a purpose-restricted output.
     pub(super) fn touches_lock_v2(&self, tx: &Transaction) -> bool {
-        self.assignment_invalid || (!self.is_empty() && tx.inputs.iter().any(|input| {
-            let point = &input.previous_outpoint;
-            self.funding.contains_live(point)
-                || self.protected_outpoints.contains(point)
-                || self.provisional.contains(point)
-                || self.rows.contains_key(point)
-        }))
+        self.assignment_invalid || (!self.is_empty() && tx.inputs.iter().any(|input| self.reserved_for_settlement(&input.previous_outpoint)))
     }
 
     fn funding_mismatch_v2(&self, tx: &Transaction, entry: Option<&UtxoEntry>) -> Option<TransactionOutpoint> {
@@ -1091,13 +1093,7 @@ impl<'a> BondSpendFilter<'a> {
         self.palw_locked.contains(outpoint) || self.dns_locks(outpoint)
     }
     fn dns_locks(&self, outpoint: &TransactionOutpoint) -> bool {
-        self.bond_view.is_some_and(|view| {
-            view.get(outpoint).is_some_and(|bond| {
-                let releasable = effective_bond_status(bond, self.daa_score) == BondStatus::Unbonding
-                    && bond_release_daa_score(bond).is_some_and(|release| self.daa_score >= release);
-                !releasable
-            })
-        })
+        self.bond_view.is_some_and(|view| view.get(outpoint).is_some_and(|bond| ordinary_fee::dns_locked(bond, self.daa_score)))
     }
 }
 

@@ -11,6 +11,7 @@ use kaspa_consensus_core::{
 use serde::{Deserialize, Serialize};
 use std::io;
 
+pub mod fee;
 pub mod relay;
 pub const VIEW: &str = "positive-source-payment-v2";
 /// Same op and query. Opt in so old strict readers never receive new fields.

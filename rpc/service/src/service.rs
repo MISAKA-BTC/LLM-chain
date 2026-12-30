@@ -4405,6 +4405,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 | kaspa_rpc_core::positive_source::ACCOUNTING_VIEW
                 | kaspa_rpc_core::positive_source::NEXT_VIEW
                 | kaspa_rpc_core::positive_source::relay::VIEW_RELAY
+                | kaspa_rpc_core::positive_source::fee::VIEW_FEE
         ) {
             return self.positive_source_view(&request.key, &request.view).await;
         }

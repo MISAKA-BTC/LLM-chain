@@ -87,5 +87,19 @@ async fn selected_relay_inputs(
     CaseRelayInputsV2::decode(&bytes, pending, paid_units)
 }
 
+/// Caller still verifies the nominated key, transaction mass, fee and
+/// change. A stale response is never evidence that the coin was spent.
+async fn selected_fee_coin(
+    client: &(impl RpcApi + ?Sized),
+    report: &Observation,
+    point: kaspa_consensus_core::tx::TransactionOutpoint,
+) -> io::Result<Option<kaspa_consensus_core::tx::UtxoEntry>> {
+    use kaspa_rpc_core::positive_source::fee::{self, FeeQuery, VIEW_FEE};
+    let q = FeeQuery { source: report.query, point };
+    let request = GetPalwFenceScheduleRequest { view: VIEW_FEE.into(), key: q.key()? };
+    let reply = protected_read(client, report.genesis, report.query.selected_parent, request).await?;
+    fee::decode(&reply, report, point)
+}
+
 mod candidate;
 pub use candidate::{CaseRelayArchive, CaseRelayPlan, CaseRelayWindow, PaymentCandidate, selected_source_candidate};

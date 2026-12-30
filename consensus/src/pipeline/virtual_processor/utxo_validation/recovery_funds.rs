@@ -174,11 +174,7 @@ impl<'a> Live<'a> {
         {
             return Err(TxRuleError::MissingTxOutpoints);
         }
-        let profile = params.palw_tx_profile_at(filter.daa_score);
-        let lock = profile.and_then(|p| p.external_lock).map(|p| p.escrow_script());
-        let payout = profile.and_then(|p| p.external_payout).map(|p| p.escrow_script());
-        let reserved_script =
-            |spk: &kaspa_consensus_core::tx::ScriptPublicKey| lock.as_ref() == Some(spk) || payout.as_ref() == Some(spk);
+        let reserved_script = ordinary_fee::reserved_script(params, filter.daa_score);
         // Test the output keys against the very same prefix as the debit.
         // A missing change entry in the sponsor's local view is insufficient.
         if !tx.id_is_current()
@@ -226,15 +222,6 @@ impl<'a> Live<'a> {
             }
         }
         Ok(())
-    }
-}
-
-impl PalwEscrowSpendLocksV1 {
-    fn reserved_for_settlement(&self, point: &TransactionOutpoint) -> bool {
-        self.provisional.contains(point)
-            || self.protected_outpoints.contains(point)
-            || self.rows.contains_key(point)
-            || self.funding.contains_live(point)
     }
 }
 

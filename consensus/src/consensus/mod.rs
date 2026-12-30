@@ -2097,6 +2097,26 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.positive_source_payment_v2(request, result, unit)
     }
 
+    /// Resolve an ordinary secondary input at the same selected publication as the invoice.
+    /// None excludes a coin. Missing authoritative state is an error.
+    fn palw_positive_source_fee_coin_v2(
+        &self,
+        parent: kaspa_consensus_core::Hash64,
+        request: misaka_palw_positive_contract::identity::RequestId,
+        result: misaka_palw_positive_contract::identity::ResultId,
+        unit: u64,
+        point: kaspa_consensus_core::tx::TransactionOutpoint,
+    ) -> Result<
+        (
+            kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceViewIdV2,
+            kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourcePaymentV2,
+            Option<kaspa_consensus_core::tx::UtxoEntry>,
+        ),
+        kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        self.virtual_processor.positive_source_fee_coin_v2(parent, request, result, unit, point)
+    }
+
     /// One page of existing originals for an unpaid Case. Operator read only.
     fn palw_positive_source_relay_page_v2(
         &self,

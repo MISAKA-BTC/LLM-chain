@@ -518,6 +518,26 @@ pub trait ConsensusApi: Send + Sync {
         Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Unavailable)
     }
 
+    /// Resolve an ordinary secondary input at the same selected publication as the invoice.
+    /// None excludes a coin. Missing authoritative state is an error.
+    fn palw_positive_source_fee_coin_v2(
+        &self,
+        _parent: crate::Hash64,
+        _request: misaka_palw_positive_contract::identity::RequestId,
+        _result: misaka_palw_positive_contract::identity::ResultId,
+        _unit: u64,
+        _point: crate::tx::TransactionOutpoint,
+    ) -> Result<
+        (
+            crate::palw_positive_source_read_v2::PositiveSourceViewIdV2,
+            crate::palw_positive_source_read_v2::PositiveSourcePaymentV2,
+            Option<crate::tx::UtxoEntry>,
+        ),
+        crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Unavailable)
+    }
+
     /// One page of existing originals for an unpaid Case. Operator read only.
     fn palw_positive_source_relay_page_v2(
         &self,
