@@ -10,6 +10,7 @@ use kaspa_consensus_core::{
 };
 use libcrux_ml_dsa::ml_dsa_87::portable as mldsa;
 use misaka_palw_positive_contract::{
+    ContractError,
     assignment::{AssignmentId, funding_relay::*, funding_relay_policy::*, funding_relay_rows::*},
     identity::*,
     native::KERNEL_AUX_TABLE,
@@ -184,7 +185,7 @@ fn structural_restore_requires_complete_same_material_and_one_purpose_per_outpoi
     rows.insert(k.clone(), v);
     let report = validate_positive_aux_restore_v2(&rows).unwrap();
     assert_eq!(report.rows, 2);
-    assert_eq!(report.signature_checks, 1);
+    assert_eq!(report.signature_checks, 2);
     assert_eq!(report.cases, 0);
     let mut changed = custody.clone();
     changed.relay_signature[0] ^= 1;
@@ -230,6 +231,90 @@ fn structural_restore_requires_complete_same_material_and_one_purpose_per_outpoi
             .len(),
         74
     );
+}
+
+#[test]
+fn served_relay_rechecks_both_signatures_even_when_all_material_links_and_roots_agree() {
+    use kaspa_consensus_core::{
+        palw_kernel_route_v1::{PalwKernelRouteStateV1 as Route, palw_kernel_route_policy_v1},
+        palw_positive_rows_v2::PositiveRowErrorV2,
+    };
+    let (body, payer) = fixture();
+    let origin = AcceptedOrigin {
+        accepting_block: NativeHash64([55; 64]),
+        carrier_block: NativeHash64([56; 64]),
+        carrier_transaction: NativeHash64([57; 64]),
+        accepted_tx_ordinal: 0,
+        event_ordinal: 0,
+        accepted_daa: 50,
+        accepted_blue_score: 50,
+    };
+    let build = |body: &FundingRelayRegistrationBodyV2| {
+        let (fees, physical, policy) = metadata_preimages();
+        let fee = fees.registration_quote(&policy, &physical, &body.terms, origin.accepted_daa).unwrap().fee;
+        let (auth, custody) = FundingRelayAuthorizationRowV2::registration_rows(
+            body,
+            payer,
+            origin,
+            policy,
+            fees,
+            physical,
+            FundingRelayCarrierFeesV2::new(fee, 0, fee, 0).unwrap(),
+        )
+        .unwrap();
+        // Recreate every dependent digest, reservation and metadata charge.
+        custody.check_pair(&auth).unwrap();
+        let mut route =
+            Route::new(palw_kernel_route_policy_v1(Hash64::from_u64_word(61), Hash64::from_u64_word(62)), None, Default::default());
+        for value in [NativeRowBody::FundingRelayAuthorization(auth), NativeRowBody::FundingRelayCustody(custody)] {
+            let row = NativeRowValue::new(value).unwrap();
+            route.aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
+        }
+        route
+    };
+    let serve = |route: &Route| {
+        Route::from_served_rows_v1(
+            &borsh::to_vec(&route.header).unwrap(),
+            route.aux.iter().map(|((t, k), v)| (*t, k.clone(), v.clone())),
+            &route.ledger_root(),
+            &route.aux_root(),
+        )
+    };
+    let route = build(&body);
+    let recovered = serve(&route).unwrap();
+    assert_eq!(recovered.aux, route.aux);
+    assert_eq!(validate_positive_aux_restore_v2(&recovered.aux).unwrap().signature_checks, 2);
+    for purpose in [false, true] {
+        let mut changed = body.clone();
+        if purpose {
+            changed.purpose_signature[0] ^= 1;
+        } else {
+            changed.relay_signature[0] ^= 1;
+        }
+        let other = build(&changed);
+        assert_eq!(validate_positive_aux_restore_v2(&other.aux), Err(PositiveRowErrorV2::Contract(ContractError::Signature)));
+        let why = serve(&other).unwrap_err();
+        assert!(why.contains("inconsistent Positive aux rows") && why.contains("Signature"), "{why}");
+    }
+    let keys = mldsa::generate_key_pair([51; 32]);
+    for replace_refund in [false, true] {
+        let mut changed = body.clone();
+        if replace_refund {
+            changed.terms.refund_payload = d(86);
+        } else {
+            changed.terms.expected_amount += 1;
+        }
+        // A valid purpose over new terms cannot repurpose the original
+        // pre-signed input or redirect its refund to another payload.
+        changed.purpose_signature =
+            *mldsa::sign(&keys.signing_key, &changed.terms.id().0, FUNDING_RELAY_REGISTER_CONTEXT_V2, [87; 32]).unwrap().as_ref();
+        let other = build(&changed);
+        let error = if replace_refund { ContractError::Identity } else { ContractError::Signature };
+        assert_eq!(validate_positive_aux_restore_v2(&other.aux), Err(PositiveRowErrorV2::Contract(error)));
+        assert!(serve(&other).unwrap_err().contains("inconsistent Positive aux rows"));
+    }
+    // A failed page cannot poison a retry with the original selected pair.
+    assert_eq!(serve(&route).unwrap().aux, recovered.aux);
 }
 
 fn metadata_preimages() -> (FundingRelayFeeScheduleV2, FundingRelayPhysicalProfileV2, FundingRelayPolicyV2) {
@@ -457,8 +542,6 @@ fn native_fixed_row_scanner_matches_all_targets_and_optional_bound_package() {
 
 #[test]
 fn case_relay_requires_original_open_and_registration_replay_budget() {
-    use misaka_palw_positive_contract::ContractError;
-
     let (body, _) = fixture();
     let mut terms = body.terms;
     terms.funding_purpose = RelayFundingPurposeV2::CaseC;

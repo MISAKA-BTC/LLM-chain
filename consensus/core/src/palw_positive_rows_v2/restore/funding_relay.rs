@@ -1,6 +1,6 @@
-//! Structural R pairing only. Actual native restore must separately resolve
-//! accepted ancestry, original Params/scope/bond, normal transaction signature,
-//! fee burn, current/rollback custody and account binding history.
+//! Check both retained R signatures once per pair. Native restore still
+//! resolves accepted ancestry, original Params/scope/bond, the outer Full
+//! carrier, fee burn, current/rollback custody and account binding history.
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
     case_relay_rotation_reservation_v2, check_bound_initial_case_relay_v2, check_initial_assignment_relay_target_v2,
@@ -35,12 +35,11 @@ impl Reader<'_> {
         else {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
-        custody.check_pair(row)?;
+        crate::palw_positive_funding_relay_v2::verify_restored_funding_relay_v2(row, &custody)?;
         if matches!(row.terms.target, RelayTargetV2::Continuation { .. }) {
             crate::palw_positive_assignment_funds_v2::check_rotation_carriers_v2(&row.terms, row.origin)?;
         }
-        row.terms.authenticate_purpose(&row.payer_key, &row.purpose_signature)?;
-        add(&mut self.report.signature_checks, 1)?;
+        add(&mut self.report.signature_checks, 2)?;
         self.no_other_relay_purpose(row.terms.funding_outpoint, row.terms.funding_purpose)
     }
     #[inline(never)]
