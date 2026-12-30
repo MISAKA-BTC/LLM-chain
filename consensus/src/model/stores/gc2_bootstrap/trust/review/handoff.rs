@@ -422,6 +422,43 @@ fn read_stopped_fault(
     Ok(Some((cut, fault)))
 }
 
+// A corrected tip alone cannot supply an old incident. Open the actual
+// accepting block on the same selected route and compare its immutable
+// first receipt before trying to open the predecessor's pinned intent.
+fn pinned_fault_at_acceptance(
+    params: &Params,
+    reader: Reader<'_>,
+    tip: Hash64,
+    block: Hash64,
+    expected: Gc2FaultReceipt,
+) -> io::Result<()> {
+    if block != expected.accepting_block() {
+        return Err(trust::unavailable("selected Court fault has another acceptance point"));
+    }
+    reader.read_route(|native| {
+        let mut visited = false;
+        let mut matched = false;
+        native.palw_tb1_read_schedule_state(tip, block, &mut |state| {
+            matched = false;
+            if std::mem::replace(&mut visited, true)
+                || state.last_point().map(|p| (p.block, p.daa_score)) != Some((block, expected.accepted_daa()))
+            {
+                return Err(invalid("wrong or repeated Court fault acceptance point"));
+            }
+            state.check_gc2_configured_state(params).map_err(invalid)?;
+            if state.gc2_consensus_fault_receipt(expected.profile())? != Some(expected) {
+                return Err(invalid("Court fault changed since its original acceptance"));
+            }
+            matched = true;
+            Ok(())
+        })?;
+        if !matched {
+            return Err(trust::unavailable("missing Court fault acceptance history"));
+        }
+        Ok(())
+    })
+}
+
 impl Guard {
     // The initial read may have missed a transiently unavailable history.
     // Retry one durable intent, even if the virtual tip never changes again.
@@ -674,7 +711,15 @@ pub(crate) fn adopt(
         // Finish only an independently identified, complete interrupted
         // save before freezing the read-only inspection. Never rewrite
         // an original, especially after the handoff batch has committed.
-        remediation::complete_pending(old, params, Reader::Opening(native))?;
+        let reader = Reader::Opening(native);
+        remediation::complete_pending(old, params, reader, |block| {
+            let (_, receipt) = read_stopped_fault(old, params, reader, opening, installed)?
+                .ok_or_else(|| trust::unavailable("selected fault original unavailable during cold recovery"))?;
+            pinned_fault_at_acceptance(params, reader, opening.tip, block, receipt)?;
+            old.checked_cold_approval()?;
+            confirm_installation(native, opening, installed)?;
+            Ok(receipt)
+        })?;
         confirm_installation(native, opening, installed)?;
     }
     let sources = sources::Sources::capture(old, input, approved)?;
@@ -777,6 +822,35 @@ mod tests {
             paid: Hash64::from_u64_word(51),
             adopt: None,
         }
+    }
+
+    #[test]
+    fn cold_fault_completion_waits_for_the_selected_receipts_own_acceptance_block() {
+        use kaspa_consensus_core::{config::params::MAINNET_PARAMS, palw_state_v2::PalwChainStateV2};
+        struct ReaderPoint(bool);
+        impl ConsensusApi for ReaderPoint {
+            fn palw_tb1_read_schedule_state(
+                &self,
+                tip: Hash64,
+                block: Hash64,
+                visit: &mut dyn FnMut(&PalwChainStateV2) -> io::Result<()>,
+            ) -> io::Result<()> {
+                assert_eq!((tip, block), (Hash64::from_u64_word(80), Hash64::from_u64_word(70)));
+                if self.0 {
+                    visit(&PalwChainStateV2::genesis())?;
+                }
+                Ok(())
+            }
+        }
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let receipt = trust::persistence::fault_fixture(local(dir.path()).manifest, 70);
+        let tip = Hash64::from_u64_word(80);
+        let attempt = |block, visit| {
+            pinned_fault_at_acceptance(&MAINNET_PARAMS, Reader::Online(&ReaderPoint(visit)), tip, block, receipt).unwrap_err().kind()
+        };
+        assert_eq!(attempt(tip, true), io::ErrorKind::WouldBlock);
+        assert_eq!(attempt(receipt.accepting_block(), false), io::ErrorKind::WouldBlock);
+        assert_eq!(attempt(receipt.accepting_block(), true), io::ErrorKind::InvalidData);
     }
 
     #[test]

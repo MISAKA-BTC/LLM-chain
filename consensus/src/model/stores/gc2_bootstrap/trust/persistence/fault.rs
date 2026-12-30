@@ -81,13 +81,57 @@ impl Guard {
             return Ok(());
         }
         let bytes = borsh::to_vec(&(self.manifest, selected()?))?;
-        check_fault(self.manifest, &name, &bytes)?;
+        self.resume_fault_intent(&name, &bytes, None)
+    }
+
+    // Cold recovery may complete the original issuer's own durable
+    // intent, never attribute a newly observed fault to that issuer.
+    // The independent approval pins the complete envelope separately.
+    pub(in super::super) fn finish_pinned_fault(
+        &self,
+        block: Hash64,
+        approved: (&str, u64),
+        selected: impl FnOnce() -> io::Result<Gc2FaultReceipt>,
+    ) -> io::Result<()> {
+        use kaspa_consensus_core::config::gc2_input::sha256_reader;
+        if self.corrected.is_none() || self.published.load(Ordering::Acquire) || !(1..=4096).contains(&approved.1) {
+            return Err(invalid("pinned fault completion requires an unpublished corrected reader"));
+        }
+        self.check_stopped_owner()?;
+        let name = format!("{FAULT}{block}");
+        let (source, pending) = self.incident_path(&name)?;
+        if !pending || source == self.evidence.join(&name) {
+            return Err(super::unavailable("only an interrupted fault stage may be extended"));
+        }
+        let intent_path = self.evidence.join(format!("{}{name}", super::INTENT));
+        let mut intent = File::open(&intent_path)?;
+        super::private(&intent, &intent_path)?;
+        let mut committed = [0; 32];
+        if intent.metadata()?.len() != 32 {
+            return Err(super::unavailable("missing complete predecessor fault intent"));
+        }
+        intent.read_exact(&mut committed)?;
+        let bytes = borsh::to_vec(&(self.manifest, selected()?))?;
+        if bytes.len() as u64 != approved.1 || sha256_reader(bytes.as_slice())? != approved.0 {
+            return Err(invalid("selected Court fault differs from the independent original"));
+        }
+        self.resume_fault_intent(&name, &bytes, Some((&intent, committed)))
+    }
+
+    fn resume_fault_intent(&self, name: &str, bytes: &[u8], retained: Option<(&File, [u8; 32])>) -> io::Result<()> {
+        check_fault(self.manifest, name, bytes)?;
         let _inventory = self.incident_inventory(Inventory::Maintenance)?;
         let _writers = self.writers.try_write().map_err(|_| super::unavailable("Court fault writer active"))?;
         self.check_stopped_owner()?;
-        let incident = super::Pending::new(&self.evidence, &name, &[&bytes])?;
+        let incident = super::Pending::new(&self.evidence, name, &[bytes])?;
         let intent = incident.begin(self, true)?;
-        self.finish_stop(super::Reservation { pending: incident, intent: Some(intent), staged: None }, &[&bytes])?;
+        if let Some((retained, committed)) = retained {
+            mounted::same(retained, &incident.intent)?;
+            if committed != incident.digest || self.published.load(Ordering::Acquire) || regular(&incident.original)? {
+                return Err(super::unavailable("stopped fault owner changed during completion"));
+            }
+        }
+        self.finish_stop(super::Reservation { pending: incident, intent: Some(intent), staged: None }, &[bytes])?;
         self.check_stopped_owner()
     }
 
@@ -272,6 +316,70 @@ fn stopped_reopen_reacquires_only_the_selected_fault_matching_the_original_inten
         assert!(reopened.permit().is_err());
         reopened.published.store(true, Ordering::Release);
         assert!(reopened.reacquire_selected_fault(receipt, || panic!()).is_err());
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn cold_fault_reacquisition_requires_the_pinned_original_and_unchanged_predecessor_intent() {
+    use super::super::{companion, fs, tests::local};
+    use super::Pending;
+    use kaspa_consensus_core::config::gc2_input::sha256_reader;
+    for partial in [false, true] {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let root = dir.path().canonicalize().unwrap();
+        let prior = local(&root);
+        let pin = prior.manifest;
+        prior.seal(true).unwrap();
+        prior.publish_companion().unwrap();
+        prior.stop_conflict(pin, ManifestV1 { expires_ms: pin.expires_ms + 1, ..pin }).unwrap();
+        let receipt = fault_fixture(pin, 104);
+        let block = receipt.accepting_block();
+        let name = format!("{FAULT}{block}");
+        let bytes = borsh::to_vec(&(pin, receipt)).unwrap();
+        let digest = sha256_reader(bytes.as_slice()).unwrap();
+        let approved = (digest.as_str(), bytes.len() as u64);
+        let pending = Pending::new(&root, &name, &[&bytes]).unwrap();
+        assert!(prior.finish_pinned_fault(block, approved, || panic!()).is_err());
+        drop(prior);
+
+        let mut cold = local(&root);
+        let next = ManifestV1 { generation: pin.generation + 1, previous: cold.operator, ..pin };
+        cold.corrected = Some((
+            super::super::Release { digest: next.digest().unwrap(), ..cold.release },
+            File::open(root.join(companion::OWNER)).unwrap(),
+        ));
+        cold.prepare_stopped_reader();
+        assert!(cold.finish_pinned_fault(block, approved, || panic!()).is_err());
+        drop(pending.begin(&cold, false).unwrap());
+        if partial {
+            fs::write(&pending.data, &bytes[..17]).unwrap();
+        }
+        let held = cold.finish_pinned_fault(block, approved, || Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
+        assert_eq!(held.kind(), io::ErrorKind::WouldBlock);
+        assert!(cold.finish_pinned_fault(block, ("wrong", approved.1), || Ok(receipt)).is_err());
+        assert!(cold.finish_pinned_fault(block, (approved.0, approved.1 + 1), || Ok(receipt)).is_err());
+        assert!(cold.finish_pinned_fault(block, approved, || Ok(fault_fixture(pin, 105))).is_err());
+        let retained = root.join("prior-intent");
+        assert!(
+            cold.finish_pinned_fault(block, approved, || {
+                fs::rename(&pending.intent, &retained)?;
+                fs::write(&pending.intent, pending.digest)?;
+                Ok(receipt)
+            })
+            .is_err()
+        );
+        assert!(retained.exists() && pending.intent.exists() && !pending.original.exists());
+        fs::rename(&retained, &pending.intent).unwrap();
+        assert_eq!(pending.data.exists(), partial);
+        if partial {
+            assert_eq!(fs::read(&pending.data).unwrap(), &bytes[..17]);
+        }
+        cold.finish_pinned_fault(block, approved, || Ok(receipt)).unwrap();
+        assert_eq!(fs::read(&pending.original).unwrap(), bytes);
+        assert!(!pending.data.exists() && !pending.intent.exists());
+        assert!(cold.finish_pinned_fault(block, approved, || panic!()).is_err());
+        assert!(cold.is_held() && cold.permit().is_err());
     }
 }
 

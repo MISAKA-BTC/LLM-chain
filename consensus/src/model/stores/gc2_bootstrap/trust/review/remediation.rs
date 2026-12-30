@@ -259,7 +259,12 @@ fn complete_local(guard: &Guard, item: &Cause<'_>, path: &Path) -> io::Result<()
 // This is evidence preservation under the stopped issuer, never a remedy.
 // The live worker can independently finish notice saves. A cold corrected
 // reader has no running workers yet, so it must do so before taking a view.
-pub(super) fn complete_pending(guard: &Guard, params: &Params, reader: Reader<'_>) -> io::Result<()> {
+pub(super) fn complete_pending(
+    guard: &Guard,
+    params: &Params,
+    reader: Reader<'_>,
+    mut selected_fault: impl FnMut(Hash64) -> io::Result<kaspa_consensus_core::palw_state_v2::Gc2FaultReceipt>,
+) -> io::Result<()> {
     guard.reviewing(Progress::IncompleteOriginal);
     let approved = guard.checked_cold_approval()?;
     each(approved.causes, |item| {
@@ -290,6 +295,16 @@ pub(super) fn complete_pending(guard: &Guard, params: &Params, reader: Reader<'_
                 Inspection::CompletePinnedSave(item.original.sha256, item.original.bytes),
                 |_, _| Ok(()),
             )?;
+        } else if let Some(block) = item.name.strip_prefix(super::super::persistence::FAULT)
+            && path != guard.evidence.join(item.name)
+            && match fs::symlink_metadata(&path) {
+                Ok(meta) => meta.is_file() && meta.len() < item.original.bytes,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                Err(e) => return Err(e),
+            }
+        {
+            let block = block.parse::<Hash64>().map_err(|_| invalid("invalid interrupted Court fault block"))?;
+            guard.finish_pinned_fault(block, (item.original.sha256, item.original.bytes), || selected_fault(block))?;
         } else {
             complete_local(guard, item, &path)?;
         }
