@@ -86,6 +86,7 @@ fn receipt_rows(view: &PalwStateCarriageVerifiedV1, assignment: AssignmentId, ex
     let rows = PositiveRowsV2::new(&view.state);
     let a = rows.assignment(assignment).map_err(|_| missing())?;
     let payer = a.funding.authorization.payer;
+    let aux = &view.state.kernel_route_state_v1().ok_or_else(missing)?.aux;
     let mut payments = Vec::with_capacity(2);
     for ordinal in 0..2 {
         let key = NativeRowKey::AssignmentSettlement { assignment, leg: AssignmentSettlementLegV2::Refund, party: payer, ordinal };
@@ -105,6 +106,9 @@ fn receipt_rows(view: &PalwStateCarriageVerifiedV1, assignment: AssignmentId, ex
         {
             return Err(missing());
         }
+        // A later debit may have moved the cursor. The original marker
+        // still has to agree with this refund and the cumulative tranche.
+        kaspa_consensus_core::palw_state_v2::validate_assignment_once_reference_v2(aux, &payment).map_err(|_| missing())?;
         payments.push(payment);
     }
     let first = payments.first().ok_or_else(missing)?;

@@ -10,6 +10,7 @@ use misaka_palw_positive_contract::{
     native::NativeRowKey,
     rows::{AcceptedMaterial, BalanceLeg, NativeRowBody},
 };
+use sponsor::{installed, order};
 
 type Pair = (Authorization, Custody);
 
@@ -29,28 +30,6 @@ fn prior_fee(mut latest: BalanceLeg, initial: u64, amount: u64) -> io::Result<Ba
     latest.remaining = latest.initial.checked_sub(paid).ok_or_else(held)?;
     latest.paid = paid;
     Ok(latest)
-}
-
-fn order(created: AcceptedOrigin, registered: AcceptedOrigin, payment: AcceptedOrigin) -> io::Result<()> {
-    // The next registration may follow the previous spend in one block.
-    // It cannot share the block of the payment which binds it.
-    if !assignment_tx_precedes_v2(created, registered)
-        || !registered.in_earlier_block_than(payment)
-        || registered.event_ordinal != 0
-        || registered.accepted_tx_ordinal == 0
-    {
-        return Err(held());
-    }
-    Ok(())
-}
-
-// check_case_predecessor_v2 recomputes the bound reservation. At the
-// intervening debit only binding may change, including on a late read.
-fn installed(pending: &mut Custody, bound: &Custody) -> io::Result<()> {
-    if pending.binding.replace(bound.binding.ok_or_else(held)?).is_some() || *pending != *bound {
-        return Err(held());
-    }
-    Ok(())
 }
 
 impl Trace {

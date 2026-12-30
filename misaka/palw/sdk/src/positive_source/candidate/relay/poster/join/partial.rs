@@ -1,6 +1,7 @@
 //! A live J has at most two partial service outputs. Read only their
 //! selected carriers, allowing other accounts to interleave ordinals.
 use super::*;
+mod rotation;
 use kaspa_consensus_core::{
     palw_positive_assignment_funds_v2::{
         assignment_payment_follows_v2, assignment_tx_precedes_v2, fixed_service_purpose_v2, record_fixed_service_purpose_v2,
@@ -122,6 +123,12 @@ impl Cursor {
     }
 }
 
+pub(super) struct Checked {
+    pub(super) lines: Vec<AssignmentSettlementRow>,
+    pub(super) spent: Vec<relay_history::Pair>,
+    pub(super) current: Option<relay_history::Pair>,
+}
+
 pub(super) async fn check(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
@@ -130,12 +137,14 @@ pub(super) async fn check(
     a: &PositiveAssignmentRowsV2,
     f: &AssignmentProverFundingRow,
     admission: AcceptedMaterial,
-) -> io::Result<Vec<AssignmentSettlementRow>> {
+    open: Option<open::Original>,
+) -> io::Result<Checked> {
     let rows = PositiveRowsV2::new(&view.state);
     let lines = lines(view, a, f, admission)?;
     let owner = kaspa_hashes::blake2b_512_address_payload(&f.payer_key);
     let mut cursor = Cursor { debit: f.original_outpoint, at: f.funding_origin, amount: f.initial_locked };
     let mut last = None;
+    let mut trace = rotation::Trace::default();
     for group in lines.chunk_by(|left, right| left.origin == right.origin) {
         let at = group[0].origin;
         let frame = frame_for(&rows, a, Hash64::from_bytes(at.carrier_transaction.0), AssignmentJournalEventKindV2::Settlement)?;
@@ -144,7 +153,7 @@ pub(super) async fn check(
         }
         let (pin, slot) = position(publication, at).map_err(|_| missing())?;
         let scope = Some(InputScope::HistoricalCase(u64::from(frame.header.payload_bytes)));
-        let before = Box::pin(sponsor::parent(client, params, &slot)).await?;
+        let before = Box::pin(sponsor::required_parent(client, params, &slot)).await?;
         let (_, _, next) = Box::pin(accepted_with_scope(client, params, pin, &slot, scope, |source, tx, entries| {
             let raw = tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(missing)?;
             if source.as_bytes() != at.carrier_block.0 || !close::inner_extent(&frame, raw) {
@@ -158,11 +167,12 @@ pub(super) async fn check(
             )
             .map_err(|_| missing())?;
             let next = cursor.advance(group, tx, &entries, owner)?;
-            sponsor::verify(params, before.as_deref(), at.accepted_daa, tx, entries, sponsor::Inputs::All)?;
+            sponsor::verify(params, Some(&before), at.accepted_daa, tx, entries, sponsor::Inputs::All)?;
             Ok(next)
         }))
         .await
         .map_err(|_| missing())?;
+        Box::pin(trace.step(client, params, publication, before, view, a, f, open, cursor, next, frame.payload, group)).await?;
         cursor = next;
         last = Some(frame.payload);
     }
@@ -173,7 +183,7 @@ pub(super) async fn check(
     {
         return Err(missing());
     }
-    Ok(lines)
+    Box::pin(trace.finish(client, params, publication, view, a, f, open, lines)).await
 }
 
 #[cfg(test)]

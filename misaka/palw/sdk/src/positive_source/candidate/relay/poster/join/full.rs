@@ -1,12 +1,10 @@
 //! Probe a selected terminal J debit. Never derive a payment or an
 //! entitlement from a disappeared coin, a nominal quote, or a later tip.
 mod lines;
-mod relay_history;
 use super::*;
 use kaspa_consensus_core::{
     palw_positive_assignment_funds_v2::assignment_tx_precedes_v2,
     palw_positive_relay_signature_v2::{assignment_full_request_v2, assignment_relay_payload_v2},
-    palw_state_v2::check_bound_join_relay_v2,
 };
 
 pub struct AssignmentJoinFull {
@@ -56,7 +54,10 @@ fn join_full_late_fixed_slot_keeps_the_payment_distinct_from_timely_inclusion() 
     assert!(payment_timing(30, None, 10, 11, 45).is_err());
 }
 
-fn funding(view: &PalwStateCarriageVerifiedV1, f: &AssignmentProverFundingRow) -> io::Result<Box<AssignmentProverFundingRow>> {
+pub(super) fn funding(
+    view: &PalwStateCarriageVerifiedV1,
+    f: &AssignmentProverFundingRow,
+) -> io::Result<Box<AssignmentProverFundingRow>> {
     let key = NativeRowKey::AssignmentProverFunding { assignment: f.assignment, prover: f.consent.prover };
     let rows = PositiveRowsV2::new(&view.state);
     let Some(NativeRowBody::AssignmentProverFunding(row)) = rows.read(key).map_err(|_| missing())?.map(|r| r.body) else {
@@ -68,7 +69,7 @@ fn funding(view: &PalwStateCarriageVerifiedV1, f: &AssignmentProverFundingRow) -
 
 // Prefer frame zero even on unused, fully paid or retired accounts.
 // Only an absent first page or pre-view operator may use the older C path.
-async fn original_open(
+pub(super) async fn original_open(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
     publication: &PositionPublication,
@@ -185,7 +186,8 @@ pub(super) async fn check(
     if established.assignment != a.assignment || established.use_row != a.use_row || established.journal != a.journal {
         return Err(missing());
     }
-    let prior = Box::pin(partial::check(client, params, publication, &before, &established, &old, admission)).await?;
+    let checked = Box::pin(partial::check(client, params, publication, &before, &established, &old, admission, open)).await?;
+    let prior = checked.lines;
     // Do not let a prior payment disappear or change in the selected
     // projection after Full. The original carriers were opened above.
     if partial::lines(latest, a, f, admission)? != prior {
@@ -216,18 +218,22 @@ pub(super) async fn check(
             )
         })
         .transpose()?;
-    let (auth, c) =
-        Box::pin(relay_history::read(client, params, publication, &before, &a.assignment, &old, funding_point, end)).await?;
-    let initial = if old.original_outpoint != funding_point {
-        Some(
-            Box::pin(relay_history::read(client, params, publication, &before, &a.assignment, &old, old.original_outpoint, end))
-                .await?,
-        )
-    } else {
-        None
+    let (auth, c) = match checked.current {
+        Some(pair) => pair,
+        None => Box::pin(relay_history::read(client, params, publication, &before, &a.assignment, &old, funding_point, end)).await?,
     };
     relay_history::retained(latest, &auth, &c, true)?;
-    let initial_retained = initial.as_ref().map(|(r, hold)| relay_history::retained(latest, r, hold, false)).transpose()?;
+    // A collected predecessor was already opened at its actual debit.
+    // Check any surviving rollback copies, including an intermediate R2.
+    let mut retained = Vec::with_capacity(checked.spent.len());
+    for (previous, custody) in &checked.spent {
+        let present = relay_history::retained(&before, previous, custody, false)?;
+        let still_present = relay_history::retained(latest, previous, custody, false)?;
+        if !present && still_present {
+            return Err(missing());
+        }
+        retained.push((present, still_present));
+    }
     let (within_original_refund_window, within_relay_service_window) = payment_timing(
         a.assignment.source_consent.budget.retention_until,
         end,
@@ -278,8 +284,11 @@ pub(super) async fn check(
         }
         lines.confirm(&after, funding_point, at.accepted_daa)?;
         relay_history::retained(&after, &auth, &c, true)?;
-        if let Some((first, bound)) = &initial {
-            relay_history::retained(&after, first, bound, initial_retained.ok_or_else(missing)?)?;
+        for ((previous, custody), (present, still_present)) in checked.spent.iter().zip(retained) {
+            let then = relay_history::retained(&after, previous, custody, still_present)?;
+            if then && !present {
+                return Err(missing());
+            }
         }
     }
     let [fee_refund, capital_refund, surplus_refund] = lines.refunds;

@@ -8,6 +8,7 @@ use kaspa_consensus_core::{
     hashing::sighash::{Mldsa87SigHashReusedValuesUnsync, SigHashReusedValuesUnsync},
     mass::MassCalculator,
     palw_kernel_route_v1::PalwKernelRouteStateV1,
+    palw_positive_assignment_funds_v2::assignment_tx_precedes_v2,
     palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
     pq_accounts::{auth_limits, internal_address, native},
     tx::PopulatedTransaction,
@@ -17,6 +18,30 @@ use kaspa_txscript::{
     caches::Cache,
     script_class::{ScriptClass, parse_evm_deposit_lock},
 };
+
+use misaka_palw_positive_contract::rows::AcceptedOrigin;
+
+pub(super) fn order(created: AcceptedOrigin, registered: AcceptedOrigin, payment: AcceptedOrigin) -> io::Result<()> {
+    // The next registration may follow the previous spend in one block.
+    // It cannot share the block of the payment which binds it.
+    if !assignment_tx_precedes_v2(created, registered)
+        || !registered.in_earlier_block_than(payment)
+        || registered.event_ordinal != 0
+        || registered.accepted_tx_ordinal == 0
+    {
+        return Err(held());
+    }
+    Ok(())
+}
+
+// Each account checks the original bound reservation. At the
+// intervening debit only binding may change, including on a late read.
+pub(super) fn installed(pending: &mut Custody, bound: &Custody) -> io::Result<()> {
+    if pending.binding.replace(bound.binding.ok_or_else(held)?).is_some() || *pending != *bound {
+        return Err(held());
+    }
+    Ok(())
+}
 
 /// Only Full has already checked a bound relay signature at input zero.
 /// Ordinary partial payments have no such exemption.
@@ -44,7 +69,7 @@ pub(super) async fn parent(
     Box::pin(required_parent(client, params, slot)).await.map(Some)
 }
 
-// C rotations also need the two relay pairs at this exact cursor,
+// C and J rotations also need the two relay pairs at this exact cursor,
 // independent of whether the registered-account profile was active.
 pub(super) async fn required_parent(
     client: &(impl RpcApi + ?Sized),

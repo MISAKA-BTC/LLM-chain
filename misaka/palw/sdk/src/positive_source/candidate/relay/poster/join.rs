@@ -3,6 +3,7 @@
 //! changed cursor is a receipt for a particular worker or service.
 mod full;
 mod partial;
+mod relay_history;
 use super::*;
 use crate::positive_source::assignment::{AssignmentRefundCoin, committed_assignment_clock, compare};
 use borsh::BorshDeserialize;
@@ -191,7 +192,26 @@ pub async fn observed_assignment_join(
         return Err(missing());
     }
     let (partial_payments, full) = if f.current_outpoint.is_some() {
-        (Some(Box::pin(partial::check(client, params, publication, view, &a, &f, admission)).await?), None)
+        let open = if f.last_settlement.is_some() {
+            Box::pin(full::original_open(client, params, publication, view, &a)).await?
+        } else {
+            None
+        };
+        let checked = Box::pin(partial::check(client, params, publication, view, &a, &f, admission, open)).await?;
+        if let Some(o) = open {
+            relay_history::check_period(
+                o.relay.refund_before_daa(),
+                o.refund_window_daa,
+                o.check_window_daa,
+                a.assignment.source_consent.budget.retention_until,
+                admission.origin.accepted_daa,
+                checked.lines.iter().filter(|s| s.receipt != admission).map(|s| s.receipt.origin.accepted_daa),
+            )?;
+        }
+        for (auth, hold) in &checked.spent {
+            relay_history::retained(view, auth, hold, false)?;
+        }
+        (Some(checked.lines), None)
     } else {
         let event = f.last_settlement.ok_or_else(missing)?;
         // Full has a separate terminal slot, no partial frame. Its

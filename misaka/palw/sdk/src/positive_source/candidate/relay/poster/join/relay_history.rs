@@ -1,6 +1,9 @@
 //! Reopen the first and the spending relay separately. A longer-lived
 //! successor never repairs a short or absent original personal commitment.
 use super::*;
+use kaspa_consensus_core::palw_state_v2::check_bound_join_relay_v2;
+
+pub(super) type Pair = (Box<Authorization>, Box<Custody>);
 
 // Derive both half-open windows from the authenticated Open. Timing
 // corroborates an attributed receipt, never a missing-part finding.
@@ -25,7 +28,7 @@ pub(super) fn check_period(
     Ok((start, refund))
 }
 
-fn pair(view: &PalwStateCarriageVerifiedV1, funding: NativeOutpoint) -> io::Result<Option<(Box<Authorization>, Box<Custody>)>> {
+pub(super) fn pair(view: &PalwStateCarriageVerifiedV1, funding: NativeOutpoint) -> io::Result<Option<Pair>> {
     let rows = PositiveRowsV2::new(&view.state);
     let purpose = RelayFundingPurposeV2::ProverJoin;
     let read = |key| rows.read(key).map(|r| r.map(|v| v.body)).map_err(|_| missing());
@@ -58,7 +61,7 @@ pub(super) async fn read(
     old: &AssignmentProverFundingRow,
     point: NativeOutpoint,
     end: Option<u64>,
-) -> io::Result<(Box<Authorization>, Box<Custody>)> {
+) -> io::Result<Pair> {
     let (auth, c) = pair(before, point)?.ok_or_else(missing)?;
     let binding = c.binding.ok_or_else(missing)?;
     if auth.terms.funding_outpoint != point || (binding.predecessor.is_none() != (point == old.original_outpoint)) {
