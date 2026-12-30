@@ -2667,3 +2667,15 @@ kaspadは既定でevmを含み、標準DevnetはDAA 0発効。非搭載版は発
 旧r1に新版のFull支払権を付与していない。A・Jの署名済み資料目録、期間末の再提示、終了枠、first_archiveから通常保存・再取得までの接続が未完。EVM非搭載での起動条件は[第224回](#handoff224)を参照。保存下限より前の同DAAの順序、全期間履行・失権・実支払と返金、独立復帰の承認・既払原本・解除規則が残る。原本不足は保留。
 
 8fee954d69からRust 19ファイル +669/−87、新規回帰7件。UTXO種別・署名形式・DB・wire・残高台帳の追加なし。累積構文確認はLLMarket Rust 1027、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージは競合なし。AGENTS.mdの既存変更を保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足のためプレビューのみ。型検査・ビルド・回帰実行・実動、R19の独立監査、R63の資源実測、R66の性能判定は①が担当。公開署名、資金操作、配備、push、公開発効なし。
+
+<a id="handoff226"></a>
+## 第226回　EVMなしの到達点、Caseと後継登録の復元
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。M01〜M04・S12・C03・R27は静的確認。通常市場は先頭入力のML-DSA-87で認可し、対象契約は成熟と責任解除、内部購入後に登録済みのpayout_payloadのwallet_positionへ直接加算する。中間Transfer、Falcon登録、EVM口座・Gas・ブリッジ不要。旧Bond残高・既存EVMの履歴と認可を維持。kaspadは既定でevmを含み標準DevnetはDAA 0発効。非搭載版はEVM発効予定があると起動拒否。T13新規Genesisは未承認。[第224回](#handoff224)の対象回帰および[①の全46項目](t13-recovery-closure-drill.md#funds226)で非搭載ノードの自然受賞から売却代金再利用・両IBDまでを実証する。現在は未実証。
+
+- R01系9行。4400d228cbで元依頼の担当・Job・署名対象・規則と試行上限を通常受付、両向き差分と復元で共用。Cの責任と元予約を再計算し、初回のみ未使用の3費目とA口の実原資との分離を検査。`bind_result_reopens_the_original_assignment_and_case_coin_before_replaying_either_edge` と `bind_result_rejects_a_different_payer_or_either_poster_coin_at_registration`。
+- fe8303dcd6でA/C後継登録の追加・撤回時に先行拘束・署名対、支払鍵、実残額、順序を再照合。先端で既に消費された競合登録の扱いを維持。元の返金期限は引き続きOpen原本で検査。`pending_case_rotation_requires_the_selected_case_reservation_and_a_positive_debit`、`pending_poster_rotation_reopens_the_unspent_account_and_bound_pair_on_both_edges`。旧r1に新たな支払権を付与しない。A/Jの署名目録、終了枠、期間末の再提示とFullの通常保存・再取得は未完。
+- R06系5行。1e7ef1c64cのretained_suppliersで保管解放後の同DAAの費用を釣銭順と必要な選択ヘッダーから照合。不足時は保留し再取得。全期間履行、失権、実支払と返金は未完。`released_funded_turn_uses_the_change_chain_before_requesting_tied_headers`、`released_response_charge_at_the_floor_reopens_only_the_retained_side_of_a_tie`。
+- R05系2行。594cfe96bdのopen_payment_pointsで独立審査後、書出以降の決済位置と保全対象署名を復旧・再起動時にも確認。独立承認済み原本、再計算器と原因別解除が未確定の間は停止を維持。`a_post_export_settlement_reopens_its_acceptance_and_only_the_retained_signed_point`。
+
+587e7c6a9bからRust 15ファイル +650/−72、新規回帰6件。新しい資産台帳、UTXO種別、DB・wire・署名形式の追加なし。構文確認はLLMarket Rust 1027、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージに競合なし。既存AGENTS.mdを保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。型検査、ビルド、試験実行、R19独立監査、R63資源実測、R66性能は①の判定待ち。公開署名、資金操作、配備、push、公開発効なし。
