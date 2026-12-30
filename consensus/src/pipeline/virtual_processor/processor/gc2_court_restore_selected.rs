@@ -777,6 +777,9 @@ impl<'a> History<'a> {
         let mut cash = self.cash;
         let mut payments = self.payments.open(self.vp, state);
         let mut trail = self.materials;
+        // The same supplier can reuse the change of a different Claim.
+        // Join only after all live and released books have registered.
+        trail.connect(self.selected.court_history_floor_v3().1)?;
         if let Some(child) = carriage {
             trail.edge(self.vp, child, self.tip)?;
         } else {
@@ -946,7 +949,6 @@ impl<'a> History<'a> {
                 requests = requests.checked_add(count).ok_or_else(|| invalid("Court opening count overflow"))?;
             }
         }
-        self.materials.connect(account)?;
         check_material_totals(account, failure.map(|(_, remaining)| remaining), charges, requests, replies)?;
         check_material_order(row.original, origin, row.locked, account, |at| self.position(at, row.original.daa, through))?;
         // The native writer records a turn only for a selected coinbase-only
@@ -1228,6 +1230,7 @@ impl<'a> History<'a> {
             reference.set(Some(value));
             Ok(value)
         };
+        let mut archived = std::mem::take(&mut self.materials.archived);
         retained_material_fees(
             &account,
             floor,
@@ -1245,16 +1248,18 @@ impl<'a> History<'a> {
                     return Err(invalid("archived Court charge does not precede the retained boundary"));
                 }
                 let (main, extra) = material_transactions(original()?, &body.transactions, fee.response)?;
-                if fee.reference {
+                let tx = if fee.reference {
                     let paired = account.charges.get(&main.id()).ok_or_else(|| invalid("archived reference lacks its main charge"))?;
                     check_reference(paired, fee)?;
                     fee.check_signed_debit(extra, id)?;
+                    extra
                 } else {
                     fee.check_signed_debit(main, id)?;
                     let chain = vp.palw_network_domain_v2().as_bytes();
                     account.check_post_custody_turn_v3(state, &row, at, chain, &body, &main.payload)?;
-                }
-                Ok(())
+                    main
+                };
+                archived.remember(material::leg(&body.transactions, tx, id, fee)?, at.daa, body.header.blue_score)
             },
             |id, fee, at| {
                 if Some(at) != boundary && self.position(at, row.original.daa, through)? <= floor.2 {
@@ -1268,7 +1273,7 @@ impl<'a> History<'a> {
                 Ok((charges, requests))
             },
         )?;
-        self.materials.connect(&account)?;
+        self.materials.archived = archived;
         if let Some((decision, _)) = row.adverse
             && retained_ruling(row.original, decision, floor, header)?
         {
