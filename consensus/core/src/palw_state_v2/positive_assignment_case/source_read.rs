@@ -99,7 +99,7 @@ pub fn replay_assigned_source_projection_v2(
     if &assignment != backing.assignment() || &pin != backing.pin() {
         return Err(refuse("source read archive does not match the rooted Case"));
     }
-    let machine = replay_assigned_court_history_v2(state, backing, &bundle)?;
+    let (machine, totals) = replay_assigned_court_and_sources_v2(state, backing, &bundle)?;
     let ledger = machine.source_ledger.as_ref().ok_or_else(missing)?;
     let retained = ledger.request(request).ok_or_else(missing)?;
     if retained.request.id() != request
@@ -125,55 +125,15 @@ pub fn replay_assigned_source_projection_v2(
     }
     let count = request.end.checked_sub(request.first).ok_or_else(capacity)?;
     let schedule = &material.native_preimages.source_policy.work;
-    // One pass over the deduplicated reservation keys, including completed
-    // keys. Price the canonical bytes, not the maximum from the catalog.
+    // Keep the original work ceiling even though replay already classified
+    // every first response by its actual selected debit.
     let controls = ledger.quoted_units_v2().checked_add(count).ok_or_else(capacity)?;
     if schedule.court_operation_work(0, controls, 0, 0).map_err(refuse)? > machine.remaining_work {
         return Err(refuse("source read projection exceeds the original replay work"));
     }
     let tariff = material.native_preimages.case_fees;
-    let mut reserved = SourceQuantityV2::default();
-    let mut paid_units = SourceQuantityV2::default();
-    let mut unpaid_units = SourceQuantityV2::default();
-    let mut pending = 0u64;
-    for ((kind, source, unit), price, receipt) in ledger.first_quotes_v2() {
-        if receipt.is_none() {
-            pending = pending.checked_add(price.amount).ok_or_else(capacity)?;
-        }
-        if inspect.is_none() {
-            continue;
-        }
-        let bytes = geometry.canonical_opening_bytes_v2(kind, unit).map_err(refuse)?;
-        if price.schedule != funding.basis.schedule
-            || price.funding_scope != funding.consent.scope
-            || price.amount != tariff.source_unit_due(bytes).map_err(refuse)?
-        {
-            return Err(refuse("source unit differs from its original tariff"));
-        }
-        // The original receipt has no payment marker. Resolve payment from
-        // the checked spend index even if the paid output is already spent.
-        let group = if let Some(r) = receipt {
-            if (r.kind, r.source, r.unit) != (kind, source, unit) {
-                return Err(refuse("different first response"));
-            }
-            match machine.source_charge_v2(r, price)? {
-                PositiveSourceChargeV2::Earned { payment: Some(_), .. } => &mut paid_units,
-                PositiveSourceChargeV2::Earned { payment: None, .. } => &mut unpaid_units,
-                PositiveSourceChargeV2::Reserved => return Err(missing()),
-            }
-        } else {
-            &mut reserved
-        };
-        group.add(bytes).ok_or_else(capacity)?;
-    }
-    let unpaid = source::source_floor(ledger.usage().fee, machine.settled_source_fee, 0, 0).ok_or_else(capacity)?;
-    if pending != ledger.pending_fee_v2()
-        || ledger.usage().fee != bundle.case.usage.fee
-        || pending.checked_add(unpaid).is_none_or(|due| due > funding.fee.remaining)
-        || (pending != 0 || unpaid != 0) && funding.current_outpoint.is_none()
-    {
-        return Err(refuse("source read duties exceed the actual remaining Case escrow"));
-    }
+    let closing::SourceTotals { reserved, paid_units, unpaid_units, outstanding: pending, .. } = totals;
+    let unpaid = totals.reconcile(bundle.case.miner_data, ledger.usage().fee, machine.settled_source_fee, funding.fee.remaining)?;
     let mut quote = TirNativeRequestsV1::new();
     quote.exact_v1::<NativeAssignedSourceSnapshotV2>(1).map_err(PalwStateV2Error::NativeResource)?;
     quote.exact_v1::<(PositiveSourceUnitBoundsV2, MinerDataStatus)>(count).map_err(PalwStateV2Error::NativeResource)?;
@@ -221,13 +181,7 @@ pub fn replay_assigned_source_projection_v2(
             (MinerDataStatus::Complete, Some(r)) => machine.source_charge_v2(r, quote)?,
             _ => return Err(missing()),
         };
-        let (max_record_bytes, retained_bytes) = crate::palw_positive_assignment_horizon_v2::case_record_and_retention_v2(
-            &assignment.source_consent,
-            &material.positive_policy,
-            &material.funding_relay,
-            material.job.exact_decode_tokens,
-        )
-        .map_err(refuse)?;
+        let (max_relations, max_record_bytes, retained_bytes) = machine.check_service_reserve(&assignment, material)?;
         let basis = PositiveSourceBasisV2 {
             tariff,
             unit_opening_bytes: actual,
@@ -236,11 +190,7 @@ pub fn replay_assigned_source_projection_v2(
             paid: paid_units,
             unpaid: unpaid_units,
             max_record_bytes,
-            max_relations: funding
-                .basis
-                .mandatory_relations
-                .checked_mul(u64::from(material.positive_policy.max_attempts))
-                .ok_or_else(capacity)?,
+            max_relations,
             retained_bytes,
             original_locked: funding.initial_locked,
             current_locked: current_locked(&funding).ok_or_else(capacity)?,

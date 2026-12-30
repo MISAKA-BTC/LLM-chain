@@ -1015,7 +1015,7 @@ impl NativeAssignedCourtV2 {
         }
         let event = NativeAssignedCourtAdvanceV2 { panel, before, after, outcome };
         self.services.observe(&event, &body.operation, origin)?;
-        self.services.check_reserve(&material.native_preimages.case_fees, self.fee_reserve)?;
+        self.check_service_reserve(assignment, material)?;
         Ok(event)
     }
 }
@@ -2484,9 +2484,10 @@ fn replay_assigned_court_and_sources_v2(
         return Err(refuse("current Case coin differs from BindResult and accepted source spends"));
     }
     check_replayed_court_projection_v2(state, &rooted.case, &machine)?;
-    let totals = machine.check_selected_source_receipts_v2(state, backing.assignment(), rooted)?;
+    let totals =
+        machine.check_selected_source_receipts_v2(state, backing.assignment(), rooted, &material.native_preimages.case_fees)?;
     // BindResult alone also requires the original admission reserve.
-    machine.services.check_reserve(&material.native_preimages.case_fees, machine.fee_reserve)?;
+    machine.check_service_reserve(backing.assignment(), material)?;
     check_replayed_worker_receipt_v2(state, backing, rooted, machine.accepted_finish)?;
     Ok((machine, totals))
 }

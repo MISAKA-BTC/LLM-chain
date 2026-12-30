@@ -13,6 +13,7 @@ use crate::{
     },
     palw_positive_common_replay_v2::LocalCourtOutcomeV2 as Outcome,
     palw_positive_court_v2::coordinator::native_body::PositiveNativeOperationV2 as Operation,
+    palw_positive_source_read_v2::SourceQuantityV2,
 };
 use misaka_palw_positive_contract::{
     messages::{ClaimStatus, MinerDataStatus, WitnessStatus},
@@ -54,6 +55,32 @@ pub(super) struct ServiceReplayV2 {
     terminal: Option<AcceptedOrigin>,
 }
 
+impl NativeAssignedCourtV2 {
+    // Reopen both dimensions of the original all-attempt quote. Unused
+    // record capacity cannot finance extra checked relations or vice versa.
+    pub(super) fn check_service_reserve(
+        &self,
+        assignment: &AssignmentRow,
+        material: &AssignmentAdmissionMaterialV2,
+    ) -> Result<(u64, u64, u64), PalwStateV2Error> {
+        let (max_record_bytes, retained_bytes) = crate::palw_positive_assignment_horizon_v2::case_record_and_retention_v2(
+            &assignment.source_consent,
+            &material.positive_policy,
+            &material.funding_relay,
+            material.job.exact_decode_tokens,
+        )
+        .map_err(refuse)?;
+        let max_relations = self
+            .prepared
+            .descriptor()
+            .mandatory_relations
+            .checked_mul(u64::from(material.positive_policy.max_attempts))
+            .ok_or_else(|| refuse("Case relation capacity overflow"))?;
+        self.services.check_reserve(&material.native_preimages.case_fees, self.fee_reserve, max_relations, max_record_bytes)?;
+        Ok((max_relations, max_record_bytes, retained_bytes))
+    }
+}
+
 impl ServiceReplayV2 {
     /// check_selected_source_receipts_v2 retains the entire non-catalog
     /// reserve even after a partial debit. Count work across replacements
@@ -62,7 +89,12 @@ impl ServiceReplayV2 {
         &self,
         prices: &crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2,
         reserve: source::CaseFeeReserve,
+        max_relations: u64,
+        max_record_bytes: u64,
     ) -> Result<(), PalwStateV2Error> {
+        if self.checked_relations > max_relations || self.record_bytes > max_record_bytes {
+            return Err(refuse("Case work exceeds its original relation or record limit"));
+        }
         let measured = prices.case_service_due(self.checked_relations, self.record_bytes).map_err(refuse)?;
         if !reserve.covers_services(measured) {
             return Err(refuse("Case work exceeds its original non-source fee reserve"));
@@ -205,62 +237,48 @@ fn add(a: u64, b: u64) -> Result<u64, PalwStateV2Error> {
 pub(super) struct SourceTotals {
     pub(super) requested: u64,
     pub(super) completed: u64,
-    pub(super) delivered: u64,
+    pub(super) paid_units: SourceQuantityV2,
+    pub(super) unpaid_units: SourceQuantityV2,
     pub(super) earned: u64,
-    pub(super) unfilled: u64,
+    pub(super) reserved: SourceQuantityV2,
     pub(super) outstanding: u64,
 }
 impl SourceTotals {
+    pub(super) fn check_prices(
+        &self,
+        prices: &crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2,
+        paid: u64,
+    ) -> Result<(), PalwStateV2Error> {
+        let due = |q: SourceQuantityV2| prices.source_due(q.units, q.opening_bytes).map_err(refuse);
+        if due(self.paid_units)? != paid
+            || add(paid, due(self.unpaid_units)?)? != self.earned
+            || due(self.reserved)? != self.outstanding
+        {
+            return Err(refuse("source quantities differ from original first response and pending fees"));
+        }
+        Ok(())
+    }
+
     pub(super) fn reconcile(&self, status: MinerDataStatus, charged: u64, paid: u64, remaining: u64) -> Result<u64, PalwStateV2Error> {
-        let expected = if self.unfilled != 0 {
+        let expected = if self.reserved.units != 0 {
             MinerDataStatus::Pending
-        } else if self.delivered != 0 {
+        } else if self.completed != 0 {
             MinerDataStatus::Complete
         } else {
             MinerDataStatus::NotRequested
         };
         let unpaid = source::source_floor(self.earned, paid, 0, 0).ok_or_else(|| refuse("Case overpayment"))?;
-        if self.completed != self.delivered
-            || add(self.completed, self.unfilled)? != self.requested
+        if self.completed != add(self.paid_units.units, self.unpaid_units.units)?
+            || add(self.completed, self.reserved.units)? != self.requested
             || expected != status
             || charged != self.earned
-            || (self.unfilled == 0) != (self.outstanding == 0)
+            || (self.reserved.units == 0) != (self.outstanding == 0)
             || add(unpaid, self.outstanding)? > remaining
         {
             return Err(refuse("selected source union, obligations and first deliveries disagree"));
         }
         Ok(unpaid)
     }
-}
-
-// The receipt pass already bound each earned fee to its first delivery.
-// Before closing, reprice every remaining reservation at its original
-// canonical length. No unrequested catalog entry is an outstanding duty.
-fn check_unfilled_sources(
-    machine: &NativeAssignedCourtV2,
-    fund: &misaka_palw_positive_contract::rows::FundingRow,
-    prices: &crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2,
-    totals: &SourceTotals,
-) -> Result<(), PalwStateV2Error> {
-    let mut units = 0;
-    let mut amount = 0;
-    if let Some(ledger) = &machine.source_ledger {
-        for duty in ledger.pending_units_v2() {
-            let bytes = machine.source.geometry.canonical_opening_bytes_v2(duty.kind, duty.unit).map_err(refuse)?;
-            if duty.fee.schedule != fund.basis.schedule
-                || duty.fee.funding_scope != fund.consent.scope
-                || duty.fee.amount != prices.source_unit_due(bytes).map_err(refuse)?
-            {
-                return Err(refuse("outstanding source unit differs from its original tariff"));
-            }
-            units = add(units, 1)?;
-            amount = add(amount, duty.fee.amount)?;
-        }
-    }
-    if units != totals.unfilled || amount != totals.outstanding {
-        return Err(refuse("unfilled units differ from the retained source reservations"));
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,7 +438,6 @@ fn replay_for_close(
     let unpaid = totals.reconcile(bundle.case.miner_data, bundle.case.usage.fee, fund.fee.paid, fund.fee.remaining)?;
     let prices = &m.native_preimages.case_fees;
     prices.validate().map_err(refuse)?;
-    check_unfilled_sources(&machine, fund, prices, &totals)?;
     if prices.id() != fund.basis.schedule
         || fund.liability != bundle.case.liability
         || fund.capital.remaining != fund.capital.initial
@@ -436,8 +453,8 @@ fn replay_for_close(
         earned: totals.earned,
         paid: fund.fee.paid,
         unpaid,
-        source_units: totals.delivered,
-        unfilled_units: totals.unfilled,
+        source_units: totals.completed,
+        unfilled_units: totals.reserved.units,
         attempts: replay.attempts,
         checked_relations: replay.checked_relations,
         record_bytes: replay.record_bytes,
@@ -604,11 +621,8 @@ impl TransitionBuilder<'_> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn replayed_case_work_cannot_spend_unused_catalog_or_borrow_on_rotation() {
-        use crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2;
-        use crate::palw_positive_source_geometry_v2::SourceCatalogQuoteV2;
-        let prices = AssignmentCaseFeeScheduleV2 {
+    fn test_prices() -> crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2 {
+        crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2 {
             version: 2,
             revision: 1,
             admission: 7,
@@ -617,22 +631,67 @@ mod tests {
             per_checked_relation: 5,
             per_record_byte: 2,
             capital_per_retained_byte: 1,
+        }
+    }
+
+    #[test]
+    fn selected_source_repricing_distinguishes_equal_totals_across_debit_and_reservation() {
+        let prices = test_prices();
+        let one = |opening_bytes| SourceQuantityV2 { units: 1, opening_bytes };
+        let mut totals = SourceTotals {
+            requested: 3,
+            completed: 2,
+            paid_units: one(11),
+            unpaid_units: one(13),
+            earned: 42,
+            reserved: one(15),
+            outstanding: 24,
         };
+        totals.check_prices(&prices, 20).unwrap();
+        assert_eq!(totals.reconcile(MinerDataStatus::Pending, 42, 20, 46).unwrap(), 22);
+        std::mem::swap(&mut totals.paid_units, &mut totals.unpaid_units);
+        assert!(totals.check_prices(&prices, 20).is_err());
+        totals.paid_units = SourceQuantityV2 { units: 2, opening_bytes: 24 };
+        totals.unpaid_units = SourceQuantityV2::default();
+        totals.check_prices(&prices, 42).unwrap();
+        assert_eq!(totals.reconcile(MinerDataStatus::Pending, 42, 42, 24).unwrap(), 0);
+        totals.reserved.opening_bytes -= 1;
+        assert!(totals.check_prices(&prices, 42).is_err());
+        totals.reserved.opening_bytes = u64::MAX;
+        assert!(totals.check_prices(&prices, 42).is_err());
+    }
+
+    #[test]
+    fn equal_service_cost_cannot_exchange_record_and_relation_limits() {
+        let prices = test_prices();
+        let reserve = source::CaseFeeReserve::new(84, 38).unwrap();
+        for (checked_relations, record_bytes) in [(1, 17), (5, 7)] {
+            let replay = ServiceReplayV2 { checked_relations, record_bytes, ..Default::default() };
+            assert_eq!(prices.case_service_due(checked_relations, record_bytes).unwrap(), 46);
+            replay.check_reserve(&prices, reserve, checked_relations, record_bytes).unwrap();
+            assert!(replay.check_reserve(&prices, reserve, 3, 12).is_err());
+        }
+    }
+
+    #[test]
+    fn replayed_case_work_cannot_spend_unused_catalog_or_borrow_on_rotation() {
+        use crate::palw_positive_source_geometry_v2::SourceCatalogQuoteV2;
+        let prices = test_prices();
         let catalog = SourceCatalogQuoteV2 { digest: Digest([1; 64]), units: 2, data_bytes: 10, opening_bytes: 20, max_unit_bytes: 5 };
         let quote = prices.quote(&catalog, 3, 12, 9).unwrap();
         assert_eq!((quote.fee, quote.capital), (84, 9));
         let reserve = source::CaseFeeReserve::new(quote.fee, prices.source_catalog_due(&catalog).unwrap()).unwrap();
         let mut replay = ServiceReplayV2 { attempts: 2, checked_relations: 3, record_bytes: 12, terminal: None };
-        replay.check_reserve(&prices, reserve).unwrap();
+        replay.check_reserve(&prices, reserve, 3, 12).unwrap();
         replay.record_bytes += 1;
-        assert!(replay.check_reserve(&prices, reserve).is_err());
+        assert!(replay.check_reserve(&prices, reserve, 3, 12).is_err());
         replay.record_bytes -= 1;
         replay.checked_relations += 1;
-        assert!(replay.check_reserve(&prices, reserve).is_err());
+        assert!(replay.check_reserve(&prices, reserve, 3, 12).is_err());
         replay.checked_relations = u64::MAX;
-        assert!(replay.check_reserve(&prices, reserve).is_err());
+        assert!(replay.check_reserve(&prices, reserve, 3, 12).is_err());
         let admission_only = source::CaseFeeReserve::new(44, 38).unwrap();
-        assert!(ServiceReplayV2::default().check_reserve(&prices, admission_only).is_err());
+        assert!(ServiceReplayV2::default().check_reserve(&prices, admission_only, 3, 12).is_err());
     }
     use crate::palw_positive_common_replay_v2::LocalCourtSnapshotV2;
     use crate::palw_positive_court_v2::coordinator::contract::ContractAttemptV2;
@@ -1108,14 +1167,23 @@ mod tests {
 
     #[test]
     fn first_source_payment_and_unfilled_reservations_conserve_the_selected_union() {
-        let totals = SourceTotals { requested: 3, completed: 2, delivered: 2, earned: 15, unfilled: 1, outstanding: 7 };
+        let one = SourceQuantityV2 { units: 1, opening_bytes: 1 };
+        let totals =
+            SourceTotals { requested: 3, completed: 2, paid_units: one, unpaid_units: one, earned: 15, reserved: one, outstanding: 7 };
         assert_eq!(totals.reconcile(MinerDataStatus::Pending, 15, 8, 14).unwrap(), 7);
         assert!(totals.reconcile(MinerDataStatus::Complete, 15, 8, 14).is_err());
         assert!(totals.reconcile(MinerDataStatus::Pending, 15, 8, 13).is_err());
         assert!(totals.reconcile(MinerDataStatus::Pending, 15, 16, 14).is_err());
-        let missing = SourceTotals { delivered: 1, ..totals };
+        let missing = SourceTotals { unpaid_units: SourceQuantityV2::default(), ..totals };
         assert!(missing.reconcile(MinerDataStatus::Pending, 15, 8, 14).is_err());
-        let final_response = SourceTotals { requested: 3, completed: 3, delivered: 3, earned: 22, unfilled: 0, outstanding: 0 };
+        let final_response = SourceTotals {
+            requested: 3,
+            completed: 3,
+            paid_units: one,
+            unpaid_units: SourceQuantityV2 { units: 2, opening_bytes: 2 },
+            earned: 22,
+            ..Default::default()
+        };
         assert_eq!(final_response.reconcile(MinerDataStatus::Complete, 22, 8, 14).unwrap(), 14);
         assert!(final_response.reconcile(MinerDataStatus::Complete, 15, 8, 14).is_err());
         assert_eq!(SourceTotals::default().reconcile(MinerDataStatus::NotRequested, 0, 0, 12).unwrap(), 0);

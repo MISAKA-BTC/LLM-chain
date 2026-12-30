@@ -9,6 +9,7 @@ use crate::{
         PositiveNativeBodyV2, PositiveNativeOperationV2, SOURCE_RESPONSE_BODY_OVERHEAD_V2,
     },
     palw_positive_source_geometry_v2::TirSourceGeometryV2,
+    palw_positive_source_read_v2::SourceQuantityV2,
     palw_positive_source_v2::{
         NativeSourceContextV2, NativeSourceLedgerV2, PreparedSourceUpdateV2, RetainedSourceRequestV2, SourceErrorV2,
         SourceEventCostV2, SourceRequestEventV2, SourceResponseEventV2, SourceServiceFeeV2, history::NativeSourceHistoryV2,
@@ -209,6 +210,7 @@ impl NativeAssignedCourtV2 {
         state: &PalwChainStateV2,
         a: &AssignmentRow,
         rooted: &PositiveRowBundleV2,
+        prices: &crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2,
     ) -> Result<closing::SourceTotals, PalwStateV2Error> {
         use crate::palw_positive_rows_v2::{
             PositiveRowErrorV2,
@@ -233,7 +235,8 @@ impl NativeAssignedCourtV2 {
         let mut count = 0usize;
         let mut paid = 0u64;
         let mut earned = 0u64;
-        let mut unpaid_units = 0u64;
+        let mut paid_units = SourceQuantityV2::default();
+        let mut unpaid_units = SourceQuantityV2::default();
         let cutoff = a.source_consent.service_before_daa.min(rooted.case.service.deadline);
         let (requested, completed) = check_replayed_unions_v2(
             &route.aux,
@@ -251,7 +254,9 @@ impl NativeAssignedCourtV2 {
             let original = ledger.receipt(r.kind, r.source, r.unit).ok_or(wrong)?;
             let price = ledger.unit_quote_v2(r.kind, r.source, r.unit).ok_or(wrong)?;
             accepted.charge(original, price).map_err(|_| wrong)?;
-            if !accepted.matches_selected(original, r, debit)
+            let bytes = self.source.geometry.canonical_opening_bytes_v2(r.kind, r.unit).map_err(|_| wrong)?;
+            if price.amount != prices.source_unit_due(bytes).map_err(|_| wrong)?
+                || !accepted.matches_selected(original, r, debit)
                 || r.response.origin.accepted_daa >= cutoff
                 || accepted.fee.schedule != rooted.funding.basis.schedule
                 || accepted.fee.funding_scope != rooted.funding.consent.scope
@@ -262,8 +267,9 @@ impl NativeAssignedCourtV2 {
             earned = earned.checked_add(price.amount).ok_or(wrong)?;
             if let Some((_, amount)) = debit {
                 paid = paid.checked_add(amount).ok_or(wrong)?;
+                paid_units.add(bytes).ok_or(wrong)?;
             } else {
-                unpaid_units = unpaid_units.checked_add(1).ok_or(wrong)?;
+                unpaid_units.add(bytes).ok_or(wrong)?;
             }
             Ok(())
         })
@@ -275,7 +281,7 @@ impl NativeAssignedCourtV2 {
         }
         let remaining = rooted.funding.fee.remaining;
         let pending = self.source_ledger.as_ref().map_or(0, |ledger| ledger.pending_fee_v2());
-        crate::palw_positive_assignment_funds_v2::unpaid_first_source_v2(earned, paid, remaining, unpaid_units)
+        crate::palw_positive_assignment_funds_v2::unpaid_first_source_v2(earned, paid, remaining, unpaid_units.units)
             .ok_or_else(|| refuse("unpaid first responses exceed selected C funding"))?;
         if count != self.source_responses.len()
             || paid != self.settled_source_fee
@@ -290,11 +296,16 @@ impl NativeAssignedCourtV2 {
         let totals = closing::SourceTotals {
             requested,
             completed,
-            delivered: count as u64,
+            paid_units,
+            unpaid_units,
             earned,
-            unfilled: requested.checked_sub(completed).ok_or_else(|| refuse("invalid source completion count"))?,
+            reserved: self.source_reserve.pending_quantity()?,
             outstanding: pending,
         };
+        if prices.id() != rooted.funding.basis.schedule {
+            return Err(refuse("selected source tariff differs from BindResult"));
+        }
+        totals.check_prices(prices, paid)?;
         totals.reconcile(rooted.case.miner_data, rooted.case.usage.fee, paid, remaining)?;
         Ok(totals)
     }
@@ -508,6 +519,14 @@ impl NativeAssignedCourtV2 {
             .try_fold_pending_after_v2(&update, (empty, 0u64, 0u64), |(mut total, frames, retained), unit| {
                 let opening = context.geometry.canonical_opening_bytes_v2(unit.kind, unit.unit)?;
                 let add = |a: u64, b: u64| a.checked_add(b).ok_or(SourceErrorV2::Budget);
+                // Validate each pending quote while reserving its actual response.
+                // Later debits and close consume this same projection.
+                if unit.fee.schedule != funding.basis.schedule
+                    || unit.fee.funding_scope != context.scope
+                    || unit.fee.amount != context.fees.source_unit_due(opening).map_err(|_| SourceErrorV2::Budget)?
+                {
+                    return Err(SourceErrorV2::Binding);
+                }
                 let (body, record) = pending_response_extent(opening, native, journal)?;
                 let schedule = &source.work;
                 let scan = add(source.max_units_per_request.min(context.geometry.source_units(unit.kind)), 32)?;
@@ -731,6 +750,20 @@ fn pending_response_extent(
     let bytes = usize::try_from(body).map_err(|_| SourceErrorV2::Budget)?;
     let quote = limits.quote_lengths(bytes, std::iter::once(ASSIGNED_CASE_BOUNDARY_BYTES_V2)).map_err(|_| SourceErrorV2::Budget)?;
     Ok((body, quote.record_bytes))
+}
+
+impl AssignedSourceJournalReserveV2 {
+    // pending_response_extent charges exactly one fixed native header per
+    // opening. Neither that header nor journal framing earns a service fee.
+    fn pending_quantity(&self) -> Result<SourceQuantityV2, PalwStateV2Error> {
+        let headers = self.frames.checked_mul(SOURCE_RESPONSE_BODY_OVERHEAD_V2).ok_or_else(capacity)?;
+        let body = self.capacity.transmitted_bytes;
+        let opening_bytes = body.checked_sub(headers).ok_or_else(capacity)?;
+        if self.capacity.retained_bytes != body || opening_bytes < self.frames || (self.frames == 0 && body != 0) {
+            return Err(refuse("invalid pending source body reservation"));
+        }
+        Ok(SourceQuantityV2 { units: self.frames, opening_bytes })
+    }
 }
 
 pub(in crate::palw_state_v2) mod payments;
@@ -1448,6 +1481,25 @@ pub fn qualify_case_source_spend_v2(
 mod selected_source_tests {
     use super::*;
     use misaka_palw_positive_contract::identity::{CaseId, PrincipalId, ResultId};
+
+    #[test]
+    fn reserved_source_price_excludes_each_native_header_and_all_journal_framing() {
+        let mut reserve = AssignedSourceJournalReserveV2::EMPTY;
+        assert_eq!(reserve.pending_quantity().unwrap(), SourceQuantityV2::default());
+        let body = 2 * SOURCE_RESPONSE_BODY_OVERHEAD_V2 + 91 + 73;
+        reserve.frames = 2;
+        reserve.bytes = body + 512;
+        reserve.capacity.transmitted_bytes = body;
+        reserve.capacity.retained_bytes = body;
+        assert_eq!(reserve.pending_quantity().unwrap(), SourceQuantityV2 { units: 2, opening_bytes: 164 });
+        reserve.capacity.retained_bytes -= 1;
+        assert!(reserve.pending_quantity().is_err());
+        reserve.capacity.transmitted_bytes = 2 * SOURCE_RESPONSE_BODY_OVERHEAD_V2;
+        reserve.capacity.retained_bytes = reserve.capacity.transmitted_bytes;
+        assert!(reserve.pending_quantity().is_err());
+        reserve.frames = u64::MAX;
+        assert!(reserve.pending_quantity().is_err());
+    }
 
     #[test]
     fn pending_source_duty_must_fit_the_actual_answer_and_its_prefix_material_before_acceptance() {
