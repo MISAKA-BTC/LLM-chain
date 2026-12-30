@@ -22,14 +22,57 @@ fn predecessor(previous: Option<Gc2VirtualPublication>, next: Gc2VirtualSidecarV
     Ok(Some((old.ledger_tip, old.parent_palw_commitment)))
 }
 
+// Only rows that acquired a payment on this candidate need fresh
+// openings. Never memoize them on a writer: the candidate may be dropped.
+type Changed = BTreeMap<Hash64, v2::LockRow>;
+
+fn cached_routes(mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>) -> impl FnMut(Hash64, Hash64) -> io::Result<bool> {
+    let mut routes = BTreeMap::new();
+    move |block, head| -> io::Result<bool> {
+        if block == head {
+            return Ok(true);
+        }
+        if let Some(&result) = routes.get(&(block, head)) {
+            return Ok(result);
+        }
+        let result = accepted(block, head)?;
+        routes.insert((block, head), result);
+        Ok(result)
+    }
+}
+
+fn payment_points(
+    changed: &Changed,
+    imported: Hash64,
+    tip: Hash64,
+    accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+) -> io::Result<BTreeMap<Hash64, protected::Requests<'_>>> {
+    let mut groups = BTreeMap::new();
+    let mut selected = cached_routes(accepted);
+    for (&id, row) in changed {
+        let receipt = row.paid.as_ref().ok_or_else(|| invalid("missing changed payout"))?;
+        if !selected(receipt.block, tip)? || !selected(receipt.prefix.block, receipt.block)? {
+            return Err(invalid("new recovery payment or signature is outside the selected branch"));
+        }
+        groups.entry(receipt.block).or_insert_with(BTreeMap::new).insert(id, (row, receipt));
+        // An original signature can predate a pruned import. Only open
+        // the history the installed generation actually covers.
+        if selected(imported, receipt.prefix.block)? {
+            groups.entry(receipt.prefix.block).or_insert_with(BTreeMap::new).insert(id, (row, receipt));
+        }
+    }
+    Ok(groups)
+}
+
 impl VerifiedPayments {
     pub(in crate::model::stores::gc2_bootstrap::trust) fn check_transition(
         &self,
         processor: &VirtualStateProcessor,
+        imported: Hash64,
         previous: impl FnOnce() -> Option<Gc2VirtualPublication>,
         next: Gc2VirtualSidecarV2,
         state: &PalwChainStateV2,
-        accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+        mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
     ) -> io::Result<()> {
         if self.pending.is_empty() {
             return Ok(());
@@ -39,13 +82,38 @@ impl VerifiedPayments {
         if prior.block() != block || prior.committed_root() != root {
             return Err(invalid("prior payout state differs from committed writer publication"));
         }
-        let result = self.check_committed(
-            block,
-            next.base.ledger_tip,
-            |id| prior.state().external_payout_lock(id),
-            |id| state.external_payout_lock(id),
-            accepted,
-        );
+        let tip = next.base.ledger_tip;
+        let result = (|| {
+            let changed = self.check_committed(
+                block,
+                tip,
+                |id| prior.state().external_payout_lock(id),
+                |id| state.external_payout_lock(id),
+                &mut accepted,
+            )?;
+            for (at, requests) in payment_points(&changed, imported, tip, accepted)? {
+                let inspect = |view: &PalwChainStateV2| {
+                    let point = view.last_point().ok_or_else(|| invalid("missing selected payout position"))?;
+                    protected::check_opening(at, &requests, point.block, view.state_root(), point.daa_score, |id| {
+                        view.external_payout_lock(id)
+                    })
+                };
+                // These two views are already owned and fenced by this
+                // transition. Other original points must be opened exactly,
+                // one native reader at a time under the same history scope.
+                if at == tip {
+                    inspect(state)?;
+                } else if at == block {
+                    inspect(prior.state())?;
+                } else {
+                    let original = processor.palw_historical_state_checked_v1(at)?;
+                    let checked = inspect(original.state());
+                    processor.check_palw_historical_state_v1(&original)?;
+                    checked?;
+                }
+            }
+            Ok(())
+        })();
         processor.check_palw_historical_state_v1(&prior)?;
         result
     }
@@ -56,22 +124,12 @@ impl VerifiedPayments {
         tip: Hash64,
         mut previous: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
         mut current: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
-        mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
-    ) -> io::Result<()> {
+        accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+    ) -> io::Result<Changed> {
+        let mut changed = Changed::new();
         // This is a bounded primary-key lookup. Full inventory walks are
         // reserved for cold review. Several requests can share a block.
-        let mut routes = BTreeMap::new();
-        let mut selected = |block: Hash64, head: Hash64| -> io::Result<bool> {
-            if block == head {
-                return Ok(true);
-            }
-            if let Some(&result) = routes.get(&(block, head)) {
-                return Ok(result);
-            }
-            let result = accepted(block, head)?;
-            routes.insert((block, head), result);
-            Ok(result)
-        };
+        let mut selected = cached_routes(accepted);
         for &id in &self.pending {
             let prior = previous(id)?;
             let next = current(id)?;
@@ -93,6 +151,9 @@ impl VerifiedPayments {
                     return Err(super::super::super::unavailable(reason));
                 }
             }
+            if let Some(paid) = next.filter(|row| row.paid.is_some()) {
+                changed.insert(id, paid);
+            }
             // The original lock on an orphaned export may have been
             // accepted again on another branch. The archive cannot pin
             // that replacement. Its own accepting block fixes every field
@@ -111,7 +172,7 @@ impl VerifiedPayments {
                 }
             }
         }
-        Ok(())
+        Ok(changed)
     }
 }
 
@@ -217,6 +278,73 @@ mod tests {
             assert!(check(h(26), Ok(true)).is_err());
             assert_eq!(check(h(27), Ok(false)).is_ok(), changed.is_none_or(|row| row.paid.is_none()));
             assert_eq!(check(h(28), Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+    }
+
+    #[test]
+    fn live_recovered_writer_opens_only_new_receipts_and_their_selected_signatures() {
+        let h = Hash64::from_u64_word;
+        let (lock, receipt) = payout_fixture();
+        let paid = v2::LockRow { paid: Some(receipt), ..lock };
+        let history = recovered(&lock);
+        let imported = h(91);
+        let tip = h(92);
+        let changed = history.check_committed(h(93), tip, |_| Ok(Some(lock)), |_| Ok(Some(paid)), |_, _| Ok(false)).unwrap();
+        let signed = receipt.prefix.block;
+        let accepted = receipt.block;
+        let points = payment_points(&changed, imported, tip, |_, _| Ok(true)).unwrap();
+        assert_eq!(points.len(), 2);
+        let read = |block, root, daa, row| protected::check_opening(block, &points[&block], block, root, daa, |_| Ok(row));
+        read(signed, receipt.prefix.root, lock.daa + 1, Some(lock)).unwrap();
+        assert!(read(signed, h(94), lock.daa + 1, Some(lock)).is_err());
+        assert!(read(signed, receipt.prefix.root, lock.daa + 1, Some(paid)).is_err());
+        read(accepted, h(95), receipt.daa, Some(paid)).unwrap();
+        assert!(read(accepted, h(95), receipt.daa, Some(lock)).is_err());
+        assert!(read(accepted, h(95), receipt.daa + 1, Some(paid)).is_err());
+        assert!(read(accepted, h(95), receipt.daa, None).is_err());
+        for detached in [(accepted, tip), (signed, accepted)] {
+            assert!(payment_points(&changed, imported, tip, |a, b| Ok((a, b) != detached)).is_err());
+        }
+        let missing = payment_points(&changed, imported, tip, |_, _| Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let older = payment_points(&changed, imported, tip, |a, b| Ok((a, b) != (imported, signed))).unwrap();
+        assert_eq!(older.keys().copied().collect::<Vec<_>>(), [accepted]);
+        // Neither an unchanged settlement nor its legitimate removal on
+        // reorg can trigger a new read of the orphaned payment.
+        for current in [lock, paid] {
+            let stable = history.check_committed(tip, h(96), |_| Ok(Some(paid)), |_| Ok(Some(current)), |_, _| Ok(false)).unwrap();
+            assert!(payment_points(&stable, imported, h(96), |_, _| panic!()).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn live_recovery_groups_new_payments_by_actual_block_and_discards_partial_plans() {
+        let h = Hash64::from_u64_word;
+        let (a, receipt) = payout_fixture();
+        let b = v2::LockRow { request: v2::Request { nonce: 2, source: h(97), ..a.request }, ..a };
+        let other = v2::Payment { tx: h(98), fee_tx: h(99), ..receipt };
+        let changed = Changed::from([
+            (a.request.id().unwrap(), v2::LockRow { paid: Some(receipt), ..a }),
+            (b.request.id().unwrap(), v2::LockRow { paid: Some(other), ..b }),
+        ]);
+        let signed = receipt.prefix.block;
+        for fail in [true, false] {
+            let mut reads = Vec::new();
+            let plan = payment_points(&changed, h(100), receipt.block, |a, b| {
+                reads.push((a, b));
+                if fail && b == signed {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                Ok(true)
+            });
+            assert_eq!(reads, [(signed, receipt.block), (h(100), signed)]);
+            if fail {
+                assert!(plan.is_err());
+            } else {
+                let groups = plan.unwrap();
+                assert_eq!(groups.len(), 2);
+                assert!(groups.values().all(|group| group.len() == 2));
+            }
         }
     }
 
@@ -352,7 +480,7 @@ mod tests {
         let veto = |prior, current| {
             guard.veto(None, || {
                 let h = Hash64::from_u64_word;
-                history.check_committed(h(49), h(50), |_| Ok(Some(prior)), |_| Ok(Some(current)), |_, tip| Ok(tip == h(50)))
+                history.check_committed(h(49), h(50), |_| Ok(Some(prior)), |_| Ok(Some(current)), |_, tip| Ok(tip == h(50))).map(drop)
             })
         };
         let replaced = v2::LockRow { fee: lock.fee + 1, ..lock };

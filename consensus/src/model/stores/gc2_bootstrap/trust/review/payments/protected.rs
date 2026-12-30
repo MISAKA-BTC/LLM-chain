@@ -33,9 +33,9 @@ pub(super) fn check_opened_row(
     Ok(())
 }
 
-type Requests<'a> = BTreeMap<Hash64, (&'a v2::LockRow, &'a v2::Payment)>;
+pub(super) type Requests<'a> = BTreeMap<Hash64, (&'a v2::LockRow, &'a v2::Payment)>;
 
-fn check_opening(
+pub(super) fn check_opening(
     expected: Hash64,
     requests: &Requests<'_>,
     block: Hash64,
