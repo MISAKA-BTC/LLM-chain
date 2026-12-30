@@ -60,16 +60,29 @@ impl PositiveSourcePaymentV2 {
         opening_bytes: u64,
         network: PalwPromptIdsFormV1,
     ) -> bool {
+        Self::source_delivery_data_bytes_v2(request, response, unit, catalog_units, opening_bytes, network).is_some()
+    }
+
+    /// The service receipt stores the actual data length. The tariff
+    /// instead prices the full canonical opening, including its path.
+    /// Authenticate and measure both in the same bounded decode.
+    pub fn source_delivery_data_bytes_v2(
+        request: &SourceRequest,
+        response: &Transaction,
+        unit: u64,
+        catalog_units: u64,
+        opening_bytes: u64,
+        network: PalwPromptIdsFormV1,
+    ) -> Option<u64> {
         use crate::palw_positive_court_v2::coordinator::native_body::MAX_OPAQUE_BYTES_V2;
-        let Some(body) = literal_source_body(response) else { return false };
-        let Ok((id, raw)) = response_body_data(request.case, body) else { return false };
+        let (id, raw) = response_body_data(request.case, literal_source_body(response)?).ok()?;
         if id != request.id()
             || raw.len() as u64 != opening_bytes
             || opening_bytes > MAX_OPAQUE_BYTES_V2
             || request.validate(catalog_units).is_err()
             || !(request.first..request.end).contains(&unit)
         {
-            return false;
+            return None;
         }
         authentic_opening(request, unit, catalog_units, network, raw)
     }
@@ -123,7 +136,7 @@ impl PositiveSourcePaymentV2 {
     }
 }
 
-fn authentic_opening(request: &SourceRequest, unit: u64, catalog: u64, network: PalwPromptIdsFormV1, raw: &[u8]) -> bool {
+fn authentic_opening(request: &SourceRequest, unit: u64, catalog: u64, network: PalwPromptIdsFormV1, raw: &[u8]) -> Option<u64> {
     use crate::{
         palw_artifact::verify_artifact_opening_v1,
         palw_prompt_ids_v1::{prompt_ids_tile_count_v1, prompt_token_ids_match_v1, verify_prompt_ids_opening_v1},
@@ -136,25 +149,39 @@ fn authentic_opening(request: &SourceRequest, unit: u64, catalog: u64, network: 
     if let Ok((index, data)) = StoredUnitV2::decode_opening(PalwPromptIdsFormV1::MerkleV1, 0, request, raw)
         && index == unit
     {
-        match data {
-            StoredUnitV2::Artifact(a) => return valid_count(u64::from(a.leaf_count)) && verify_artifact_opening_v1(&a, root).is_ok(),
+        match &data {
+            StoredUnitV2::Artifact(a) => {
+                if !valid_count(u64::from(a.leaf_count)) || verify_artifact_opening_v1(a, root).is_err() {
+                    return None;
+                }
+                return measured(&data, raw);
+            }
             StoredUnitV2::Input(t) => {
                 if prompt_ids_tile_count_v1(u64::from(t.prompt_token_count)).is_some_and(valid_count)
-                    && verify_prompt_ids_opening_v1(&root, t.prompt_token_count, &t).is_ok()
+                    && verify_prompt_ids_opening_v1(&root, t.prompt_token_count, t).is_ok()
                 {
-                    return true;
+                    return measured(&data, raw);
                 }
             }
-            StoredUnitV2::FlatInput(_) => return false,
+            StoredUnitV2::FlatInput(_) => return None,
         }
     }
     if request.kind != SourceKind::Input || network != PalwPromptIdsFormV1::Flat || unit != 0 || request.end != 1 {
-        return false;
+        return None;
     }
-    let Ok((0, StoredUnitV2::FlatInput(ids))) = StoredUnitV2::decode_opening(network, (raw.len() / 4) as u32, request, raw) else {
-        return false;
+    let (0, data) = StoredUnitV2::decode_opening(network, (raw.len() / 4) as u32, request, raw).ok()? else {
+        return None;
     };
-    prompt_token_ids_match_v1(network, &ids, &root)
+    let StoredUnitV2::FlatInput(ids) = &data else { return None };
+    if !prompt_token_ids_match_v1(network, ids, &root) {
+        return None;
+    }
+    measured(&data, raw)
+}
+
+fn measured(data: &StoredUnitV2, raw: &[u8]) -> Option<u64> {
+    let (bytes, opening) = data.sizes().ok()?;
+    (opening == raw.len() as u64).then_some(bytes)
 }
 
 #[cfg(test)]
@@ -237,17 +264,17 @@ mod tests {
             end: 2,
         };
         let raw = borsh::to_vec(&open_artifact_leaf_v1(&leaves, 1).unwrap()).unwrap();
-        assert!(authentic_opening(&request, 1, 3, MerkleV1, &raw));
-        assert!(!authentic_opening(&request, 0, 3, MerkleV1, &raw));
-        assert!(!authentic_opening(&request, 1, 1, MerkleV1, &raw));
+        assert_eq!(authentic_opening(&request, 1, 3, MerkleV1, &raw), Some(2));
+        assert!(authentic_opening(&request, 0, 3, MerkleV1, &raw).is_none());
+        assert!(authentic_opening(&request, 1, 1, MerkleV1, &raw).is_none());
         let ids = vec![1u32, 3, 7];
         let commitment = prompt_token_ids_commitment_v1(Flat, &ids).unwrap();
         let input = SourceRequest { kind: SourceKind::Input, source: Digest(commitment.as_bytes()), end: 1, ..request };
         let list = borsh::to_vec(&ids).unwrap();
-        assert!(authentic_opening(&input, 0, 3, Flat, &list));
-        assert!(!authentic_opening(&input, 1, 3, Flat, &list));
-        assert!(!authentic_opening(&input, 0, 3, MerkleV1, &list));
-        assert!(!authentic_opening(&input, 0, 3, Flat, &list[1..]));
+        assert_eq!(authentic_opening(&input, 0, 3, Flat, &list), Some(12));
+        assert!(authentic_opening(&input, 1, 3, Flat, &list).is_none());
+        assert!(authentic_opening(&input, 0, 3, MerkleV1, &list).is_none());
+        assert!(authentic_opening(&input, 0, 3, Flat, &list[1..]).is_none());
     }
 
     #[test]

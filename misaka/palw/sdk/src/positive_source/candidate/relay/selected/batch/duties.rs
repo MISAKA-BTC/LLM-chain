@@ -31,13 +31,52 @@ fn covers(request: SourceRequest, row: &ServiceReceiptRow, contract: Digest, max
         && request.end - request.first <= max_units
 }
 
-pub(super) fn original(dues: &[Due], response: AcceptedMaterial, payment: AcceptedOrigin) -> io::Result<(SourceRequest, u64)> {
+// Each selected row is matched exactly once. A failed read discards
+// this local projection. Never persist a consumption bit or derive it
+// from a later balance.
+pub(super) fn complete(dues: &[Due]) -> bool {
+    dues.iter().all(|due| due.request.is_none())
+}
+
+pub(super) fn original(
+    dues: &mut [Due],
+    response: AcceptedMaterial,
+    payment: AcceptedOrigin,
+) -> io::Result<(SourceRequest, u64, u64)> {
     let index = dues.binary_search_by_key(&response.digest.0, |d| d.row.response.digest.0).map_err(|_| held())?;
-    let due = &dues[index];
+    let due = &mut dues[index];
     if due.row.response != response || due.row.settlement.ok_or_else(held)?.origin != payment {
         return Err(held());
     }
-    Ok((due.request.ok_or_else(held)?, due.row.unit))
+    Ok((due.request.take().ok_or_else(held)?, due.row.unit, due.row.bytes))
+}
+
+fn prior_response(funded: AcceptedOrigin, response: AcceptedMaterial, paid: AcceptedOrigin, unpaid: [u8; 64]) -> bool {
+    literal(response)
+        && response.digest.0 != unpaid
+        && assignment_tx_precedes_v2(funded, response.origin)
+        && assignment_tx_precedes_v2(response.origin, paid)
+}
+
+fn reserve_index(room: &mut Room, schedule: &AssignmentWorkScheduleV2) -> io::Result<()> {
+    let n = room.units;
+    let heap = n.checked_mul(size_of::<Due>() as u64).ok_or_else(capacity)?;
+    // Two in-place sorts, a binary lookup per response and bounded
+    // scans for grouping, deduplication and final reconciliation.
+    let bits = u64::from(u64::BITS - n.leading_zeros());
+    let elements = n.checked_mul(5 * bits + 5).ok_or_else(capacity)?;
+    let work = schedule
+        .charge(AssignmentWorkQuantitiesV2 {
+            codec_steps: 0,
+            hash_bytes: 0,
+            signatures: 0,
+            elements,
+            terms: 0,
+            io_bytes: 0,
+            controls: 0,
+        })
+        .map_err(|_| capacity())?;
+    room.reserve(heap, 0, 0, work, 0)
 }
 
 impl History {
@@ -58,9 +97,12 @@ impl History {
         if room.units > left {
             return Err(held());
         }
-        let heap = room.units.checked_mul(size_of::<Due>() as u64).ok_or_else(capacity)?;
-        room.reserve(heap, 0, 0, 0, 0)?;
-        self.duties.try_reserve_exact(usize::try_from(room.units).map_err(|_| capacity())?).map_err(|_| capacity())?;
+        reserve_index(room, &self.policy.work)?;
+        let n = usize::try_from(room.units).map_err(|_| capacity())?;
+        self.duties.try_reserve_exact(n).map_err(|_| capacity())?;
+        if self.duties.capacity() > n {
+            return Err(capacity());
+        }
         let provider = principal(&input.assignment.worker_key);
         let aux = &state.kernel_route_state_v1().ok_or_else(held)?.aux;
         // Match the native Case prefix, excluding kind, source and unit.
@@ -88,11 +130,10 @@ impl History {
                 || row.provider != provider
                 || row.source != root
                 || !literal(row.duty)
-                || !literal(row.response)
                 || !literal(paid)
                 || !assignment_tx_precedes_v2(f.funding_origin, row.duty.origin)
                 || !assignment_tx_precedes_v2(row.duty.origin, row.response.origin)
-                || !assignment_tx_precedes_v2(row.response.origin, paid.origin)
+                || !prior_response(f.funding_origin, row.response, paid.origin, self.unpaid)
             {
                 return Err(held());
             }
@@ -215,17 +256,65 @@ mod tests {
     }
 
     #[test]
+    fn selected_prior_debits_require_distinct_literal_responses_before_their_own_payment() {
+        let unpaid = event(7).digest.0;
+        let eligible = |response, payment| prior_response(event(1).origin, response, event(payment).origin, unpaid);
+        assert!(!eligible(event(5), 4));
+        assert!(!eligible(event(7), 9));
+        assert!(!eligible(event(1), 4));
+        assert!(!eligible(AcceptedMaterial { digest: Digest([99; 64]), ..event(2) }, 4));
+        assert!(eligible(event(2), 3));
+        let mut next = due();
+        next.row.response = event(4);
+        next.row.settlement = Some(event(5));
+        let mut rows = [due(), next];
+        original(&mut rows, event(4), event(5).origin).unwrap();
+        assert!(original(&mut rows, event(4), event(5).origin).is_err());
+        assert!(original(&mut rows, event(4), event(6).origin).is_err());
+        assert!(!complete(&rows));
+        original(&mut rows, event(2), event(3).origin).unwrap();
+        assert!(complete(&rows));
+        // A new selected projection can replay the same bytes once.
+        original(&mut [due()], event(2), event(3).origin).unwrap();
+    }
+
+    #[test]
+    fn prior_delivery_index_reserves_one_row_per_paid_unit_before_sorting() {
+        let rates = AssignmentWorkScheduleV2 {
+            version: 2,
+            revision: 1,
+            per_codec_step: 1,
+            per_hash_byte: 1,
+            per_signature: 1,
+            per_element: 2,
+            per_term: 1,
+            per_io_byte: 1,
+            per_control: 1,
+        };
+        let heap = 2 * size_of::<Due>() as u64;
+        let mut room = Room { heap, scratch: 0, bytes: 80, work: 60, units: 2 };
+        reserve_index(&mut room, &rates).unwrap();
+        assert_eq!((room.heap, room.work, room.units), (0, 0, 2));
+        assert!(reserve_index(&mut room, &rates).is_err());
+        for (bytes, work) in [(heap - 1, 60), (heap, 59)] {
+            let mut limited = Room { heap: bytes, scratch: 0, bytes: 80, work, units: 2 };
+            assert!(reserve_index(&mut limited, &rates).is_err());
+            assert_eq!((limited.heap, limited.work), (bytes, work));
+        }
+    }
+
+    #[test]
     fn prior_batch_requires_the_paid_row_and_both_original_positions() {
-        let get = |dues: &[Due], response: AcceptedMaterial, paid: AcceptedOrigin| original(dues, response, paid);
+        let get = |dues: &mut [Due], response: AcceptedMaterial, paid: AcceptedOrigin| original(dues, response, paid);
         let paid = event(3).origin;
         let response = event(2);
-        assert_eq!(get(&[due()], response, paid).unwrap().1, 1);
-        assert_eq!(get(&[], response, paid).unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        assert!(get(&[Due { request: None, ..due() }], response, paid).is_err());
+        assert_eq!(get(&mut [due()], response, paid).unwrap().1, 1);
+        assert_eq!(get(&mut [], response, paid).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(get(&mut [Due { request: None, ..due() }], response, paid).is_err());
         let mut fork = response;
         fork.origin.carrier_block = NativeHash64([38; 64]);
-        assert!(get(&[due()], fork, paid).is_err());
-        assert!(get(&[due()], response, event(4).origin).is_err());
+        assert!(get(&mut [due()], fork, paid).is_err());
+        assert!(get(&mut [due()], response, event(4).origin).is_err());
         let mut malformed = event(1);
         assert!(literal(malformed));
         malformed.origin.event_ordinal = 1;
@@ -253,12 +342,14 @@ mod tests {
         let mut payload = vec![1, 0, 176];
         borsh::to_writer(&mut payload, &PositiveNativeBodyV2 { version: 2, revision: 1, operation: op }).unwrap();
         let tx = Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
-        let (original_request, unit) = original(&[d], event(2), event(3).origin).unwrap();
-        let matches =
-            |request, unit, length| PositiveSourcePaymentV2::source_delivery_matches_unit_v2(request, &tx, unit, 2, length, MerkleV1);
-        assert!(matches(&original_request, unit, len));
-        assert!(!matches(&overlap, unit, len));
-        assert!(!matches(&original_request, 0, len));
-        assert!(!matches(&original_request, unit, len - 1));
+        let (original_request, unit, bytes) = original(&mut [d], event(2), event(3).origin).unwrap();
+        let measured =
+            |request, unit, length| PositiveSourcePaymentV2::source_delivery_data_bytes_v2(request, &tx, unit, 2, length, MerkleV1);
+        assert_eq!(bytes, 2);
+        assert_eq!(measured(&original_request, unit, len), Some(bytes));
+        assert_ne!(measured(&original_request, unit, len), Some(len));
+        assert_eq!(measured(&overlap, unit, len), None);
+        assert_eq!(measured(&original_request, 0, len), None);
+        assert_eq!(measured(&original_request, unit, len - 1), None);
     }
 }

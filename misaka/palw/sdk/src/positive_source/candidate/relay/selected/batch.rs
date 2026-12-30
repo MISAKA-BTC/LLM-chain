@@ -87,6 +87,7 @@ pub(super) struct History {
     history_bytes_left: u64,
     catalog: u64,
     duties: Vec<duties::Due>,
+    unpaid: [u8; 64],
 }
 
 impl History {
@@ -97,6 +98,7 @@ impl History {
         tariff: AssignmentCaseFeeScheduleV2,
     ) -> io::Result<Self> {
         let basis = s.basis.ok_or_else(held)?;
+        let Charge::Unpaid { response, .. } = s.charge else { return Err(held()) };
         if basis.paid.units > policy.max_responses || basis.tariff != tariff || tariff.id() != f.basis.schedule {
             return Err(held());
         }
@@ -112,6 +114,7 @@ impl History {
             history_bytes_left: policy.max_history_bytes,
             catalog: basis.catalog.units,
             duties: Vec::new(),
+            unpaid: response.digest.as_bytes(),
             policy,
             tariff,
         })
@@ -159,7 +162,7 @@ impl History {
     ) -> io::Result<()> {
         let scratch = std::mem::size_of_val(receipts) as u64;
         for (index, receipt) in receipts.iter().enumerate() {
-            let (request, unit) = duties::original(&self.duties, *receipt, payment)?;
+            let (request, unit, data_bytes) = duties::original(&mut self.duties, *receipt, payment)?;
             let at = receipt.origin;
             let position = Position {
                 transaction: Hash64::from_bytes(at.carrier_transaction.0),
@@ -193,14 +196,14 @@ impl History {
                 room.reserve(0, scratch, bytes, work, 0)?;
                 let (length, amount) = response_amount(self.case, response, self.policy.max_native_body_bytes, &self.tariff)?;
                 if expected != amount
-                    || !PositiveSourcePaymentV2::source_delivery_matches_unit_v2(
+                    || PositiveSourcePaymentV2::source_delivery_data_bytes_v2(
                         &request,
                         response,
                         unit,
                         self.catalog,
                         length,
                         params.palw_prompt_ids_form_v1(),
-                    )
+                    ) != Some(data_bytes)
                 {
                     return Err(held());
                 }
@@ -215,7 +218,8 @@ impl History {
     }
 
     pub(super) fn finish(self, f: &FundingRow) -> io::Result<()> {
-        if self.opening_bytes_left != 0
+        if !duties::complete(&self.duties)
+            || self.opening_bytes_left != 0
             || f.current_outpoint != Some(self.cursor.point)
             || f.initial_locked.checked_sub(self.cursor.value) != Some(f.fee.paid)
         {
