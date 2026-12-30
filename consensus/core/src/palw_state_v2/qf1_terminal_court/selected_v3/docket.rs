@@ -627,6 +627,33 @@ impl State {
         Ok(Some((j, contract)))
     }
 
+    /// Cold restore walks live material owners separately. After custody,
+    /// the immutable docket can still own positive reserves, even if the
+    /// slot now belongs to a later generation. Check the retained ledger
+    /// before asking the physical history reader for any payment evidence.
+    pub fn visit_gc2_post_custody_holds_v3(
+        &self,
+        mut visit: impl FnMut(Selected, &Book, &[Carrier], &Contract) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(()) };
+        for (claim, raw) in rows(route, DOCKET) {
+            if self.qf1_material_required_at_tip(claim)? {
+                continue;
+            }
+            let j = decode(raw)?;
+            let row = self.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
+            let contract = history::check(route, &row, &j)?;
+            if j.book.entries.is_empty() {
+                continue;
+            }
+            // A released material cache does not discharge any provider.
+            // Unfinished paid cases cannot silently lose their live owner.
+            liability::locked_cases(&row, &j.book)?;
+            visit(row, &j.book, &j.accepted, &contract)?;
+        }
+        Ok(())
+    }
+
     /// The standalone preflight has no transaction stream to authenticate
     /// a new Publish. Reopen the selected one before quoting a First.
     /// In-block Publish + First still go through Journal::append together.

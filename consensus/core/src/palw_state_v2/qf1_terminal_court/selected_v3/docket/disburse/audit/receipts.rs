@@ -389,6 +389,33 @@ mod tests {
     }
 
     #[test]
+    fn post_custody_audit_cannot_reenter_a_live_claim_or_reuse_its_provider_deposit() {
+        let h = Hash64::from_u64_word;
+        let (mut book, part, records) = reserved_filing();
+        let claim = book.times.claim;
+        let at = terminal_position(h(91), part.accepted.ms + 1);
+        book.sweep(at, &BTreeMap::from([(part.case, BTreeSet::new())])).unwrap();
+        let amounts = money::derive(&book).unwrap();
+        let register = || {
+            let mut audit = CourtPaymentAuditV3::default();
+            audit.register(claim, &amounts, |_| Ok(0)).unwrap();
+            audit.legs.get_or_insert_with(legs::Audit::default).include(&book, false, &mut audit.receipts).unwrap();
+            audit.receipts.bind_storage(&book, &records, &amounts, &audit.sources).unwrap();
+            audit
+        };
+        // The live and post-custody scans use one physical queue walk.
+        // An overlapping owner or source invalidates the whole observation.
+        assert!(register().register(claim, &amounts, |_| panic!("duplicate claim")).is_err());
+        assert!(register().register(h(99), &amounts, |_| panic!("duplicate deposit")).is_err());
+        let mut replay = register();
+        assert!(replay.receipts.bind_storage(&book, &records, &amounts, &replay.sources).is_err());
+        let fresh = register();
+        assert_eq!(fresh.receipts.reserves.len(), 2);
+        assert_eq!((fresh.paid, fresh.queued), (0, 0));
+        assert!(fresh.finish().is_err()); // Still missing the selected payment edges.
+    }
+
+    #[test]
     fn selected_refund_reopens_unused_storage_but_never_consumes_a_signed_provider_hold() {
         let h = Hash64::from_u64_word;
         let (first, part, records) = reserved_filing();

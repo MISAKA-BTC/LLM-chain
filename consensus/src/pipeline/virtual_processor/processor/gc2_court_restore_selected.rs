@@ -8,9 +8,10 @@ use kaspa_consensus_core::{
     Hash64,
     block::Block,
     palw_gc2::court_v3::{
-        Limits, MaterialAccount, MaterialCharge, MaterialFees,
+        FailureRecord, Limits, MaterialAccount, MaterialCharge, MaterialFees,
         accepted::{Carrier, OrdinaryFees, OrdinaryMeter},
-        upload::Status,
+        registration::Contract,
+        upload::{Book, Status},
     },
     palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
     palw_native_resource_v1::NativeDecodeErrorV1,
@@ -38,6 +39,38 @@ pub(super) struct History<'a> {
     fee_basis: Option<MaterialFees>,
     ordinary: Option<OrdinaryFees>,
     cash: CourtPaymentAuditV3,
+}
+
+// At equal DAA use the actual Blue score. A conflicting block at the
+// floor is never an older, already-pruned payment. A missing tied header
+// must be reacquired before deciding which side owns the original.
+fn service_history_retained(
+    original: CourtPointV3,
+    floor: (Hash64, u64, u64),
+    blue: impl FnOnce() -> io::Result<u64>,
+) -> io::Result<bool> {
+    if original.block == floor.0 {
+        if original.daa != floor.1 {
+            return Err(invalid("Court Original disagrees with the payment history boundary"));
+        }
+        return Ok(false);
+    }
+    if original.daa != floor.1 {
+        return Ok(original.daa > floor.1);
+    }
+    let score = blue()?;
+    if score == floor.2 {
+        return Err(invalid("Court Original conflicts with the payment history boundary"));
+    }
+    Ok(score > floor.2)
+}
+
+struct FilingClock {
+    row: SelectedCourtV3,
+    origin: u64,
+    approval: Option<u64>,
+    certified: Option<u64>,
+    through: u64,
 }
 
 fn absolute(clock: Clock, ms: u64) -> io::Result<u64> {
@@ -257,29 +290,7 @@ impl<'a> History<'a> {
         if exec >= origin || exec_daa > from || self.selected.court_parent(close)? != receipt.selected_parent() {
             return Err(invalid("Court EXEC receipt differs from Original ancestry"));
         }
-        // C1 may precede the first supplier receipt, never panel approval.
-        // DAA and RateClock can both tie across selected blocks.
-        let approval = row.g14.map(|(p, _)| self.position(p, from, through)).transpose()?;
-        let certified = row.certificate.map(|(p, _)| self.position(p, from, through)).transpose()?;
-        if approval.is_some_and(|at| at < origin) || certified.is_some_and(|at| approval.is_none_or(|g| at < g)) {
-            return Err(invalid("Court approval or certificate precedes its selected prerequisite"));
-        }
-        for at in [row.adverse.map(|p| p.0), row.missed.map(|p| p.0), row.locked].into_iter().flatten() {
-            if self.position(at, from, through)? < origin {
-                return Err(invalid("Court decision precedes Original on the selected branch"));
-            }
-        }
-        // A newly accepted Original is itself the first possible cut.
-        if let Some((at, _)) = row.missed
-            && at.block != row.original.block
-        {
-            self.first_at(at, limits.publication_ms.checked_add(1).ok_or_else(|| invalid("Court publication boundary overflow"))?)?;
-        }
-        if let Some(at) = row.locked
-            && at.block != row.original.block
-        {
-            self.first_at(at, limits.lock_ms)?;
-        }
+        let clock = self.filing_clock(row, limits, through, origin)?;
         let account = state
             .gc2_court_material_account_v3(row.claim)?
             .ok_or_else(|| invalid("retained GC2 Court lost its paid material account"))?;
@@ -362,59 +373,7 @@ impl<'a> History<'a> {
         let mut published = false;
         state.visit_gc2_court_funding_v3(row.claim, |book, records, contract| {
             published = true;
-            let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
-            let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
-            let start = book.times.g14.ok_or_else(|| invalid("Court docket lost its first G14 publication"))?.origin;
-            check_publication_order(
-                g14,
-                score(start.block)?,
-                certified,
-                book.times.economic.map(|w| score(w.origin.block)).transpose()?,
-            )?;
-            self.cash.include(state, book, records, contract, account.failure)?;
-            // Even if every First came later, the empty inventory at the
-            // original miss must be reopened on this same selected path.
-            if let Some(f) = account.failure {
-                self.payments.include(score(f.fixed.block)?, f.fixed.block)?;
-            }
-            for entry in book.entries.values() {
-                self.payments.include(score(entry.origin.block)?, entry.origin.block)?;
-            }
-            let mut meter = OrdinaryMeter::new(records)?;
-            let mut last = origin;
-            for group in records.chunk_by(|a, b| a.position().block == b.position().block) {
-                let at = group[0].position();
-                let daa = self.vp.headers_store.get_daa_score(at.block).map_err(reader_store_io_error)?;
-                let blue = self.position(CourtPointV3 { block: at.block, daa, ms: at.ms }, from, through)?;
-                last = next_group(last, blue)?;
-                self.carriers(at.block, group, &mut meter)?;
-            }
-            let ordinary = meter.finish()?;
-            if self.subject.is_some() && self.ordinary.replace(ordinary).is_some() {
-                return Err(invalid("duplicate native Court fee inventory"));
-            }
-            for release in book.releases.values() {
-                let at = release.accepted;
-                let daa = self.vp.headers_store.get_daa_score(at.block).map_err(reader_store_io_error)?;
-                let blue = self.position(CourtPointV3 { block: at.block, daa, ms: at.ms }, from, through)?;
-                let entry = book.entries.get(&release.case).ok_or_else(|| invalid("Court release missing original filing"))?;
-                let part = entry.parts.last().ok_or_else(|| invalid("Court release missing paid prefix"))?;
-                let cut = CourtPointV3 { block: at.block, daa, ms: at.ms };
-                match release.status {
-                    Status::Abandoned => {
-                        self.first_at(cut, entry.next_end.checked_add(1).ok_or_else(|| invalid("Court upload boundary overflow"))?)?
-                    }
-                    Status::Inconclusive if Some(cut) != row.locked => {
-                        return Err(invalid("Court release differs from locked decision"));
-                    }
-                    _ => {}
-                }
-                let head = self.vp.headers_store.get_header(part.accepted.block).map_err(reader_store_io_error)?;
-                if blue < head.blue_score {
-                    return Err(invalid("Court release precedes last paid part"));
-                }
-            }
-            Ok(())
+            self.filings(state, &clock, account.failure, book, records, contract)
         })?;
         if !published && let Some(fixed) = account.failure {
             // No publication means no First is possible. Rewind through
@@ -422,6 +381,128 @@ impl<'a> History<'a> {
             // when no claim in this batch has a pending queue entry.
             self.cash.include_unpublished(state, row, fixed)?;
             self.payments.include(origin, row.original.block)?;
+        }
+        Ok(())
+    }
+
+    fn filing_clock(&mut self, row: SelectedCourtV3, limits: Limits, through: u64, origin: u64) -> io::Result<FilingClock> {
+        let from = row.original.daa;
+        // C1 may precede the first supplier receipt, never panel approval.
+        // DAA and RateClock can both tie across selected blocks.
+        let approval = row.g14.map(|(p, _)| self.position(p, from, through)).transpose()?;
+        let certified = row.certificate.map(|(p, _)| self.position(p, from, through)).transpose()?;
+        if approval.is_some_and(|at| at < origin) || certified.is_some_and(|at| approval.is_none_or(|g| at < g)) {
+            return Err(invalid("Court approval or certificate precedes its selected prerequisite"));
+        }
+        for at in [row.adverse.map(|p| p.0), row.missed.map(|p| p.0), row.locked].into_iter().flatten() {
+            if self.position(at, from, through)? < origin {
+                return Err(invalid("Court decision precedes Original on the selected branch"));
+            }
+        }
+        // A newly accepted Original is itself the first possible cut.
+        if let Some((at, _)) = row.missed
+            && at.block != row.original.block
+        {
+            self.first_at(at, limits.publication_ms.checked_add(1).ok_or_else(|| invalid("Court publication boundary overflow"))?)?;
+        }
+        if let Some(at) = row.locked
+            && at.block != row.original.block
+        {
+            self.first_at(at, limits.lock_ms)?;
+        }
+        Ok(FilingClock { row, origin, approval, certified, through })
+    }
+
+    // A retired material cache is neither a payout nor a requirement to
+    // recover old EXEC tensors. Only reopen the signed filings, selected
+    // funding, deadlines, physical deposit and native payment history.
+    pub(super) fn post_custody(
+        &mut self,
+        state: &PalwChainStateV2,
+        row: SelectedCourtV3,
+        book: &Book,
+        records: &[Carrier],
+        contract: &Contract,
+        through: u64,
+    ) -> io::Result<()> {
+        if self.subject.is_some() || row.claim != book.times.claim || book.entries.is_empty() {
+            return Err(invalid("unexpected Court service history outside custody"));
+        }
+        if !service_history_retained(row.original, self.selected.court_history_floor_v3(), || {
+            let header = self.vp.headers_store.get_header(row.original.block).map_err(reader_store_io_error)?;
+            check_history_header_v1(&header, row.original.block)?;
+            if header.daa_score != row.original.daa {
+                return Err(invalid("released Court Original disagrees with its selected DAA"));
+            }
+            Ok(header.blue_score)
+        })? {
+            // The signed book is retained, but there is no complete native
+            // payment span. Do not register a paid or zero prior.
+            return Ok(());
+        }
+        let origin = self.position(row.original, row.original.daa, through)?;
+        let clock = self.filing_clock(row, contract.limits, through, origin)?;
+        let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
+        self.filings(state, &clock, account.failure, book, records, contract)
+    }
+
+    fn filings(
+        &mut self,
+        state: &PalwChainStateV2,
+        clock: &FilingClock,
+        failure: Option<FailureRecord>,
+        book: &Book,
+        records: &[Carrier],
+        contract: &Contract,
+    ) -> io::Result<()> {
+        let FilingClock { row, origin, approval, certified, through } = *clock;
+        let from = row.original.daa;
+        let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
+        let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
+        let start = book.times.g14.ok_or_else(|| invalid("Court docket lost its first G14 publication"))?.origin;
+        check_publication_order(g14, score(start.block)?, certified, book.times.economic.map(|w| score(w.origin.block)).transpose()?)?;
+        self.cash.include(state, book, records, contract, failure)?;
+        // Even if every First came later, the empty inventory at the
+        // original miss must be reopened on this same selected path.
+        if let Some(f) = failure {
+            self.payments.include(score(f.fixed.block)?, f.fixed.block)?;
+        }
+        for entry in book.entries.values() {
+            self.payments.include(score(entry.origin.block)?, entry.origin.block)?;
+        }
+        let mut meter = OrdinaryMeter::new(records)?;
+        let mut last = origin;
+        for group in records.chunk_by(|a, b| a.position().block == b.position().block) {
+            let at = group[0].position();
+            let daa = self.vp.headers_store.get_daa_score(at.block).map_err(reader_store_io_error)?;
+            let blue = self.position(CourtPointV3 { block: at.block, daa, ms: at.ms }, from, through)?;
+            last = next_group(last, blue)?;
+            self.carriers(at.block, group, &mut meter)?;
+        }
+        let ordinary = meter.finish()?;
+        if self.subject.is_some() && self.ordinary.replace(ordinary).is_some() {
+            return Err(invalid("duplicate native Court fee inventory"));
+        }
+        for release in book.releases.values() {
+            let at = release.accepted;
+            let daa = self.vp.headers_store.get_daa_score(at.block).map_err(reader_store_io_error)?;
+            let blue = self.position(CourtPointV3 { block: at.block, daa, ms: at.ms }, from, through)?;
+            let entry = book.entries.get(&release.case).ok_or_else(|| invalid("Court release missing original filing"))?;
+            let part = entry.parts.last().ok_or_else(|| invalid("Court release missing paid prefix"))?;
+            let cut = CourtPointV3 { block: at.block, daa, ms: at.ms };
+            match release.status {
+                Status::Abandoned => {
+                    self.first_at(cut, entry.next_end.checked_add(1).ok_or_else(|| invalid("Court upload boundary overflow"))?)?
+                }
+                Status::Inconclusive if Some(cut) != row.locked => {
+                    return Err(invalid("Court release differs from locked decision"));
+                }
+                _ => {}
+            }
+            let head = self.vp.headers_store.get_header(part.accepted.block).map_err(reader_store_io_error)?;
+            if blue < head.blue_score {
+                return Err(invalid("Court release precedes last paid part"));
+            }
         }
         Ok(())
     }
@@ -468,6 +549,25 @@ impl<'a> History<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn post_custody_payments_reopen_only_on_the_retained_side_of_the_pinned_floor() {
+        let h = Hash64::from_u64_word;
+        let floor = (h(50), 40, 90);
+        let at = |n, daa| CourtPointV3 { block: h(n), daa, ms: 900 };
+        assert!(!service_history_retained(at(49, 39), floor, || panic!("pruned header")).unwrap());
+        assert!(!service_history_retained(at(50, 40), floor, || panic!("floor itself")).unwrap());
+        assert!(service_history_retained(at(50, 41), floor, || Ok(90)).is_err());
+        assert!(service_history_retained(at(51, 41), floor, || panic!("strictly newer")).unwrap());
+        // DAA ties allow both an older generation and a newer one.
+        assert!(!service_history_retained(at(49, 40), floor, || Ok(89)).unwrap());
+        let tied = at(51, 40);
+        let missing = service_history_retained(tied, floor, || Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let sibling = service_history_retained(tied, floor, || Ok(90));
+        assert_eq!(sibling.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(service_history_retained(tied, floor, || Ok(91)).unwrap());
+    }
+
     #[test]
     fn physical_material_pair_is_counted_once_on_its_own_side_of_the_miss() {
         let h = Hash64::from_u64_word;

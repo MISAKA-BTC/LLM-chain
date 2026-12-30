@@ -294,6 +294,19 @@ impl VirtualStateProcessor {
                 }
             }
             let Some(next) = next else {
+                // The custody page intentionally omits released Originals.
+                // Retired provider accounts still share the same payout keys
+                // and must join this walk before the first drain is read.
+                state.visit_gc2_post_custody_holds_v3(|row, book, records, contract| {
+                    if self.is_consensus_exiting.load(Ordering::Acquire) {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    if selected_history.is_none() {
+                        selected_history = Some(selected::History::new(self, state)?);
+                    }
+                    selected_history.as_mut().ok_or_else(|| invalid("missing Court payment cursor"))?
+                        .post_custody(state, row, book, records, contract, tip.daa_score)
+                })?;
                 if let Some(history) = selected_history { history.finish(state)?; }
                 return Ok(observed);
             };

@@ -62,6 +62,11 @@ impl<'a> History<'a> {
         Ok(Self { vp, floor: vp.carrier_floor_v1()?, events: Vec::new() })
     }
 
+    /// The same pinned lower bound used by court_event and the reverse walk.
+    pub(super) fn court_history_floor_v3(&self) -> (BlockHash, u64, u64) {
+        self.floor.point
+    }
+
     // Court supplies absolute schedule timestamps only for the monotonic
     // clock. Raw V1 observations need the immediate parent's timestamp.
     pub(super) fn court_event(
