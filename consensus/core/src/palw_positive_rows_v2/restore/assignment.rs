@@ -34,36 +34,49 @@ pub(crate) fn check_replayed_join_service_v2(
         return inconsistent();
     }
     let a = reader.assignment(row.assignment)?;
-    let NativeRowBody::AssignmentRole(role) = reader.required(NativeRowKey::AssignmentRole {
-        assignment: row.assignment,
-        role: AssignmentRoleV2::Prover,
-        bond: f.consent.prover,
-    })?
-    else {
-        return inconsistent();
-    };
-    crate::palw_positive_assignment_funds_v2::check_join_owner_v2(&a, &role, &f)?;
-    if row.party != principal(&a.worker_key)
-        || row.recipient.0 != kaspa_hashes::blake2b_512_address_payload(&a.worker_key).as_bytes()
-        || !assignment_tx_precedes_v2(row.receipt.origin, row.origin)
-    {
-        return inconsistent();
-    }
-    if row.receipt.origin == role.origin {
-        if row.receipt != role.admission {
-            return inconsistent();
-        }
-        return reader.control_frame(row.assignment, role.origin, AssignmentJournalEventKindV2::JoinProver);
-    }
-    if !assignment_tx_precedes_v2(role.origin, row.receipt.origin)
-        || reader.control_payload(row.assignment, row.receipt.origin, AssignmentJournalEventKindV2::MetadataReceipt)? != row.receipt
-    {
-        return inconsistent();
-    }
-    Ok(())
+    reader.check_join_service(&a, &f, row)
 }
 
 impl Reader<'_> {
+    // CAS sees the pre-payment cursor. A restored account can already
+    // have moved again. Ledger::reconcile checks the ordered inputs there.
+    // Both must reopen the same worker, beneficiary and service origin.
+    #[inline(never)]
+    fn check_join_service(
+        &mut self,
+        a: &AssignmentRow,
+        f: &AssignmentProverFundingRow,
+        row: &AssignmentSettlementRow,
+    ) -> Result<(), PositiveRowErrorV2> {
+        let NativeRowBody::AssignmentRole(role) = self.required(NativeRowKey::AssignmentRole {
+            assignment: row.assignment,
+            role: AssignmentRoleV2::Prover,
+            bond: f.consent.prover,
+        })?
+        else {
+            return inconsistent();
+        };
+        crate::palw_positive_assignment_funds_v2::check_join_owner_v2(a, &role, f)?;
+        if row.party != principal(&a.worker_key)
+            || row.recipient.0 != kaspa_hashes::blake2b_512_address_payload(&a.worker_key).as_bytes()
+            || !assignment_tx_precedes_v2(row.receipt.origin, row.origin)
+        {
+            return inconsistent();
+        }
+        if row.receipt.origin == role.origin {
+            if row.receipt != role.admission {
+                return inconsistent();
+            }
+            return self.control_frame(row.assignment, role.origin, AssignmentJournalEventKindV2::JoinProver);
+        }
+        if !assignment_tx_precedes_v2(role.origin, row.receipt.origin)
+            || self.control_payload(row.assignment, row.receipt.origin, AssignmentJournalEventKindV2::MetadataReceipt)? != row.receipt
+        {
+            return inconsistent();
+        }
+        Ok(())
+    }
+
     fn check_last_relay(
         &mut self,
         assignment: AssignmentId,
@@ -516,6 +529,9 @@ impl Reader<'_> {
                 else {
                     return Err(PositiveRowErrorV2::WrongRowKind);
                 };
+                if row.leg == AssignmentSettlementLegV2::ServiceFee {
+                    self.check_join_service(&a, &f, row)?;
+                }
                 f.funding_origin
             }
         };

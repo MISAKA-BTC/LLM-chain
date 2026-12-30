@@ -1282,6 +1282,20 @@ fn personal_service_replay(wrong_recipient: bool) {
     let tip = apply_delta_v2(&prefix, &delta, &params).unwrap();
     let aux = &tip.kernel_route.as_ref().unwrap().aux;
     validate_positive_aux_restore_v2(aux).unwrap();
+    // Restoring a selected image has no predecessor CAS. Keep the paid
+    // amount, obligation, debit, party and receipt digest identical while
+    // changing only the payout or the claimed position of the service.
+    let mut redirected = row;
+    redirected.recipient = Digest(payer);
+    let mut moved = row;
+    moved.receipt.origin = r2;
+    for changed in [redirected, moved] {
+        let mut altered = aux.clone();
+        insert(&mut altered, Body::AssignmentSettlement(changed));
+        assert!(validate_positive_aux_restore_v2(&altered).is_err());
+        insert(&mut altered, Body::AssignmentSettlement(row));
+        validate_positive_aux_restore_v2(&altered).unwrap();
+    }
     let now = PositiveRowsV2::new(&tip).assignment(id).unwrap();
     assert_eq!(now.funding, rooted.funding);
     let mut following = now.funding.clone();
