@@ -26,7 +26,7 @@ use kaspa_consensus_core::{
         pruning::PruningImportError,
     },
     header::Header,
-    pruning::{PruningImportSessionV1, PruningPointProof, PruningPointsList, PruningProofMetadata},
+    pruning::{PruningImportSessionV1, PruningPointProof, PruningPointsList, PruningProofMetadata, pruning_point_requires_evm_state},
     trusted::TrustedBlock,
     tx::Transaction,
 };
@@ -3242,7 +3242,9 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
     ) -> Result<(), ProtocolError> {
         let pruning_point = import_session.point;
         let point_header = import_context_header(consensus, pruning_point).await?;
-        let evm_active = self.ctx.config.is_evm_active(point_header.daa_score);
+        if !pruning_point_requires_evm_state(pruning_point, &point_header, self.ctx.config.evm_activation_daa_score)? {
+            return Ok(());
+        }
         self.router
             .enqueue(make_message!(
                 Payload::RequestPruningPointEvmState,
@@ -3251,13 +3253,8 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             .await?;
         let msg = dequeue_with_timeout!(self.incoming_route, Payload::PruningPointEvmState, Duration::from_secs(600))?;
         if !msg.found {
-            if evm_active {
-                // Named, not `Other` (audit3 H2/H9): a peer that cannot serve a sidecar is not a
-                // statement about the chain this node just committed, and the caller must be able
-                // to tell those apart before it decides to fail closed forever.
-                return Err(ProtocolError::PruningSidecarUnavailable("EVM state", pruning_point.to_string()));
-            }
-            return Ok(()); // EVM-inactive network — no EVM state to import.
+            // A missing peer sidecar is retryable and cannot downgrade an active chain.
+            return Err(ProtocolError::PruningSidecarUnavailable("EVM state", pruning_point.to_string()));
         }
         // Audit H-03: bound the accepted bytes BEFORE deserializing so a malicious
         // IBD peer cannot send a near-1-GiB (P2P decode ceiling) or gzip-bomb-

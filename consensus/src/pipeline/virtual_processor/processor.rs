@@ -88,7 +88,7 @@ use kaspa_consensus_core::{
     header::Header,
     merkle::calc_hash_merkle_root,
     mining_rules::MiningRules,
-    pruning::PruningPointsList,
+    pruning::{PruningPointsList, pruning_point_requires_evm_state},
     tx::{MutableTransaction, Transaction, TransactionId, TransactionOutpoint, UtxoEntry},
     utxo::{
         utxo_diff::{ImmutableUtxoDiff, UtxoDiff},
@@ -7686,9 +7686,11 @@ impl VirtualStateProcessor {
         {
             return Err(mismatch("overlay snapshot does not match the import target"));
         }
-        let heads_read = self.evm_heads_store.try_read().ok_or_else(|| busy("EVM heads are changing; retry"))?;
         let header = self.headers_store.get_header(point).map_err(|e| unavailable("L1 header", e))?;
-        if point != self.genesis.hash && header.daa_score >= self.evm_activation_daa_score {
+        // Retain the active head guard through marker commit. A native-only
+        // import neither requests a snapshot nor waits for an unrelated writer.
+        let _heads_read = if point != self.genesis.hash && pruning_point_requires_evm_state(point, &header, self.evm_activation_daa_score)? {
+            let heads_read = self.evm_heads_store.try_read().ok_or_else(|| busy("EVM heads are changing; retry"))?;
             let execution = self.evm_header_store.get(point).map_err(|e| unavailable("EVM execution", e))?;
             if execution.commitment_root() != header.evm_commitment_root
                 || heads_read.get().map_err(|e| unavailable("EVM heads", e))?.latest != point
@@ -7696,7 +7698,10 @@ impl VirtualStateProcessor {
                 return Err(mismatch("EVM execution or latest head does not match the import target"));
             }
             self.evm_state_store.get(point).map_err(|e| unavailable("EVM snapshot", e))?;
-        }
+            Some(heads_read)
+        } else {
+            None
+        };
         let mut meta_write = self.pruning_meta_stores.try_write().ok_or_else(|| busy("UTXO import is changing; retry"))?;
         if meta_write.utxoset_position().map_err(|e| unavailable("UTXO position", e))? != point {
             return Err(mismatch("UTXO position does not match the import target"));
@@ -7775,6 +7780,10 @@ impl VirtualStateProcessor {
         let got = evm_header.commitment_root();
         if got != l1_header.evm_commitment_root {
             return Err(PruningImportError::ImportedEvmCommitmentMismatch(pruning_point, got, l1_header.evm_commitment_root));
+        }
+
+        if !pruning_point_requires_evm_state(pruning_point, &l1_header, self.evm_activation_daa_score)? {
+            return Err(PruningImportError::ImportedEvmSnapshotInvalid(pruning_point, "EVM inactive at import target".into()));
         }
 
         // (2) The state snapshot must reproduce the EVM header's keccak-MPT state root.
