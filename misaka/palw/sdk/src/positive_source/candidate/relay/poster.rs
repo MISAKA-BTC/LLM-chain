@@ -101,15 +101,7 @@ pub(super) fn selected_pair(
     check_signatures(&custody.registration_body(auth), key)
 }
 
-// An observed UTXO is not evidence of the selected acceptance of a
-// registration or cancellation. Use the same ordered carrier proof as C.
-pub(super) async fn reopen(
-    client: &(impl RpcApi + ?Sized),
-    params: &Params,
-    publication: &PositionPublication,
-    at: AcceptedOrigin,
-    check: impl FnOnce(&Transaction) -> bool,
-) -> io::Result<()> {
+pub(super) fn position(publication: &PositionPublication, at: AcceptedOrigin) -> io::Result<((Hash64, u64, u64), Position)> {
     if at.event_ordinal != 0 {
         return Err(unavailable());
     }
@@ -125,8 +117,38 @@ pub(super) async fn reopen(
         accepted_blue_score: at.accepted_blue_score,
         tx_ordinal: at.accepted_tx_ordinal,
     };
-    accepted_at(client, params, pin, &position, |source, tx| {
-        (source.as_bytes() == at.carrier_block.0 && check(tx)).then_some(()).ok_or_else(unavailable)
+    Ok((pin, position))
+}
+
+// An observed UTXO is not evidence of the selected acceptance of a
+// registration or cancellation. Use the same ordered carrier proof as C.
+pub(super) async fn reopen(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    publication: &PositionPublication,
+    at: AcceptedOrigin,
+    check: impl FnOnce(&Transaction) -> bool,
+) -> io::Result<()> {
+    reopen_matching(client, params, publication, at, None, check).await
+}
+
+// Saved registration inputs come from the caller. An ALL signature
+// alone does not authenticate the opening DAA or coinbase attribute.
+async fn reopen_matching(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    publication: &PositionPublication,
+    at: AcceptedOrigin,
+    coin: Option<&UtxoEntry>,
+    check: impl FnOnce(&Transaction) -> bool,
+) -> io::Result<()> {
+    let (pin, position) = position(publication, at)?;
+    accepted_with_inputs(client, params, pin, &position, coin.map(|_| 1), |source, tx, entries| {
+        (source.as_bytes() == at.carrier_block.0
+            && coin.is_none_or(|e| e.block_daa_score <= at.accepted_daa && entries.as_slice() == std::slice::from_ref(e))
+            && check(tx))
+        .then_some(())
+        .ok_or_else(unavailable)
     })
     .await
     .map_err(|_| unavailable())?;
@@ -169,8 +191,23 @@ pub(super) async fn selected_refund(
     if debit != &expected || now < selected.daa_score {
         return Err(unavailable());
     }
+    rebuild(client, params, view, publication, q, now, [expected, fee.clone()], fees, saved).await
+}
+
+// The live planner and historical receipt reader supply different inputs.
+// Share the exact spend, original role checks and R2 admission rules.
+pub(super) async fn rebuild(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    view: &PalwStateCarriageVerifiedV1,
+    publication: &PositionPublication,
+    q: UnusedAssignmentRefundQuoteV2,
+    now: u64,
+    entries: [UtxoEntry; 2],
+    fees: AssignmentRefundFees,
+    saved: Option<&SavedAssignmentRegistration<'_>>,
+) -> io::Result<(AssignmentRefundDraft, [u8; PUBKEY_BYTES])> {
     view.state.gc2_court_ordinary_input_v3(fees.point)?;
-    let entries = [expected, fee.clone()];
     let spend = draft(params, now, &q, &entries, fees)?;
     let next = q.check_draft(&view.state, now, &spend, &entries, fees.spend_fee).map_err(|_| unavailable())?;
     let rows = PositiveRowsV2::new(&view.state);
@@ -267,7 +304,7 @@ pub(super) async fn selected_refund(
             {
                 return Err(unavailable());
             }
-            reopen(client, params, publication, auth.origin, |tx| {
+            reopen_matching(client, params, publication, auth.origin, saved.map(|s| s.entry), |tx| {
                 funding_relay_carrier_matches_v2(&custody.registration_body(&auth), &tx.payload)
                     && saved.is_none_or(|s| s.check(params, &auth, &custody, tx, q.debit, fees.point).is_ok())
             })
@@ -278,7 +315,7 @@ pub(super) async fn selected_refund(
     };
     check_predecessor_package_v2(&successor, &old, &prior, &f.payer_key, f.funding_origin, f.initial_locked)
         .map_err(|_| unavailable())?;
-    if &crate::resident_job::live_publication(client, params, selected.hash).await? != publication {
+    if &crate::resident_job::live_publication(client, params, publication.selected_block()).await? != publication {
         return Err(unavailable());
     }
     let [debit_entry, fee_entry] = entries;

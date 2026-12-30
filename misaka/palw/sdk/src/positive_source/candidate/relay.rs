@@ -7,8 +7,8 @@ mod registration;
 pub use execution::{check_selected_case_payment, check_selected_scoped_case_payment};
 pub use misaka_palw_positive_contract::assignment::funding_relay::FUNDING_RELAY_REGISTER_CONTEXT_V2;
 pub use registration::{
-    AssignmentRefundSpend, AssignmentRegistrationPlan, CaseRelayRegistration, SavedAssignmentRegistration,
-    plan_assignment_registration, resume_assignment_refund,
+    AssignmentRefundReceipt, AssignmentRefundSpend, AssignmentRegistrationPlan, CaseRelayRegistration, SavedAssignmentRegistration,
+    plan_assignment_registration, resume_assignment_refund, selected_assignment_refund_receipt,
 };
 
 use super::*;

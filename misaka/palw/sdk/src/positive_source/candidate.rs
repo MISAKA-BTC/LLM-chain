@@ -129,7 +129,8 @@ async fn locate(
     params: &Params,
     (parent_tip, import_epoch, generation): (Hash64, u64, u64),
     r: &Position,
-) -> io::Result<(Hash64, Hash64, Option<u32>)> {
+    populated: Option<usize>,
+) -> io::Result<(Hash64, Hash64, Option<u32>, Option<kaspa_rpc_core::RpcOptionalTransaction>)> {
     let raw = client.get_block(r.accepting_block, false).await.map_err(|_| held())?;
     let h = Header::try_from(&raw.header).map_err(|_| held())?;
     let info = raw.verbose_data.as_ref().ok_or_else(held)?;
@@ -155,8 +156,8 @@ async fn locate(
     }
     ids.added_chain_block_hashes.truncate(1);
     ids.accepted_transaction_ids.truncate(1);
-    let mut details =
-        client.get_virtual_chain_from_block_v2(parent, Some(RpcDataVerbosityLevel::Low), Some(0)).await.map_err(|_| held())?;
+    let verbosity = if populated.is_some() { RpcDataVerbosityLevel::Full } else { RpcDataVerbosityLevel::Low };
+    let mut details = client.get_virtual_chain_from_block_v2(parent, Some(verbosity), Some(0)).await.map_err(|_| held())?;
     if details.added_chain_block_hashes.len() != details.chain_block_accepted_transactions.len()
         || !details.removed_chain_block_hashes.is_empty()
     {
@@ -164,12 +165,15 @@ async fn locate(
     }
     Arc::make_mut(&mut details.added_chain_block_hashes).truncate(1);
     Arc::make_mut(&mut details.chain_block_accepted_transactions).truncate(1);
-    let signed = details
+    let accepted = details
         .chain_block_accepted_transactions
         .first()
         .and_then(|g| g.accepted_transactions.get(r.tx_ordinal as usize))
-        .and_then(|tx| tx.verbose_data.as_ref()?.hash)
         .ok_or_else(held)?;
+    let signed = accepted.verbose_data.as_ref().and_then(|v| v.hash).ok_or_else(held)?;
+    if populated.is_some_and(|n| !(1..=2).contains(&n) || accepted.inputs.len() != n) {
+        return Err(held());
+    }
     let (accepting, carrier) = ActionCheckpoint::verify_history_page(client, parent, &ids, &details, Some((r.transaction, signed)))
         .await
         .map_err(|_| held())?
@@ -189,12 +193,32 @@ async fn locate(
         if source != carrier {
             return Err(held());
         }
-        return Ok((carrier, signed, Some(index)));
+        return Ok((carrier, signed, Some(index), populated.map(|_| accepted.clone())));
     }
     if carrier != parent && !info.merge_set_blues_hashes.contains(&carrier) && !info.merge_set_reds_hashes.contains(&carrier) {
         return Err(held());
     }
-    Ok((carrier, signed, None))
+    Ok((carrier, signed, None, populated.map(|_| accepted.clone())))
+}
+
+// Full history supplies the inputs at acceptance, never the virtual
+// unspent set. Require every attribute and the literal signed body.
+fn populated_entries(row: kaspa_rpc_core::RpcOptionalTransaction, tx: &Transaction) -> io::Result<Vec<UtxoEntry>> {
+    if row.inputs.len() != tx.inputs.len() || !(1..=2).contains(&row.inputs.len()) || row.mass != Some(tx.mass()) {
+        return Err(held());
+    }
+    let entries = row
+        .inputs
+        .iter()
+        .map(|input| {
+            let entry = input.verbose_data.as_ref().and_then(|data| data.utxo_entry.as_ref()).ok_or_else(held)?;
+            UtxoEntry::try_from(entry.clone()).map_err(|_| held())
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    if &Transaction::try_from(row).map_err(|_| held())? != tx {
+        return Err(held());
+    }
+    Ok(entries)
 }
 
 async fn accepted_carrier<T>(
@@ -215,7 +239,18 @@ async fn accepted_at<T>(
     r: &Position,
     inspect: impl FnOnce(Hash64, &Transaction) -> io::Result<T>,
 ) -> io::Result<(Hash64, Option<u32>, T)> {
-    let (carrier, signed, ordered_carrier_index) = locate(client, params, pin, r).await?;
+    accepted_with_inputs(client, params, pin, r, None, |carrier, tx, _| inspect(carrier, tx)).await
+}
+
+async fn accepted_with_inputs<T>(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    pin: (Hash64, u64, u64),
+    r: &Position,
+    count: Option<usize>,
+    inspect: impl FnOnce(Hash64, &Transaction, Vec<UtxoEntry>) -> io::Result<T>,
+) -> io::Result<(Hash64, Option<u32>, T)> {
+    let (carrier, signed, ordered_carrier_index, full) = locate(client, params, pin, r, count).await?;
     {
         let raw = client.get_block(carrier, true).await.map_err(|_| held())?;
         if raw.header.hash != carrier {
@@ -234,7 +269,8 @@ async fn accepted_at<T>(
         {
             return Err(held());
         }
-        Ok((carrier, ordered_carrier_index, inspect(carrier, tx)?))
+        let inputs = full.map(|row| populated_entries(row, tx)).transpose()?.unwrap_or_default();
+        Ok((carrier, ordered_carrier_index, inspect(carrier, tx, inputs)?))
     }
 }
 
@@ -489,8 +525,8 @@ mod tests {
 
 mod relay;
 pub use relay::{
-    AssignmentRefundDraft, AssignmentRefundFees, AssignmentRefundSpend, AssignmentRegistrationPlan, CaseRelayArchive, CaseRelayPlan,
-    CaseRelayRegistration, CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2, SavedAssignmentRegistration,
-    check_selected_case_payment, check_selected_scoped_case_payment, plan_assignment_refund, plan_assignment_registration,
-    resume_assignment_refund,
+    AssignmentRefundDraft, AssignmentRefundFees, AssignmentRefundReceipt, AssignmentRefundSpend, AssignmentRegistrationPlan,
+    CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration, CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2,
+    SavedAssignmentRegistration, check_selected_case_payment, check_selected_scoped_case_payment, plan_assignment_refund,
+    plan_assignment_registration, resume_assignment_refund, selected_assignment_refund_receipt,
 };

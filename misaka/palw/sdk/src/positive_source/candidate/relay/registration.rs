@@ -320,8 +320,8 @@ impl CaseRelayPlan {
 
 mod assignment;
 pub use assignment::{
-    AssignmentRefundSpend, AssignmentRegistrationPlan, SavedAssignmentRegistration, plan_assignment_registration,
-    resume_assignment_refund,
+    AssignmentRefundReceipt, AssignmentRefundSpend, AssignmentRegistrationPlan, SavedAssignmentRegistration,
+    plan_assignment_registration, resume_assignment_refund, selected_assignment_refund_receipt,
 };
 
 #[cfg(test)]

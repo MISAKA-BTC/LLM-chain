@@ -203,17 +203,30 @@ impl AssignmentRefundSpend {
         publication: &PositionPublication,
         signed: &Transaction,
     ) -> io::Result<AcceptedOrigin> {
+        if publication.selected_block() != selected.hash || publication.selected_daa().is_some_and(|daa| daa != selected.daa_score) {
+            return Err(unavailable());
+        }
+        self.payment_at(client, params, view, selected, publication, signed).await
+    }
+
+    // A historical checkpoint must first be resolved on this publication's
+    // selected path. It may be the first child of the accepting block.
+    async fn payment_at(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        view: &PalwStateCarriageVerifiedV1,
+        selected: &RpcHeader,
+        publication: &PositionPublication,
+        signed: &Transaction,
+    ) -> io::Result<AcceptedOrigin> {
         use crate::positive_source::assignment::committed_assignment_clock;
         use kaspa_consensus_core::palw_state_v2::bound_poster_relay_v2;
         let q = &self.draft.quote;
         let id = Hash64::from_bytes(q.assignment.0.0);
         committed_assignment_clock(params, view, selected, id)?;
         let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-        if self.draft.successor.contract_network.0 != network.as_bytes()
-            || !publication.matches_params(params)
-            || publication.selected_block() != selected.hash
-            || publication.selected_daa().is_some_and(|daa| daa != selected.daa_score)
-        {
+        if self.draft.successor.contract_network.0 != network.as_bytes() || !publication.matches_params(params) {
             return Err(unavailable());
         }
         self.verify_payer_spend(signed)?;
@@ -252,7 +265,7 @@ impl AssignmentRefundSpend {
         })
         .await?;
         poster::reopen(client, params, publication, origin, |tx| signed == tx && tx.mass() == self.storage).await?;
-        if &crate::resident_job::live_publication(client, params, selected.hash).await? != publication {
+        if &crate::resident_job::live_publication(client, params, publication.selected_block()).await? != publication {
             return Err(unavailable());
         }
         Ok(origin)
@@ -276,6 +289,16 @@ pub async fn resume_assignment_refund(
     saved: SavedAssignmentRegistration<'_>,
 ) -> io::Result<AssignmentRefundSpend> {
     let (draft, key) = poster::selected_refund(client, params, view, selected, assignment, publication, fees, Some(&saved)).await?;
+    restored_spend(view, draft, key, fees, saved)
+}
+
+fn restored_spend(
+    view: &PalwStateCarriageVerifiedV1,
+    draft: AssignmentRefundDraft,
+    key: [u8; PUBKEY_BYTES],
+    fees: AssignmentRefundFees,
+    saved: SavedAssignmentRegistration<'_>,
+) -> io::Result<AssignmentRefundSpend> {
     if draft.registration != Some(saved.signed.id()) {
         return Err(unavailable());
     }
@@ -291,6 +314,9 @@ pub async fn resume_assignment_refund(
         key,
     })
 }
+
+mod history;
+pub use history::{AssignmentRefundReceipt, selected_assignment_refund_receipt};
 
 #[cfg(test)]
 #[path = "../../../../../../../../consensus/core/tests/support/funding_relay.rs"]
