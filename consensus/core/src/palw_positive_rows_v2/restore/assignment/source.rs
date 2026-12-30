@@ -127,6 +127,13 @@ fn check_events(events: &mut [Event], use_at: AcceptedOrigin) -> Result<(), Posi
     Ok(())
 }
 
+pub(crate) fn assigned_receipt_count_v2(aux: &PositiveAuxRowsV2, case: CaseId) -> usize {
+    let prefix = source_prefix(case);
+    aux.range((KERNEL_AUX_TABLE, prefix.clone())..)
+        .take_while(|((table, key), _)| *table == KERNEL_AUX_TABLE && key.starts_with(&prefix))
+        .count()
+}
+
 fn source_prefix(case: CaseId) -> Vec<u8> {
     let mut prefix =
         NativeRowKey::ServiceReceipt { case, kind: SourceKind::ArtifactInventory, source: Digest([0; 64]), unit: 0 }.encode();
@@ -200,12 +207,7 @@ impl Reader<'_> {
     ) -> Result<(u64, FundingRow), PositiveRowErrorV2> {
         // Only restore lacks the chronological native archive. Size scratch
         // from actual keys, never a remote usage counter or a coin amount.
-        let prefix = source_prefix(u.case);
-        let n = self
-            .aux
-            .range((KERNEL_AUX_TABLE, prefix.clone())..)
-            .take_while(|((table, key), _)| *table == KERNEL_AUX_TABLE && key.starts_with(&prefix))
-            .count();
+        let n = assigned_receipt_count_v2(self.aux, u.case);
         add(&mut self.report.reference_reads, u64::try_from(n).map_err(|_| ContractError::Budget)?)?;
         // The latest request may be pending or fully overlap an older
         // duty. In both cases it still occupies one native carrier. Append

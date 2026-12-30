@@ -51,15 +51,7 @@ fn index(ordinal: u64, controls: usize) -> Result<usize, PalwStateV2Error> {
 }
 
 fn same_checkpoint(a: AssignmentControlBoundaryV2, b: AssignmentCaseBoundaryV2) -> bool {
-    a.version == b.version
-        && a.revision == b.revision
-        && a.origin == b.origin
-        && a.selected_parent == b.selected_parent
-        && a.pre_event_root == b.pre_event_root
-        && a.before_delta_end == b.before_delta_end
-        && a.populated_inputs == b.populated_inputs
-        && a.input_count == b.input_count
-        && a.fee == b.fee
+    a == b.assignment_control_v2(a.assignment)
 }
 
 fn bind_control(

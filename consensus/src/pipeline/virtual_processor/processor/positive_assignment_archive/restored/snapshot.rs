@@ -107,7 +107,7 @@ fn write_owner(store: &DbPalwStateV2Store, aux: &PositiveAuxRowsV2, a: &Assignme
                     Some(m.positive_policy.max_case_heap_bytes),
                     OpenQuote::scratch_bytes() + quote.record_bytes,
                 )?;
-                check_case(store, None, m, pin, heap, work, |_, record| {
+                check_case(store, aux, m, pin, heap, work, |_, record| {
                     let raw = record.raw_bytes();
                     let n = u32::try_from(raw.len()).map_err(|_| invalid("snapshot Case size"))?;
                     out.write_all(&n.to_le_bytes())?;
@@ -361,8 +361,10 @@ fn pruning_replay_charges_open_both_passes_and_one_worker_before_case_bytes() {
     let spent = Report::work_for(open + 2 * metadata, 32).unwrap();
     assert_eq!(spent, 512);
     assert_eq!(Report::work_for(u64::MAX, 0), None);
-    assert_eq!(case_bytes(586 - spent, 100, 2).unwrap(), 10);
-    assert_eq!(case_bytes(585 - spent, 100, 2).unwrap(), 9);
-    assert_eq!(case_bytes(586 - spent, 73, 2).unwrap(), 9);
+    assert_eq!(case_bytes(606 - spent, 100, 2).unwrap(), 10);
+    assert_eq!(case_bytes(605 - spent, 100, 2).unwrap(), 9);
+    assert_eq!(case_bytes(606 - spent, 93, 2).unwrap(), 9);
+    // Whole journal bytes leave up to eight more units for receipt indexing.
+    assert_eq!(case_work(606 - spent, 93, 2).unwrap() - 9 * CASE_WORK_PER_BYTE, 8);
     assert_eq!(case_bytes(3, 100, 2).unwrap_err().kind(), ErrorKind::WouldBlock);
 }

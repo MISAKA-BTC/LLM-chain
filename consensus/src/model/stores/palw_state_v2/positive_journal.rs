@@ -8,7 +8,7 @@ use kaspa_consensus_core::{
     palw_positive_court_v2::coordinator::assignment_body::PositiveAssignmentNativeBodyV2,
     palw_positive_journal_chain_v2::CaseJournalSourceV2,
     palw_state_v2::{PalwDeltaEntryV2, PalwStateDeltaV2},
-    subnets::{SUBNETWORK_ID_PALW_LIFECYCLE, SUBNETWORK_ID_SIZE},
+    palw_state_v2::retained_case_transaction_v2,
 };
 use kaspa_database::{
     prelude::{DbKey, StoreError, StoreResult},
@@ -135,52 +135,12 @@ fn decode_row(key: &[u8], bytes: &[u8]) -> StoreResult<Option<RowState>> {
     })
 }
 
-/// Borrow the canonical Borsh Transaction's payload and cached identity without
-/// allocating any inputs, outputs, or scripts from a stored journal record.
-fn initial_assignment_transaction(raw: &[u8]) -> Option<(&[u8], &[u8; 64])> {
-    fn read_count(raw: &mut &[u8]) -> Option<usize> {
-        let (count, remaining) = raw.split_first_chunk::<4>()?;
-        *raw = remaining;
-        usize::try_from(u32::from_le_bytes(*count)).ok()
-    }
-    fn read_vec<'a>(raw: &mut &'a [u8]) -> Option<&'a [u8]> {
-        let count = read_count(raw)?;
-        let (value, remaining) = raw.split_at_checked(count)?;
-        *raw = remaining;
-        Some(value)
-    }
-
-    let mut rest = raw.get(2..)?; // version
-    let inputs = read_count(&mut rest)?;
-    if inputs == 0 {
-        return None;
-    }
-    for _ in 0..inputs {
-        rest = rest.get(64 + 4..)?; // previous outpoint
-        read_vec(&mut rest)?; // signature script
-        rest = rest.get(8 + 1..)?; // sequence and sigop count
-    }
-    let outputs = read_count(&mut rest)?;
-    for _ in 0..outputs {
-        rest = rest.get(8 + 2..)?; // amount and script version
-        read_vec(&mut rest)?;
-    }
-    let (subnetwork, tail) = rest.get(8..)?.split_at_checked(SUBNETWORK_ID_SIZE)?; // lock time and subnetwork
-    let lifecycle: &[u8] = SUBNETWORK_ID_PALW_LIFECYCLE.as_ref();
-    if subnetwork != lifecycle {
-        return None;
-    }
-    rest = tail.get(8..)?; // gas
-    let payload = read_vec(&mut rest)?;
-    Some((payload, rest.get(8..)?.try_into().ok()?)) // mass and exact cached txid
-}
-
 fn valid_initial_case_record(record: CaseJournalRecordView<'_>) -> bool {
     let header = record.header();
     match header.kind {
         CaseJournalEventKind::NativeBody => record.payload().get(4) == Some(&0),
         CaseJournalEventKind::NativeTransaction => {
-            let Some((payload, id)) = initial_assignment_transaction(record.payload()) else { return false };
+            let Some((payload, id)) = retained_case_transaction_v2(record.payload()) else { return false };
             header.origin.event_ordinal == 0
                 && id == &header.origin.carrier_transaction.0
                 && payload.get(..8) == Some(&[1, 0, 176, 2, 0, 1, 0, 9])

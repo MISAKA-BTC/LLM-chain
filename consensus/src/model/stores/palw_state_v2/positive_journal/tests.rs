@@ -1,6 +1,6 @@
 use super::*;
 use kaspa_consensus_core::{
-    BlockHash,
+    BlockHash, subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     palw_positive_journal_chain_v2::{CaseJournalChainLimitsV2, CaseJournalPinV2, check_case_journal_links_v2},
     palw_state_v2::PalwBlockContextV2,
 };

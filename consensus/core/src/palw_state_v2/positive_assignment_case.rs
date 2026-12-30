@@ -2331,7 +2331,7 @@ impl NativeAssignedCourtV2 {
     }
 }
 
-fn case_replay_body_limits_v2(
+pub(super) fn case_replay_body_limits_v2(
     policy: &crate::config::params::PositiveCourtPolicyV2,
 ) -> crate::palw_positive_court_v2::coordinator::native_body::NativeBodyLimitsV2 {
     use crate::palw_positive_court_v2::coordinator::native_body::{

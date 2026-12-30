@@ -104,14 +104,23 @@ fn case_read_error(e: CaseJournalChainErrorV2<StoreError>) -> io::Error {
     }
 }
 
-fn case_bytes(work: u64, cap: u64, events: u64) -> io::Result<u64> {
+// Two reads per event. Per unique byte allow four journal identity
+// hashes, two decodes, boundary inspection, native body scan and the
+// first control digest. A separate charge covers the receipt index.
+const CASE_WORK_PER_BYTE: u64 = 9;
+
+fn case_work(work: u64, cap: u64, events: u64) -> io::Result<u64> {
     let reads = events.checked_mul(2).ok_or_else(|| invalid("Case read count overflow"))?;
-    Ok(work.min(cap).checked_sub(reads).ok_or_else(|| wait("assigned Case journal read work"))? / 7)
+    work.min(cap).checked_sub(reads).ok_or_else(|| wait("assigned Case journal read work"))
+}
+
+fn case_bytes(work: u64, cap: u64, events: u64) -> io::Result<u64> {
+    Ok(case_work(work, cap, events)? / CASE_WORK_PER_BYTE)
 }
 
 fn check_case(
     store: &impl CaseJournalSourceV2<Error = StoreError>,
-    state: Option<&PalwChainStateV2>,
+    aux: &kaspa_consensus_core::palw_positive_rows_v2::restore::PositiveAuxRowsV2,
     m: &AssignmentAdmissionMaterialV2,
     pin: CaseJournalPinV2,
     heap: u64,
@@ -123,9 +132,8 @@ fn check_case(
     if n == 0 || n > limits.max_events {
         return Err(invalid("assigned Case exceeds original history"));
     }
-    // Two lookups and four hash passes, plus two decodes and the
-    // forward inspection of each canonical event envelope.
-    let unique = case_bytes(work, m.positive_policy.max_case_work, n)?;
+    let budget = case_work(work, m.positive_policy.max_case_work, n)?;
+    let unique = budget / CASE_WORK_PER_BYTE;
     limits.max_total_record_bytes = limits.max_total_record_bytes.min(2 * unique);
     limits.max_index_bytes = n * size_of::<Digest>() as u64;
     let scratch = limits.max_index_bytes
@@ -136,22 +144,21 @@ fn check_case(
     }
     limits.record_limits.max_logical_heap_bytes = limits.record_limits.max_logical_heap_bytes.min(heap);
     let _scratch = reserve(scratch)?;
-    let links = check_case_journal_links_v2(store, pin, limits).map_err(|e| case_read_error(e))?;
+    let links = check_case_journal_links_v2(store, pin, limits).map_err(case_read_error)?;
+    let used = links.quote().total_record_bytes / 2;
+    let remaining = budget - used * CASE_WORK_PER_BYTE;
+    let mut payments = kaspa_consensus_core::palw_state_v2::RetainedCaseFundingV2::open(aux, m, pin.case, heap - scratch, remaining)?;
     links
         .visit_forward_with_id(store, |key, record| {
             let boundary = exact_case_boundary_v2(record).map_err(fault)?;
-            if record.header().sequence == 1
-                && let Some(state) = state
-            {
-                rooted_initial_assigned_case_bind_v2(state, m.assignment, record, boundary)
-                    .map_err(|_| invalid("assigned Case does not start at the selected BindResult"))?;
-            }
+            payments.visit(record, boundary)?;
             visit(key, record)
         })
         .map_err(|e| match e {
             CaseJournalVisitErrorV2::Chain(e) => case_read_error(e),
             CaseJournalVisitErrorV2::Visitor(e) => e,
-        })
+        })?;
+    payments.finish()
 }
 
 fn remaining_heap(owner: u64, policy: u64, physical: u64, case: Option<u64>, held: u64) -> io::Result<u64> {
@@ -217,6 +224,7 @@ fn check_journals(
             max_heap_bytes: heap,
         };
         let pin = case_pin(a, |key| row(state, key))?;
+        let aux = &state.kernel_route_state_v1().ok_or_else(|| invalid("missing assignment route"))?.aux;
         let case_budget = |spent| {
             Ok::<_, io::Error>((
                 room(Some(m.positive_policy.max_case_heap_bytes))?,
@@ -234,9 +242,7 @@ fn check_journals(
             if let Some(pin) = pin {
                 let (heap, work) = case_budget(report.hash_work)?;
                 let records = snapshot::receive_case(reader, m, pin, work)?;
-                check_case(&records, Some(state), m, pin, heap, work, |key, r| {
-                    batch.case(key, r.raw_bytes()).map_err(reader_store_io_error)
-                })?;
+                check_case(&records, aux, m, pin, heap, work, |key, r| batch.case(key, r.raw_bytes()).map_err(reader_store_io_error))?;
             }
         } else {
             let report = store
@@ -244,7 +250,7 @@ fn check_journals(
                 .map_err(reader_store_io_error)?;
             if let Some(pin) = pin {
                 let (heap, work) = case_budget(report.hash_work)?;
-                check_case(store, Some(state), m, pin, heap, work, |_, _| Ok(()))?;
+                check_case(store, aux, m, pin, heap, work, |_, _| Ok(()))?;
             }
         }
         Ok(())

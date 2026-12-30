@@ -1,0 +1,348 @@
+//! Reconcile the existing r1 C receipts with the literal transactions in the
+//! selected journal. Private verification only. This reader cannot authorize
+//! a debit, replace populated input replay or decide whether a duty was met.
+mod carrier;
+use super::*;
+use crate::{
+    palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1},
+    palw_native_settlement_v1::conditional,
+    palw_positive_assignment_case_material_v2::{AssignmentCaseBoundaryV2, initial_assigned_case_bind_header_v2},
+    palw_positive_assignment_funds_v2::{assignment_tx_precedes_v2, case_cursor_value_v2, case_service_position_v2},
+    palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
+    palw_positive_court_v2::coordinator::{
+        assignment_body::{AssignmentBodyLimitsV2, scan_assignment_continuation_id_v2},
+        native_body::scan_native_body_v2,
+    },
+    palw_positive_rows_v2::{
+        PositiveRowErrorV2,
+        restore::{PositiveAuxRowsV2, assigned_receipt_count_v2, visit_assigned_sources_v2},
+    },
+    palw_state_v2::positive_assignment_case::{case_replay_body_limits_v2, source::source_material},
+    tx::TransactionOutpoint,
+};
+pub use carrier::retained_case_transaction_v2;
+use misaka_palw_positive_contract::{
+    assignment::{control_material::matches_assignment_control_v2, journal::AssignmentJournalHeaderV2, rows::AssignmentUseRow},
+    identity::{CaseId, PUBKEY_BYTES},
+    journal::{CaseJournalEventKind, CaseJournalRecordView},
+    rows::AcceptedOrigin,
+};
+use std::{io, mem::size_of};
+
+fn different() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "selected Case carrier differs from its control, receipt or funding")
+}
+
+fn unavailable() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, "retained Case replay exceeds workspace or work")
+}
+
+impl AssignmentCaseBoundaryV2 {
+    pub(in crate::palw_state_v2) fn assignment_control_v2(self, assignment: AssignmentId) -> AssignmentControlBoundaryV2 {
+        AssignmentControlBoundaryV2 {
+            version: self.version,
+            revision: self.revision,
+            assignment,
+            origin: self.origin,
+            selected_parent: self.selected_parent,
+            pre_event_root: self.pre_event_root,
+            before_delta_end: self.before_delta_end,
+            populated_inputs: self.populated_inputs,
+            input_count: self.input_count,
+            fee: self.fee,
+        }
+    }
+}
+
+fn matches_bind(header: &AssignmentJournalHeaderV2, boundary: AssignmentCaseBoundaryV2, body: &[u8]) -> bool {
+    let control = boundary.assignment_control_v2(header.assignment);
+    header.kind == AssignmentJournalEventKindV2::BindResult
+        && header.origin == boundary.origin
+        && control.canonical_bytes().is_ok_and(|raw| matches_assignment_control_v2(header, &raw, body))
+}
+
+struct Response {
+    original: AcceptedMaterial,
+    debit: Option<(AcceptedMaterial, TransactionOutpoint, u64)>,
+    seen: bool,
+}
+
+impl Response {
+    fn price(&mut self, event: AcceptedMaterial, price: u64, unpriced: &mut u64) -> io::Result<()> {
+        if self.original != event || self.seen || self.debit.is_some_and(|(_, _, amount)| amount != price) {
+            return Err(different());
+        }
+        *unpriced = unpriced.checked_sub(price).ok_or_else(different)?;
+        self.seen = true;
+        Ok(())
+    }
+}
+
+struct Balance {
+    point: Option<NativeOutpoint>,
+    amount: u64,
+    last: Option<AcceptedMaterial>,
+}
+
+pub struct RetainedCaseFundingV2<'a> {
+    aux: &'a PositiveAuxRowsV2,
+    original: &'a AssignmentAdmissionMaterialV2,
+    binding: AssignmentUseRow,
+    owner: Digest,
+    payee: Option<Digest>,
+    unpriced: u64,
+    balance: Balance,
+    expected: Balance,
+    responses: Vec<Response>,
+    _lease: Option<NativeDemandLeaseV1>,
+}
+
+fn row(aux: &PositiveAuxRowsV2, key: NativeRowKey) -> io::Result<NativeRowBody> {
+    let k = (KERNEL_AUX_TABLE, key.encode());
+    NativeRowValue::decode(&k.1, aux.get(&k).ok_or_else(different)?).map(|r| r.body).map_err(|_| different())
+}
+
+impl<'a> RetainedCaseFundingV2<'a> {
+    pub fn open(
+        aux: &'a PositiveAuxRowsV2,
+        original: &'a AssignmentAdmissionMaterialV2,
+        case: CaseId,
+        heap: u64,
+        work: u64,
+    ) -> io::Result<Self> {
+        let id = original.assignment;
+        let NativeRowBody::AssignmentUse(binding) = row(aux, NativeRowKey::AssignmentUse(id))? else { return Err(different()) };
+        if binding.case != case || binding.assignment != id {
+            return Err(different());
+        }
+        let NativeRowBody::Funding(f) = row(aux, NativeRowKey::Funding(case))? else { return Err(different()) };
+        case_service_position_v2(&f).map_err(|_| different())?;
+        let NativeRowBody::Case(c) = row(aux, NativeRowKey::Case(case))? else { return Err(different()) };
+        if c.case != case
+            || c.result != binding.result
+            || f.consent.case != case
+            || f.basis.schedule != original.native_preimages.case_fees.id()
+            || c.usage.fee > c.service.budget.fee
+            || c.usage.fee.checked_sub(f.fee.paid).is_none_or(|due| due > f.fee.remaining)
+            || f.original_outpoint.index != f.consent.funding_output_index
+            || f.funding_origin != binding.origin
+            || f.original_outpoint.transaction != binding.origin.carrier_transaction
+        {
+            return Err(different());
+        }
+        let n = assigned_receipt_count_v2(aux, case);
+        if n as u64 > original.native_preimages.source_policy.max_responses {
+            return Err(different());
+        }
+        let bytes = (n as u64).checked_mul(size_of::<Response>() as u64).ok_or_else(unavailable)?;
+        // The original reader keeps its decoder and reverse index. Only
+        // the exact number of selected rows may consume additional slots.
+        let search = u64::from(usize::BITS - n.leading_zeros());
+        let key_work = if n == 0 { 0 } else { 2 * PUBKEY_BYTES as u64 };
+        let charge = (n as u64)
+            .checked_mul(3 * search + 1)
+            .and_then(|x| x.checked_add(bytes))
+            .and_then(|x| x.checked_add(key_work))
+            .ok_or_else(unavailable)?;
+        if bytes > heap || charge > work {
+            return Err(unavailable());
+        }
+        let lease = if bytes == 0 {
+            None
+        } else {
+            Some(
+                reserve_native_pending_requests_v1(bytes)
+                    .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?
+                    .ok_or_else(unavailable)?,
+            )
+        };
+        let mut responses = Vec::new();
+        responses.try_reserve_exact(n).map_err(|_| unavailable())?;
+        if responses.capacity() > n {
+            return Err(unavailable());
+        }
+        let payee = if n == 0 {
+            None
+        } else {
+            let (provider, payee) = fixed_provider(aux, id).ok_or_else(different)?;
+            visit_assigned_sources_v2(aux, &binding, provider, |receipt, paid| {
+                if responses.len() >= n || paid.is_some() != receipt.settlement.is_some() {
+                    return Err(PositiveRowErrorV2::InconsistentLinks);
+                }
+                responses.push(Response {
+                    original: receipt.response,
+                    debit: receipt.settlement.zip(paid).map(|(at, (input, amount))| (at, input, amount)),
+                    seen: false,
+                });
+                Ok(())
+            })
+            .map_err(|_| different())?;
+            Some(payee)
+        };
+        if let Some(hold) = &lease {
+            hold.materialized_v1();
+        }
+        responses.sort_unstable_by_key(|r| r.original.digest.0);
+        if responses.len() != n || responses.windows(2).any(|p| p[0].original.digest == p[1].original.digest) {
+            return Err(different());
+        }
+        Ok(Self {
+            aux,
+            original,
+            binding,
+            owner: f.consent.refund_payload,
+            payee,
+            unpriced: c.usage.fee,
+            balance: Balance { point: Some(f.original_outpoint), amount: f.initial_locked, last: None },
+            expected: Balance {
+                point: f.current_outpoint,
+                amount: case_cursor_value_v2(&f).map_err(|_| different())?,
+                last: f.last_settlement,
+            },
+            responses,
+            _lease: lease,
+        })
+    }
+
+    pub fn visit(&mut self, record: CaseJournalRecordView<'_>, boundary: AssignmentCaseBoundaryV2) -> io::Result<()> {
+        let h = record.header();
+        if (h.sequence > 1 && record.aux_count() != 1)
+            || h.case != self.binding.case
+            || h.result != self.binding.result
+            || boundary.case != h.case
+            || boundary.origin != h.origin
+        {
+            return Err(different());
+        }
+        if h.kind == CaseJournalEventKind::NativeBody {
+            let shape = scan_native_body_v2(record.payload(), case_replay_body_limits_v2(&self.original.positive_policy))
+                .map_err(|_| different())?;
+            if h.sequence <= 1 || !(1..=7).contains(&shape.kind) {
+                return Err(different());
+            }
+            if shape.kind == 4 {
+                if record.payload().get(5..69) != Some(h.case.0.0.as_slice()) || shape.opaque_bytes == 0 {
+                    return Err(different());
+                }
+                let event = source_material(h.origin).map_err(|_| different())?;
+                if let Ok(i) = self.responses.binary_search_by_key(&event.digest, |r| r.original.digest) {
+                    // Only the selected first response earns a fee. Retransmissions
+                    // have no receipt, even for another overlapping request.
+                    let price =
+                        self.original.native_preimages.case_fees.source_unit_due(shape.opaque_bytes).map_err(|_| different())?;
+                    self.responses[i].price(event, price, &mut self.unpriced)?;
+                }
+            }
+            return Ok(());
+        }
+        let mut tx = carrier::parse(record.payload()).ok_or_else(different)?;
+        let body = tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(different)?;
+        if tx.id != &h.origin.carrier_transaction.0
+            || tx.inputs != boundary.input_count as usize
+            || scan_assignment_continuation_id_v2(body).ok() != Some(self.binding.assignment)
+        {
+            return Err(different());
+        }
+        let limits = AssignmentBodyLimitsV2::from_policy(&self.original.assignment_policy).map_err(|_| different())?;
+        let shape = scan_assignment_body_v2(body, limits).map_err(|_| different())?;
+        if h.sequence == 1 {
+            let bind = initial_assigned_case_bind_header_v2(record, boundary, &self.binding).map_err(|_| different())?;
+            let NativeRowBody::AssignmentJournalFrame(frame) =
+                row(self.aux, NativeRowKey::AssignmentJournalFrame { assignment: self.binding.assignment, ordinal: bind.ordinal })?
+            else {
+                return Err(different());
+            };
+            if shape.kind != 9 || frame.header != bind || !matches_bind(&bind, boundary, body) {
+                return Err(different());
+            }
+            let initial = self.balance.point.ok_or_else(different)?;
+            for _ in 0..initial.index {
+                tx.outputs.next().ok_or_else(different)?;
+            }
+            if !tx.outputs.pays(self.balance.amount, &self.owner.0) {
+                return Err(different());
+            }
+        } else {
+            if shape.kind != 12 || shape.receipt_entries == 0 || shape.receipt_entries > self.responses.len() as u64 {
+                return Err(different());
+            }
+            self.balance = payment(
+                &self.balance,
+                &mut self.responses,
+                &self.binding,
+                boundary.origin,
+                self.owner,
+                self.payee.ok_or_else(different)?,
+                tx,
+                shape.receipt_entries as usize,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(self) -> io::Result<()> {
+        if self.unpriced != 0
+            || self.responses.iter().any(|r| !r.seen || r.debit.is_some())
+            || self.balance.point != self.expected.point
+            || self.balance.last != self.expected.last
+            || self.balance.amount != self.expected.amount
+        {
+            return Err(different());
+        }
+        Ok(())
+    }
+}
+
+// Reuse the receipt comparison of the live writer. The input and payment
+// event come from the selected once rows, not the incoming transaction.
+fn payment(
+    before: &Balance,
+    responses: &mut [Response],
+    binding: &AssignmentUseRow,
+    origin: AcceptedOrigin,
+    owner: Digest,
+    payee: Digest,
+    mut tx: carrier::Carrier<'_>,
+    n: usize,
+) -> io::Result<Balance> {
+    let at = source_material(origin).map_err(|_| different())?;
+    if n == 0 || Some(tx.first) != before.point || !assignment_tx_precedes_v2(before.last.map_or(binding.origin, |m| m.origin), origin)
+    {
+        return Err(different());
+    }
+    let body = tx.payload.get(3..).ok_or_else(different)?;
+    let unit = borsh::object_length(&at).map_err(|_| different())?;
+    let start = body.len().checked_sub(unit.checked_mul(n).ok_or_else(different)?).ok_or_else(different)?;
+    let mut paid = 0u64;
+    let entries = body[start..].chunks_exact(unit).map(|raw| {
+        let bad = || PalwStateV2Error::DeltaMismatch("retained Case receipt or output");
+        let supplied: AcceptedMaterial = borsh::from_slice(raw).map_err(|_| bad())?;
+        let i = responses.binary_search_by_key(&supplied.digest, |r| r.original.digest).map_err(|_| bad())?;
+        let response = &mut responses[i];
+        let (settled, debit, amount) = response.debit.take().ok_or_else(bad)?;
+        if !response.seen
+            || response.original != supplied
+            || settled != at
+            || native_assignment_outpoint_v2(tx.first) != debit
+            || !tx.outputs.pays(amount, &payee.0)
+        {
+            return Err(bad());
+        }
+        paid = paid.checked_add(amount).ok_or_else(bad)?;
+        Ok((AssignmentSettlementLegV2::ServiceFee, response.original))
+    });
+    settlement::receipts::ordered(body, binding.assignment, Some(binding.case), entries).map_err(|_| different())?;
+    let amount = conditional::remaining(before.amount, paid, 0, 0).ok_or_else(different)?;
+    let point = if amount == 0 {
+        None
+    } else {
+        if !tx.outputs.pays(amount, &owner.0) {
+            return Err(different());
+        }
+        Some(NativeOutpoint { transaction: origin.carrier_transaction, index: u32::try_from(n).map_err(|_| different())? })
+    };
+    Ok(Balance { point, amount, last: Some(at) })
+}
+
+#[cfg(test)]
+mod tests;

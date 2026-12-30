@@ -1,6 +1,7 @@
 //! Current-prefix money derivation and the same native checkpoint's settlement
 //! writer. A persisted pass, caller boolean or arbitrary provider trait cannot
 //! create the authenticated P/service/liability replay session.
+pub(super) mod retained;
 pub(super) mod settlement;
 pub(super) mod successor;
 pub(super) mod terminal;

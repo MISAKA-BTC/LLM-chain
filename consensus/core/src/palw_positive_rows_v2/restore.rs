@@ -20,7 +20,7 @@ use misaka_palw_positive_contract::{
     rows::*,
 };
 mod assignment;
-pub(crate) use assignment::source::{check_replayed_unions_v2, visit_assigned_sources_v2};
+pub(crate) use assignment::source::{assigned_receipt_count_v2, check_replayed_unions_v2, visit_assigned_sources_v2};
 pub(crate) use assignment::{check_replayed_join_service_v2, check_replayed_poster_service_v2};
 mod funding_relay;
 mod tenure;

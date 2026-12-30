@@ -48,6 +48,31 @@ fn control_prefix(
     prefix
 }
 
+/// Reopen the same payload digest from a selected Case boundary and its
+/// transaction body. The Borsh slice length covers prefix and body together.
+/// Avoid allocating a second copy of the original transaction.
+pub fn matches_assignment_control_v2(
+    header: &super::journal::AssignmentJournalHeaderV2,
+    boundary: &[u8; ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2],
+    inner: &[u8],
+) -> bool {
+    use borsh::BorshSerialize;
+    struct Parts<'a>(u32, &'a [u8], &'a [u8]);
+    impl BorshSerialize for Parts<'_> {
+        fn serialize<W: std::io::Write>(&self, out: &mut W) -> std::io::Result<()> {
+            self.0.serialize(out)?;
+            out.write_all(self.1)?;
+            out.write_all(self.2)
+        }
+    }
+    if inner.is_empty() || inner.len().checked_add(ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2) != Some(header.payload_bytes as usize) {
+        return false;
+    }
+    let prefix = control_prefix(boundary, inner.len());
+    crate::identity::hash(super::journal::ASSIGNMENT_JOURNAL_PAYLOAD_DOMAIN_V2, &Parts(header.payload_bytes, &prefix, inner))
+        == header.payload_digest
+}
+
 /// Fixed Borsh DATA: version, revision, assignment, purpose, provider,
 /// bytes, work, fee and the original fee schedule. No vector or operation.
 pub const ASSIGNMENT_METADATA_CONTROL_BYTES_V2: usize = ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2 + 2 + 2 + 64 + 1 + 64 + 3 * 8 + 64;
