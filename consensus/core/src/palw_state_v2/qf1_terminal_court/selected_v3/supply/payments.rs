@@ -75,16 +75,16 @@ pub(super) fn check_coordinate(
     Ok(())
 }
 
-// Direct evidence replaces an expired reservation without answering
-// it. public_opening_budget permits the replacement only once the
-// original supplier can no longer answer. GC2CRT03 excludes Fast clocks.
-pub(super) fn replacement(
+// A direct deposit either creates its own closed case or replaces an
+// expired reservation without answering it. Both spend the accepting
+// block's payment before storing the record. GC2CRT03 excludes Fast clocks.
+pub(super) fn deposit(
     route: &Route,
     entries: &[Entry],
     record: usize,
     claim: Hash64,
     actor: Hash64,
-    duty: Duty,
+    prior: Option<Duty>,
     now: Observed,
 ) -> io::Result<Charges> {
     use crate::palw_state_v2::qf1_terminal_court::CLOCKS;
@@ -94,37 +94,55 @@ pub(super) fn replacement(
     let case: PanelMaterialCase = get(route, case_key.clone())?.ok_or_else(invalid)?;
     let reply = public_key(OPENING_REPLY, actor);
     let slot = opening_part_key(claim, actor);
-    if !case.pending
-        || case.request != duty.request.block
-        || case.deadline != duty.deadline
-        || now.daa < duty.deadline
-        || now.daa > clock.hard_until
-        || !now.follows(duty.request)
-        || duty.reply.is_some()
-        || duty.inconclusive.is_some()
-        || route.aux.contains_key(&(TABLE, reply.clone()))
-        || route.aux.contains_key(&(TABLE, slot.clone()))
+    if now.daa > clock.hard_until || route.aux.contains_key(&(TABLE, reply.clone())) || route.aux.contains_key(&(TABLE, slot.clone()))
     {
         return Err(invalid());
     }
-    let payment = NativeFees::read(entries, now.block, claim, false)?;
-    if payment.fees != charges(route, now)? {
-        return Err(invalid());
-    }
-    let mut removed = false;
-    for (i, entry) in entries.iter().enumerate() {
-        let Entry::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
-        if key == &case_key || key == &reply {
+    if let Some(duty) = prior {
+        if !case.pending
+            || case.request != duty.request.block
+            || case.deadline != duty.deadline
+            || now.daa < duty.deadline
+            || !now.follows(duty.request)
+            || duty.reply.is_some()
+            || duty.inconclusive.is_some()
+        {
             return Err(invalid());
         }
-        if key == &slot {
-            if removed || !old.as_ref().is_some_and(Vec::is_empty) || new.is_some() || i <= payment.last || i >= record {
+    } else if case.pending || case.request != now.block || Some(case.deadline) != clock.hard_until.checked_add(1) {
+        return Err(invalid());
+    }
+    let payment = NativeFees::read(entries, now.block, claim, false)?;
+    if payment.last >= record || payment.fees != charges(route, now)? {
+        return Err(invalid());
+    }
+    let mut matched = false;
+    for (i, entry) in entries.iter().enumerate() {
+        let Entry::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
+        if key == &reply {
+            return Err(invalid());
+        }
+        if key == &case_key {
+            if prior.is_some() || matched || old.is_some() || i <= record || new.as_ref() != route.aux.get(&(TABLE, case_key.clone()))
+            {
                 return Err(invalid());
             }
-            removed = true;
+            matched = true;
+        }
+        if key == &slot {
+            if prior.is_none()
+                || matched
+                || !old.as_ref().is_some_and(Vec::is_empty)
+                || new.is_some()
+                || i <= payment.last
+                || i >= record
+            {
+                return Err(invalid());
+            }
+            matched = true;
         }
     }
-    removed.then_some(payment.fees).ok_or_else(invalid)
+    matched.then_some(payment.fees).ok_or_else(invalid)
 }
 
 pub(super) struct NativeFees {

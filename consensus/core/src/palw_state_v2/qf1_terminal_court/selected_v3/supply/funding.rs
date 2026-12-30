@@ -35,6 +35,10 @@ fn separate(route: &Route, usage: InputUse, point: TransactionOutpoint) -> io::R
     Ok(id)
 }
 
+pub(super) fn paid_source(route: &Route, point: TransactionOutpoint) -> io::Result<Hash64> {
+    separate(route, InputUse::Paid, point)
+}
+
 fn check_assignment(route: &Route, reservation: Hash64, pair: Pair) -> io::Result<[Hash64; 2]> {
     if pair[0] == pair[1] || !route.aux.contains_key(&(TABLE, key(REGISTER, reservation))) {
         return Err(invalid());

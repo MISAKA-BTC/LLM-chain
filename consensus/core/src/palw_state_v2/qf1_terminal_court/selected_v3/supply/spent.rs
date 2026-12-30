@@ -16,6 +16,11 @@ pub(in super::super) struct Spent {
     sealed: bool,
 }
 
+fn held_elsewhere(route: &Route, claim: Hash64, point: TransactionOutpoint) -> io::Result<bool> {
+    let owner: Option<Hash64> = get(route, supplier_input_key(point))?;
+    Ok(owner.is_some_and(|id| id != claim && route.aux.contains_key(&(TABLE, key(RESPONSE, id)))))
+}
+
 impl Spent {
     pub(in super::super) fn append(&mut self, account: &court::MaterialAccount) -> io::Result<()> {
         if self.sealed {
@@ -82,9 +87,9 @@ impl Spent {
         Ok(())
     }
 
-    // A late deposit spends its own payment inputs. Include them in
+    // A direct deposit spends its own payment inputs. Include them in
     // this edge's collision check, never in the supplier's earnings.
-    pub(super) fn deposit(&mut self, (main, reference): Charges) -> io::Result<()> {
+    pub(super) fn deposit(&mut self, route: &Route, claim: Hash64, (main, reference): Charges) -> io::Result<()> {
         if self.sealed {
             return Err(invalid());
         }
@@ -92,7 +97,10 @@ impl Spent {
         self.inputs.try_reserve(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
         self.ids.try_reserve(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
         for (tx, input, _, _) in std::iter::once(main).chain(reference) {
-            self.inputs.push(source(input)?);
+            if held_elsewhere(route, claim, input)? {
+                return Err(invalid());
+            }
+            self.inputs.push(funding::paid_source(route, input)?);
             self.ids.push(tx);
         }
         Ok(())
@@ -114,8 +122,7 @@ impl Spent {
                 // owner after all releases and handoffs, not a partially
                 // updated claim loop. A single leg can remain assigned
                 // to its own claim even after a voluntary payment.
-                let owner: Option<Hash64> = get(route, supplier_input_key(point))?;
-                Ok(owner.is_some_and(|id| id != claim && route.aux.contains_key(&(TABLE, key(RESPONSE, id)))))
+                held_elsewhere(route, claim, point)
             })?;
             docket::check_consumed(route, self)?;
         }
