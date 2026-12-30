@@ -9,8 +9,8 @@
 |---|---|---|---|
 | [0010/9.7.2/終了](t13-recovery-closure-0010.md) | ②・①③ | U　`9e691a16b6` の取消・失効再生、`334c3ce65e` の固定資料明細に[全役務と資本](t13-recovery-closure-0010-terminal.md)の原本を両journalと照合し、終局・未決・未取得を区別して終了枠へ保存 | 全役務とfraud・P・資本終了 |
 | [0010/9.7.2/全額](t13-recovery-closure-0010.md) | ②・①③ | U　`d6d2122c74` のCaseの中間支出・`9e691a16b6` の旧部分返金と[終了枠・現在Rと全出力](t13-recovery-closure-0010-terminal.md)を照合し、実UTXO・残高・既払い・役務と同時に確定、撤回する | 適格worker・provider・burn・返金・foreign fee |
-| [0001/11.7.1/資源](t13-recovery-closure-0001.md) | ②・統合① | [§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)　`bcc3238c5c` の複数搬送元の合算に残る固有署名、内部呼出しの予算を接続。旧形式との共存条件を検査 | 鍵・署名・作業量・AND・txとblock総量、内部失敗も計上 |
-| [0001/11.7.1/先取り](t13-recovery-closure-0001.md) | ②・統合① | [§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)　`4e19a9bf17` の新規CALL受付条件、発効表、全方式・全経路の合算と再生を照合 | 静的分は割当前、動的分は実行前、料金とcacheで緩和しない |
+| [0001/11.7.1/資源](t13-recovery-closure-0001.md) | [189で実装確認](t13-implementation-finish92-handoff.md#handoff189) | [§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)　`bcc3238c5c` の複数搬送元の合算に残る固有署名、内部呼出しの予算を接続。旧形式との共存条件を検査 | 鍵・署名・作業量・AND・txとblock総量、内部失敗も計上 |
+| [0001/11.7.1/先取り](t13-recovery-closure-0001.md) | [189で実装確認](t13-implementation-finish92-handoff.md#handoff189) | [§11.7.2](../rfc/0001-principles-and-governance.md#t13-auth-budget)　`4e19a9bf17` の新規CALL受付条件、発効表、全方式・全経路の合算と再生を照合 | 静的分は割当前、動的分は実行前、料金とcacheで緩和しない |
 | [0001/11.8/信頼起点](t13-recovery-closure-0001.md) | ②・統合① | [§11.8.1](../rfc/0001-principles-and-governance.md#t13-trust-anchor)　`dd7f485a83` で保全記録の再検査と中継。独立復帰の適用、全署名・払出経路と全同期方式での照合 | 同一保全先での停止と復帰資料の照合は `fad0452e81`・`dfa73c54a9` |
 | [0009/GC2/進行中](t13-recovery-closure-0009.md) | ②・統合① | [§15.2](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　`acef930879` の原登録・応答同意と `1ecb6895b6` の原資別再検算に受付時の認証済みStartと専用拘束・公開原本を接続 | 有償upload、申立途中 |
 | [0009/GC2/放棄](t13-recovery-closure-0009.md) | [188で実装確認](t13-implementation-finish92-handoff.md#handoff188) | [§15.2](../rfc/0009-court-and-claim-final.md#t13-gc2-court)　放棄記録と未使用額の一回返還を検査済み差分から同時確定 | upload・進捗期限 |

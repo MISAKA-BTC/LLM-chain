@@ -267,3 +267,5 @@
 第187回 LLMarket `de65ed8707 b0261b68df 6f976a2bf5 2f9b5f582c 553f183a9a`、Studio `9bd839f`。[J交代、C口の数量、GC2履歴下限、TFO2、復旧審査とWallet購入](t13-implementation-finish92-handoff.md#handoff187)。0001・0009・0010・0012・0018。要修正19行を継続。
 
 第188回 LLMarket `8a3abd13c0 e395fdcc8c 17b14682c6 fae497468c c7cbe966b8`、Studio `0a3d95b`。[A口の留保、継続原資、放棄と返金、VSS、復旧とWallet補填](t13-implementation-finish92-handoff.md#handoff188)。0001・0009・0010・0012・0018。99行は実装確認78、要修正18、検証のみ1、外部待ち2。R07の範囲は放棄記録と未使用額の同時返還。
+
+第189回 LLMarket `6e78b0760e 2cd93db66b c1e30207ae d0de6e2372 da7cadf7ec de63b706d6 8c86093d87 c983120619 e9a2e1d5d3`、Studio `0a3d95b`。[A・J返金、役務交代、要求期限、認可、隔離Archival、Wallet付与順](t13-implementation-finish92-handoff.md#handoff189)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。R03・R04は承認表の空欄と容量不足時の発効保留を含む静的判断。
