@@ -1544,7 +1544,7 @@ impl TransitionBuilder<'_> {
     /// Count all retained rows. Only the pending slot can be released when
     /// the unused registration, custody and rollback intervals all expire.
     #[inline(never)]
-    fn check_initial_relay_slots_v2(
+    pub(super) fn check_initial_relay_slots_v2(
         &self,
         daa: u64,
         terms: &FundingRelayTermsV2,
@@ -1568,7 +1568,9 @@ impl TransitionBuilder<'_> {
         let available_pairs = policy.max_stored_rows as usize / 2 - 1;
         let mut total = 0;
         let mut pending = 0;
-        let mut poster_pending = 0;
+        let personal = purpose == RelayFundingPurposeV2::ProverJoin;
+        let payer_limit = if personal { policy.max_pending_per_prover } else { policy.max_pending_per_poster };
+        let mut payer_pending = 0;
         let mut account_pending = 0;
         let mut account_continuations = 0;
         for ((_, key), bytes) in route.aux.range(auth_range) {
@@ -1597,8 +1599,7 @@ impl TransitionBuilder<'_> {
                     RelayTargetV2::Continuation { original_funding, original_contract, .. },
                     RelayTargetV2::Continuation { original_funding: existing, original_contract: contract, .. },
                 ) => {
-                    matches!(terms.funding_purpose, RelayFundingPurposeV2::CaseC | RelayFundingPurposeV2::PosterA)
-                        && auth.terms.funding_purpose == terms.funding_purpose
+                    auth.terms.funding_purpose == terms.funding_purpose
                         && auth.terms.assignment == terms.assignment
                         && original_funding == existing
                         && original_contract == contract
@@ -1608,15 +1609,19 @@ impl TransitionBuilder<'_> {
             if same_account_continuation {
                 account_continuations += 1;
                 if account_continuations >= policy.max_account_continuations {
-                    return Err(refusal("Case relay continuation registration cap exhausted"));
+                    return Err(refusal("relay continuation registration cap exhausted"));
                 }
             }
             // Retained originals and cumulative rotations remain charged
             // independently of the pending registration lifetime.
             if custody.pending_slot_occupied(&auth, daa).map_err(refusal)? {
                 pending += 1;
-                if auth.terms.payer_bond == terms.payer_bond && auth.terms.funding_purpose != RelayFundingPurposeV2::ProverJoin {
-                    poster_pending += 1;
+                // A and C share the poster allowance. Personal candidates
+                // share their own prover allowance across Assignments.
+                if auth.terms.payer_bond == terms.payer_bond
+                    && (auth.terms.funding_purpose == RelayFundingPurposeV2::ProverJoin) == personal
+                {
+                    payer_pending += 1;
                     let same_account = match (terms.target, auth.terms.target) {
                         (
                             RelayTargetV2::InitialAssignment { poster_nonce, .. },
@@ -1632,7 +1637,7 @@ impl TransitionBuilder<'_> {
                     }
                 }
                 if pending >= policy.max_pending_global
-                    || poster_pending >= policy.max_pending_per_poster
+                    || payer_pending >= payer_limit
                     || account_pending >= policy.max_account_candidates
                 {
                     return Err(refusal("relay pending registration cap exhausted"));
@@ -1844,6 +1849,38 @@ impl TransitionBuilder<'_> {
         Ok((auth, custody))
     }
 
+    // Resolve against the current execution prefix. A different payer,
+    // an old cursor or a different Join on the same Assignment cannot
+    // supply the key that verifies the two registration signatures.
+    #[inline(never)]
+    pub(super) fn personal_rotation_key_v2(
+        &self,
+        assignment: &AssignmentRow,
+        open: AssignmentRelayOpenV2,
+        terms: &FundingRelayTermsV2,
+        origin: AcceptedOrigin,
+        margin: u64,
+        budget: &mut FundingRelayAuxScanBudgetV2,
+    ) -> Result<[u8; PUBKEY_BYTES], PalwStateV2Error> {
+        let id = assignment.id();
+        let prover = terms.payer_bond;
+        let Some(NativeRowBody::AssignmentProverFunding(account)) =
+            self.read_relay_occupancy_row_v2(NativeRowKey::AssignmentProverFunding { assignment: id, prover }, budget)?
+        else {
+            return Err(refusal("personal R2 requires an existing Join account"));
+        };
+        let Some(NativeRowBody::AssignmentRole(role)) = self.read_relay_occupancy_row_v2(
+            NativeRowKey::AssignmentRole { assignment: id, role: AssignmentRoleV2::Prover, bond: prover },
+            budget,
+        )?
+        else {
+            return Err(missing_assignment_history());
+        };
+        let (auth, custody) = self.read_predecessor_pair_v2(account.current_outpoint, RelayFundingPurposeV2::ProverJoin, budget)?;
+        open.check_join_predecessor_v2(assignment, &role, &account, terms, origin, margin, &auth, &custody).map_err(refusal)?;
+        Ok(account.payer_key)
+    }
+
     fn same_block_case_relay_material_v2(
         &self,
         assignment: &AssignmentRow,
@@ -1936,21 +1973,20 @@ impl TransitionBuilder<'_> {
             terms.funding_purpose == RelayFundingPurposeV2::PosterA && matches!(terms.target, RelayTargetV2::Continuation { .. });
         let case_continuation =
             terms.funding_purpose == RelayFundingPurposeV2::CaseC && matches!(terms.target, RelayTargetV2::Continuation { .. });
-        // Only a byte-identical prior J can be replayed at this version.
-        // RequiresRelay does not sign an Open replacement catalogue.
-        let personal_retry = terms.funding_purpose == RelayFundingPurposeV2::ProverJoin && replay.is_some();
-        if !matches!(terms.target, RelayTargetV2::InitialAssignment { .. } | RelayTargetV2::InitialCase { .. })
-            && !personal_retry
-            && !case_continuation
-            && !poster_continuation
-        {
-            return Err(refusal("relay target needs its original account owner"));
+        // The r1 envelope cannot authorize a new Join. Only an exact
+        // retry may name InitialProver. R2 keeps the original owner's
+        // liability, even after retirement, and cannot install a role.
+        let initial_join = matches!(terms.target, RelayTargetV2::InitialProver { .. });
+        if initial_join && replay.is_none() {
+            return Err(refusal("initial personal relay requires its archived registration"));
         }
+        let personal_continuation =
+            terms.funding_purpose == RelayFundingPurposeV2::ProverJoin && matches!(terms.target, RelayTargetV2::Continuation { .. });
         if reserved.quote().decoded_inline_bytes > decode_profile.max_decoded_bytes {
             return Err(refusal("initial relay exceeds the decoded size cap"));
         }
-        let (registration, expected_case_key) = {
-            let mut expected_case_key = None;
+        let (registration, retained_payer_key) = {
+            let mut retained_payer_key = None;
             let mut requests = TirNativeRequestsV1::new();
             // Two decoded rows plus decoder scratch and the reconstructed
             // literal used to check an existing package's stored crosslinks.
@@ -1959,12 +1995,14 @@ impl TransitionBuilder<'_> {
             // Two Borsh key buffers, two exclusive range endpoints and
             // exact lookup/decode key workspace.
             requests.exact_v1::<u8>(3 * 1024 + 4 * 74).map_err(PalwStateV2Error::NativeResource)?;
-            if case_continuation || poster_continuation {
+            if case_continuation || poster_continuation || personal_continuation {
                 requests.exact_v1::<NativeRowValue>(2).map_err(PalwStateV2Error::NativeResource)?;
                 requests.exact_v1::<u8>(2 * 74).map_err(PalwStateV2Error::NativeResource)?;
             }
             if case_continuation {
                 requests.exact_v1::<CaseRow>(1).map_err(PalwStateV2Error::NativeResource)?;
+            } else if personal_continuation {
+                requests.exact_v1::<AssignmentRoleRow>(1).map_err(PalwStateV2Error::NativeResource)?;
             }
             let workspace = requests.bytes_v1();
             if reserved.quote().logical_decode_requests.checked_add(workspace).is_none_or(|n| n > decode_profile.max_heap_bytes) {
@@ -1984,7 +2022,7 @@ impl TransitionBuilder<'_> {
                 }
                 return Ok(fee_input);
             }
-            if personal_retry {
+            if initial_join {
                 return Err(refusal("prover relay requires the exact pre-existing package and custody"));
             }
             let (anchor, _) = action.signed_anchor_clock_v2().ok_or_else(missing_assignment_history)?;
@@ -2032,7 +2070,16 @@ impl TransitionBuilder<'_> {
                     let open = material
                         .filter(|m| m.material() == assignment.admission_material)
                         .ok_or_else(|| refusal("initial Case relay requires the original relay-enabled Assignment material"))?;
-                    if poster_continuation {
+                    if personal_continuation {
+                        retained_payer_key = Some(self.personal_rotation_key_v2(
+                            &assignment,
+                            open,
+                            terms,
+                            action.origin(),
+                            policy.rollback_margin_daa,
+                            &mut budget,
+                        )?);
+                    } else if poster_continuation {
                         let Some(NativeRowBody::AssignmentFunding(account)) =
                             self.read_relay_occupancy_row_v2(NativeRowKey::AssignmentFunding(assignment.id()), &mut budget)?
                         else {
@@ -2056,7 +2103,7 @@ impl TransitionBuilder<'_> {
                             &previous_custody,
                         )
                         .map_err(refusal)?;
-                        expected_case_key = Some(account.payer_key);
+                        retained_payer_key = Some(account.payer_key);
                     } else if case_continuation {
                         let AssignmentStatusV2::Consumed { case, .. } = assignment.status else {
                             return Err(refusal("Case successor relay requires a consumed Assignment"));
@@ -2082,7 +2129,7 @@ impl TransitionBuilder<'_> {
                         };
                         open.check_case_predecessor_v2(&assignment, &original_case, &account, &previous_auth, &previous_custody)
                             .map_err(refusal)?;
-                        expected_case_key = Some(account.payer_key);
+                        retained_payer_key = Some(account.payer_key);
                     } else {
                         crate::palw_positive_assignment_funds_v2::check_case_relay_registration_assignment_v2(
                             terms,
@@ -2108,9 +2155,9 @@ impl TransitionBuilder<'_> {
             }
 
             self.check_initial_relay_slots_v2(ctx.daa_score, terms, policy, &mut budget)?;
-            (registration, expected_case_key)
+            (registration, retained_payer_key)
         };
-        let key: [u8; PUBKEY_BYTES] = if let Some(retained_key) = expected_case_key {
+        let key: [u8; PUBKEY_BYTES] = if let Some(retained_key) = retained_payer_key {
             retained_key
         } else {
             let native_key = native_bond(terms.payer_bond);

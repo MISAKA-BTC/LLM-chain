@@ -1,0 +1,119 @@
+//! Raw registration fold only. Input script and selected ancestry are
+//! supplied by the outer native owner, not established by this fixture.
+use super::*;
+use crate::{
+    config::params::{ForkActivation, PositiveAssignmentFenceV2, PositiveCourtFenceV2, TESTNET_PARAMS},
+    palw_native_resource_v1::{NativeDemandCheckerV1, NativeSnapshotResourceLimitsV1, arm_native_logical_limits_v1},
+    palw_prompt_ids_v1::PalwPromptIdsFormV1,
+    palw_state_v2::positive_assignment::InitialRelayFeeStageV2,
+    tx::{ScriptPublicKey, TransactionInput, TransactionOutput, UtxoEntry},
+};
+
+#[test]
+fn personal_r2_raw_preview_and_fold_observe_the_same_charge_and_require_both_signatures() {
+    let limits = NativeSnapshotResourceLimitsV1 { memory_bytes: 64 << 20, database_bytes: 1 << 20 };
+    arm_native_logical_limits_v1(Some(limits));
+    let checker = NativeDemandCheckerV1::new(limits);
+    let PersonalRelay { installed, a, mut next, r2, auth, .. } = personal_relay_prefix();
+    let mut network = TESTNET_PARAMS;
+    let activation = ForkActivation::new(0);
+    let positive = PositiveCourtFenceV2::unapproved_probe_at(activation);
+    network.palw_positive_assignment_v2 = Some(PositiveAssignmentFenceV2 {
+        activation,
+        policy: assignment_probe::policy(&positive),
+        native_preimages: None,
+        service_capacity: None,
+    });
+    network.palw_positive_court_v2 = Some(positive);
+    // Capture the R2 service schedule independently of the prior R.
+    let mut fence = relay_probe::relay_fence(0);
+    fence.physical.max_heap_bytes = 4 << 20;
+    fence.policy.physical_custody_profile = fence.physical.id();
+    network.palw_positive_funding_relay_v2 = Some(fence.clone());
+    next.physical_custody_profile = fence.physical.id();
+    next.relay_policy = fence.policy.id();
+    next.relay_ruleset = network.palw_positive_funding_relay_rule_scope_v2_at(r2.accepted_daa).unwrap().ruleset();
+    let quote = fence.fees.registration_quote(&fence.policy, &fence.physical, &next, r2.accepted_daa).unwrap();
+    let gross = quote.fee + 12;
+    let observed = FundingRelayCarrierFeesV2::new(gross, 5, gross - 5, 7).unwrap();
+    let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0).unwrap();
+    let extras = PalwTransitionExtrasV1::default();
+    let builder = || TransitionBuilder::new(&installed, &params, false, false, false, false, &extras);
+    let action = |body: FundingRelayRegistrationBodyV2, fees, original| {
+        let mut payload = vec![1, 0, 176];
+        payload.extend(borsh::to_vec(&body).unwrap());
+        let spk = ScriptPublicKey::from_vec(0, vec![]);
+        let tx = Transaction::new(
+            0,
+            vec![TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(801), 0), vec![], 0, 0)],
+            vec![TransactionOutput::new(9, spk.clone())],
+            0,
+            crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            0,
+            payload,
+        );
+        let origin = AcceptedOrigin { carrier_transaction: NativeHash64(tx.id().as_bytes()), ..r2 };
+        let rules = NativeAssignmentRulesV2::resolve(
+            &network,
+            r2.accepted_daa,
+            Hash64::from_bytes(next.contract_network.0),
+            PalwPromptIdsFormV1::Flat,
+        )
+        .unwrap();
+        let raw = PositiveAssignmentRawActionV2::from_native_transport_v2(
+            vec![tx].into(),
+            0,
+            vec![UtxoEntry::new(gross + 9, spk, 0, false)],
+            gross,
+            origin,
+            Hash64::from_bytes(a.origin.accepting_block.0),
+            None,
+            rules,
+            checker.reserve_requests_v1(100_000, 0).unwrap(),
+            checker.reserve_requests_v1(100_000, 0).unwrap(),
+        )
+        .unwrap()
+        .with_signed_anchor_clock_v2(Hash64::from_bytes(next.contract_anchor.0), 0)
+        .unwrap()
+        .with_relay_carrier_fees_v2(fees)
+        .unwrap();
+        if original { raw.with_case_relay_contract_v2(a.id(), open).unwrap() } else { raw }
+    };
+    let point = point(r2);
+    let body = signed_personal_body(next);
+    let mut preview = builder();
+    let plan = preview
+        .install_initial_assignment_relay_v2(
+            &point,
+            &action(body.clone(), observed.before_registration(), true),
+            InitialRelayFeeStageV2::Preview,
+        )
+        .unwrap();
+    assert_eq!(plan, observed);
+    let mut fold = builder();
+    let raw = action(body.clone(), observed, true);
+    fold.apply_positive_assignment_raw_v2(&point, &raw).unwrap();
+    assert_eq!(preview.entries, fold.entries);
+    assert_eq!(fold.entries.len(), 2);
+    let pending = fold.state.state_root();
+    assert!(fold.apply_positive_assignment_raw_v2(&point, &raw).is_err());
+    assert_eq!(fold.state.state_root(), pending);
+    assert_eq!(preview.entries, fold.entries);
+    let mut purpose = body.clone();
+    purpose.purpose_signature[0] ^= 1;
+    let mut relay = body.clone();
+    relay.relay_signature[0] ^= 1;
+    for invalid in [
+        action(body.clone(), observed, false),
+        action(body, observed.before_registration(), true),
+        action(purpose, observed, true),
+        action(relay, observed, true),
+        action(signed_personal_body(auth.terms), observed, true),
+    ] {
+        let mut rejected = builder();
+        assert!(rejected.apply_positive_assignment_raw_v2(&point, &invalid).is_err());
+        assert!(rejected.entries.is_empty());
+        assert_eq!(rejected.state.state_root(), installed.state_root());
+    }
+}

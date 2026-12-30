@@ -55,7 +55,11 @@ pub(crate) fn check_replayed_custody_v2(
     if custody.binding.is_some() {
         return inconsistent();
     }
-    reader.registered_pair(&auth, &custody)
+    reader.registered_pair(&auth, &custody)?;
+    if custody.purpose == RelayFundingPurposeV2::ProverJoin && matches!(auth.terms.target, RelayTargetV2::Continuation { .. }) {
+        reader.check_personal_registration(&auth)?;
+    }
+    Ok(())
 }
 
 // At the initial C write (and before its removal) Use, Result, the Case
@@ -90,6 +94,54 @@ pub(crate) fn check_replayed_case_funding_v2(aux: &PositiveAuxRowsV2, funds: &Fu
 }
 
 impl Reader<'_> {
+    // At this CAS the current J is still the predecessor on both edges.
+    // A snapshot can already contain a later debit or a competing R2,
+    // so this check belongs at the registration, not at the selected tip.
+    #[inline(never)]
+    fn check_personal_registration(&mut self, next: &FundingRelayAuthorizationRowV2) -> Result<(), PositiveRowErrorV2> {
+        use misaka_palw_positive_contract::assignment::AssignmentRoleV2;
+        let assignment = next.terms.assignment;
+        let prover = next.terms.payer_bond;
+        let NativeRowBody::Assignment(a) = self.required(NativeRowKey::Assignment(assignment))? else {
+            return Err(PositiveRowErrorV2::WrongRowKind);
+        };
+        let NativeRowBody::AssignmentProverFunding(account) =
+            self.required(NativeRowKey::AssignmentProverFunding { assignment, prover })?
+        else {
+            return Err(PositiveRowErrorV2::WrongRowKind);
+        };
+        let NativeRowBody::AssignmentRole(role) =
+            self.required(NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Prover, bond: prover })?
+        else {
+            return Err(PositiveRowErrorV2::WrongRowKind);
+        };
+        let Some(funding) = account.current_outpoint else { return inconsistent() };
+        let purpose = RelayFundingPurposeV2::ProverJoin;
+        let NativeRowBody::FundingRelayAuthorization(auth) =
+            self.required(NativeRowKey::FundingRelayAuthorization { funding, purpose })?
+        else {
+            return Err(PositiveRowErrorV2::WrongRowKind);
+        };
+        let NativeRowBody::FundingRelayCustody(custody) = self.required(NativeRowKey::FundingRelayCustody { funding, purpose })?
+        else {
+            return Err(PositiveRowErrorV2::WrongRowKind);
+        };
+        if account.payer_key != next.payer_key {
+            return inconsistent();
+        }
+        crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2::check_join_rotation_at_cursor_v2(
+            &a,
+            &role,
+            &account,
+            &next.terms,
+            next.origin,
+            next.policy.rollback_margin_daa,
+            (&auth, &custody),
+            None,
+        )?;
+        Ok(())
+    }
+
     #[inline(never)]
     fn bound_join(
         &mut self,

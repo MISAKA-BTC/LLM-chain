@@ -643,15 +643,72 @@ fn unused_close_replays_only_on_its_original_side_of_the_result_cutoff() {
 #[path = "../../../../../tests/support/funding_relay.rs"]
 mod relay_probe;
 
-#[test]
-fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
-    use crate::{
-        Hash64, palw_positive_assignment_funds_v2::assignment_relay_rotation_reservation_v2,
-        palw_positive_assignment_material_v2::AssignmentRelayOpenV2,
-        palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2, palw_state_v2::check_bound_join_relay_v2,
-        tx::TransactionOutpoint,
-    };
-    use misaka_palw_positive_contract::assignment::{funding_relay::*, funding_relay_rows::*};
+use crate::{
+    Hash64, palw_positive_assignment_funds_v2::assignment_relay_rotation_reservation_v2,
+    palw_positive_assignment_material_v2::AssignmentRelayOpenV2, palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2,
+    palw_state_v2::check_bound_join_relay_v2, tx::TransactionOutpoint,
+};
+use misaka_palw_positive_contract::assignment::{funding_relay::*, funding_relay_rows::*};
+
+struct PersonalRelay {
+    installed: PalwChainStateV2,
+    a: AssignmentRow,
+    prior: AssignmentRoleRow,
+    role: AssignmentRoleRow,
+    f: AssignmentProverFundingRow,
+    auth: FundingRelayAuthorizationRowV2,
+    custody: FundingRelayCustodyRowV2,
+    next: FundingRelayTermsV2,
+    r2: AcceptedOrigin,
+    spend: AcceptedOrigin,
+}
+
+#[path = "../../../../../tests/support/positive_assignment.rs"]
+mod assignment_probe;
+mod rotation;
+
+fn signed_personal_body(terms: FundingRelayTermsV2) -> FundingRelayRegistrationBodyV2 {
+    let keys = ml::generate_key_pair([31; 32]);
+    let key = *keys.verification_key.as_ref();
+    let p = terms.funding_outpoint;
+    let template = FundingRelaySignatureTemplateV2::new(
+        terms.assignment,
+        TransactionOutpoint::new(Hash64::from_bytes(p.transaction.0), p.index),
+        terms.expected_amount,
+        key,
+    )
+    .unwrap();
+    FundingRelayRegistrationBodyV2 {
+        version: 2,
+        revision: 1,
+        operation: 14,
+        terms,
+        purpose_signature: *ml::sign(&keys.signing_key, &terms.id().0, FUNDING_RELAY_REGISTER_CONTEXT_V2, [53; 32]).unwrap().as_ref(),
+        relay_signature: template.sign(&keys.signing_key, [54; 32]).unwrap(),
+    }
+}
+
+fn signed_personal_registration(
+    terms: FundingRelayTermsV2,
+    origin: AcceptedOrigin,
+) -> (FundingRelayAuthorizationRowV2, FundingRelayCustodyRowV2) {
+    let fence = relay_probe::relay_fence(0);
+    let key = *ml::generate_key_pair([31; 32]).verification_key.as_ref();
+    let body = signed_personal_body(terms);
+    let fee = fence.fees.registration_quote(&fence.policy, &fence.physical, &terms, origin.accepted_daa).unwrap().fee;
+    FundingRelayAuthorizationRowV2::registration_rows(
+        &body,
+        key,
+        origin,
+        fence.policy,
+        fence.fees,
+        fence.physical,
+        FundingRelayCarrierFeesV2::new(fee, 0, fee, 0).unwrap(),
+    )
+    .unwrap()
+}
+
+fn personal_relay_prefix() -> PersonalRelay {
     let (mut rows, a, prior, mut head) = open_with_retention(480);
     let at = |tag, ordinal, score| AcceptedOrigin {
         accepting_block: NativeHash64([score; 64]),
@@ -678,7 +735,7 @@ fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
         let k = key.encode();
         NativeRowValue::decode(&k, &rows[&(KERNEL_AUX_TABLE, k.clone())]).unwrap().body
     };
-    let Body::AssignmentProverFunding(mut f) = read(NativeRowKey::AssignmentProverFunding { assignment: a.id(), prover }) else {
+    let Body::AssignmentProverFunding(f) = read(NativeRowKey::AssignmentProverFunding { assignment: a.id(), prover }) else {
         panic!()
     };
     let Body::AssignmentRole(role) =
@@ -713,39 +770,7 @@ fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
         physical_custody_profile: fence.physical.id(),
         max_metadata_fee: 1_000_000_000,
     };
-    let sign = |terms: FundingRelayTermsV2, origin: AcceptedOrigin| {
-        let keys = ml::generate_key_pair([31; 32]);
-        let p = terms.funding_outpoint;
-        let template = FundingRelaySignatureTemplateV2::new(
-            a.id(),
-            TransactionOutpoint::new(Hash64::from_bytes(p.transaction.0), p.index),
-            terms.expected_amount,
-            key,
-        )
-        .unwrap();
-        let body = FundingRelayRegistrationBodyV2 {
-            version: 2,
-            revision: 1,
-            operation: 14,
-            terms,
-            purpose_signature: *ml::sign(&keys.signing_key, &terms.id().0, FUNDING_RELAY_REGISTER_CONTEXT_V2, [53; 32])
-                .unwrap()
-                .as_ref(),
-            relay_signature: template.sign(&keys.signing_key, [54; 32]).unwrap(),
-        };
-        let fee = fence.fees.registration_quote(&fence.policy, &fence.physical, &terms, origin.accepted_daa).unwrap().fee;
-        FundingRelayAuthorizationRowV2::registration_rows(
-            &body,
-            key,
-            origin,
-            fence.policy,
-            fence.fees,
-            fence.physical,
-            FundingRelayCarrierFeesV2::new(fee, 0, fee, 0).unwrap(),
-        )
-        .unwrap()
-    };
-    let (auth, mut custody) = sign(terms, registration);
+    let (auth, mut custody) = signed_personal_registration(terms, registration);
     let binding = FundingRelayBindingV2 {
         origin: f.funding_origin,
         original_funding: original,
@@ -757,7 +782,7 @@ fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
     insert(&mut rows, Body::FundingRelayAuthorization(auth.clone()));
     insert(&mut rows, Body::FundingRelayCustody(custody.clone()));
     validate_positive_aux_restore_v2(&rows).unwrap();
-    {
+    let installed = {
         use crate::palw_state_v2::{apply_delta_prefix_v2, apply_delta_v2, revert_delta_v2};
         let pending = FundingRelayCustodyRowV2 { binding: None, ..custody.clone() };
         insert(&mut before, Body::FundingRelayAuthorization(auth.clone()));
@@ -792,7 +817,8 @@ fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
         });
         assert!(apply_delta_v2(&state, &altered, &params).is_err());
         assert!(revert_delta_v2(&next, &altered, &params).is_err());
-    }
+        next
+    };
     let mut wrong = custody.clone();
     wrong.binding.as_mut().unwrap().reservation.digest = Digest([99; 64]);
     insert(&mut rows, Body::FundingRelayCustody(wrong));
@@ -810,8 +836,16 @@ fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
         },
         ..terms
     };
-    let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
     let r2 = at(43, 2, 11);
+    PersonalRelay { installed, a, prior, role, f, auth, custody, next, r2, spend }
+}
+
+#[test]
+fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
+    let PersonalRelay { a, prior, role, mut f, auth, custody, next, r2, spend, .. } = personal_relay_prefix();
+    let binding = custody.binding.unwrap();
+    let original = f.original_outpoint;
+    let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
     let check = |r: &AssignmentRoleRow, t: &FundingRelayTermsV2, prev: &FundingRelayCustodyRowV2| {
         open.check_join_predecessor_v2(&a, r, &f, t, r2, 10, &auth, prev)
     };
@@ -827,7 +861,7 @@ fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
     pending.binding = None;
     assert!(check(&role, &next, &pending).is_err());
     assert!(check(&role, &FundingRelayTermsV2 { custody_until_daa: 509, ..next }, &custody).is_err());
-    let (auth2, mut hold) = sign(next, r2);
+    let (auth2, mut hold) = signed_personal_registration(next, r2);
     hold.binding = Some(FundingRelayBindingV2 {
         origin: spend,
         predecessor: Some(original),
@@ -844,4 +878,103 @@ fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
     f.fee.paid -= 1;
     f.fee.remaining += 1;
     assert!(check_bound_join_relay_v2(&a, &f, &auth2, &hold, Some(500)).is_err());
+}
+
+fn personal_registration_delta(terms: FundingRelayTermsV2, at: AcceptedOrigin) -> PalwStateDeltaV2 {
+    let (auth, custody) = signed_personal_registration(terms, at);
+    PalwStateDeltaV2 {
+        point: point(at),
+        entries: vec![write(None, Body::FundingRelayAuthorization(auth)), write(None, Body::FundingRelayCustody(custody))],
+    }
+}
+
+#[test]
+fn personal_rotation_selects_only_the_signed_previous_lock_and_never_installs_another_role() {
+    use crate::palw_state_v2::{apply_delta_prefix_v2, apply_delta_v2, revert_delta_v2};
+    use misaka_palw_positive_contract::assignment::funding_relay_policy::FundingRelayAuxScanBudgetV2;
+    let PersonalRelay { installed, a, role, f, next, r2, .. } = personal_relay_prefix();
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0).unwrap();
+    let extras = PalwTransitionExtrasV1::default();
+    let fence = relay_probe::relay_fence(0);
+    let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
+    let owner = |state: &PalwChainStateV2, terms: &FundingRelayTermsV2, at, open| {
+        let builder = TransitionBuilder::new(state, &params, false, false, false, false, &extras);
+        let mut budget = FundingRelayAuxScanBudgetV2::new(&fence.physical).unwrap();
+        builder.personal_rotation_key_v2(&a, open, terms, at, fence.policy.rollback_margin_daa, &mut budget)
+    };
+    assert_eq!(owner(&installed, &next, r2, open).unwrap(), role.key);
+    assert!(owner(&installed, &next, f.funding_origin, open).is_err());
+    assert!(owner(&installed, &next, r2, AssignmentRelayOpenV2 { refund_before: 501, ..open }).is_err());
+    let mut retired = installed.clone();
+    let role_key = NativeRowKey::AssignmentRole { assignment: a.id(), role: AssignmentRoleV2::Prover, bond: role.bond };
+    edit(&mut retired.kernel_route.as_mut().unwrap().aux, role_key.clone(), |body| {
+        let Body::AssignmentRole(r) = body else { panic!() };
+        r.retired = true;
+    });
+    assert_eq!(owner(&retired, &next, r2, open).unwrap(), role.key);
+    retired.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, role_key.encode()));
+    assert!(owner(&retired, &next, r2, open).is_err());
+
+    let delta = personal_registration_delta(next, r2);
+    let live = apply_delta_v2(&installed, &delta, &params).unwrap();
+    assert!(apply_delta_prefix_v2(&installed, &delta, 1, &params).is_err());
+    assert!(apply_delta_v2(&live, &delta, &params).is_err());
+    let old = &installed.kernel_route.as_ref().unwrap().aux;
+    let new = &live.kernel_route.as_ref().unwrap().aux;
+    assert_eq!(old.len() + 2, new.len());
+    assert!(old.iter().all(|(k, v)| new.get(k) == Some(v)));
+    validate_positive_aux_restore_v2(new).unwrap();
+    let undo = revert_delta_v2(&live, &delta, &params).unwrap();
+    assert_eq!(undo.state_root(), installed.state_root());
+    assert_eq!(apply_delta_v2(&undo, &delta, &params).unwrap().state_root(), live.state_root());
+
+    // Re-sign the malformed declarations. Both package signatures can
+    // be valid while the proposed R2 does not belong to this current J.
+    let mut other = next;
+    let RelayTargetV2::Continuation { original_contract, .. } = &mut other.target else { panic!() };
+    original_contract.0[0] ^= 1;
+    for bad in [other, FundingRelayTermsV2 { expected_amount: 9, ..next }, FundingRelayTermsV2 { expected_amount: 20, ..next }] {
+        assert!(owner(&installed, &bad, r2, open).is_err());
+        assert!(apply_delta_v2(&installed, &personal_registration_delta(bad, r2), &params).is_err());
+    }
+}
+
+#[test]
+fn personal_rotation_limits_count_pending_by_prover_and_keep_expired_continuations_charged() {
+    use crate::palw_state_v2::{apply_delta_v2, revert_delta_v2};
+    use misaka_palw_positive_contract::assignment::funding_relay_policy::{FundingRelayAuxScanBudgetV2, FundingRelayPolicyV2};
+    let PersonalRelay { installed, next, r2, .. } = personal_relay_prefix();
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0).unwrap();
+    let extras = PalwTransitionExtrasV1::default();
+    let fence = relay_probe::relay_fence(0);
+    let delta = personal_registration_delta(next, r2);
+    let live = apply_delta_v2(&installed, &delta, &params).unwrap();
+    let mut candidate = next;
+    candidate.funding_outpoint.transaction = NativeHash64([78; 64]);
+    let RelayTargetV2::Continuation { parent_spend, .. } = &mut candidate.target else { panic!() };
+    *parent_spend = candidate.funding_outpoint.transaction;
+    let room = |state: &PalwChainStateV2, terms: &FundingRelayTermsV2, daa, policy: FundingRelayPolicyV2| {
+        let builder = TransitionBuilder::new(state, &params, false, false, false, false, &extras);
+        let mut budget = FundingRelayAuxScanBudgetV2::new(&fence.physical).unwrap();
+        builder.check_initial_relay_slots_v2(daa, terms, &policy, &mut budget)
+    };
+    let personal = FundingRelayPolicyV2 { max_pending_per_prover: 1, ..fence.policy };
+    let account = FundingRelayPolicyV2 { max_account_candidates: 1, ..fence.policy };
+    let total = FundingRelayPolicyV2 { max_account_continuations: 1, ..fence.policy };
+    let now = r2.accepted_daa;
+    let end = next.custody_until_daa;
+    room(&live, &candidate, now, FundingRelayPolicyV2 { max_pending_per_poster: 1, ..fence.policy }).unwrap();
+    assert!(room(&live, &candidate, now, account).is_err());
+    assert!(room(&live, &candidate, end - 1, personal).is_err());
+    room(&live, &candidate, end, personal).unwrap();
+    room(&live, &candidate, end, account).unwrap();
+    assert!(room(&live, &candidate, end, total).is_err());
+    let mut different = candidate;
+    different.assignment.0.0[0] ^= 1;
+    assert!(room(&live, &different, now, personal).is_err());
+    room(&live, &different, now, account).unwrap();
+    let undo = revert_delta_v2(&live, &delta, &params).unwrap();
+    for policy in [personal, account, total] {
+        room(&undo, &candidate, now, policy).unwrap();
+    }
 }

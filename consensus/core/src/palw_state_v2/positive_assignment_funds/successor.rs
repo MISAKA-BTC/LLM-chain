@@ -624,16 +624,37 @@ impl crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2 {
         auth: &FundingRelayAuthorizationRowV2,
         custody: &FundingRelayCustodyRowV2,
     ) -> Result<(), ContractError> {
-        use crate::palw_positive_assignment_funds_v2::{check_predecessor_package_v2, check_rotation_registration};
+        if self.material != a.admission_material {
+            return Err(ContractError::Identity);
+        }
+        Self::check_join_rotation_at_cursor_v2(a, role, f, next, registration, margin, (auth, custody), Some(self.refund_before))
+    }
+
+    // A row-only delta has the signed source horizon but not the complete
+    // Open policy. Only intake and the archive may accept an R2, and both
+    // additionally require the exact original refund deadline above.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn check_join_rotation_at_cursor_v2(
+        a: &AssignmentRow,
+        role: &AssignmentRoleRow,
+        f: &AssignmentProverFundingRow,
+        next: &FundingRelayTermsV2,
+        registration: AcceptedOrigin,
+        margin: u64,
+        (auth, custody): (&FundingRelayAuthorizationRowV2, &FundingRelayCustodyRowV2),
+        refund_before: Option<u64>,
+    ) -> Result<(), ContractError> {
+        use crate::palw_positive_assignment_funds_v2::{
+            check_predecessor_package_v2, check_rotation_registration, relay_covers_refund_v2,
+        };
         next.validate_shape()?;
         check_join_owner_v2(a, role, f)?;
-        check_bound_join_relay_v2(a, f, auth, custody, Some(self.refund_before))?;
+        check_bound_join_relay_v2(a, f, auth, custody, refund_before)?;
         let at = f.last_settlement.map_or(f.funding_origin, |last| last.origin);
-        if self.material != a.admission_material
-            || Some(auth.terms.funding_outpoint) != f.current_outpoint
+        if Some(auth.terms.funding_outpoint) != f.current_outpoint
             || !protected_capital(f.capital, f.liability_floor)
             || next.expected_amount < f.liability_floor
-            || next.custody_until_daa.checked_sub(margin).is_none_or(|end| end < self.refund_before.max(f.consent.retention_until_daa))
+            || !relay_covers_refund_v2(next.custody_until_daa, margin, a.source_consent.budget.retention_until, refund_before)
         {
             return Err(ContractError::Identity);
         }

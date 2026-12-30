@@ -1020,9 +1020,9 @@ impl PositiveCarrierPhaseTwoV2 {
             let mut source_rotation = None;
             let output = if let Some(physical) = relay_cap {
                 let Ok(body) = FundingRelayRegistrationBodyV2::decode(&tx.payload[3..], physical.max_frame_bytes) else { continue };
-                // Decode has checked the target/purpose pair. Both J forms
-                // additionally require the exact archived registration.
-                let personal = body.terms.funding_purpose == RelayFundingPurposeV2::ProverJoin;
+                // Only a first J would install a new seat. A continuation
+                // must instead resolve an existing personal lock below.
+                let initial_join = matches!(body.terms.target, RelayTargetV2::InitialProver { .. });
                 if let Some(state) = selected_parent_state {
                     pending_relay = processor.check_exact_relay_archive_v2(
                         carrier.prefix.selected_parent,
@@ -1034,7 +1034,7 @@ impl PositiveCarrierPhaseTwoV2 {
                 }
                 // Replaying a signed personal R is not a new registration
                 // or an authorization to collect another metadata fee.
-                if personal && pending_relay.is_none() {
+                if initial_join && pending_relay.is_none() {
                     continue;
                 }
                 let decode_profile = pending_relay.as_ref().map_or(&physical, |archive| &archive.physical);
