@@ -401,4 +401,4 @@ fn inverse(rev: &PalwDeltaEntryV2, original: &PalwDeltaEntryV2) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

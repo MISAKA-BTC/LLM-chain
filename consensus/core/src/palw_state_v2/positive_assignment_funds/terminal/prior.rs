@@ -1,6 +1,7 @@
 //! Derive the first closure's issued set from selected native rows. The
 //! response identifier used for the once marker and the manifest unit's
 //! (purpose, id) need not coincide, e.g. a later retention confirmation.
+mod join;
 use super::*;
 use crate::palw_positive_rows_v2::{PositiveRowErrorV2, assignment::PositiveAssignmentRowsV2, restore::visit_assigned_sources_v2};
 use misaka_palw_positive_contract::identity::principal;
@@ -206,6 +207,7 @@ fn retains_response(
 }
 
 impl Closed<'_> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prior_payments(
         &self,
         rooted: &PositiveAssignmentRowsV2,
@@ -213,6 +215,8 @@ impl Closed<'_> {
         service_end: Option<&super::super::super::positive_assignment_case::CaseServicesV2>,
         selected: &Aux,
         completed: &[(NativeOutpoint, misaka_palw_positive_contract::rows::AcceptedOrigin)],
+        journal: Journal<'_>,
+        max_payload: u64,
     ) -> Option<(Vec<Issued>, batch::Ordinals)> {
         use AssignmentSettlementFundingV2 as F;
         use AssignmentSettlementLegV2 as L;
@@ -226,7 +230,7 @@ impl Closed<'_> {
         let mut joins = BTreeMap::new();
         for (i, account) in self.accounts.iter().enumerate().filter(|(_, acc)| acc.purpose == Purpose::ProverJoin) {
             let key = (account.original.transaction.0, account.original.index);
-            if joins.insert(key, i).is_some() {
+            if joins.insert(key, (i, join::Paid::default())).is_some() {
                 return None;
             }
         }
@@ -293,8 +297,9 @@ impl Closed<'_> {
                             else {
                                 return None;
                             };
-                            let index = *joins.get(&(f.original_outpoint.transaction.0, f.original_outpoint.index))?;
-                            (index, f.funding_origin)
+                            let (index, paid) = joins.get_mut(&(f.original_outpoint.transaction.0, f.original_outpoint.index))?;
+                            paid.add(s.ordinal)?;
+                            (*index, f.funding_origin)
                         }
                     };
                     if !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(start, s.receipt.origin, s.origin) {
@@ -317,8 +322,15 @@ impl Closed<'_> {
                     }
                     worker = worker.checked_add(s.amount)?;
                 }
-                L::CapitalReturn | L::Refund | L::Burn => {}
+                L::CapitalReturn | L::Refund | L::Burn => {
+                    if s.funding != F::Poster {
+                        return None;
+                    }
+                }
             }
+        }
+        for (_, (index, paid)) in joins {
+            paid.check(self.accounts.get(index)?, &rows, journal, provider, max_payload, window.refund_before)?;
         }
         if worker != rooted.funding.worker.paid {
             return None;

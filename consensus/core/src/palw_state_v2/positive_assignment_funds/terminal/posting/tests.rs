@@ -450,8 +450,11 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
     assert!(account.changes(&b.state, &slot).is_some());
 }
 
-#[test]
-fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_original_payer() {
+pub(in super::super) fn retired_join() -> (
+    misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    AssignmentRoleRow,
+    misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
+) {
     use misaka_palw_positive_contract::{
         assignment::{role_actions::AssignmentProverJoinV2, rows::AssignmentProverFundingRow},
         identity::{PUBKEY_BYTES, principal},
@@ -460,7 +463,6 @@ fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_origin
     let id = a.id();
     let payer_key = [77; PUBKEY_BYTES];
     let owner = principal(&payer_key);
-    let refund = Digest(kaspa_hashes::blake2b_512_address_payload(&payer_key).as_bytes());
     let event = at(a.origin, 7);
     let prover = NativeOutpoint { transaction: NativeHash64([55; 64]), index: 1 };
     let coin = NativeOutpoint { transaction: event.origin.carrier_transaction, index: 0 };
@@ -518,6 +520,19 @@ fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_origin
         liability: event,
         last_settlement: None,
     };
+    (a, role, f)
+}
+
+#[test]
+fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_original_payer() {
+    let (a, role, f) = retired_join();
+    let id = a.id();
+    let coin = f.original_outpoint;
+    let event = role.admission;
+    let consent = f.consent;
+    let prover = consent.prover;
+    let owner = consent.payer;
+    let refund = Digest(kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes());
     let params = params();
     let extras = PalwTransitionExtrasV1::default();
     let mut b = TransitionBuilder::new(&state(), &params, false, false, false, false, &extras);
@@ -542,7 +557,7 @@ fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_origin
         owner,
         refund,
         initial: 20,
-        legs: [leg(0), f.fee, f.capital, f.surplus],
+        legs: [BalanceLeg { initial: 0, remaining: 0, paid: 0, refunded: 0, burned: 0 }, f.fee, f.capital, f.surplus],
         service: std::slice::from_ref(&unit),
         burn: [0; 4],
         outcome: Outcome::Failure,

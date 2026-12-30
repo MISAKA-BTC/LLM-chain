@@ -1200,8 +1200,15 @@ impl History<'_> {
             &self.open.native_preimages.physical,
         )?;
         self.phase.fixed.check_selected(self.journal, &rows, &accounts, (provider, recipient), p.max_frame_bytes)?;
-        let (issued, ordinals) =
-            closed.prior_payments(&rooted, window, service_end.as_ref(), &selected.kernel_route_state_v1()?.aux, &completed)?;
+        let (issued, ordinals) = closed.prior_payments(
+            &rooted,
+            window,
+            service_end.as_ref(),
+            &selected.kernel_route_state_v1()?.aux,
+            &completed,
+            self.journal,
+            p.max_frame_bytes,
+        )?;
         let payments = close_accounts(&accounts, &issued, window, case, &joins)?;
         for account in &accounts {
             let (template, signature) = account.selected_relay(self.prefix, window, None)?;
