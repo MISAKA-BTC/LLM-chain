@@ -214,7 +214,7 @@ pub(super) fn observe(
             builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&next))?;
         }
     }
-    account.finish(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, Some(now)).map_err(mismatch)?;
+    account.finish(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, Some(now)).map_err(origin::failure)?;
     spent.edge(&account.receipts, now, row.original).map_err(origin::failure)?;
     // Missing local working space to re-open a journal is retryable.
     liability::current(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, limits, Some(now), &mut account.receipts)

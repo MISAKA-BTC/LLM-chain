@@ -2,6 +2,7 @@
 //! optionally its two available response inputs. A retry, a skipped DAA
 //! or a missing observation never establishes performance or default.
 use super::*;
+use crate::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1};
 use crate::palw_state_v2::qf1_terminal_court::{
     MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_TURN_DUE, REQUEST_TURN,
 };
@@ -112,23 +113,59 @@ fn check_pair(route: &Route, claim: Hash64, grant: SupplierFunding, pair: Pair) 
     Ok(())
 }
 
-// A later change may already have replaced this pair. A non-original
-// input must be output zero of the same supplier's accepted, two-legged
-// response. Empty opportunities are never linked to third-party payments.
-fn check_history(account: &Account, payer: Hash64, grant: SupplierFunding, pair: Pair, daa: u64) -> io::Result<()> {
+// Build once, only for a funded observation after a handoff. Adjacent
+// responses can have the same DAA. Index both ordered output identities
+// reached from the frozen pair, independently of the order of IBD pages.
+struct Handoffs {
+    pairs: Vec<[Hash64; 2]>,
+    _lease: Option<NativeDemandLeaseV1>,
+}
+
+impl Handoffs {
+    fn collect(account: &Account, payer: Hash64, grant: SupplierFunding) -> io::Result<Self> {
+        let count = account.inputs.len() / 2;
+        if count == 0 {
+            return Err(invalid());
+        }
+        let size = count.checked_mul(std::mem::size_of::<[Hash64; 2]>()).ok_or_else(invalid)?;
+        let lease = reserve_native_pending_requests_v1(size as u64).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
+        let mut pairs = Vec::new();
+        pairs.try_reserve_exact(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
+        if let Some(lease) = &lease {
+            lease.materialized_v1();
+        }
+        account.handoffs(payer, grant, None, |ids| pairs.push(ids))?;
+        pairs.sort_unstable();
+        Ok(Self { pairs, _lease: lease })
+    }
+}
+
+fn check_history(
+    account: &Account,
+    payer: Hash64,
+    grant: SupplierFunding,
+    pair: Pair,
+    daa: u64,
+    changes: &mut Option<Handoffs>,
+) -> io::Result<()> {
     if pair.iter().any(|p| account.by_input(*p).is_some_and(|(_, spend)| spend.daa < daa)) {
         return Err(invalid());
     }
     if pair == grant.inputs {
         return Ok(());
     }
-    if pair.iter().any(|p| p.index != 0) {
+    if !grant.reuse_response_change || pair.iter().any(|p| p.index != 0) {
         return Err(invalid());
     }
-    let [Some(main), Some(reference)] = pair.map(|p| account.receipts.charges.get(&p.transaction_id)) else {
+    let ids = pair.map(|p| p.transaction_id);
+    if account.receipts.charges.get(&ids[0]).is_none_or(|main| main.daa > daa) {
         return Err(invalid());
+    }
+    let history = match changes {
+        Some(found) => found,
+        None => changes.insert(Handoffs::collect(account, payer, grant)?),
     };
-    if main.daa > daa || !response_handoff(grant, payer, *main, *reference) {
+    if history.pairs.binary_search(&ids).is_err() {
         return Err(invalid());
     }
     Ok(())
@@ -157,13 +194,14 @@ pub(super) fn check(
             }
         }
     }
+    let mut changes = None;
     for (&actor, duty) in &account.receipts.duties {
         let Some((block, daa, pair)) = read_turn(route, claim, actor, duty.requested, duty.deadline_exclusive_daa, duty.reply, grant)?
         else {
             continue;
         };
         if let Some((pair, _)) = pair {
-            check_history(account, payer, grant, pair, daa)?;
+            check_history(account, payer, grant, pair, daa, &mut changes)?;
         }
         if let Some(at) = point {
             if at.daa < daa || block == at.block && daa != at.daa {

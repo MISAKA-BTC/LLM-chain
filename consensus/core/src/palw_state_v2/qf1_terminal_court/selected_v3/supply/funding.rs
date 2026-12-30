@@ -206,24 +206,7 @@ impl Account {
             let target = if payment.payer == payer { &mut own } else { &mut other };
             *target = target.checked_add(payment.amount).ok_or_else(invalid)?;
         }
-        // The physical input succession is independent of IBD page order.
-        // Reuse the authenticated debit index, including the exact position
-        // and role of each transaction. No extra per-turn map is required.
-        let mut inputs = grant.inputs;
-        let mut last: Option<Observed> = None;
-        let mut remaining = self.inputs.len();
-        while let [Some((a, main)), Some((b, reference))] = inputs.map(|input| self.by_input(input)) {
-            if Some(main.block) == omit || Some(reference.block) == omit || !response_handoff(grant, payer, main, reference) {
-                break;
-            }
-            let at = Observed { block: main.block, daa: main.daa, ms: main.ms };
-            if last.is_some_and(|p| p.block == at.block || !at.follows(p)) {
-                return Err(invalid());
-            }
-            remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
-            last = Some(at);
-            inputs = [a, b].map(|id| TransactionOutpoint::new(id, 0));
-        }
+        let inputs = self.handoffs(payer, grant, omit, |_| {})?;
         Ok(court::ResponseFunding {
             payer,
             original: grant.inputs,
@@ -235,6 +218,35 @@ impl Account {
             third_party_paid: other,
             held,
         })
+    }
+
+    // Only a simultaneous spend of the currently assigned pair rotates
+    // the reservation. A voluntary payment by the same owner still counts
+    // against the allowance, but cannot create a new assigned pair.
+    fn handoffs(
+        &self,
+        payer: Hash64,
+        grant: SupplierFunding,
+        omit: Option<Hash64>,
+        mut visit: impl FnMut([Hash64; 2]),
+    ) -> io::Result<Pair> {
+        let mut inputs = grant.inputs;
+        let mut last: Option<Observed> = None;
+        let mut remaining = self.inputs.len() / 2;
+        while let [Some((a, main)), Some((b, reference))] = inputs.map(|input| self.by_input(input)) {
+            if Some(main.block) == omit || Some(reference.block) == omit || !response_handoff(grant, payer, main, reference) {
+                break;
+            }
+            let at = Observed { block: main.block, daa: main.daa, ms: main.ms };
+            if last.is_some_and(|p| p.block == at.block || !at.follows(p)) {
+                return Err(invalid());
+            }
+            remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
+            last = Some(at);
+            visit([a, b]);
+            inputs = [a, b].map(|id| TransactionOutpoint::new(id, 0));
+        }
+        Ok(inputs)
     }
 }
 

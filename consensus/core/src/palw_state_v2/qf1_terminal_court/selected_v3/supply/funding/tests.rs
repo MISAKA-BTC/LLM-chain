@@ -251,6 +251,57 @@ fn material_change_chain_rejects_missing_outputs_and_disconnected_cycles() {
 }
 
 #[test]
+fn funded_empty_turn_requires_change_descended_from_the_frozen_pair_even_after_release() {
+    use crate::palw_state_v2::qf1_terminal_court::{
+        MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_BLOCK, MATERIAL_FUNDED_INPUTS, REQUEST_TURN,
+    };
+    let claim = h(70);
+    let (_, _, mut terms, grant) = frozen();
+    terms.maximum_total_fee = 44;
+    let mut account = Account::default();
+    let mut r = route();
+    // Two opportunities separated by a second handoff. An optional,
+    // independently paid response from the same public key is also valid.
+    let input_key =
+        |actor: Hash64| (TABLE, [MATERIAL_FUNDED_INPUTS.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat());
+    for (n, actor, block, points) in [(100u64, h(71), h(80), inputs(11)), (105, h(72), h(81), inputs(13))] {
+        let duty = Duty {
+            owner: (h(74), terms.bond, terms.lot),
+            deadline: 111,
+            request: Observed { daa: 95, ..at(73) },
+            paid: reply(35, 37, 9),
+            reply: None,
+            inconclusive: None,
+        };
+        account.record(actor, duty).unwrap();
+        let scoped = |tag: &[u8; 8]| (TABLE, [tag.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat());
+        r.aux.insert(scoped(REQUEST_TURN), borsh::to_vec(&(n, n + 4)).unwrap());
+        r.aux.insert(scoped(MATERIAL_EMPTY_BLOCK), borsh::to_vec(&(block, n)).unwrap());
+        r.aux.insert(input_key(actor), borsh::to_vec(&(block, points)).unwrap());
+        r.aux.insert(scoped(MATERIAL_FUNDED_BLOCK), borsh::to_vec(&(block, 8u64, 5u64)).unwrap());
+    }
+    // Import in reverse order. The later response can use the same DAA
+    // as the first empty opportunity on another selected block.
+    account.record_fees(at(16), reply(11, 13, 2), true).unwrap();
+    account.record_fees(Observed { daa: 99, ..at(15) }, reply(40, 50, 2), true).unwrap();
+    account.record_fees(Observed { daa: 98, ..at(14) }, reply(7, 11, 2), true).unwrap();
+    let released = account.derive(h(2), terms, grant, false).unwrap();
+    assert_eq!(released.current, inputs(13));
+    assert_eq!((released.supplier_paid, released.remaining), (33, 11));
+    let check = |r: &Route, point| observations::check(r, claim, grant, &account, h(2), point);
+    let tip = Some(Observed { daa: 120, ..at(95) });
+    for point in [None, tip] {
+        check(&r, point).unwrap();
+        for bad in [inputs(50), [inputs(11)[0], inputs(13)[1]], [inputs(13)[1], inputs(13)[0]]] {
+            let mut other = r.clone();
+            other.aux.insert(input_key(h(72)), borsh::to_vec(&(h(81), bad)).unwrap());
+            assert!(check(&other, point).is_err());
+        }
+        check(&r, point).unwrap();
+    }
+}
+
+#[test]
 fn supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_reorg() {
     use crate::palw_state_v2::qf1_terminal_court::{
         MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_TURN_DUE, REQUEST_TURN,
