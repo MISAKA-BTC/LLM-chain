@@ -25,6 +25,7 @@ pub(in super::super) struct Leg {
     pub input: TransactionOutpoint,
     payer: Hash64,
     amount: u64,
+    change: u64,
 }
 
 impl Leg {
@@ -46,8 +47,20 @@ impl Leg {
             ordinal: u32::try_from(index).map_err(|_| invalid("material ordinal overflow"))?,
             input: paid.input,
             payer: paid.payer,
+            change: change.value,
             amount: change.value.checked_add(paid.fee).ok_or_else(|| invalid("material change plus fee overflow"))?,
         })
+    }
+
+    pub(in super::super) fn funds(self, next: Self) -> bool {
+        next.input == TransactionOutpoint::new(self.id, 0) && self.payer == next.payer && self.change == next.amount
+    }
+
+    pub(in super::super) fn created(self, coin: &UtxoEntry, accepted: u64) -> bool {
+        !coin.is_coinbase
+            && coin.block_daa_score == accepted
+            && coin.amount == self.change
+            && p2pkh_mldsa87_payload(&coin.script_public_key) == Some(self.payer)
     }
 
     pub(in super::super) fn check(&self, coin: &UtxoEntry, daa: u64) -> io::Result<()> {
@@ -125,7 +138,7 @@ mod tests {
     #[test]
     fn selected_material_input_requires_the_original_gross_owner_and_clock() {
         let h = Hash64::from_u64_word;
-        let leg = Leg { id: h(1), ordinal: 1, input: TransactionOutpoint::new(h(2), 0), payer: h(3), amount: 25 };
+        let leg = Leg { id: h(1), ordinal: 1, input: TransactionOutpoint::new(h(2), 0), payer: h(3), amount: 25, change: 20 };
         let coin = |value, owner: Hash64, daa| UtxoEntry::new(value, p2pkh_mldsa87_spk(&owner.as_bytes()), daa, false);
         leg.check(&coin(25, h(3), 10), 10).unwrap();
         for bad in [coin(24, h(3), 10), coin(25, h(4), 10), coin(25, h(3), 11)] {

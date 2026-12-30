@@ -779,6 +779,8 @@ impl<'a> History<'a> {
         let mut trail = self.materials;
         if let Some(child) = carriage {
             trail.edge(self.vp, child, self.tip)?;
+        } else {
+            trail.unspent_tip(self.tip)?;
         }
         let result = self.selected.finish_with_edges(self.tip, self.clock, |child, parent| {
             trail.edge(self.vp, child, parent)?;
@@ -788,7 +790,7 @@ impl<'a> History<'a> {
             self.vp.check_palw_historical_state_v1(owner)?;
         }
         result?;
-        trail.finish(carriage.is_none().then_some(self.tip))?;
+        trail.finish()?;
         payments.finish()?;
         Ok(cash)
     }
@@ -944,6 +946,7 @@ impl<'a> History<'a> {
                 requests = requests.checked_add(count).ok_or_else(|| invalid("Court opening count overflow"))?;
             }
         }
+        self.materials.connect(account)?;
         check_material_totals(account, failure.map(|(_, remaining)| remaining), charges, requests, replies)?;
         check_material_order(row.original, origin, row.locked, account, |at| self.position(at, row.original.daa, through))?;
         // The native writer records a turn only for a selected coinbase-only
@@ -1265,6 +1268,7 @@ impl<'a> History<'a> {
                 Ok((charges, requests))
             },
         )?;
+        self.materials.connect(&account)?;
         if let Some((decision, _)) = row.adverse
             && retained_ruling(row.original, decision, floor, header)?
         {
