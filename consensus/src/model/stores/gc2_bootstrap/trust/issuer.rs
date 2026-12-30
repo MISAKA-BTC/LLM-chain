@@ -244,28 +244,42 @@ impl Guard {
     }
 
     pub(super) fn publish_writer(&self, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        self.publish_with(|owner| self.publication(owner), confirm)
+    }
+
+    fn publish_with(
+        &self,
+        issue: impl FnOnce(File) -> io::Result<Publication>,
+        confirm: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         use super::super::recovery::availability::Wait;
         use super::Ordering;
 
-        // Only a temporary refusal from the final selected read may leave
-        // the cold candidate pending. The gate drops both leases and checks
-        // custody even on that error. The factory retries the full binding
-        // under its original deadline. Never clear a concurrent stop.
-        let mut pending_read = false;
-        self.publish_checked_companion(|| {
-            confirm().inspect_err(|error| {
-                pending_read = matches!(Wait::classify(error), Some(Wait::Memory | Wait::Storage));
-            })
-        })
-        .inspect_err(|_| {
-            if !pending_read || self.published.load(Ordering::Acquire) || self.is_held() {
+        // A cold owner can be pending after a temporary refusal at the
+        // lease or selected read, never after a partial install. Recheck
+        // custody under the same marker before returning to the factory,
+        // which retries the full binding under its original deadline.
+        let mut rechecked = false;
+        self.publish_under_marker(issue, confirm, &mut rechecked).inspect_err(|error| {
+            let temporary = rechecked && matches!(Wait::classify(error), Some(Wait::Memory | Wait::Storage));
+            if !temporary || self.published.load(Ordering::Acquire) || self.is_held() {
                 self.held.store(true, Ordering::Release);
                 self.withdraw_companion();
             }
         })
     }
 
+    #[cfg(test)]
     pub(super) fn publish_checked_companion(&self, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        self.publish_under_marker(|owner| self.publication(owner), confirm, &mut false)
+    }
+
+    fn publish_under_marker(
+        &self,
+        issue: impl FnOnce(File) -> io::Result<Publication>,
+        confirm: impl FnOnce() -> io::Result<()>,
+        rechecked: &mut bool,
+    ) -> io::Result<()> {
         let mut gate = self.companion.lock().map_err(|_| unavailable("issuer gate unavailable"))?;
         if self.is_held() {
             return Err(unavailable("issuer is stopped"));
@@ -289,12 +303,14 @@ impl Guard {
         if let Err(error) = authenticated {
             return self.publication_loss(gate, None, error);
         }
-        let custody = |publication: &Publication| -> io::Result<()> {
+        let custody = |publication: Option<&Publication>| -> io::Result<()> {
             if !self.inspect_marker_files(false, false)? {
                 return Err(unavailable("bootstrap custody changed during publication"));
             }
-            self.remember_issuer(&publication.owner)?;
-            publication.confirm()?;
+            if let Some(publication) = publication {
+                self.remember_issuer(&publication.owner)?;
+                publication.confirm()?;
+            }
             super::mounted::same(&marker, &marker_path)
         };
         if gate.is_none()
@@ -306,7 +322,7 @@ impl Guard {
             // A concurrent reader cannot conceal a lost payment original.
             // It still owns a shared marker, so defer its drain to idle.
             if let Some(current) = gate.as_ref()
-                && let Err(error) = custody(current)
+                && let Err(error) = custody(Some(current))
             {
                 return self.publication_loss(gate, None, error);
             }
@@ -317,17 +333,34 @@ impl Guard {
         // lease must drop before the marker unlocks.
         let publication = match gate.take() {
             Some(current) => current,
-            None => self.publication(self.install_owner(false)?)?,
+            None => {
+                let owner = self.install_owner(false)?;
+                match issue(owner) {
+                    Ok(publication) => publication,
+                    Err(error) => {
+                        // The old lease may already be unlinked. Do not
+                        // reinstate it or ignore a concurrent archive loss.
+                        if let Err(loss) = custody(None) {
+                            return self.publication_loss(gate, Some(&marker), loss);
+                        }
+                        *rechecked = true;
+                        return Err(error);
+                    }
+                }
+            }
         };
-        let verified = custody(&publication).and_then(|()| {
+        let verified = custody(Some(&publication)).and_then(|()| {
             // A selected read can wait on the database. Never let a stale
             // selection hide simultaneous loss of a required original.
             let selection = confirm();
-            custody(&publication)?;
+            custody(Some(&publication))?;
             Ok(selection)
         });
         match verified {
-            Ok(selection) => selection?,
+            Ok(selection) => {
+                *rechecked = true;
+                selection?;
+            }
             Err(error) => {
                 drop(publication);
                 return self.publication_loss(gate, Some(&marker), error);
@@ -692,6 +725,87 @@ fn publisher_refuses_a_copied_retained_issuer_or_an_extra_stop_before_creating_t
 
 #[cfg(all(test, unix))]
 #[test]
+fn a_detached_recovery_lease_waits_for_storage_without_reactivating_the_old_writer() {
+    use super::{Ordering, tests::local};
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let root = dir.path().canonicalize().unwrap();
+    let (previous, records) = recovered_fixture(&root);
+    let mut guard = local(&previous.evidence);
+    guard.manifest = previous.manifest;
+    guard.operator = previous.operator;
+    guard.release = previous.release;
+    drop(previous);
+    assert!(guard.healthy(true).unwrap());
+    let watch = companion::recovery::Watch::for_writer(&guard.evidence, guard.release, &records).unwrap();
+    let marker = File::open(guard.evidence.join(HEALTHY)).unwrap();
+    let owner = File::open(guard.evidence.join(companion::OWNER)).unwrap();
+    let retired = File::create_new(watch.path()).unwrap();
+    let refused = guard.publish_with(
+        |_installed| {
+            assert!(marker.try_lock_shared().is_err() && owner.try_lock_shared().is_err());
+            retired.try_lock().map_err(io::Error::from)?;
+            watch.confirm_lease(&retired)?;
+            fs::remove_file(watch.path())?;
+            retired.unlock()?;
+            Err(io::ErrorKind::StorageFull.into())
+        },
+        || panic!("a failed lease cannot reach selected publication"),
+    );
+    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::StorageFull);
+    assert!(!guard.is_held() && !guard.published.load(Ordering::Acquire));
+    assert!(guard.permit().is_err() && guard.companion.lock().unwrap().is_none());
+    assert!(!watch.path().exists());
+    owner.try_lock().unwrap();
+    owner.unlock().unwrap();
+    guard.seal_publication().unwrap();
+    let mut selected = false;
+    guard
+        .publish_with(
+            |installed| Publication::recovered(installed, &guard.evidence, guard.release, &records),
+            || {
+                assert!(marker.try_lock_shared().is_err());
+                selected = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert!(selected && watch.confirm_lease(&retired).is_err());
+    retired.try_lock_shared().unwrap();
+    assert!(File::open(watch.path()).unwrap().try_lock_shared().is_err());
+    drop(guard.permit().unwrap());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn lease_refusal_cannot_hide_a_changed_original_or_turn_an_unknown_hold_into_a_retry() {
+    use super::tests::local;
+    for lost in [false, true] {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let guard = local(dir.path());
+        guard.seal(true).unwrap();
+        guard.prepare_initial_issuer().unwrap();
+        let refusal = guard.publish_with(
+            |_installed| {
+                if lost {
+                    fs::write(guard.evidence.join("new-stop"), b"retained")?;
+                    return Err(io::ErrorKind::QuotaExceeded.into());
+                }
+                Err(io::ErrorKind::WouldBlock.into())
+            },
+            || panic!("a failed lease cannot publish"),
+        );
+        assert!(refusal.is_err() && guard.is_held());
+        assert!(guard.permit().is_err() && guard.companion.lock().unwrap().is_none());
+        if lost {
+            assert_eq!(fs::read(guard.evidence.join("new-stop")).unwrap(), b"retained");
+            assert!(guard.evidence.join("lost-custody-v1").is_file());
+            assert!(!local(dir.path()).healthy(true).unwrap());
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
 fn recovered_cold_publication_rotates_only_an_idle_empty_lease_and_preserves_live_rechecks() {
     let d = kaspa_database::utils::get_kaspa_tempdir();
     let root = d.path().canonicalize().unwrap();
@@ -1005,8 +1119,13 @@ fn only_the_checked_successor_installation_may_replace_a_cold_predecessor() {
             assert!(next.is_held() && next.evidence.join("lost-custody-v1").is_file());
             assert!(next.permit().is_err());
         } else {
-            next.publish_companion().unwrap();
+            let refused = next.publish_with(|_installed| Err(io::ErrorKind::OutOfMemory.into()), || panic!("lease unavailable"));
+            assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::OutOfMemory);
+            assert!(!next.is_held() && next.permit().is_err());
+            let installed = File::open(&owner).unwrap();
             assert!(super::mounted::same(&old, &owner).is_err());
+            next.seal_publication().unwrap();
+            next.publish_writer(|| super::mounted::same(&installed, &owner)).unwrap();
             assert_eq!(next.check_known_issuer().unwrap(), Some(next.manifest));
             assert!(next.check_import_issuer(protected, Decision::Update).is_err());
             next.check_import_issuer(next.manifest, Decision::Resume).unwrap();
