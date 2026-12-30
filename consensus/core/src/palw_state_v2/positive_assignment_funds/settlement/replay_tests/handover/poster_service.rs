@@ -244,3 +244,5 @@ fn poster_writer_counts_only_its_own_earned_units_before_and_during_a_spend() {
     builder.state.kernel_route.as_mut().unwrap().aux = original;
     assert_eq!(check(&mut builder, &fresh, &retention).unwrap(), 0);
 }
+
+mod history;

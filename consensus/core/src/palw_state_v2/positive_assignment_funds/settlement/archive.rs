@@ -508,6 +508,7 @@ impl AssignmentControlBoundaryV2 {
         let mut burned = 0u64;
         let mut returned = 0u64;
         let mut spend = conditional::Spend::new(tx);
+        let mut first_service = None;
         receipts::posted(tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(mismatch)?, entries, |a, row| {
             use AssignmentSettlementLegV2 as Leg;
             if matches!(row.funding, AssignmentSettlementFundingV2::Prover(_)) {
@@ -516,6 +517,8 @@ impl AssignmentControlBoundaryV2 {
             } else if row.leg == Leg::ServiceFee {
                 let aux = &prefix.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
                 crate::palw_positive_rows_v2::restore::check_replayed_poster_service_v2(aux, &row).map_err(|_| mismatch())?;
+                poster::check_prefix(aux, &row, first_service.as_ref())?;
+                first_service = Some(row);
             }
             if row.leg == Leg::WorkerPayment {
                 let recipient = crate::palw_state_v2::positive_assignment_certification::worker_recipient_at_result_v2(
