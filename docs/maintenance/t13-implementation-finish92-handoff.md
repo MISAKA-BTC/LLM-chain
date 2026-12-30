@@ -2286,3 +2286,33 @@ ML-DSA-87は18件で129,942バイト、19件で137,161バイト。131,072バイ�
 `d84daf284c`。移設後の発行者を再起動で再発行する前に移設元・先の同期を再試行。回帰は `cold_recovery_retries_both_rename_barriers_before_publishing_the_same_owner`。独立承認と既払原本の供給、全writerの復帰は未完。
 
 前回からRust 29ファイル +819/−192。DB、wire、新規台帳、UTXO種別の追加なし。累積構文確認はLLMarket Rust 914、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先はLLMarket `f66ca4e632`、Studio `44faee8`。既存AGENTS.md差分を保全。[合成入力](t13-recovery-closure-api.md)は共通予約予算不足でプレビューのみ。型検査・ビルド・実動とR19独立監査、R63資源実測、R66性能検証は①。公開操作、実資金操作、配備、pushなし。
+
+<a id="handoff208"></a>
+## 第208回　native市場の範囲とFullの予約・支払履歴
+
+LLMarket実装 `d01f8c9f53`、Studio `0a3d95b`。T13新規Genesis。99行は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。行の昇格なし。[①の全46項目と追加の期待値](t13-recovery-closure-drill.md#funds208)。
+
+### EVMを使わない利用経路
+
+M01〜M04・S12・C03・R27は静的に実装確認。新契約は元Claimと登録payout_payloadに従い、成熟・責任解除・内部購入後にwallet_positionへ直接加算する。旧Bondは保全。通常注文はaccepted_for_marketで先頭の本人入力を認証。中間Transfer、Falcon登録、EVM接続、Gas、ブリッジを要求しない。①は `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart` と実機の自然受賞から売却代金受領・再注文・両IBDまでを別判定する。
+
+kaspadは既定でevmを含む。標準DEVNET_PARAMSはDAA 0からEVM有効で、daemon.rsは有効・発効予定の網で非搭載版の起動を拒否する。D07と既存EVM資産・履歴を維持し、Genesis・発効値を変更していない。
+
+### R01系9件、R03・R04
+
+- `9f158b89e4`。Openは3鍵・署名と役務を照合。Resultでは同じ処理内の不変な原本の検証を共有し、認証開始前に保存4行を照合。現在の役務・支払人は再検査。回帰は `open_install_matches_all_three_original_key_and_signature_slots`、`bind_result_only_shares_the_exact_case_registration_within_one_action`、`bind_result_install_requires_the_exact_authenticated_rows_before_certification`。
+- 登録済み入力を後段で再取得する費用を選択親・合流元ごとに計上。Case・Closeの既存計上を重複させない。回帰は `delayed_controls_count_registered_parent_and_merge_inputs_without_rebilling_case_or_close`、`registered_local_trial_rejects_unaffordable_capture_before_the_next_parent`、`control_replay_reserves_each_live_fold_but_one_poster_package`。各1入力で中継を要するML-DSA-87例は自ブロック・後段・厳格再適用の順にOpen 12・13・16、Result 14・15・17。4入力Openと3入力Resultの後段19件は131,072バイト超過で拒否。2入力取消やCaseとの併用を含む発効判定は保留。
+- `d01f8c9f53`。Full前に復元と同じ照合で元予約、現出力、Aの宛先、CのCase・用途、Jの本人拘束、部分支出後のR2と返金窓を検査する。Jの20から2支出後に残18でも予約差替えは拒否。高さ480＋窓20なら有効上限500は可、499は保留。回帰は `full_join_preflight_reopens_the_personal_reservation_after_a_partial_spend`、`full_custody_must_cover_the_original_refund_window_before_the_rollback_tail`、`full_preflight_requires_the_selected_join_coin_and_literal_registered_unlock`。
+
+事前検査は支払権を発生させない。RFC-0010 §11.1の未割当識別子や署名範囲を補わず、旧契約を維持。新版first_archive・交代署名原本、MetadataReceipt、J口実支出、全額精算の両IBD用初期履歴生成は未完。
+
+### R06系5件とR05・R17
+
+- `6897429e45`。保管解除後にPublishがないGC2 Claimも64行単位で走査。選択された未達・拘束・元契約を確認して実UTXOとcoinbaseをOriginal生成前まで検査。G14単独では公開扱いにしない。保持下限以前は未照合。提供者別の全期間の履行原本と本人認証が残る。回帰は `released_unpublished_walk_pages_past_dockets_and_retries_the_same_selected_miss`、`post_custody_boundary_keeps_the_first_receipt_and_decisions_above_the_anchor`。
+- `5763632421`。GC2起動・同期切替で選択点と保存行を固定後、資源不足で支払履歴の読取が中断したら部分結果を破棄。原期限内に原本・選択世代・取込セッション・保存行の一致を再確認する。原本欠落、選択変更、新規停止では自動再試行しない。回帰は `selected_payment_review_preserves_header_waits_and_rejects_a_different_cut_on_resume`。独立承認・既払原本の供給と全writer復帰の実証が残る。
+
+### 統合先の追加条件と確認範囲
+
+統合先の `34354ca3b4` でRFC-0006・0014・0020に加わった初代4席の直接起動は未発効。従来99行外の追加条件としてS01・S06〜S11に関連付ける。開始権の一回消費、登録・予約の一括選択、再編と両IBD、同一任期の独立ラウンドで次Jobを受ける通常経路は確認未了。①の証跡検査追加だけで実装確認にしない。
+
+前回からRust 22ファイル +844/−218、新規回帰9件。DB、wire、資産台帳、UTXO種別の追加なし。累積構文確認はLLMarket Rust 915、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。仮マージ先はLLMarket `6172117cb8`、Studio `44faee8`。既存AGENTS.md差分を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予算の予約不足でプレビューのみ。型検査・ビルド・実動、R19独立監査、R63資源実測、R66性能検証は①。公開操作・実資金操作・配備・pushなし。

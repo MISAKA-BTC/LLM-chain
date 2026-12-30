@@ -1716,3 +1716,20 @@ GPT-6.3 Astra。合成入力のみ。主・Court・復旧のimplement（xhigh）
 | 207 認可量 review | `5cdecf48c1c6fc6c75e83347d24ee37356a378ceac3b3d6f5116189333d33795` | 0 | 0（0） | 0 | プレビューのみ |
 
 課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。
+
+## 208　Fullの元予約、Publishなしの復元、原本認証と履歴再試行
+
+GPT-6.3 Astra。合成入力のみ。主・Court・復旧のimplement（xhigh）、認可量のinvestigate（high）と、各担当の別会話のreview（high）。共通予算残5.092032米ドルに対し必要な予約額5.25米ドルのため全8件ともプレビューのみ。各入力とSHA256の一致を再照合。回答・採用なし。[手元での実装・回帰作成](t13-implementation-finish92-handoff.md#handoff208)と独立監査を区別する。
+
+| 担当と工程 | SHA256 | 入力 | 出力（推論） | 推定米ドル | 状態 |
+|---|---|---:|---:|---:|---|
+| 208 主 implement | `b9fbf969f3fff20c8c83db2528dfe9378fc94e76f97db833212e09e3fe6d5950` | 0 | 0（0） | 0 | プレビューのみ |
+| 208 主 review | `f7a659911d154bbb9a4710477a6bd8bc1977162ff1e2f0fe5c915e52cb6f35c8` | 0 | 0（0） | 0 | プレビューのみ |
+| 208 Court implement | `07ede598be6e2d2d75eef2375935b4e6f5f1979f7985167d565749c66abaaf40` | 0 | 0（0） | 0 | プレビューのみ |
+| 208 Court review | `ce8f90b56da25dcff329988e1952f053a12e8892d3d94ad0b40c268bc14daa47` | 0 | 0（0） | 0 | プレビューのみ |
+| 208 復旧 implement | `adbbf834f72337d4419b94bf5f997908525ab5fc5ce4aaf96b82a128e8d1e749` | 0 | 0（0） | 0 | プレビューのみ |
+| 208 復旧 review | `60bfdf3ed2d10c404760f0eaffd0b48c3a488dc40e5c6ccaf67af3a426868fd5` | 0 | 0（0） | 0 | プレビューのみ |
+| 208 認可量 investigate | `48b8742bb30cfc5b9dc1c12b49a0a4aae84b48fd3e8cde60c861ebb15ba26727` | 0 | 0（0） | 0 | プレビューのみ |
+| 208 認可量 review | `27cf512151a12e7b05ebbec4bb9f8838f12fb6c0676c40d9040d43cdeba0c6a7` | 0 | 0（0） | 0 | プレビューのみ |
+
+課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。
