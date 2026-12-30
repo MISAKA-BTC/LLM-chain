@@ -191,6 +191,14 @@ impl ReadMark {
 }
 
 impl ReadCost {
+    /// The first child separately repeats the immutable roster scan before
+    /// qualifying Ready. Never include the freeze transaction's payer here.
+    pub(crate) fn schedule_ready_fits(self, ready: u64) -> bool {
+        Scheme::MlDsa87.cost().times(ready)
+            .and_then(|rows| self.0.add_checked(rows))
+            .is_ok_and(|total| total.fits(TX_MAX))
+    }
+
     pub fn replay(self) -> io::Result<()> {
         if ReadMark::current().is_none() {
             return Err(invalid());

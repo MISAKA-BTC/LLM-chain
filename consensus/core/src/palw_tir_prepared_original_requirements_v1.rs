@@ -38,6 +38,25 @@ pub(super) struct PreparedOriginalRequirementsV1 {
     // preparation admission, and all new Source/geometry/cover have own leases.
     _wrapper: Option<crate::palw_native_resource_v1::NativeDemandLeaseV1>,
 }
+impl crate::palw_court_family_supplier_v1::FamilySupplierRoleV1 {
+    // Admission uses the prepared snapshot; prospective quotes consult the
+    // same selected class before allocating or authenticating the frame.
+    pub(crate) fn original_roles(
+        sem: Option<&crate::palw_class_semantics_v1::PalwClassSemanticsV1>,
+        tail: Option<&crate::palw_freeprompt_v3::PalwFpJobTailV1>,
+    ) -> impl Iterator<Item = Self> {
+        [
+            Some(Self::ParameterAndPrompt),
+            sem.is_some_and(|s| s.token_table_root.is_some()).then_some(Self::SemanticTable),
+            sem.is_some_and(|s| s.raw_tokenizer_bytes.is_some()).then_some(Self::TokenizerArtifact),
+            matches!(tail, Some(crate::palw_freeprompt_v3::PalwFpJobTailV1::Prefix(_)))
+                .then_some(Self::PrefixGeneratedSelectionAndStop),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 impl PreparedOriginalGeometryV1 {
     /// Consuming actual native-origin entry only; public Frame decoders and
     /// arbitrary profile hashes cannot enter this API. Old object path is opt-in.
@@ -205,16 +224,7 @@ impl PreparedOriginalRequirementsV1 {
         self.geometry.prepared.check_preclaim_context_v1(b, ctx).map_err(|e| refused(format!("family native original: {e:?}")))?;
         let frame = self.frame_v1();
         let sem = self.geometry.prepared.semantic_snapshot.as_ref();
-        let mut roles = vec![R::ParameterAndPrompt];
-        if sem.is_some_and(|s| s.token_table_root.is_some()) {
-            roles.push(R::SemanticTable);
-        }
-        if sem.is_some_and(|s| s.raw_tokenizer_bytes.is_some()) {
-            roles.push(R::TokenizerArtifact);
-        }
-        if matches!(frame.original_v1().job.tail.as_ref(), Some(crate::palw_freeprompt_v3::PalwFpJobTailV1::Prefix(_))) {
-            roles.push(R::PrefixGeneratedSelectionAndStop);
-        }
+        let roles: Vec<_> = R::original_roles(sem, frame.original_v1().job.tail.as_ref()).collect();
         let class = frame.original_v1().job.class_id;
         let record = b.state.tir_class_v1(&class).ok_or_else(|| refused("family native class absent"))?;
         let program =

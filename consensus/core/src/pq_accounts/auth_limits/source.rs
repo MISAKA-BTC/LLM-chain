@@ -304,6 +304,26 @@ fn evm_quote(raw: &[u8], selected: Option<(crate::Hash64, u64)>) -> io::Result<(
 }
 
 impl Block {
+    /// For a prospective quote only. Take neither role counts nor class
+    /// semantics from the proposed supplier list. The resulting native
+    /// inventory and eventual transaction still receive independent checks.
+    pub fn reserve_family_candidate(
+        &mut self,
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        object: &crate::palw_state_v2::PalwConsensusObjectV2,
+        history: bool,
+        prefix: Option<&Prefix>,
+        inputs: Option<&[TransactionInput]>,
+    ) -> io::Result<()> {
+        use crate::palw_court_family_supplier_v1::FamilySupplierRoleV1;
+        let crate::palw_state_v2::PalwConsensusObjectV2::FreePromptCommitted { public_job: Some(job), .. } = object else {
+            return Err(invalid());
+        };
+        let sem = state.class_semantics_v1(&job.job.class_id);
+        let roles = FamilySupplierRoleV1::original_roles(sem, job.job.tail.as_ref()).count();
+        self.reserve_family_plan(history, roles, prefix, inputs)
+    }
+
     /// The native inventory determines the number of independent roles.
     /// V2 has no input list yet, so only its unavoidable one-input floor
     /// can be checked. A V3 proposal must name every intended payer.

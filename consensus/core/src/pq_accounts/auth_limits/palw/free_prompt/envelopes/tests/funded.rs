@@ -156,6 +156,26 @@ fn supplier_plan_archive_draft_and_signed_family_agree_at_capacity() {
 }
 
 #[test]
+fn selected_roles_skip_overfull_history_before_reserving_a_sibling_quote() {
+    use crate::{palw_class_semantics_v1::PalwClassSemanticsV1, palw_freeprompt_v3::PalwFpJobTailV1};
+    let table = PalwClassSemanticsV1 { token_table_root: Some(Hash64::from_u64_word(1)), ..empty() };
+    let tokenizer = PalwClassSemanticsV1 { raw_tokenizer_bytes: Some(1), ..table.clone() };
+    let prefix = PalwFpJobTailV1::Prefix(empty());
+    let full = Role::original_roles(Some(&tokenizer), Some(&prefix)).collect::<Vec<_>>();
+    assert_eq!(full, [Role::ParameterAndPrompt, Role::SemanticTable, Role::TokenizerArtifact, Role::PrefixGeneratedSelectionAndStop]);
+    let small = Role::original_roles(Some(&table), None).count();
+    assert_eq!(small, 2);
+    let mut draft = carrier(raw(TFO2, &family(3, small, true, true)), 1);
+    draft.inputs[0].signature_script.clear();
+    for inputs in [None, Some(draft.inputs.as_slice())] {
+        let mut plan = Block::default();
+        let selected = [full.len(), small].into_iter().find(|&roles| plan.reserve_family_plan(true, roles, None, inputs).is_ok());
+        assert_eq!(selected, Some(small));
+        assert_eq!(plan.used(), Scheme::MlDsa87.cost().times(18).unwrap());
+    }
+}
+
+#[test]
 fn family_plan_preserves_payer_shape_and_rejects_missing_or_conflicting_inputs() {
     let mut plan = Block::default();
     assert!(plan.reserve_family_plan(true, 3, None, None).is_err());

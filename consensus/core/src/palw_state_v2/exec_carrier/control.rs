@@ -115,6 +115,31 @@ impl ReserveOpening {
         self.validate_plan(native, parent, blue, state, &plan)
     }
 
+    /// Local V1 fee selection. The committed control below always uses
+    /// validate_plan directly, including for a historical opening.
+    pub fn preview_reservation(
+        &self, native: &dyn ConsensusApi, parent: Hash64, blue: u64, state: &PalwChainStateV2, policy: &SchedulePolicy,
+    ) -> io::Result<Option<Hash64>> {
+        let f = &self.freeze;
+        let plan = SchedulePlan::read(native, policy, parent, f.generation, f.round)?
+            .ok_or_else(|| invalid("reservation lacks approved SCHEDULE round"))?;
+        self.preview_plan(native, parent, blue, state, &plan)
+    }
+
+    fn preview_plan(
+        &self, native: &dyn ConsensusApi, parent: Hash64, blue: u64, state: &PalwChainStateV2, plan: &SchedulePlan,
+    ) -> io::Result<Option<Hash64>> {
+        let before = crate::pq_accounts::auth_limits::ReadMark::current();
+        let assignment = self.validate_plan(native, parent, blue, state, plan)?;
+        if let Some(start) = before {
+            let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+            if !plan.first_child_may_fit(native, parent, point.blue_score, blue, start.since()?)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(assignment))
+    }
+
     fn validate_plan(
         &self, native: &dyn ConsensusApi, parent: Hash64, blue: u64, state: &PalwChainStateV2, plan: &SchedulePlan,
     ) -> io::Result<Hash64> {
@@ -182,7 +207,7 @@ impl ReserveOpening {
                 return Ok(None);
             }
         }
-        self.validate_plan(native, parent, blue, state, &plan).map(Some)
+        self.preview_plan(native, parent, blue, state, &plan)
     }
 
     fn market_children_unused(&self, state: &PalwChainStateV2) -> bool {

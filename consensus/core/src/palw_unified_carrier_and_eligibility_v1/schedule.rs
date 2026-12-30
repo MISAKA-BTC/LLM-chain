@@ -248,6 +248,69 @@ impl<'a> SchedulePreparation<'a> {
     }
 }
 
+// Qualification and the holder's price check use the same selected
+// acceptance records and blue-score interval, including pruned sources.
+fn visit_ready_rows(
+    native: &dyn crate::api::ConsensusApi, mut header: std::sync::Arc<crate::header::Header>,
+    timing: &ScheduleTimingPlan, round_ref: &[u8; 64], remaining: &mut usize,
+    mut visit: impl FnMut(crate::palw_tb1::qualification::Tb1Ready<'_>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    while header.blue_score > timing.ready_after {
+        if header.blue_score <= timing.ready_through {
+            visit_schedule_carriers(native, header.hash, remaining, |tx| {
+                if let Some(row) = crate::palw_tb1::ready_carrier::decode_ready(&tx.payload, header.blue_score)
+                    && row.round_ref == round_ref {
+                    visit(row)?;
+                }
+                Ok(())
+            })?;
+        }
+        let prev = native.get_selected_parent_hash(header.hash).map_err(Error::other)?;
+        let prior = native.get_header(prev).map_err(Error::other)?;
+        if prior.hash != prev || prior.blue_score >= header.blue_score {
+            return Err(Error::new(ErrorKind::InvalidData, "invalid SCHEDULE Ready ancestry"));
+        }
+        header = prior;
+    }
+    Ok(())
+}
+
+impl SchedulePlan {
+    /// New funding only. Do not project uncommitted Ready rows, a successful
+    /// signature, or a VSS outcome. A missing history is a retry, not zero.
+    pub(crate) fn first_child_may_fit(
+        &self, native: &dyn crate::api::ConsensusApi, parent: Hash64, parent_blue: u64, blue: u64,
+        roster: crate::pq_accounts::auth_limits::ReadCost,
+    ) -> std::io::Result<bool> {
+        use std::io::{Error, ErrorKind};
+        let timing = self.timing();
+        let limits = self.limits();
+        if !roster.schedule_ready_fits(9) { return Ok(false); }
+        let header = native.get_header(parent).map_err(Error::other)?;
+        if header.hash != parent || header.blue_score != parent_blue || parent_blue >= blue {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        let mut remaining = limits.max_entries as usize;
+        let mut rows = 0u64;
+        let mut holders = [0u8; 4];
+        visit_ready_rows(native, header, &timing, &self.round().round_ref().as_bytes(), &mut remaining, |row| {
+            rows += 1; // bounded by the selected blue interval and scan budget
+            if row.dealer_slot < 4 && row.holder_slot < 4 {
+                holders[row.dealer_slot] |= 1 << row.holder_slot;
+            }
+            Ok(())
+        })?;
+        // resolve_set needs three dealers with three distinct holders
+        // each. Already recorded duplicates cost work but add no support.
+        let mut missing = holders.map(|bits| 3u64.saturating_sub(u64::from(bits.count_ones())));
+        missing.sort_unstable();
+        let needed = missing[..3].iter().sum::<u64>();
+        if blue > timing.ready_through && needed != 0 { return Ok(false); }
+        Ok(rows + needed <= u64::from(limits.max_ready) && roster.schedule_ready_fits(rows + needed))
+    }
+}
+
 impl ScheduleRound {
     pub fn round_ref(&self) -> Hash64 {
         use sha3::{Digest, Sha3_512};
@@ -291,7 +354,7 @@ impl ScheduleRound {
             || freeze.tb1_round_ref(self.suite, self.timing_plan) != self.round_ref() {
             return Err(invalid("SCHEDULE preparation requires the accepted freeze state on this branch"));
         }
-        let mut header = native.get_header(freeze_block).map_err(Error::other)?;
+        let header = native.get_header(freeze_block).map_err(Error::other)?;
         let observed_through = header.blue_score;
         if header.hash != freeze_block || observed_through < deadline || observed_through - timing.exchange_through > max_span {
             return Err(invalid("selected prefix does not cover bounded SCHEDULE Ready window"));
@@ -300,26 +363,14 @@ impl ScheduleRound {
         let dealer_ends = crate::palw_tb1::vss_public::schedule_dealer_ends(native, freeze_block, roster, round_ref,
             [timing.exchange_through, timing.complaints_through, timing.reveals_through, after], max_span, &mut remaining)?;
         let mut records = Vec::new();
-        while header.blue_score > after {
-            if header.blue_score <= deadline {
-                visit_schedule_carriers(native, header.hash, &mut remaining, |tx| {
-                    if let Some(row) = ready_carrier::decode_ready(&tx.payload, header.blue_score)
-                        && row.round_ref == round_ref {
-                        if records.len() >= max_ready { return Err(invalid("SCHEDULE Ready rows exceed budget")); }
-                        // Reserve before copying the retained signature. The
-                        // qualification pass may skip a duplicate or an
-                        // ineligible dealer but never refunds its slot.
-                        crate::pq_accounts::auth_limits::rechecks::signatures(1)?;
-                        records.push((row.dealer_slot, row.holder_slot, row.position, row.end, row.signature.to_vec()));
-                    }
-                    Ok(())
-                })?;
-            }
-            let prev = native.get_selected_parent_hash(header.hash).map_err(Error::other)?;
-            let prior = native.get_header(prev).map_err(Error::other)?;
-            if prior.hash != prev || prior.blue_score >= header.blue_score { return Err(invalid("invalid SCHEDULE Ready ancestry")); }
-            header = prior;
-        }
+        visit_ready_rows(native, header, timing, round_ref, &mut remaining, |row| {
+            if records.len() >= max_ready { return Err(invalid("SCHEDULE Ready rows exceed budget")); }
+            // Reserve before copying the retained signature. Even duplicate
+            // and ineligible rows keep their reservation.
+            crate::pq_accounts::auth_limits::rechecks::signatures(1)?;
+            records.push((row.dealer_slot, row.holder_slot, row.position, row.end, row.signature.to_vec()));
+            Ok(())
+        })?;
         let ready: Vec<_> = records.iter().map(|(dealer, holder, position, end, signature)| Tb1Ready {
             round_ref, dealer_slot: *dealer, holder_slot: *holder, position: *position, end: *end, signature,
         }).collect();
@@ -998,6 +1049,66 @@ mod tests {
         assert!(verified_schedule_body(&Pruned(block), hash).is_ok());
         assert!(matches!(verified_schedule_body(&Pruned(missing_transactions), hash),
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData));
+    }
+
+    #[test]
+    fn fee_preview_skips_full_ready_and_failed_enrollment_copies_before_selecting_a_sibling() {
+        use crate::{
+            api::ConsensusApi, block::Block, config::genesis::PALW_T12_GENESIS, errors::consensus::ConsensusResult, header::Header,
+            palw_state_v2::exec_carrier::history::{PayloadRow, ScheduleAcceptance},
+            palw_tb1::{qualification::{Tb1Ready, Tb1VssEnd}, ready_carrier::encode_ready},
+            pq_accounts::auth_limits::{Block as AuthBlock, ReadMark, Scheme, rechecks::signatures, with_source_preparation},
+        };
+        use std::{io, sync::Arc};
+        struct History(Vec<PayloadRow>);
+        impl ConsensusApi for History {
+            fn get_header(&self, hash: Hash64) -> ConsensusResult<Arc<Header>> {
+                let mut header = (*Block::from(&PALW_T12_GENESIS).header).clone();
+                header.hash = hash;
+                header.blue_score = if hash == Hash64::from_u64_word(195) { 195 } else { 180 };
+                Ok(Arc::new(header))
+            }
+            fn get_selected_parent_hash(&self, _: Hash64) -> ConsensusResult<Hash64> { Ok(Hash64::from_u64_word(180)) }
+            fn palw_schedule_acceptance(&self, _: Hash64) -> io::Result<Option<ScheduleAcceptance>> {
+                Ok(Some(ScheduleAcceptance { entries: self.0.len() as u64, rows: self.0.clone() }))
+            }
+        }
+        let (_, plans) = SchedulePlan::two_publication_plans_for_tests();
+        let h = Hash64::from_u64_word;
+        let mut history = History(Vec::new());
+        let packet = |plan: &SchedulePlan, dealer, holder| encode_ready(&Tb1Ready {
+            round_ref: &plan.round().round_ref().as_bytes(), dealer_slot: dealer, holder_slot: holder,
+            position: 195, end: Tb1VssEnd { transcript_root: [3; 64], end_anchor: [4; 64] },
+            signature: &[7; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN],
+        }).unwrap();
+        for (index, n) in [4, 3].into_iter().enumerate() {
+            for d in 0..n {
+                for hld in 0..n {
+                    let id = history.0.len() as u32;
+                    history.0.push((h(7), id, h(100 + u64::from(id)), packet(&plans[index], d, hld)));
+                }
+            }
+        }
+        let quote = |history: &History, index: usize, blue, attempts| {
+            let mut block = AuthBlock::default();
+            let result = with_source_preparation(Some(&mut block), || {
+                signatures(1).unwrap(); // opening payer belongs to the earlier operation
+                let mark = ReadMark::current().unwrap();
+                signatures(attempts).unwrap();
+                plans[index].first_child_may_fit(history, h(195), 195, blue, mark.since().unwrap())
+            }).unwrap().unwrap();
+            assert_eq!(block.used(), Scheme::MlDsa87.cost().times(1 + attempts as u64).unwrap());
+            result
+        };
+        assert_eq!((0..2).find(|&i| quote(&history, i, 197, 8)), Some(1));
+        assert!(!quote(&history, 1, 197, 10));
+        history.0.push((h(8), 1, h(501), packet(&plans[1], 1, 1)));
+        assert!(quote(&history, 1, 197, 8)); // 8 + 10, not 9 + 10
+        history.0.push((h(8), 2, h(502), packet(&plans[1], 1, 1)));
+        assert!(!quote(&history, 1, 197, 8));
+        history.0.truncate(24); // eight distinct rows for the second plan
+        assert!(!quote(&history, 1, 197, 8)); // deadline skipped
+        assert!(quote(&history, 1, 196, 8)); // a final Ready is still possible
     }
 
     #[test]

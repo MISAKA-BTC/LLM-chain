@@ -2080,6 +2080,11 @@ impl VirtualStateProcessor {
             return Err("family quote prospective point must follow the accepted snapshot clock".into());
         }
         let history_required = envelope.history_pledge.is_some();
+        if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            meter
+                .reserve_family_candidate(&state, &object, history_required, None, None)
+                .map_err(|_| "invalid or over-budget TFO2 carrier plan".to_owned())?;
+        }
         envelope.matches_object_v1(&object)?;
         let claim = envelope.original_fp_v1()?.claim_id();
         let mut extras = self.palw_transition_extras_for_objects(&state, &point, std::slice::from_ref(&object)).into_legacy_extras();
@@ -2120,11 +2125,10 @@ impl VirtualStateProcessor {
             return Err("family quote prospective point must follow the accepted snapshot clock".into());
         }
         let history_required = envelope.history_pledge.is_some();
-        // Every family has at least the ParameterAndPrompt supplier.
-        // Check the known lower bound before copying the signed Prefix.
+        // Check all selected roles before copying the signed Prefix.
         if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
             meter
-                .reserve_family_plan(history_required, 1, provenance, Some(carrier_inputs))
+                .reserve_family_candidate(&state, &object, history_required, provenance, Some(carrier_inputs))
                 .map_err(|_| "invalid or over-budget TFO2 carrier plan".to_owned())?;
         }
         envelope.matches_object_v1(&object)?;

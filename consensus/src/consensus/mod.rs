@@ -3090,9 +3090,9 @@ impl ConsensusApi for Consensus {
             if blue <= p.blue_score || daa < p.daa_score { return Err(std::io::ErrorKind::WouldBlock.into()); }
             let opening = ReserveOpening::decode(packet, &policy)?;
             let meter = self.services.transaction_validator.source_auth_meter(daa);
-            let Ok(quote) = with_schedule_opening_preview(meter, packet, || opening.validate(self, tip, blue, state, &policy))
+            let Ok(quote) = with_schedule_opening_preview(meter, packet, || opening.preview_reservation(self, tip, blue, state, &policy))
                 else { return Ok(None) };
-            let assignment = quote?;
+            let Some(assignment) = quote? else { return Ok(None) };
             if !self.palw_schedule_service_backed(tip, assignment)?
                 || eligible_slots(self, tip, state, &opening.freeze, &policy)?.len() < opening.credits.len()
                 || !state.can_reserve_schedule(&opening, &policy, daa, params.palw_current_protocol_cut()) {
