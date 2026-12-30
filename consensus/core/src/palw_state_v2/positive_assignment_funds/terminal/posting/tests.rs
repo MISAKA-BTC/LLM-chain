@@ -662,6 +662,8 @@ fn selected_assignment_coin_requires_the_original_or_exact_paid_continuation_at_
             read(&s, false)
         };
         split(2, 20, 3, 20).unwrap();
+        assert!(split(2, 20, 2, 20).is_err());
+        assert!(split(2, 19, 3, 19).is_err());
         assert!(split(2, 20, 4, 20).is_err());
         assert!(split(2, 19, 3, 20).is_err());
         assert!(split(2, 9, 3, 9).is_err());
@@ -689,6 +691,30 @@ fn selected_assignment_coin_requires_the_original_or_exact_paid_continuation_at_
     b.write_assignment_aux_v2(NativeRowBody::AssignmentFunding(terminal)).unwrap();
     let final_state = selected_at(&b.state, closed.origin);
     check(&final_state, None).unwrap();
+    // Neither a zero balance nor a missing coin proves that the
+    // continuation actually paid every leg of the terminal refund.
+    {
+        use crate::palw_settlement_once_v1::{PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementDebitV1, PalwSettlementOnceRowV1};
+        let refund = PalwSettlementObligationV1::assignment_return_v2(a.assignment, a.original_outpoint, 3, a.authorization.payer, 0);
+        let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, refund.id_v1().to_vec());
+        let mut broken = final_state.clone();
+        let raw = broken.kernel_route.as_mut().unwrap().aux.remove(&key).unwrap();
+        assert!(check(&broken, None).is_err());
+        let mut last: PalwSettlementOnceRowV1 = borsh::from_slice(&raw).unwrap();
+        for (amount, daa) in [(24, 20), (26, 20), (25, 21)] {
+            last.amount = amount;
+            last.debit = PalwSettlementDebitV1::NativeUtxo { outpoint: next, amount };
+            last.settled_daa = daa;
+            last.validate_v1(&key.1).unwrap();
+            broken.kernel_route.as_mut().unwrap().aux.insert(key.clone(), borsh::to_vec(&last).unwrap());
+            let mut later = broken.clone();
+            let tip = later.last_point.as_mut().unwrap();
+            tip.blue_score += 2;
+            tip.daa_score += 2;
+            tip.block = Hash64::from_u64_word(92);
+            assert!(check(&later, None).is_err());
+        }
+    }
     assert!(read(&final_state, false).is_err());
     b.restore(checkpoint);
     check(&selected_at(&b.state, event), Some(first.clone())).unwrap();

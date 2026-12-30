@@ -34,6 +34,12 @@ impl SelectedFundingV2 {
             return Err(invalid("Assignment funding overlaps an escrow"));
         }
         let route = state.kernel_route_state_v1().ok_or_else(|| invalid("missing Assignment route"))?;
+        // At this selected cut original inputs already have individual
+        // budgets. Account for the remaining native debits (spent
+        // continuations) without retaining a second outpoint index.
+        // The journal walk still binds every leg to its particular owner.
+        let mut continuations = 0u128;
+        let mut last_debit = None;
         let mut previous = None;
         for ((_, key), bytes) in route
             .aux
@@ -46,6 +52,7 @@ impl SelectedFundingV2 {
             if amount == 0 || marker.amount != amount || state.last_point().is_none_or(|tip| marker.settled_daa > tip.daa_score) {
                 return Err(invalid("invalid native Assignment debit"));
             }
+            last_debit = last_debit.max(Some(marker.settled_daa));
             // Several legs can legitimately spend the same input together.
             match seen.get_mut(&outpoint) {
                 Some(Cursor::Live) => return Err(invalid("live Assignment cursor was already debited")),
@@ -64,15 +71,32 @@ impl SelectedFundingV2 {
                     }
                     *spent_at = Some(marker.settled_daa);
                 }
-                None => {}
+                None => {
+                    if state.bond(&PalwBondKeyV2(outpoint)).is_some() {
+                        return Err(invalid("spent Assignment continuation overlaps a bond"));
+                    }
+                    continuations =
+                        continuations.checked_add(u128::from(amount)).ok_or_else(|| invalid("Assignment debit overflow"))?;
+                }
             }
             if previous != Some(outpoint) && selected(&outpoint)?.is_some() {
                 return Err(invalid("spent Assignment input still present at selected point"));
             }
             previous = Some(outpoint);
         }
-        if seen.values().any(|s| matches!(s, Cursor::Original { spent_at: None, .. })) {
-            return Err(invalid("spent Assignment original lacks its native debit"));
+        let mut last_payment = None;
+        for cursor in seen.values() {
+            let Cursor::Original { latest, available, spent_at, .. } = cursor else { continue };
+            let first = spent_at.ok_or_else(|| invalid("spent Assignment original lacks its native debit"))?;
+            if *available == 0 && first != *latest {
+                return Err(invalid("single Assignment debit differs from its last payment"));
+            }
+            last_payment = last_payment.max(Some(*latest));
+            continuations =
+                continuations.checked_sub(u128::from(*available)).ok_or_else(|| invalid("missing Assignment continuation debit"))?;
+        }
+        if continuations != 0 || last_payment != last_debit {
+            return Err(invalid("Assignment native debits differ from selected funding history"));
         }
         Ok(())
     }
