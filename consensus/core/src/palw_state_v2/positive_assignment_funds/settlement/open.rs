@@ -251,9 +251,9 @@ impl AssignmentControlBoundaryV2 {
         if opening.retention != current.journal.retention_until_daa {
             return Err(mismatch());
         }
-        let rules = NativeAssignmentRulesV2::from_original_material_data_v2(a, material).map_err(|_| mismatch())?;
+        NativeAssignmentRulesV2::from_original_material_data_v2(a, material).map_err(|_| mismatch())?;
         let body = tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(mismatch)?;
-        let signatures = admission::open_role_signature_bytes_v2(&rules, a, body)?;
+        let signatures = material.priced_role_signatures_v2(a, body).map_err(|_| mismatch())?;
         roles(&entries[3..6], states, &opening, signatures, floor)?;
         crate::palw_positive_assignment_funds_v2::check_archived_assignment_funding_v2(&a.bundle, &opening.funds, tx, &material.money)
             .map_err(|_| mismatch())?;

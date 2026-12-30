@@ -141,8 +141,6 @@ impl NativeAssignmentRulesV2 {
             return Err(refusal("unconsumed return differs from original Open, journal or account"));
         }
         exact_unused_payment_count(state, id, 0)?;
-        let raw = &open.transaction().payload[3..];
-        material.check_native_open_quote_v2(a, raw).map_err(refusal)?;
         let limits = self.body_limits().map_err(refusal)?;
         let (_, joins) =
             TransitionBuilder::assignment_role_accounts_v2_at(state, a, policy.max_role_candidates, policy.max_prover_joins)?;

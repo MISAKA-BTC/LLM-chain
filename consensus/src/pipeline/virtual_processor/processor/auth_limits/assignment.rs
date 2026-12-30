@@ -13,16 +13,13 @@ use kaspa_consensus_core::{
         ASSIGNMENT_BUNDLE_BYTES_V2, AssignedResultPayloadV2, scan_assignment_continuation_id_v2,
     },
     palw_positive_rows_v2::{PositiveRowErrorV2, PositiveRowsV2},
-    palw_state_v2::AssignmentControlBoundaryV2,
     pq_accounts::auth_limits::{Declaration, Scheme, TX_MAX, Usage, native_static},
 };
 use misaka_palw_positive_contract::{
     assignment::{
         AssignmentAdmissionBundleV2, AssignmentRoleV2,
-        control_material::AssignmentControlViewV2,
         funding_relay::{FUNDING_RELAY_MAX_BODY_BYTES_V2, FundingRelayRegistrationBodyV2, RelayFundingPurposeV2 as Purpose},
         journal::{ASSIGNMENT_JOURNAL_HEADER_BYTES_V2, AssignmentJournalEventKindV2 as Kind, AssignmentJournalRecordViewV2},
-        open_material::AssignmentOpenLimitsV2,
         role_actions::AssignmentProverJoinV2,
         rows::{AssignmentRoleAuthorizationV2, AssignmentRow, AssignmentStatusV2},
     },
@@ -117,16 +114,8 @@ fn original(processor: &VirtualStateProcessor, state: &PalwChainStateV2, a: &Ass
         .read()
         .with_positive_assignment_journal_record_v2(frame.header.id(), limit, |raw| {
             let r = AssignmentJournalRecordViewV2::decode(raw, limit).ok()?;
-            if r.frame() != frame {
-                return None;
-            }
-            let envelope = AssignmentControlViewV2::decode(r.payload(), payload).ok()?;
-            let (_, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(&r, payload).ok()?;
-            let m =
-                AssignmentAdmissionMaterialViewV2::decode(a, envelope.inner(), body, AssignmentOpenLimitsV2::within_payload(payload))
-                    .ok()?
-                    .material;
-            m.check_native_open_record_extent_v2(payload).ok()?;
+            let (view, _) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(a, &frame, &r).ok()?;
+            let m = &view.material;
             Some((m.funding_relay.requires_relay(), m.custody.replay_work.min(m.assignment_policy.max_replay_work)))
         })
         .map_err(|_| unavailable())?

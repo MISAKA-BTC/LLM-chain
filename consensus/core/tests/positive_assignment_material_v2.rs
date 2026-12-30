@@ -116,6 +116,12 @@ fn fixture() -> (AssignmentRow, AssignmentAdmissionMaterialV2, PalwJobContextV2)
     fixture_with_relay(false)
 }
 fn fixture_with_relay(requires_relay: bool) -> (AssignmentRow, AssignmentAdmissionMaterialV2, PalwJobContextV2) {
+    fixture_with_usage(requires_relay, None)
+}
+fn fixture_with_usage(
+    requires_relay: bool,
+    usage: Option<AssignmentPhysicalUsageV2>,
+) -> (AssignmentRow, AssignmentAdmissionMaterialV2, PalwJobContextV2) {
     let mut positive = PositiveCourtFenceV2::unapproved_probe_at(ForkActivation::new(1)).policy;
     let native = AssignmentNativePreimagesV2 {
         assignment_fees: AssignmentFeeScheduleV2 {
@@ -248,9 +254,9 @@ fn fixture_with_relay(requires_relay: bool) -> (AssignmentRow, AssignmentAdmissi
         source_policy: policy.source_policy,
         reserve_schedule: policy.reserve_schedule,
         worker_reward: 100,
-        max_assignment_fee: 10_000_000,
-        max_assignment_capital: 100_000,
-        max_assignment_locked: 20_000_000,
+        max_assignment_fee: if usage.is_some() { 2_000_000_000 } else { 10_000_000 },
+        max_assignment_capital: if usage.is_some() { 2_000_000 } else { 100_000 },
+        max_assignment_locked: if usage.is_some() { 3_000_000_000 } else { 20_000_000 },
         accept_before_daa: 100,
         result_before_daa: 200,
         reserve_until_daa: 500,
@@ -282,14 +288,14 @@ fn fixture_with_relay(requires_relay: bool) -> (AssignmentRow, AssignmentAdmissi
         &terms,
         &native.assignment_fees,
         &native.physical,
-        AssignmentPhysicalUsageV2 {
+        usage.unwrap_or(AssignmentPhysicalUsageV2 {
             admission_bytes: 100,
             retained_bytes: 8192,
             replay_bytes: 8192,
             heap_bytes: 8192,
             utxo_writes: 2,
             signatures: 3,
-        },
+        }),
         10,
     )
     .unwrap();
@@ -419,10 +425,10 @@ fn fixture_with_relay(requires_relay: bool) -> (AssignmentRow, AssignmentAdmissi
             liability: reference(47),
             preimage_bytes: [assignment_custody_bytes_id_v2(&[1]), assignment_custody_bytes_id_v2(&[2])],
             retention_until_daa: 500,
-            retained_bytes: 8192,
-            replay_bytes: 8192,
+            retained_bytes: money.usage.retained_bytes,
+            replay_bytes: money.usage.replay_bytes,
             replay_work: 100,
-            heap_bytes: 8192,
+            heap_bytes: money.usage.heap_bytes,
         },
     };
     let mut row = AssignmentRow {
@@ -540,7 +546,7 @@ fn native_open_price_is_bound_to_literal_body_and_full_history_capacity() {
         commit_tiles: vec![4, 8],
         state_tiles: vec![2],
     };
-    let body = |layout: &PalwTirLayoutV1| {
+    let body = |row: &AssignmentRow, layout: &PalwTirLayoutV1| {
         encode_assignment_body_v2(
             &PositiveAssignmentNativeBodyV2 {
                 version: 2,
@@ -560,9 +566,27 @@ fn native_open_price_is_bound_to_literal_body_and_full_history_capacity() {
     let quote = |body: &[u8], now| {
         quote_native_assignment_open_v2(policy, &row.bundle.terms, &preimages.assignment_fees, &preimages.physical, body, now)
     };
-    let first = body(&layout);
+    let first = body(&row, &layout);
     let (price, decode_heap) = quote(&first, 10).unwrap();
     assert_eq!(quote(&first, 11).unwrap(), (price, decode_heap));
+    let mut priced = material.clone();
+    priced.money = price;
+    priced.check_native_open_quote_v2(&row, &first).unwrap();
+    // Equal size and price cannot substitute a different assignment or
+    // either role's original consent at the same admission point.
+    for role in 0..3 {
+        let mut other = row.clone();
+        match role {
+            0 => other.bundle.terms.poster_nonce ^= 1,
+            1 => other.source_consent.service_before_daa ^= 1,
+            _ => other.prover_consent.build_before_daa ^= 1,
+        }
+        assert_eq!(priced.check_native_open_quote_v2(&other, &first), Err(misaka_palw_positive_contract::ContractError::Identity));
+    }
+    let (selected, original, _) = fixture_with_usage(true, Some(price.usage));
+    let actual = body(&selected, &layout);
+    assert_eq!(actual.len(), first.len());
+    check_selected_open(&selected, &original, &actual, &first);
     assert_eq!(price.usage.admission_bytes, first.len() as u64);
     assert_eq!(price.usage.signatures, 3);
     assert!(decode_heap <= price.usage.heap_bytes);
@@ -571,10 +595,58 @@ fn native_open_price_is_bound_to_literal_body_and_full_history_capacity() {
         * (MAX_NATIVE_KEY_BYTES + MAX_NATIVE_ROW_BYTES) as u64;
     assert_eq!(price.usage.retained_bytes, retained_rows + price.usage.replay_bytes / 2);
     layout.commit_tiles.push(16);
-    let (larger, _) = quote(&body(&layout), 10).unwrap();
+    let (larger, _) = quote(&body(&row, &layout), 10).unwrap();
     assert_eq!(larger.usage.admission_bytes, price.usage.admission_bytes + 4);
     assert_ne!(larger.id(), price.id());
     assert!(quote(&first[..first.len() - 1], 10).is_err());
+}
+
+// Data-only round trip with the final quote, custody pins and an actual
+// op8 layout. The second carrier has the same size but different fields.
+fn check_selected_open(row: &AssignmentRow, material: &AssignmentAdmissionMaterialV2, actual: &[u8], other: &[u8]) {
+    use kaspa_consensus_core::palw_state_v2::AssignmentControlBoundaryV2;
+    use misaka_palw_positive_contract::assignment::{control_material::*, journal::*};
+    let cap = material.assignment_policy.max_frame_bytes;
+    let boundary = AssignmentControlBoundaryV2 {
+        version: 2,
+        revision: 1,
+        assignment: row.id(),
+        origin: row.origin,
+        selected_parent: NativeHash64([10; 64]),
+        pre_event_root: d(11),
+        before_delta_end: 12,
+        populated_inputs: d(13),
+        input_count: 1,
+        fee: 3,
+    }
+    .canonical_bytes()
+    .unwrap();
+    let encode = |body: &[u8]| {
+        let liability = borsh::to_vec(&AssignmentLiabilityCustodyV2::derive(row, material).unwrap()).unwrap();
+        let inner = encode_assignment_open_v2(
+            &borsh::to_vec(material).unwrap(),
+            body,
+            [&reservation_bytes(row, material), &liability],
+            AssignmentOpenLimitsV2::within_payload(cap),
+        )
+        .unwrap();
+        let envelope = encode_assignment_control_v2(&boundary, &inner, cap).unwrap();
+        let frame = assignment_frame_v2(row.id(), 0, d(0), AssignmentJournalEventKindV2::Open, row.origin, &envelope, cap).unwrap();
+        (frame, encode_assignment_journal_record_v2(frame.header, &envelope, cap).unwrap())
+    };
+    let (frame, raw) = encode(actual);
+    let record = AssignmentJournalRecordViewV2::decode(&raw, cap).unwrap();
+    let (view, usage) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(row, &frame, &record).unwrap();
+    assert_eq!(usage.record_bytes, raw.len() as u64);
+    assert_eq!(view.relay_open().unwrap().material(), row.admission_material);
+    let (different, changed) = encode(other);
+    assert_ne!(different, frame);
+    assert!(AssignmentAdmissionMaterialViewV2::from_selected_open_v2(row, &different, &record).is_err());
+    let swapped = AssignmentJournalRecordViewV2::decode(&changed, cap).unwrap();
+    assert!(matches!(
+        AssignmentAdmissionMaterialViewV2::from_selected_open_v2(row, &different, &swapped),
+        Err(misaka_palw_positive_contract::ContractError::Identity)
+    ));
 }
 
 #[test]

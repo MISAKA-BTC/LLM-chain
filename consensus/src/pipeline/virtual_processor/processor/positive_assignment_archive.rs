@@ -49,12 +49,10 @@ use kaspa_database::prelude::StoreError;
 use misaka_palw_positive_contract::{
     assignment::{
         AssignmentId,
-        control_material::AssignmentControlViewV2,
         funding_relay::{FundingRelayTermsV2, RelayTargetV2},
         funding_relay_policy::FundingRelayPhysicalProfileV2,
         funding_relay_rows::{FundingRelayAuthorizationRowV2, FundingRelayCustodyRowV2},
         journal::{ASSIGNMENT_JOURNAL_HEADER_BYTES_V2, AssignmentJournalEventKindV2, AssignmentJournalRecordViewV2},
-        open_material::AssignmentOpenLimitsV2,
         rows::{AssignmentFundingRow, AssignmentJournalFrameRow, AssignmentNonceRow, AssignmentRow},
     },
     identity::{CaseId, Digest, ResultId},
@@ -1105,23 +1103,8 @@ impl VirtualStateProcessor {
         lease.materialized_v1();
         let record =
             AssignmentJournalRecordViewV2::decode(&raw, record_bytes).map_err(|_| E::Invalid("original Open journal codec"))?;
-        if record.frame() != frame {
-            return Err(E::Invalid("original Open frame does not match rooted frame"));
-        }
-        let envelope =
-            AssignmentControlViewV2::decode(record.payload(), max_payload).map_err(|_| E::Invalid("original Open envelope"))?;
-        let (_, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(&record, max_payload)
-            .map_err(|_| E::Invalid("original Open carrier framing"))?;
-        let view = AssignmentAdmissionMaterialViewV2::decode(
-            &row,
-            envelope.inner(),
-            body,
-            AssignmentOpenLimitsV2::within_payload(max_payload),
-        )
-        .map_err(|_| E::Invalid("original Open material differs from rooted Assignment"))?;
-        let inventory = view
-            .native_open_inventory_v2(&row, max_payload)
-            .map_err(|_| E::Invalid("original Open inventory differs from literal carrier or quoted history"))?;
+        let (view, inventory) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(&row, &frame, &record)
+            .map_err(|_| E::Invalid("original Open frame, literal carrier or quoted history differs from rooted Assignment"))?;
         if inventory.record_bytes != raw.len() as u64 {
             return Err(E::Invalid("original Open physical extent"));
         }
@@ -1260,7 +1243,6 @@ impl VirtualStateProcessor {
         if frame.header.kind != AssignmentJournalEventKindV2::Open || frame.header.origin != row.origin {
             return Err(E::Invalid("Case relay original Open frame differs from Assignment"));
         }
-        let payload_bytes = u64::from(frame.header.payload_bytes);
         let quote = CaseRelayOpenReplayQuoteV2::for_payload(frame.header.payload_bytes)
             .map_err(|_| E::Invalid("Case relay original Open quote"))?;
         let record_bytes = quote.record_bytes;
@@ -1276,24 +1258,8 @@ impl VirtualStateProcessor {
             .with_positive_assignment_journal_record_v2(frame.header.id(), record_bytes, |raw| {
                 let record = AssignmentJournalRecordViewV2::decode(raw, record_bytes)
                     .map_err(|_| E::Invalid("Case relay original Open record"))?;
-                if record.frame() != frame {
-                    return Err(E::Invalid("Case relay original Open bytes differ from rooted frame"));
-                }
-                let envelope = AssignmentControlViewV2::decode(record.payload(), payload_bytes)
-                    .map_err(|_| E::Invalid("Case relay original Open envelope"))?;
-                let (_, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(&record, payload_bytes)
-                    .map_err(|_| E::Invalid("Case relay original Open carrier"))?;
-                let material = AssignmentAdmissionMaterialViewV2::decode(
-                    &row,
-                    envelope.inner(),
-                    body,
-                    AssignmentOpenLimitsV2::within_payload(payload_bytes),
-                )
-                .map_err(|_| E::Invalid("Case relay original Open material"))?;
-                material
-                    .material
-                    .check_native_open_record_extent_v2(payload_bytes)
-                    .map_err(|_| E::Invalid("Case relay original Open extent"))?;
+                let (material, _) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(&row, &frame, &record)
+                    .map_err(|_| E::Invalid("Case relay original Open frame, consents or price"))?;
                 Ok(material.relay_open().map(|open| (open, work)))
             })
             .map_err(|error| archive_store_fault_v2(error, "Case relay original Open bytes"))?

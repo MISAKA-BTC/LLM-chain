@@ -136,8 +136,8 @@ pub(in crate::palw_state_v2) fn closing_service_v2(
     let tx = open.transaction();
     let body = tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(missing_assignment_history)?;
     let prefix = open.prefix_state().map_err(|_| missing_assignment_history())?;
-    let rules = NativeAssignmentRulesV2::from_original_material_data_v2(row, material).map_err(refusal)?;
-    let signatures = open_role_signature_bytes_v2(&rules, row, body)?;
+    NativeAssignmentRulesV2::from_original_material_data_v2(row, material).map_err(refusal)?;
+    let signatures = material.priced_role_signatures_v2(row, body).map_err(refusal)?;
     check_poster_open_v2(state, open, row, funding)?;
     crate::palw_positive_assignment_funds_v2::check_archived_assignment_funding_v2(&row.bundle, funding, tx, &material.money)
         .map_err(refusal)?;

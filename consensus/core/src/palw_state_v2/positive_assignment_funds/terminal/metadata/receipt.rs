@@ -2,7 +2,6 @@
 //! worker, the billable content, a price, or the authority to admit a carrier.
 use super::*;
 use misaka_palw_positive_contract::assignment::{
-    control_material::AssignmentControlViewV2,
     journal::{
         ASSIGNMENT_JOURNAL_HEADER_BYTES_V2, AssignmentJournalRecordViewV2, AssignmentMetadataPurposeV2, AssignmentMetadataReceiptV2,
     },
@@ -21,13 +20,9 @@ fn selected(
     }
     // Do not route these bytes through the operation decoder. It rejects
     // this kind on purpose. Only the writer's typed, bounded DATA applies.
-    let view = AssignmentControlViewV2::decode(record.payload(), max_payload).ok()?;
-    let boundary = AssignmentControlBoundaryV2::decode(view.boundary()).ok()?;
-    if boundary.assignment != frame.header.assignment || boundary.origin != frame.header.origin {
-        return None;
-    }
+    let (boundary, inner) = AssignmentControlBoundaryV2::checked_inner_v2(&record, max_payload).ok()?;
     // The journal decoder already checked the fixed schema and revision.
-    let receipt = borsh::from_slice::<AssignmentMetadataReceiptV2>(view.inner()).ok()?;
+    let receipt = borsh::from_slice::<AssignmentMetadataReceiptV2>(inner).ok()?;
     Some((boundary, receipt))
 }
 

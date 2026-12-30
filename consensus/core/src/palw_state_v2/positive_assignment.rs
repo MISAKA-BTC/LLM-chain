@@ -60,27 +60,9 @@ pub(super) fn open_role_signature_bytes_v2<'a>(
     row: &AssignmentRow,
     body: &'a [u8],
 ) -> Result<&'a [u8], PalwStateV2Error> {
-    if body.get(4) != Some(&8) {
-        return Err(refusal("expected original Open carrier"));
-    }
-    use borsh::BorshDeserialize;
-    use misaka_palw_positive_contract::assignment::{
-        AssignmentAdmissionBundleV2,
-        consents::{AssignmentProverConsentV2, AssignmentSourceConsentV2},
-    };
-
     let limits = rules.body_limits().map_err(refusal)?;
     crate::palw_positive_court_v2::coordinator::assignment_body::scan_assignment_body_v2(body, limits).map_err(refusal)?;
-    // Read only the fixed signed fields, leaving the already scanned
-    // layout borrowed in the carrier.
-    let mut fixed = &body[5..];
-    let bundle = AssignmentAdmissionBundleV2::deserialize(&mut fixed).map_err(refusal)?;
-    let source = AssignmentSourceConsentV2::deserialize(&mut fixed).map_err(refusal)?;
-    let prover = AssignmentProverConsentV2::deserialize(&mut fixed).map_err(refusal)?;
-    if bundle != row.bundle || source != row.source_consent || prover != row.prover_consent {
-        return Err(refusal("Open rows do not match the literal carrier consents"));
-    }
-    Ok(fixed)
+    crate::palw_positive_assignment_material_v2::open_role_signature_fields_v2(row, body).map_err(refusal)
 }
 
 /// Intake and historical replay must use the bond at the same prefix.
@@ -1918,14 +1900,12 @@ impl TransitionBuilder<'_> {
     fn same_block_case_relay_material_v2(
         &self,
         assignment: &AssignmentRow,
+        frame: &AssignmentJournalFrameRow,
         budget: &mut FundingRelayAuxScanBudgetV2,
         remaining_heap: u64,
     ) -> Result<Option<AssignmentRelayOpenV2>, PalwStateV2Error> {
         use crate::palw_native_resource_v1::{NativeCoverageV1, reserve_native_pending_requests_v1};
-        use misaka_palw_positive_contract::assignment::{
-            control_material::AssignmentControlViewV2,
-            journal::{AssignmentJournalHeaderV2, AssignmentJournalRecordViewV2},
-        };
+        use misaka_palw_positive_contract::assignment::journal::{AssignmentJournalHeaderV2, AssignmentJournalRecordViewV2};
         let scratch = (2 * size_of::<AssignmentAdmissionMaterialV2>() + 2 * size_of::<AssignmentJournalHeaderV2>()) as u64;
         if remaining_heap < scratch {
             return Err(refusal("same-block Case relay profile exceeds registration heap"));
@@ -1949,17 +1929,7 @@ impl TransitionBuilder<'_> {
                 .inspect(0, accepted.raw().len().checked_mul(8).ok_or_else(|| refusal("same-block Case relay profile work overflow"))?)
                 .map_err(refusal)?;
             let record = AssignmentJournalRecordViewV2::decode(accepted.raw(), accepted.max_record_bytes()).map_err(refusal)?;
-            let max_payload = u64::from(header.payload_bytes);
-            let envelope = AssignmentControlViewV2::decode(record.payload(), max_payload).map_err(refusal)?;
-            let (_, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(&record, max_payload).map_err(refusal)?;
-            let view = AssignmentAdmissionMaterialViewV2::decode(
-                assignment,
-                envelope.inner(),
-                body,
-                AssignmentOpenLimitsV2::within_payload(max_payload),
-            )
-            .map_err(refusal)?;
-            view.material.check_native_open_record_extent_v2(max_payload).map_err(refusal)?;
+            let (view, _) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(assignment, frame, &record).map_err(refusal)?;
             return Ok(view.relay_open());
         }
         Err(missing_assignment_history())
@@ -2097,7 +2067,7 @@ impl TransitionBuilder<'_> {
                     .map_err(refusal)?;
                     let material = if assignment.origin.accepting_block == action.origin().accepting_block {
                         let remaining_heap = decode_profile.max_heap_bytes - workspace - reserved.quote().logical_decode_requests;
-                        self.same_block_case_relay_material_v2(&assignment, &mut budget, remaining_heap)?
+                        self.same_block_case_relay_material_v2(&assignment, &open, &mut budget, remaining_heap)?
                     } else {
                         action.case_relay_contract_v2().filter(|(id, _)| *id == assignment.id()).map(|(_, material)| material)
                     };
