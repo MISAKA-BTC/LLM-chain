@@ -2940,6 +2940,26 @@ mod tests {
         );
     }
 
+    // This checks only the resolved build/activation gate. It neither
+    // installs a Genesis nor certifies that native payments completed.
+    #[cfg(not(feature = "evm"))]
+    #[test]
+    fn native_only_build_requires_an_unscheduled_evm_lane_in_resolved_parameters() {
+        let args = parse(&[]);
+        let mut params = Params::from(args.network());
+        params.evm_activation_daa_score = u64::MAX;
+        validate_resolved_args(&args, &params).unwrap();
+        for at in [1, u64::MAX - 1] {
+            params.evm_activation_daa_score = at;
+            assert!(matches!(
+                validate_resolved_args(&args, &params),
+                Err(ConfigError::ConsensusStartup(reason)) if reason.contains("scheduled EVM lane")
+            ));
+        }
+        params.evm_activation_daa_score = 0;
+        assert!(matches!(validate_resolved_args(&args, &params), Err(ConfigError::EvmLaneRequiresEvmBuild(_))));
+    }
+
     /// **ADR-0152 T80: kaspad refuses testnet-11's parameters at startup** with a message naming both
     /// state versions and the binary that runs t11; testnet-12 and the default network pass.
     #[test]
