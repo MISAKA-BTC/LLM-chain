@@ -301,7 +301,9 @@ pub(crate) fn check_replay(
         if credits.insert(source, false).is_some() || old.is_some() || award.market_terminal != Some(point.block) || route.aux.get(&(TABLE, k.clone())) != Some(raw) {
             return Err(BAD);
         }
-        let fill = reopen(route, claim, &award, raw).map_err(|_| BAD)?;
+        let issuance = minimal_review::position_origin(route, claim, &award).map_err(|_| BAD)?;
+        let wallet = resolve_at_fill(route, claim, &award, issuance, Some(point.daa_score)).map_err(|_| BAD)?;
+        let fill = reopen_for(route, &award, raw, wallet).map_err(|_| BAD)?;
         check_credit(entries, i, &award, fill.before, fill.after, fill.wallet)?;
     }
     if credits.values().any(|&consumed| !consumed) {

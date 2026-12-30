@@ -116,6 +116,33 @@ pub(super) fn resolve(
     issuance: Option<minimal_review::PositionOrigin>,
 ) -> Result<Option<WalletCredit>, &'static str> {
     use crate::palw_state_v2::{fast_jobs, gc2_original_receipt as original, gc2_protocol_profile, qf1_terminal_court as court};
+    resolve_at_fill(route, claim, award, issuance, None)
+}
+
+// Only the original purchase position can supply this clock. Later
+// service payments and a current snapshot are not purchase events.
+fn check_wallet_fill_clock(
+    award: &AwardReceipt, issued: u64, valid_from: u64, daa: u64,
+) -> Result<(), &'static str> {
+    let terminal = award.market_terminal.ok_or("missing Wallet purchase block")?;
+    let immediate = terminal == award.block;
+    // Minimal retries are enqueued at issuance and advance strictly
+    // past the previous attempt. The signed upper bound is inclusive.
+    if award.gross_atoms == 0 || !(valid_from..=award.deadline).contains(&daa)
+        || (immediate && daa != issued) || (!immediate && daa <= issued)
+    {
+        return Err("Wallet POSITION purchase differs from issuance or signed purchase window");
+    }
+    Ok(())
+}
+
+pub(super) fn resolve_at_fill(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    claim: Hash64,
+    award: &AwardReceipt,
+    issuance: Option<minimal_review::PositionOrigin>,
+    fill_daa: Option<u64>,
+) -> Result<Option<WalletCredit>, &'static str> {
     const BAD: &str = "MOE3 award differs from original Job or Final beneficiary";
     if issuance.is_none() && !route.aux.contains_key(&(TABLE, [original::SOURCE_PREFIX, claim.as_byte_slice()].concat())) {
         if route.aux.contains_key(&(TABLE, [original::PREFIX, claim.as_byte_slice()].concat())) { return Err(BAD); }
@@ -146,6 +173,9 @@ pub(super) fn resolve(
     // The LP and Wallet readers can run before a full snapshot walk.
     // Reuse the issuance slot and original quote, never the retry clock.
     award.check_minimal_window(&job.quote, issued.issuance_daa)?;
+    if let Some(daa) = fill_daa {
+        check_wallet_fill_clock(award, issued.issuance_daa, job.quote.valid_from, daa)?;
+    }
     if source.reservation != award.reservation || source.subject.work_key != award.work
         || source.work.network_id != contract.network || source.work.genesis_hash != contract.genesis
         || offer.offer.review.as_ref().is_none_or(|r| r.miner_bond != award.miner)
@@ -339,6 +369,25 @@ mod tests {
     }
 
     #[test]
+    fn direct_wallet_lp_replay_requires_the_issuance_clock_or_a_later_in_window_retry() {
+        let (opening, live) = opening();
+        let fill = |block| opening.checked_fill(block, live, 0, &price(&opening, live)).unwrap().0;
+        let immediate = fill(opening.block);
+        let delayed = fill(Hash64::from_u64_word(98));
+        let check = |a: &AwardReceipt, issued, at| check_wallet_fill_clock(a, issued, 12, at);
+        assert!(check(&opening, 12, 12).is_err());
+        assert!(check(&immediate, 11, 11).is_err());
+        assert!(check(&immediate, 12, 13).is_err());
+        check(&immediate, 12, 12).unwrap();
+        assert!(check(&delayed, 9, 11).is_err());
+        assert!(check(&delayed, 12, 12).is_err());
+        assert!(check(&delayed, 14, 13).is_err());
+        check(&delayed, 9, 12).unwrap();
+        check(&delayed, 12, opening.deadline).unwrap();
+        assert!(check(&delayed, 12, opening.deadline + 1).is_err());
+    }
+
+    #[test]
     fn wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart() {
         use crate::palw_state_v2::{fast_jobs, gc2_original_receipt, qf1_terminal_court as court};
         let h = Hash64::from_u64_word;
@@ -400,6 +449,12 @@ mod tests {
         }
         let at_deadline = minimal_review::PositionOrigin { issuance_daa: award.deadline, ..origin };
         assert_eq!(resolve(&restored, claim, &award, Some(at_deadline)).unwrap().unwrap().recipient, payout);
+        let live = opening().1;
+        let retry = award.checked_fill(h(860), live, 0, &price(&award, live)).unwrap().0;
+        let inspect = |at| resolve_at_fill(&restored, claim, &retry, Some(origin), Some(at));
+        assert!(inspect(origin.issuance_daa).is_err());
+        assert_eq!(inspect(award.deadline).unwrap().unwrap().recipient, payout);
+        assert!(inspect(award.deadline + 1).is_err());
         let credit = read(&route).unwrap().unwrap();
         assert_eq!(credit.recipient, payout);
         assert_eq!(credit.ticket, original.subject.ticket);
