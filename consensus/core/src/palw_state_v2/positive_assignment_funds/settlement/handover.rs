@@ -55,6 +55,66 @@ impl<'a> Handover<'a> {
         self.assignment.is_some() || self.pending()
     }
 
+    // The native op9 writer changes only status and cursor, then writes
+    // Use, Result, ClaimIndex, optional R, Case and the original C coin.
+    // The subsequent certification writes do not own another Assignment.
+    #[inline(never)]
+    pub(super) fn bind(
+        self,
+        frame: &AssignmentJournalFrameRow,
+        entries: &[PalwDeltaEntryV2],
+    ) -> Result<AcceptedOrigin, PalwStateV2Error> {
+        if !self.assignment.zip(entries.first()).is_some_and(|(a, b)| std::ptr::eq(a, b)) {
+            return Err(mismatch());
+        }
+        let (old, new) = change(self.assignment)?;
+        let NativeRowBody::Assignment(mut a) = old else { return Err(mismatch()) };
+        let NativeRowBody::AssignmentUse(used) = fresh(entries.get(1))? else { return Err(mismatch()) };
+        let event = frame.header.origin;
+        let previous = a.last_event;
+        if a.id() != frame.header.assignment
+            || a.status != AssignmentStatusV2::Open
+            || !assignment_tx_precedes_v2(previous, event)
+            || used.assignment != a.id()
+            || used.origin != event
+            || used.binding != (AcceptedMaterial { origin: event, digest: frame.header.id() })
+        {
+            return Err(mismatch());
+        }
+        a.status = AssignmentStatusV2::Consumed { case: used.case, result: used.result };
+        a.last_event = event;
+        let NativeRowBody::Result(result) = fresh(entries.get(2))? else { return Err(mismatch()) };
+        let NativeRowBody::ClaimIndex(index) = fresh(entries.get(3))? else { return Err(mismatch()) };
+        if result.origin != event || index.case != used.case || index.result != used.result {
+            return Err(mismatch());
+        }
+        let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, .. }) = entries.get(4) else {
+            return Err(mismatch());
+        };
+        // binding_span checks the exact selected package at its own edge.
+        let at = match key_kind(key)? {
+            NativeRowKey::Case(_) => 4,
+            NativeRowKey::FundingRelayCustody {
+                purpose: misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::CaseC,
+                ..
+            } => 5,
+            _ => return Err(mismatch()),
+        };
+        let NativeRowBody::Case(case) = fresh(entries.get(at))? else { return Err(mismatch()) };
+        let NativeRowBody::Funding(funds) = fresh(entries.get(at + 1))? else { return Err(mismatch()) };
+        misaka_palw_positive_contract::rows::validate_bundle_links(&index, &result, &case, &funds).map_err(|_| mismatch())?;
+        funds.consent.validate(&result.result, &case.service, &funds.basis, event.accepted_daa).map_err(|_| mismatch())?;
+        if !crate::palw_positive_assignment_funds_v2::initial_case_state_v2(&a.bundle, &case, event)
+            || funds.current_outpoint != Some(funds.original_outpoint)
+            || funds.last_settlement.is_some()
+            || !crate::palw_positive_assignment_funds_v2::within_original_case_bounds_v2(&a.bundle, &case, &funds)
+            || new != NativeRowBody::Assignment(a)
+        {
+            return Err(mismatch());
+        }
+        Ok(previous)
+    }
+
     pub(super) fn close(
         self,
         frame: &AssignmentJournalFrameRow,
@@ -185,7 +245,9 @@ pub(in crate::palw_state_v2) fn check_join_material(
 }
 
 fn fresh(entry: Option<&PalwDeltaEntryV2>) -> Result<NativeRowBody, PalwStateV2Error> {
-    let Some(PalwDeltaEntryV2::KernelRouteRow { key, old: None, new: Some(raw), .. }) = entry else { return Err(mismatch()) };
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: None, new: Some(raw) }) = entry else {
+        return Err(mismatch());
+    };
     native(key, raw)
 }
 fn change(entry: Option<&PalwDeltaEntryV2>) -> Result<(NativeRowBody, NativeRowBody), PalwStateV2Error> {

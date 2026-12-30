@@ -253,7 +253,7 @@ pub(super) fn check_selected_frame(
             }
             return check_preceding_frame(aux, frame);
         }
-        Kind::JoinProver | Kind::MetadataReceipt => return check_preceding_frame(aux, frame),
+        Kind::BindResult | Kind::JoinProver | Kind::MetadataReceipt => return check_preceding_frame(aux, frame),
         Kind::Settlement => {}
         _ => return Ok(()),
     }
@@ -888,6 +888,7 @@ fn visit_entries(
     let mut expected_head = None;
     let mut opening = None;
     let mut join = handover::Handover::default();
+    let mut bind_at = None;
     let mut registration = None;
     let mut prior_ordinal = None;
     let mut observe = |origin: AcceptedOrigin, receipt_parent: Option<AcceptedOrigin>| {
@@ -981,6 +982,12 @@ fn visit_entries(
                 let previous = personal::payment(&entries[from..i], before, &after, entries.get(i + 1))?;
                 pending = Some((assignment, event, previous, i + 2, from));
             }
+            NativeRowKey::AssignmentUse(_) => {
+                let from = i.checked_sub(1).ok_or_else(mismatch)?;
+                if bind_at.replace(from).is_some() || opening.is_some() || pending.is_some() || start.is_some() {
+                    return Err(mismatch());
+                }
+            }
             kind @ (NativeRowKey::Assignment(_)
             | NativeRowKey::AssignmentRole { .. }
             | NativeRowKey::AssignmentProverFunding { .. }) => {
@@ -1071,11 +1078,27 @@ fn visit_entries(
                     return Err(mismatch());
                 }
                 let prior = check_frame_head(&frame, entries.get(i + 1).ok_or_else(mismatch)?)?;
+                if frame.header.kind == AssignmentJournalEventKindV2::BindResult {
+                    // The Case owner persists the op9 material. Count its
+                    // native position once, without emitting a payment.
+                    observe(frame.header.origin, None)?;
+                    let from = bind_at.take().ok_or_else(mismatch)?;
+                    if prior != Some(group.bind(&frame, &entries[from..i])?) {
+                        return Err(mismatch());
+                    }
+                    continue;
+                }
+                if bind_at.is_some() {
+                    return Err(mismatch());
+                }
                 if frame.header.kind == AssignmentJournalEventKindV2::MetadataReceipt {
                     let previous = prior.ok_or_else(mismatch)?;
                     observe(frame.header.origin, Some(previous))?;
                     crate::palw_state_v2::positive_assignment_materials::metadata::check_metadata_group(
-                        &frame, previous, entries, i.checked_sub(1).ok_or_else(mismatch)?,
+                        &frame,
+                        previous,
+                        entries,
+                        i.checked_sub(1).ok_or_else(mismatch)?,
                     )?;
                     continue;
                 }
@@ -1107,6 +1130,7 @@ fn visit_entries(
         }
     }
     if opening.is_some()
+        || bind_at.is_some()
         || expected_head.is_some()
         || join.incomplete()
         || registration.is_some()

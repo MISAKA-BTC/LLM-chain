@@ -726,6 +726,103 @@ fn three_signed_handovers_restore_each_personal_lock_in_all_six_same_daa_orders(
 }
 
 #[test]
+fn bind_result_reopens_the_original_assignment_and_case_coin_before_replaying_either_edge() {
+    use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture_for;
+    use crate::palw_positive_rows_v2::tests::signed_bundle_with_refund;
+    use misaka_palw_positive_contract::assignment::rows::AssignmentUseRow;
+    use misaka_palw_positive_contract::messages::{ClaimStatus, MinerDataStatus, WitnessStatus};
+    let (index, mut result, mut case, mut funds, ..) = signed_bundle_with_refund(1, true);
+    let (a, ..) = journal_fixture_for(funds.payer_key);
+    let payload =
+        encode_assignment_open_v2(&[1; 17], &[2, 0, 1, 0, 8, 7], [&[7; 32], &[8; 15]], AssignmentOpenLimitsV2::within_payload(1024))
+            .unwrap();
+    let opening =
+        assignment_frame_v2(a.id(), 0, Digest([0; 64]), AssignmentJournalEventKindV2::Open, a.origin, &payload, 1024).unwrap();
+    let head = opening.append_to(None, a.bundle.terms.reserve_until_daa).unwrap();
+    let event = AcceptedOrigin {
+        carrier_transaction: funds.original_outpoint.transaction,
+        accepted_tx_ordinal: a.origin.accepted_tx_ordinal + 1,
+        ..a.origin
+    };
+    result.origin = event;
+    case.last_event = event;
+    case.reservation.origin = event;
+    case.status = ClaimStatus::ResultCommitted;
+    case.miner_data = MinerDataStatus::NotRequested;
+    case.witness_status = WitnessStatus::Building;
+    case.positive_witness = None;
+    case.usage = Default::default();
+    funds.funding_origin = event;
+    funds.last_settlement = None;
+    let fits = |f: &misaka_palw_positive_contract::rows::FundingRow| {
+        crate::palw_positive_assignment_funds_v2::within_original_case_bounds_v2(&a.bundle, &case, f)
+    };
+    assert!(fits(&funds));
+    let mut late = funds.clone();
+    late.funding_origin.accepted_daa = late.consent.admission_expiry;
+    assert!(!fits(&late));
+    let mut extra = funds.clone();
+    extra.initial_locked = a.bundle.future_case.max_case_locked + 1;
+    assert!(!fits(&extra));
+    let frame =
+        assignment_frame_v2(a.id(), 1, head.last_frame, AssignmentJournalEventKindV2::BindResult, event, &[2, 0, 1, 0, 9], 1024)
+            .unwrap();
+    let tail = frame.append_to(Some(&head), head.retention_until_daa).unwrap();
+    let used = AssignmentUseRow {
+        assignment: a.id(),
+        case: index.case,
+        result: index.result,
+        origin: event,
+        binding: AcceptedMaterial { origin: event, digest: frame.header.id() },
+    };
+    let changed = AssignmentRow {
+        status: AssignmentStatusV2::Consumed { case: used.case, result: used.result },
+        last_event: event,
+        ..a.clone()
+    };
+    let delta = PalwStateDeltaV2 {
+        point: point(event),
+        entries: vec![
+            write(Some(Body::Assignment(a)), Body::Assignment(changed)),
+            write(None, Body::AssignmentUse(used)),
+            write(None, Body::Result(result)),
+            write(None, Body::ClaimIndex(index)),
+            write(None, Body::Case(case)),
+            write(None, Body::Funding(funds)),
+            write(None, Body::AssignmentJournalFrame(frame)),
+            write(Some(Body::AssignmentJournalHead(head)), Body::AssignmentJournalHead(tail)),
+        ],
+    };
+    visit_financial_controls(&delta, |_, _| panic!("binding must not emit a payment")).unwrap();
+    for i in 0..delta.entries.len() {
+        let mut broken = delta.clone();
+        broken.entries.remove(i);
+        assert!(check_delta(&broken).is_err(), "omitted op9 row {i}");
+    }
+    let mut wrong = delta.clone();
+    mutate(&mut wrong.entries[5], |r| {
+        let Body::Funding(f) = r else { panic!() };
+        f.consent.max_locked += 1;
+    });
+    assert!(check_delta(&wrong).is_err());
+    let mut wrong = delta.clone();
+    mutate(&mut wrong.entries[1], |r| {
+        let Body::AssignmentUse(u) = r else { panic!() };
+        u.binding.digest.0[0] ^= 1;
+    });
+    assert!(check_delta(&wrong).is_err());
+    let mut wrong = delta.clone();
+    wrong.point.blue_score += 1;
+    assert!(check_delta(&wrong).is_err());
+    let mut rows = PositiveAuxRowsV2::new();
+    insert(&mut rows, Body::AssignmentJournalHead(head));
+    insert(&mut rows, Body::AssignmentJournalFrame(opening));
+    check_selected_frame(&rows, &frame).unwrap();
+    rows.remove(&(KERNEL_AUX_TABLE, NativeRowKey::AssignmentJournalFrame { assignment: used.assignment, ordinal: 0 }.encode()));
+    assert!(check_selected_frame(&rows, &frame).is_err());
+}
+
+#[test]
 fn unused_close_replays_only_on_its_original_side_of_the_result_cutoff() {
     use AssignmentJournalEventKindV2::{Cancel, Expire};
     let (rows, a, _, head) = open();

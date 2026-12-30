@@ -197,7 +197,7 @@ impl Reader<'_> {
         last: AcceptedOrigin,
         cutoff: u64,
         carriers: &mut FundingCarriers,
-    ) -> Result<u64, PositiveRowErrorV2> {
+    ) -> Result<(u64, FundingRow), PositiveRowErrorV2> {
         // Only restore lacks the chronological native archive. Size scratch
         // from actual keys, never a remote usage counter or a coin amount.
         let prefix = source_prefix(u.case);
@@ -259,7 +259,7 @@ impl Reader<'_> {
             return inconsistent();
         }
         chain::check(self, u.assignment, &f, &mut debits)?;
-        Ok(frames)
+        Ok((frames, f))
     }
 
     fn visit_sources(
@@ -483,7 +483,7 @@ mod tests {
             aux.extend([write(NativeRowBody::SourceUnion(SourceUnionRow { union: event(n), ..requested(u.case, 2) }))]);
             // A later overlap does not replace either original response
             // duty or occupy its response transaction.
-            assert_eq!(check(&aux).ok(), expected);
+            assert_eq!(check(&aux).ok().map(|(frames, _)| frames), expected);
         }
         check(&aux).unwrap();
         assert!(audit(&aux, 1, u64::MAX).is_err());
@@ -532,7 +532,7 @@ mod tests {
                 &mut FundingCarriers::default(),
             )
         };
-        assert_eq!(check(next).unwrap(), 2);
+        assert_eq!(check(next).unwrap().0, 2);
         assert!(check(SourceUnionRow { union: first.union, ..next }).is_err());
         assert!(check(SourceUnionRow { kind: SourceKind::ArtifactInventory, ..first }).is_err());
         let mut moved = next;
@@ -640,7 +640,7 @@ mod tests {
             insert(&mut aux, NativeRowBody::SourceUnion(SourceUnionRow { union: event(n), ..requested(u.case, 5) }));
             // One original request, five responses and four spends.
             // Only a distinct overlapping request adds another frame.
-            assert_eq!(check(&aux).ok(), expected);
+            assert_eq!(check(&aux).ok().map(|(frames, _)| frames), expected);
         }
         // An otherwise connected chain must end inside this Case journal.
         assert!(at(&aux, event(59).origin).is_err());

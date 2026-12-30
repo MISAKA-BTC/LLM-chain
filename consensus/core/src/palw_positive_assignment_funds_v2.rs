@@ -111,6 +111,45 @@ pub fn assignment_refund_before_v2(retention: u64, window: u64, reserved: u64) -
     retention.checked_add(window).filter(|&end| end > retention && end <= reserved)
 }
 
+/// Only the op9 birth image is checked here. A snapshot may already
+/// contain later service, witness and Court decisions.
+pub(crate) fn initial_case_state_v2(
+    bundle: &AssignmentAdmissionBundleV2,
+    case: &misaka_palw_positive_contract::rows::CaseRow,
+    origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> bool {
+    use misaka_palw_positive_contract::messages::{ClaimStatus, MinerDataStatus, WitnessStatus};
+    case.last_event == origin
+        && case.status == ClaimStatus::ResultCommitted
+        && case.miner_data == MinerDataStatus::NotRequested
+        && case.witness_status == WitnessStatus::Building
+        && case.positive_witness.is_none()
+        && case.usage == Default::default()
+        && case.unresolved_fraud == 0
+        && case.maturity_daa >= origin.accepted_daa
+        && case.maturity_daa < bundle.terms.reserve_until_daa
+}
+
+/// Reopen the bounds countersigned at Open against the initial C output,
+/// never against a later, smaller continuation or a current policy.
+pub(crate) fn within_original_case_bounds_v2(
+    bundle: &AssignmentAdmissionBundleV2,
+    case: &misaka_palw_positive_contract::rows::CaseRow,
+    funds: &misaka_palw_positive_contract::rows::FundingRow,
+) -> bool {
+    let future = &bundle.future_case;
+    funds.consent.payer == future.payer
+        && funds.consent.refund_payload == future.refund_payload
+        && funds.basis.required_fee <= future.max_case_fee
+        && funds.basis.required_capital <= future.max_case_capital
+        && funds.initial_locked <= future.max_case_locked
+        && funds.consent.max_locked <= future.max_case_locked
+        && funds.consent.max_fees <= future.max_case_fee
+        && funds.funding_origin.accepted_daa < funds.consent.admission_expiry
+        && funds.consent.admission_expiry <= future.case_admission_before_daa
+        && case.service.deadline <= future.service_before_daa
+}
+
 /// Outer clock shared by live admission, refund and historical replay.
 /// The actual signed cancellation may end earlier. Its two signatures
 /// and the exact earlier cutoff remain mandatory at native verification.

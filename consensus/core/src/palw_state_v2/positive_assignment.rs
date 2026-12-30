@@ -952,10 +952,7 @@ impl TransitionBuilder<'_> {
         use crate::palw_positive_court_v2::coordinator::assignment_body::{
             AssignedResultPayloadV2, scan_assignment_body_v2, scan_assignment_continuation_id_v2,
         };
-        use misaka_palw_positive_contract::{
-            messages::{ClaimStatus, MinerDataStatus, WitnessStatus},
-            rows::{AcceptedMaterial, AggregateUsage},
-        };
+        use misaka_palw_positive_contract::rows::AcceptedMaterial;
 
         let AssignedCaseInstallV2 { material, expected_assignment, bundle: plan } = install;
         let expected = &expected_assignment;
@@ -988,15 +985,7 @@ impl TransitionBuilder<'_> {
         if self.assignment_row_v2(id)?.as_ref() != Some(expected)
             || expected.status != AssignmentStatusV2::Open
             || ctx.daa_score >= expected.bundle.terms.result_before_daa
-            || plan.case.last_event != origin
-            || plan.case.status != ClaimStatus::ResultCommitted
-            || plan.case.miner_data != MinerDataStatus::NotRequested
-            || plan.case.witness_status != WitnessStatus::Building
-            || plan.case.positive_witness.is_some()
-            || plan.case.usage != AggregateUsage::default()
-            || plan.case.unresolved_fraud != 0
-            || plan.case.maturity_daa < origin.accepted_daa
-            || plan.case.maturity_daa >= expected.bundle.terms.reserve_until_daa
+            || !crate::palw_positive_assignment_funds_v2::initial_case_state_v2(&expected.bundle, &plan.case, origin)
             || plan.result.policy != expected.positive_policy
             || plan.result.fired_fork != expected.fired_rules
             || plan.result.dependencies != expected.dependencies
@@ -1010,14 +999,7 @@ impl TransitionBuilder<'_> {
         // above pins both signatures. Reopen the original A payer below.
         validate_bundle_links(&plan.index, &plan.result, &plan.case, &plan.funding).map_err(refusal)?;
         super::positive_assignment_case::reject_legacy_aliases(&self.state, expected, &plan.result.result)?;
-        let future = expected.bundle.future_case;
-        if plan.funding.consent.payer != future.payer
-            || plan.funding.consent.refund_payload != future.refund_payload
-            || plan.funding.basis.required_fee > future.max_case_fee
-            || plan.funding.basis.required_capital > future.max_case_capital
-            || plan.funding.initial_locked > future.max_case_locked
-            || ctx.daa_score >= future.case_admission_before_daa
-        {
+        if !crate::palw_positive_assignment_funds_v2::within_original_case_bounds_v2(&expected.bundle, &plan.case, &plan.funding) {
             return Err(refusal("C exceeds original signed future-Case bounds"));
         }
         for key in [

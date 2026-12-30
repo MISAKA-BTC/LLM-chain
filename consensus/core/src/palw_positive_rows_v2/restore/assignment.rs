@@ -555,8 +555,11 @@ impl Reader<'_> {
         }
         same_block_event_order_v2(&assignment.origin, &row.origin, true)?;
         let cutoff = case.service.deadline.min(assignment.source_consent.service_before_daa);
-        let source_frames =
+        let (source_frames, original) =
             self.assigned_source_payments(row, principal(&assignment.worker_key), case.usage.fee, case.last_event, cutoff, carriers)?;
+        if !crate::palw_positive_assignment_funds_v2::within_original_case_bounds_v2(&assignment.bundle, &case, &original) {
+            return inconsistent();
+        }
         check_case_journal_floor(self.journal(row.case)?.sequence, source_frames, case.usage.witness_attempts)?;
         let prefix = NativeRowKey::AssignmentJournalFrame { assignment: row.assignment, ordinal: 0 }.encode();
         let prefix = &prefix[..prefix.len() - 8];
