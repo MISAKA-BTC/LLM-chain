@@ -88,13 +88,7 @@ impl<'a> Live<'a> {
         };
         let through = self.suffix[..count].last().map_or(self.mandatory, |edge| edge.block);
         later.check_paid(self.rows.payouts, &mut payout)?;
-        check_required_locks(
-            self.rows,
-            |block| self.index.get(&block).is_none_or(|&i| i < count),
-            lock,
-            payout,
-            |id, locked, receipt| later.record(through, id, locked, receipt),
-        )
+        later.check_locks(self.rows, through, |block| self.index.get(&block).is_none_or(|&i| i < count), lock, payout)
     }
 }
 
@@ -205,14 +199,56 @@ fn a_changed_writer_cut_rechecks_pending_payouts_on_both_sides_of_a_fork() {
         selected,
         |_| panic!(),
         |id| {
-            assert_eq!(id, first.request.id()?);
-            Ok(Some(settled))
+            if id == first.request.id()? {
+                return Ok(Some(settled));
+            }
+            assert_eq!(id, second.request.id()?);
+            Ok(None)
         },
     )
     .unwrap();
     assert!(live.verify(selected, |_| panic!(), |_| Ok(Some(v2::LockRow { fee: first.fee + 1, ..first }))).is_err());
     assert!(live.verify(|_| Ok(true), |_| panic!(), |_| Ok(Some(settled))).is_err());
-    live.verify(|_| Ok(false), |_| panic!(), |_| panic!()).unwrap();
+    live.verify(|_| Ok(false), |_| panic!(), |_| Ok(None)).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn recovered_writer_counts_reaccepted_requests_once_and_rejects_reused_transactions_or_fees() {
+    let h = Hash64::from_u64_word;
+    let (first, receipt) = payout_fixture();
+    let second = v2::LockRow { request: v2::Request { nonce: 2, source: h(77), ..first.request }, ..first };
+    let live = Live {
+        reviewed: points_fixture(reviewed_fixture()),
+        rows: External { locks: &[], payouts: &[first, second] },
+        last_paid: None,
+        mandatory: h(75),
+        suffix: &[Edge { parent: h(75), block: first.block, coinbase: h(76), drain: &[] }],
+        index: BTreeMap::from([(first.block, 0)]),
+    };
+    let replacement = v2::LockRow { block: h(80), intent_tx: h(81), fee: first.fee + 1, paid: Some(receipt), ..first };
+    let verify = |selected, other| {
+        live.verify(
+            |_| Ok(selected),
+            |_| panic!(),
+            |id| {
+                if id == first.request.id()? {
+                    return Ok(Some(replacement));
+                }
+                assert_eq!(id, second.request.id()?);
+                Ok(Some(v2::LockRow { block: h(80), intent_tx: h(82), paid: Some(other), ..second }))
+            },
+        )
+    };
+    let next = v2::Payment { tx: h(83), fee_index: receipt.fee_index + 1, ..receipt };
+    assert_eq!(verify(false, next).unwrap().receipts.len(), 2);
+    assert!(verify(false, v2::Payment { tx: receipt.tx, ..next }).is_err());
+    assert!(verify(false, v2::Payment { fee_index: receipt.fee_index, ..next }).is_err());
+    assert!(verify(true, next).is_err());
+    assert_eq!(
+        live.verify(|_| Ok(false), |_| panic!(), |_| Err(io::ErrorKind::WouldBlock.into())).err().unwrap().kind(),
+        io::ErrorKind::WouldBlock
+    );
 }
 
 #[cfg(test)]

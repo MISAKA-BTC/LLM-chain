@@ -97,9 +97,23 @@ impl<'a> Settlements<'a> {
         // An obligation still pending at the last shared point can
         // settle beyond every archived export. Reopen the actual payment
         // block even if it is not an edge of any reviewed generation.
-        for &(_, paid) in &self.later {
-            if wanted.remove(&paid) {
-                groups.insert(paid, Requests::new());
+        for &(_, event) in &self.later {
+            if wanted.remove(&event) {
+                groups.insert(event, Requests::new());
+            }
+        }
+        // A reaccepted reservation follows the common cut. Its signature
+        // must follow that new reservation, even when the old export
+        // contains no edge for the new branch.
+        for (&id, lock) in &self.reaccepted {
+            let (receipt, _) = self.receipts.get(&id).ok_or_else(|| invalid("missing reaccepted payout receipt"))?;
+            if wanted.remove(&receipt.prefix.block) {
+                groups.insert(receipt.prefix.block, Requests::new());
+            }
+            for block in [receipt.prefix.block, receipt.block] {
+                if let Some(group) = groups.get_mut(&block) {
+                    group.insert(id, (lock, receipt));
+                }
             }
         }
         // A signature can predate the retained history. For an unknown
@@ -206,6 +220,63 @@ impl<'a> Settlements<'a> {
 mod tests {
     use super::super::super::super::tests::local;
     use super::*;
+
+    #[test]
+    fn reaccepted_payout_after_a_detached_export_opens_only_the_new_lock_and_its_actual_receipt() {
+        let h = Hash64::from_u64_word;
+        let (archived, receipt) = payout_fixture();
+        let id = archived.request.id().unwrap();
+        let replacement = v2::LockRow { block: h(80), intent_tx: h(81), fee: archived.fee + 1, ..archived };
+        let paid = v2::LockRow { paid: Some(receipt), ..replacement };
+        let through = h(82);
+        let tip = h(83);
+        let rows = [archived];
+        let origins = [Inherited::Displaced { rows: External { locks: &[], payouts: &rows }, selected: BTreeSet::new(), through }];
+        let collect = |row| {
+            let mut ledger = Settlements::default();
+            ledger.snapshots.insert(h(87), Snapshot { block: h(87), daa: 14, rows: &rows });
+            origins[0].inspect(
+                |_| panic!(),
+                |observed| {
+                    assert_eq!(observed, id);
+                    Ok(row)
+                },
+                &mut ledger,
+            )?;
+            Ok::<_, io::Error>(ledger)
+        };
+        collect(None).unwrap().confirm(tip, |_, _| panic!()).unwrap();
+        assert!(collect(Some(archived)).is_err());
+        let pending = collect(Some(replacement)).unwrap();
+        assert!(pending.receipts.is_empty());
+        pending.confirm(tip, |a, b| Ok([(through, replacement.block), (replacement.block, tip)].contains(&(a, b)))).unwrap();
+        let open = collect(Some(paid)).unwrap();
+        let plan = open.plan(&origins, |_, _| panic!()).unwrap();
+        assert_eq!(plan.len(), 2);
+        let prefix = receipt.prefix;
+        let check =
+            |row| check_opening(prefix.block, &plan[&prefix.block], prefix.block, prefix.root, replacement.daa + 1, |_| Ok(Some(row)));
+        check(replacement).unwrap();
+        assert!(check(archived).is_err());
+        assert!(check(paid).is_err());
+        check_opening(receipt.block, &plan[&receipt.block], receipt.block, h(85), receipt.daa, |_| Ok(Some(paid))).unwrap();
+        for edge in [
+            (through, replacement.block),
+            (replacement.block, tip),
+            (replacement.block, prefix.block),
+            (prefix.block, receipt.block),
+            (receipt.block, tip),
+        ] {
+            assert!(collect(Some(paid)).unwrap().confirm(tip, |a, b| Ok((a, b) != edge)).is_err());
+        }
+
+        let verified = collect(Some(paid)).unwrap().reopened(tip, BTreeMap::new(), |_, _| Ok(true)).unwrap();
+        assert!(verified.pending.contains(&id));
+        assert_eq!(verified.later.get(&id), Some(&(receipt, replacement.daa)));
+        verified.check(&collect(Some(paid)).unwrap(), tip, |_, _| panic!()).unwrap();
+        assert!(verified.check(&collect(None).unwrap(), tip, |_, _| Ok(true)).is_err());
+        verified.check(&collect(None).unwrap(), tip, |_, _| Ok(false)).unwrap();
+    }
 
     #[test]
     fn intermediate_signed_point_reopens_one_exact_pending_lock_per_payment_across_generations() {

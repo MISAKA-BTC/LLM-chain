@@ -751,6 +751,9 @@ pub(super) struct Settlements<'a> {
     prior_roots: BTreeMap<Hash64, Hash64>,
     replayed: Vec<&'a [Edge<'a>]>,
     later: BTreeSet<(Hash64, Hash64)>,
+    // A detached reservation is never itself required on the new branch.
+    // Keep the selected replacements for the exact signed-point replay.
+    reaccepted: BTreeMap<Hash64, v2::LockRow>,
     signed: BTreeSet<(Hash64, Hash64)>,
     roots: BTreeMap<Hash64, Hash64>,
     receipts: BTreeMap<Hash64, (v2::Payment, u64)>,
@@ -845,14 +848,14 @@ impl<'a> Settlements<'a> {
         tip: Hash64,
         mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
     ) -> io::Result<BTreeMap<Hash64, Hash64>> {
-        for (through, paid) in self.later {
-            if [through, paid, tip].contains(&Hash64::default())
+        for (through, event) in self.later {
+            if [through, event, tip].contains(&Hash64::default())
                 || through == tip
-                || through == paid
-                || !accepted(through, paid)?
-                || (paid != tip && !accepted(paid, tip)?)
+                || through == event
+                || !accepted(through, event)?
+                || (event != tip && !accepted(event, tip)?)
             {
-                return Err(invalid("later payment does not follow the selected unpaid recovery prefix"));
+                return Err(invalid("later reservation or payment does not follow the selected recovery prefix"));
             }
         }
         for (from, to) in self.signed {
@@ -978,13 +981,7 @@ impl Inherited<'_> {
             Self::Displaced { rows, selected, through } => (*rows, *through, Some(selected)),
         };
         later.check_paid(rows.payouts, &mut payout)?;
-        check_required_locks(
-            rows,
-            |block| selected.is_none_or(|blocks| blocks.contains(&block)),
-            lock,
-            payout,
-            |id, locked, receipt| later.record(through, id, locked, receipt),
-        )
+        later.check_locks(rows, through, |block| selected.is_none_or(|blocks| blocks.contains(&block)), lock, payout)
     }
 }
 
@@ -1002,28 +999,50 @@ fn check_selected_locks(
     )
 }
 
-fn check_required_locks(
-    rows: External<'_>,
-    selected: impl Fn(Hash64) -> bool,
-    mut lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
-    mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
-    mut settled: impl FnMut(Hash64, &v2::LockRow, v2::Payment) -> io::Result<()>,
-) -> io::Result<()> {
-    for prior in rows.locks.iter().filter(|row| selected(row.block)) {
-        if lock(prior.request.id()?)?.as_ref() != Some(prior) {
-            return Err(invalid("selected recovery prefix lost a V1 lock"));
+impl Settlements<'_> {
+    fn check_locks(
+        &mut self,
+        rows: External<'_>,
+        through: Hash64,
+        selected: impl Fn(Hash64) -> bool,
+        mut lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
+        mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
+    ) -> io::Result<()> {
+        for prior in rows.locks.iter().filter(|row| selected(row.block)) {
+            if lock(prior.request.id()?)?.as_ref() != Some(prior) {
+                return Err(invalid("selected recovery prefix lost a V1 lock"));
+            }
         }
-    }
-    for prior in rows.payouts.iter().filter(|row| row.paid.is_none() && selected(row.block)) {
-        let id = prior.request.id()?;
-        let current = payout(id)?
-            .filter(|row| preserved(prior, row))
-            .ok_or_else(|| invalid("selected recovery prefix lost or changed a pending payout"))?;
-        if let Some(receipt) = current.paid {
-            settled(id, prior, receipt)?;
+        for prior in rows.payouts.iter().filter(|row| row.paid.is_none()) {
+            let id = prior.request.id()?;
+            let current = payout(id)?;
+            if selected(prior.block) {
+                let row = current
+                    .filter(|row| preserved(prior, row))
+                    .ok_or_else(|| invalid("selected recovery prefix lost or changed a pending payout"))?;
+                if let Some(receipt) = row.paid {
+                    self.record(through, id, prior, receipt)?;
+                }
+                continue;
+            }
+            // Only look up the same request in the selected state. Absence
+            // is valid. If reaccepted, the new lock must follow the shared
+            // history and may have a different fee and intent transaction.
+            let Some(row) = current else { continue };
+            if row.request != prior.request || row.block == prior.block {
+                return Err(invalid("replacement payout still refers to a detached lock or another request"));
+            }
+            self.later.insert((through, row.block));
+            if let Some(receipt) = row.paid {
+                let pending = v2::LockRow { paid: None, ..row };
+                if *self.reaccepted.entry(id).or_insert(pending) != pending {
+                    return Err(invalid("conflicting reaccepted payout reservations on one selection"));
+                }
+                self.record(through, id, &pending, receipt)?;
+            }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 fn preserved(old: &v2::LockRow, next: &v2::LockRow) -> bool {
@@ -1172,7 +1191,16 @@ fn displaced_export_keeps_pending_locks_only_on_the_replayed_prefix_and_allows_l
     let (lock, receipt) = payout_fixture();
     let legacy = legacy_fixture(lock);
     let rows = External { locks: &[legacy], payouts: &[lock] };
-    check_selected_locks(rows, &BTreeSet::new(), |_| panic!("orphan V1 lock"), |_| panic!("orphan pending payout")).unwrap();
+    check_selected_locks(
+        rows,
+        &BTreeSet::new(),
+        |_| panic!("orphan V1 lock"),
+        |id| {
+            assert_eq!(id, lock.request.id()?);
+            Ok(None)
+        },
+    )
+    .unwrap();
     let h = Hash64::from_u64_word;
     let edges = [
         Edge { parent: h(10), block: lock.block, coinbase: h(40), drain: &[] },
