@@ -3327,6 +3327,8 @@ enum PalwCmd {
         /// Prepare one unsigned Case payment payload using selected history. Does not sign or send.
         #[arg(long, conflicts_with = "amounts_only")]
         payment_candidate: bool,
+        #[command(flatten)]
+        relay: positive_source::RelayOptions,
     },
     /// Export the local service-income read rules as JSON for Wallet or RpcClient.
     /// Pin this contract in the application. It grants no spending authority.
@@ -5719,10 +5721,10 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::PositionHoldings { model, owner, bond, claim }) =>
             Box::pin(async move { palw_position::holdings(ctx, model, owner, bond.as_deref(), claim).await }),
         Command::Palw(PalwCmd::PositiveSourcePayment {
-            request, result, unit, next_unpaid, json, amounts_only, service_costs, payment_candidate,
+            request, result, unit, next_unpaid, json, amounts_only, service_costs, payment_candidate, relay,
         }) => {
             let exact = if next_unpaid { None } else { request.zip(unit) };
-            Box::pin(positive_source::read(ctx, result, exact, json, amounts_only, service_costs, payment_candidate))
+            Box::pin(positive_source::read(ctx, result, exact, json, amounts_only, service_costs, payment_candidate, relay))
         }
         Command::Palw(PalwCmd::ServiceIncomeContract) => Box::pin(palw_position::service_income_contract(ctx)),
         Command::Palw(PalwCmd::ServiceIncome { claim, recipient, successor }) =>

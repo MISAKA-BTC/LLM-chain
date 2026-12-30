@@ -24,6 +24,7 @@ fn unavailable() -> io::Error {
 pub(super) enum FeeSource<'a> {
     Pinned((TransactionOutpoint, &'a UtxoEntry, u64)),
     Discover(Hash64, u64),
+    CasePayer(Option<TransactionOutpoint>, u64),
     Reopen(Hash64, TransactionOutpoint, u64),
 }
 
@@ -142,14 +143,14 @@ impl FeeSource<'_> {
                 Self::Pinned((p, entry, n)) => {
                     distinct(*p) && *n <= entry.amount && p2pkh_mldsa87_payload(&entry.script_public_key).is_some()
                 }
-                Self::Reopen(_, p, _) => distinct(*p),
-                Self::Discover(_, _) => true,
+                Self::Reopen(_, p, _) | Self::CasePayer(Some(p), _) => distinct(*p),
+                Self::Discover(_, _) | Self::CasePayer(None, _) => true,
             }
     }
 
     fn amount(&self) -> u64 {
         match self {
-            Self::Pinned((_, _, n)) | Self::Discover(_, n) | Self::Reopen(_, _, n) => *n,
+            Self::Pinned((_, _, n)) | Self::Discover(_, n) | Self::Reopen(_, _, n) | Self::CasePayer(_, n) => *n,
         }
     }
 
@@ -160,21 +161,23 @@ impl FeeSource<'_> {
         report: &Observation,
         candidate: &PaymentCandidate,
         current: &Transaction,
+        payer: &[u8; PUBKEY_BYTES],
     ) -> io::Result<Coin> {
         let s = report.status.as_ref().map_err(|_| held())?;
         let policy = Policy { params, candidate, current, original: s.original, now: s.close.now_daa, fee: self.amount() };
-        match self {
+        let (owner, point) = match self {
             Self::Pinned((point, entry, _)) => {
                 let owner = p2pkh_mldsa87_payload(&entry.script_public_key).ok_or_else(unavailable)?;
                 same_coin(entry, selected_fee_coin(client, report, point).await?)?;
-                policy.quote(point, entry.clone(), owner).ok_or_else(unavailable)
+                return policy.quote(point, entry.clone(), owner).ok_or_else(unavailable);
             }
-            Self::Reopen(owner, point, _) => {
-                let entry = selected_fee_coin(client, report, point).await?.ok_or_else(unavailable)?;
-                policy.quote(point, entry, owner).ok_or_else(unavailable)
-            }
-            Self::Discover(owner, _) => discover(client, report, &policy, owner).await,
-        }
+            Self::CasePayer(point, _) => (blake2b_512_address_payload(payer), point),
+            Self::Reopen(owner, point, _) => (owner, Some(point)),
+            Self::Discover(owner, _) => (owner, None),
+        };
+        let Some(point) = point else { return discover(client, report, &policy, owner).await };
+        let entry = selected_fee_coin(client, report, point).await?.ok_or_else(unavailable)?;
+        policy.quote(point, entry, owner).ok_or_else(unavailable)
     }
 }
 

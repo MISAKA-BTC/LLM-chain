@@ -124,12 +124,74 @@ fn check_deposit(input: &CaseRelayInputsV2, tx: &Transaction, limits: Assignment
     Ok(())
 }
 
+// Use the original exclusive refund deadline. Limit registration and
+// funding by the live fence without extending service or refund rights.
+// Custody covers that entire deadline plus the adopted rollback margin.
+fn payer_window(
+    now: u64,
+    refund_before: u64,
+    registration: u64,
+    funding: u64,
+    custody: u64,
+    margin: u64,
+    cap: u64,
+) -> io::Result<CaseRelayWindow> {
+    let remaining = refund_before.checked_sub(now).ok_or_else(held)?;
+    let until = refund_before.checked_add(margin).ok_or_else(held)?;
+    if cap == 0
+        || cap == u64::MAX
+        || remaining == 0
+        || registration == 0
+        || funding == 0
+        || margin == 0
+        || until == u64::MAX
+        || until - now > custody
+    {
+        return Err(held());
+    }
+    let admission = funding.min(remaining);
+    Ok(CaseRelayWindow {
+        registration_daa: now,
+        register_before_daa: now + registration.min(admission),
+        funding_admission_before_daa: now + admission,
+        custody_until_daa: until,
+        max_metadata_fee: cap,
+    })
+}
+
 enum Request {
     Prepare(CaseRelayWindow),
+    Automatic(u64),
     Reopen(Option<TransactionOutpoint>),
 }
 
 impl PaymentCandidate {
+    /// Use the original payer's native address. Only the op12 fee and
+    /// a finite metadata cap are proposed; no authority to sign or pay.
+    pub async fn plan_selected_payer_relay(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+        fee: u64,
+        metadata_cap: u64,
+    ) -> io::Result<CaseRelayPlan> {
+        self.selected_relay(client, params, report, Request::Automatic(metadata_cap), FeeSource::CasePayer(None, fee)).await
+    }
+
+    /// Rebuild a previously registered plan without a new time window or
+    /// another coin from the payer's index.
+    pub async fn resume_selected_payer_relay(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+        fee: u64,
+        point: TransactionOutpoint,
+    ) -> io::Result<CaseRelayPlan> {
+        self.selected_relay(client, params, report, Request::Reopen(None), FeeSource::CasePayer(Some(point), fee)).await
+    }
+
     /// Fetch the selected Open, bound rows, original deposit and partial
     /// spends from the operator's node, then use the ordinary R2 planner.
     pub async fn prepare_selected_case_relay(
@@ -183,6 +245,7 @@ impl PaymentCandidate {
                 window.check_fresh(s.close.now_daa)?;
                 None
             }
+            Request::Automatic(_) => None,
             Request::Reopen(point) => *point,
         };
         let input = selected_relay_inputs(client, report, known).await?;
@@ -248,6 +311,25 @@ impl PaymentCandidate {
             schedule.source_preparation_read_work_v2(bytes).map_err(|_| capacity())?.checked_mul(copies).ok_or_else(capacity)?,
             0,
         )?;
+        let window = match request {
+            Request::Automatic(cap) => {
+                let at = s.close.now_daa;
+                let fence = params.palw_positive_funding_relay_v2_at(at).ok_or_else(held)?;
+                let deadline = open.relay_open().ok_or_else(held)?.refund_before_daa();
+                let p = &fence.policy;
+                Some(payer_window(
+                    at,
+                    deadline,
+                    p.register_window_daa,
+                    p.funding_window_daa,
+                    p.custody_window_daa,
+                    p.rollback_margin_daa,
+                    cap,
+                )?)
+            }
+            Request::Prepare(window) => Some(window),
+            Request::Reopen(_) => None,
+        };
         drop(open);
         let mut prior_spends = Vec::new();
         prior_spends.try_reserve_exact(count).map_err(|_| capacity())?;
@@ -290,11 +372,11 @@ impl PaymentCandidate {
             prior_spends: &prior_spends,
         };
         let current = prior_spends.last().unwrap_or(&deposit);
-        let coin = fee.resolve(client, params, report, self, current).await?;
+        let coin = fee.resolve(client, params, report, self, current, &f.payer_key).await?;
         let external_fee = (coin.point, &coin.entry, coin.fee);
-        let plan = match request {
-            Request::Prepare(window) => self.prepare_case_relay(client, params, report, &archive, window, external_fee).await,
-            Request::Reopen(_) => {
+        let plan = match window {
+            Some(window) => self.prepare_case_relay(client, params, report, &archive, window, external_fee).await,
+            None => {
                 let pending = if let Some(pending) = input.pending {
                     pending
                 } else {
@@ -325,6 +407,11 @@ impl PaymentCandidate {
 }
 
 impl CaseRelayPlan {
+    /// Only valid for plans whose external fee coin belongs to the C payer.
+    pub fn payer_fee_coin(&self) -> io::Result<(TransactionOutpoint, &UtxoEntry, u64)> {
+        self.fee_coin_for_signer(&self.key)
+    }
+
     /// Recheck the selected, still pending pair without replacing the
     /// planned transaction or the caller's external fee selection.
     pub async fn check_selected_registration(
@@ -365,6 +452,21 @@ mod tests {
         identity::{CaseId, Digest},
         rows::AcceptedMaterial,
     };
+
+    #[test]
+    fn payer_relay_window_keeps_the_original_refund_and_bounds_both_admission_clocks() {
+        let w = payer_window(20, 80, 6, 24, 64, 4, 700).unwrap();
+        assert_eq!(
+            (w.registration_daa, w.register_before_daa, w.funding_admission_before_daa, w.custody_until_daa, w.max_metadata_fee),
+            (20, 26, 44, 84, 700)
+        );
+        let w = payer_window(72, 80, 20, 18, 12, 4, 700).unwrap();
+        assert_eq!((w.register_before_daa, w.funding_admission_before_daa, w.custody_until_daa), (80, 80, 84));
+        assert!(payer_window(80, 80, 6, 24, 64, 4, 700).is_err());
+        assert!(payer_window(20, 80, 6, 24, 63, 4, 700).is_err());
+        assert!(payer_window(20, 80, 6, 24, 64, 4, u64::MAX).is_err());
+        assert!(payer_window(20, u64::MAX - 3, 6, 24, u64::MAX, 4, 700).is_err());
+    }
 
     fn at(n: u32) -> AcceptedOrigin {
         AcceptedOrigin {
