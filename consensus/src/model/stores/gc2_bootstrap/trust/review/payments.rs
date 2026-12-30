@@ -75,14 +75,33 @@ impl<'a> Opening<'a> {
         Ok(Inherited::Displaced { rows: installed, selected, through: last })
     }
 
-    // Two exports of the same corrected release can diverge above the
-    // protected point. Compare what each says about their common history,
-    // including an older export that ends exactly at the join.
+    // A later recovery can start at our corrected pin, inside our
+    // physical export. Align both lists there before looking for the
+    // fork. Neither export has to be the currently selected one.
     fn shared_history(self, other: Self, anchor: Hash64) -> io::Result<()> {
-        let common = self.payments.iter().zip(other.payments).take_while(|(a, b)| a == b).count();
         let prior = self.payments.first().map_or(anchor, |edge| edge.parent);
-        let (left, removed) = self.split_export(prior, anchor, common)?;
-        let (right, displaced) = other.split_export(prior, anchor, common)?;
+        let successor = self.key.corrected == other.key.old;
+        let start = if successor { anchor_boundary(prior, anchor, self.payments)? } else { 0 };
+        let common = self.payments[start..].iter().zip(other.payments).take_while(|(a, b)| a == b).count();
+        let (left, removed) = self.split_export(prior, anchor, start + common)?;
+        let (right, displaced) = if successor {
+            let export = other.payments.last().map_or(anchor, |edge| edge.block);
+            let path = through_export(anchor, anchor, export, other.payments, |_| Ok(()), || {})?;
+            if self.payments[..start].iter().any(|edge| path.contains_key(&edge.parent)) {
+                return Err(invalid("successor payment history revisits a block before its protected origin"));
+            }
+            // Compare only the terminal inventory here. The successor's
+            // own approval and replay still have to establish its pin.
+            let rows = match other.exported_external {
+                None => other.corrected_external,
+                Some((block, rows)) if block == export && export != anchor => rows,
+                _ => return Err(invalid("successor external obligations belong to a different export")),
+            };
+            let tail = path.into_iter().filter_map(|(block, position)| (position > common).then_some(block)).collect();
+            (rows, tail)
+        } else {
+            other.split_export(prior, anchor, common)?
+        };
         // An accepted child fixes its direct parent, coinbase and ordered
         // drain. A changed edge or a later rejoin is a disagreement even
         // when one of the two physical exports is no longer selected.
@@ -91,7 +110,7 @@ impl<'a> Opening<'a> {
         }
         // The first two children can have different coinbases, but
         // neither can change the payable queue of their common parent.
-        if let (Some(a), Some(b)) = (self.payments.get(common), other.payments.get(common))
+        if let (Some(a), Some(b)) = (self.payments.get(start + common), other.payments.get(common))
             && a.drain != b.drain
         {
             return Err(invalid("recovery branches disagree on the first drain after their common parent"));
@@ -214,6 +233,14 @@ fn reconcile<'a>(rows: &[Opening<'a>], opening: Opening<'a>, anchor: Hash64) -> 
             if (pin == key.old && accounts != other.prior_external) || (pin == key.corrected && accounts != other.corrected_external) {
                 return Err(invalid("conflicting external payment originals for one protected anchor"));
             }
+        }
+        // Check a consecutive pair in chronological order regardless
+        // of which release is being reopened or which table row came first.
+        if requested.corrected == key.old {
+            opening.shared_history(*other, anchor)?;
+        } else if key.corrected == requested.old {
+            let previous = opening.payments.first().map_or(anchor, |edge| edge.parent);
+            other.shared_history(opening, previous)?;
         }
         if (key.old, key.corrected) != (requested.old, requested.corrected) || key.record_sha256 == requested.record_sha256 {
             continue;
@@ -1601,6 +1628,74 @@ fn independent_recoveries_must_agree_on_every_shared_protected_payment_point() {
         assert!(lookup(&[first, conflict], first.key, h(8)).is_err());
         assert!(lookup(&[first, conflict], conflict.key, h(8)).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn consecutive_recoveries_reconcile_the_previous_export_from_the_shared_pin_in_both_directions() {
+    fn check_pair(first: Opening<'_>, next: Opening<'_>, anchor: Hash64, corrected: Hash64, expected: bool) {
+        for rows in [[first, next], [next, first]] {
+            assert_eq!(lookup(&rows, first.key, anchor).is_ok(), expected);
+            assert_eq!(lookup(&rows, next.key, corrected).is_ok(), expected);
+        }
+    }
+
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let pending = [lock];
+    let paid = [v2::LockRow { paid: Some(receipt), ..lock }];
+    let empty = External { locks: &[], payouts: &[] };
+    let reserved = External { locks: &[], payouts: &pending };
+    let settled = External { locks: &[], payouts: &paid };
+    let drain = [(h(50), PalwPayoutV2 { payload: h(51), amount: 10 })];
+    let pin = Edge { parent: h(10), block: lock.block, coinbase: h(21), drain: &[] };
+    let signed = Edge { parent: pin.block, block: receipt.prefix.block, coinbase: h(22), drain: &[] };
+    let payout = Edge { parent: signed.block, block: receipt.block, coinbase: h(23), drain: &[] };
+    let child = Edge { parent: payout.block, block: h(17), coinbase: h(24), drain: &drain };
+    let fork = Edge { block: h(18), coinbase: h(25), ..child };
+    let path = [pin, signed, payout, child];
+    let branch = [signed, payout, fork];
+    let first = Opening {
+        key: Binding { old: h(31), corrected: h(32), record_sha256: "first", generation_sha256: "a", commitment: h(41) },
+        verifier: None,
+        payments: &path,
+        prior_external: empty,
+        corrected_external: reserved,
+        exported_external: Some((child.block, settled)),
+    };
+    let next = Opening {
+        key: Binding { old: h(32), corrected: h(33), record_sha256: "next", generation_sha256: "b", commitment: h(42) },
+        verifier: None,
+        payments: &branch,
+        prior_external: reserved,
+        corrected_external: settled,
+        exported_external: None,
+    };
+    // Reopening the successor cannot use its complete snapshot to
+    // replace a missing previous export. Retry against the restored pair.
+    let missing = Opening { exported_external: None, ..first };
+    for (key, anchor) in [(first.key, pin.block), (next.key, fork.block)] {
+        assert_eq!(lookup(&[missing, next], key, anchor).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+    }
+    check_pair(first, next, pin.block, fork.block, true);
+    let early = Opening { payments: &path[..2], exported_external: Some((signed.block, reserved)), ..first };
+    check_pair(early, next, pin.block, fork.block, true);
+    let displaced = Opening { corrected_external: reserved, exported_external: Some((fork.block, settled)), ..next };
+    check_pair(first, displaced, pin.block, signed.block, true);
+
+    let altered = [v2::LockRow { paid: Some(v2::Payment { tx: h(99), ..receipt }), ..lock }];
+    let changed = External { locks: &[], payouts: &altered };
+    check_pair(first, Opening { corrected_external: changed, ..next }, pin.block, fork.block, false);
+    check_pair(first, Opening { exported_external: Some((fork.block, changed)), ..displaced }, pin.block, signed.block, false);
+    for bad in [
+        [signed, Edge { coinbase: h(27), ..payout }, fork],
+        [signed, payout, Edge { drain: &[], ..fork }],
+        [signed, payout, Edge { block: pin.parent, ..fork }],
+    ] {
+        check_pair(first, Opening { payments: &bad, ..next }, pin.block, bad[2].block, false);
+    }
+    let rejoined = [signed, payout, fork, Edge { parent: fork.block, ..child }];
+    check_pair(first, Opening { payments: &rejoined, ..next }, pin.block, child.block, false);
 }
 
 #[cfg(test)]
