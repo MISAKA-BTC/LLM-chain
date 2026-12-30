@@ -155,6 +155,13 @@ pub(in super::super) fn check_carried(route: &Route, txs: &BTreeSet<Hash64>, con
     check_debits(route, |tx, point| Ok(txs.contains(&tx) || consumed.contains(&source(point)?)))
 }
 
+// A future EXEC cannot use a spent material input as an original
+// funding source. Read the same paid turns as First preflight, including
+// retired claims. An assignment alone has not consumed either output.
+pub(in super::super) fn check_fee_sources(route: &Route, conflicts: impl Fn(Hash64) -> bool) -> io::Result<()> {
+    check_debits(route, |_, point| Ok(conflicts(source(point)?)))
+}
+
 fn check_debits(route: &Route, conflicts: impl Fn(Hash64, TransactionOutpoint) -> io::Result<bool>) -> io::Result<()> {
     let prefix = [court::TAG.as_slice(), &[KIND]].concat();
     for ((_, k), raw) in route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)) {
@@ -341,6 +348,69 @@ mod tests {
         assert!(project(&route, h(80), input(300), fee(11).1).is_err());
         route.aux.remove(&k);
         project(&route, h(80), fee(10).1, fee(11).1).unwrap();
+    }
+
+    #[test]
+    fn exec_sources_exclude_paid_material_inputs_even_without_a_docket_and_reopen_on_detach() {
+        use court::{
+            Calendar, notice,
+            settlement::{Asset, Plan, Source},
+        };
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let duty = Duty {
+            owner: (h(3), PalwBondKeyV2(input(4)), 1),
+            deadline: 50,
+            request: at(6),
+            paid: (fee(10), Some(fee(11))),
+            reply: Some((at(7), (fee(12), Some(fee(13))))),
+            inconclusive: None,
+        };
+        let row = (TABLE, index(h(20), h(21)));
+        let (book, _) = court::upload::test_filing_prefix();
+        // Only the preflight's original-source projection is exercised.
+        // No activation, signed contract or payable storage is created.
+        let propose = |route: &Route, point| {
+            let s = Source {
+                id: source(point).unwrap(),
+                owner: h(41),
+                currency: h(42),
+                asset: Asset::Service,
+                opening: 30,
+                recipient: h(43),
+                refund: h(44),
+                burn: h(45),
+                cap: 30,
+            };
+            let contract = Contract {
+                scope: book.scope,
+                limits: book.times.limits,
+                calendar: Calendar { intervals: vec![(1, 10, [10; 9])], total: [10; 9], direct: [1; 9] },
+                reservations: Vec::new(),
+                sources: vec![s],
+                failure: Plan { variants: std::array::from_fn(|_| vec![s]) },
+                notice: notice::Bounds { fields: [1; notice::FIELDS] },
+                g14_publication: h(30),
+                economic_publication: h(31),
+                service: h(32),
+            };
+            capacity::check_incoming(route, &[], &contract)
+        };
+        route.aux.insert(row.clone(), borsh::to_vec(&duty).unwrap());
+        for n in 10..=13 {
+            let point = fee(n).1;
+            assert!(propose(&route, point).is_err());
+            propose(&route, TransactionOutpoint::new(point.transaction_id, 1)).unwrap();
+            let registered = (TABLE, key(SOURCE, source(point).unwrap()));
+            route.aux.insert(registered.clone(), borsh::to_vec(&h(40)).unwrap());
+            assert!(capacity::check_live(&route).is_err());
+            route.aux.remove(&registered);
+            capacity::check_live(&route).unwrap();
+        }
+        route.aux.insert(row.clone(), borsh::to_vec(&Duty { reply: None, ..duty }).unwrap());
+        propose(&route, fee(13).1).unwrap();
+        assert!(propose(&route, fee(11).1).is_err());
+        route.aux.remove(&row);
+        propose(&route, fee(11).1).unwrap();
     }
 
     #[test]

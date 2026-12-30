@@ -58,6 +58,22 @@ fn response_grant_and_later_change_cannot_reuse_the_same_contract_source() {
 }
 
 #[test]
+fn a_paid_material_turn_cannot_consume_another_reservations_source() {
+    let mut r = route();
+    let point = inputs(7)[0];
+    let k = (TABLE, key(SOURCE, court::accepted::source(point).unwrap()));
+    separate(&r, InputUse::Paid, point).unwrap();
+    r.aux.insert(k.clone(), borsh::to_vec(&h(10)).unwrap());
+    // Ownership alone does not prove a spend. A reply actually paying
+    // with this output would also consume the other grant's principal.
+    separate(&r, InputUse::Assigned(h(9)), point).unwrap();
+    assert!(separate(&r, InputUse::Paid, point).is_err());
+    separate(&r, InputUse::Paid, TransactionOutpoint::new(point.transaction_id, 1)).unwrap();
+    r.aux.remove(&k);
+    separate(&r, InputUse::Paid, point).unwrap();
+}
+
+#[test]
 fn response_pair_replays_by_input_even_at_equal_clocks_and_third_parties_do_not_spend_allowance() {
     let (_, _, terms, grant) = frozen();
     let mut replies = Account::default();

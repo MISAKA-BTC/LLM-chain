@@ -15,13 +15,21 @@ type Pair = [TransactionOutpoint; 2];
 pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) type Frozen =
     (Hash64, [u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN], SupplierTerms, SupplierFunding);
 
-// The same contract must not pledge a response input (or its reused
-// change) as a separate source in the signed failure plan. This check
-// never reserves or freezes an unrelated owner's native output.
-fn separate(route: &Route, reservation: Hash64, point: TransactionOutpoint) -> io::Result<()> {
+// An assignment may not duplicate its own signed plan. A paid material
+// fee has consumed the output and must be separate from every plan.
+#[derive(Clone, Copy)]
+enum InputUse {
+    Assigned(Hash64),
+    Paid,
+}
+
+fn separate(route: &Route, usage: InputUse, point: TransactionOutpoint) -> io::Result<()> {
     let id = court::accepted::source(point)?;
-    if read::<Hash64>(route, SOURCE, id)? == Some(reservation) {
-        return Err(invalid());
+    if let Some(owner) = read::<Hash64>(route, SOURCE, id)? {
+        match usage {
+            InputUse::Assigned(reservation) if owner != reservation => {}
+            _ => return Err(invalid()),
+        }
     }
     Ok(())
 }
@@ -33,7 +41,7 @@ impl State {
             return Err(invalid());
         }
         for point in pair {
-            separate(route, reservation, point)?;
+            separate(route, InputUse::Assigned(reservation), point)?;
         }
         Ok(())
     }
@@ -258,8 +266,10 @@ impl Account {
         }
         observations::check(route, row.claim, grant, self, payer, now)?;
         let info = self.derive(payer, terms, grant, held)?;
-        for point in info.original.into_iter().chain(info.current).chain(self.inputs.keys().map(|k| k.0)) {
-            separate(route, row.reservation, point)?;
+        let assigned = info.original.into_iter().chain(info.current).map(|p| (p, InputUse::Assigned(row.reservation)));
+        let paid = self.inputs.keys().map(|k| (k.0, InputUse::Paid));
+        for (point, usage) in assigned.chain(paid) {
+            separate(route, usage, point)?;
             if !info.current.contains(&point) && get::<Hash64>(route, supplier_input_key(point))? == Some(row.claim) {
                 return Err(invalid());
             }
