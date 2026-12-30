@@ -234,9 +234,10 @@ impl Archive {
     pub(super) fn check_live_payments(
         &self,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        selected: impl FnMut(Hash64) -> io::Result<bool>,
+        tip: Hash64,
+        accepted: impl Fn(Hash64, Hash64) -> io::Result<bool>,
     ) -> io::Result<()> {
-        self.payments.get().ok_or_else(|| trust::unavailable("missing verified recovery payments"))?.check(state, selected)
+        self.payments.get().ok_or_else(|| trust::unavailable("missing verified recovery payments"))?.check(state, tip, accepted)
     }
 }
 
@@ -291,13 +292,13 @@ impl Guard {
             }
             let opening = payments::independent(approved)?;
             continuity([old.manifest.block, target.block, cut.tip], |a, b| reader.ancestor(a, b))?;
-            rows.extend([Selected(opening.prior_external), Selected(opening.corrected_external)]);
+            rows.extend([Selected(opening.prior_external, old.manifest.block), Selected(opening.corrected_external, target.block)]);
             // Keep the archived approval across reorgs, but never present
             // an orphaned export to the selected verifier as a live tip.
             if export.block == cut.tip || reader.ancestor(export.block, cut.tip)? {
                 opening.replay(old, target, approved, &export, cut, params, reader)?.verify(publication(reader)?)?;
                 if let Some((_, external)) = opening.exported_external {
-                    rows.push(Selected(external));
+                    rows.push(Selected(external, export.block));
                 }
             } else {
                 rows.push(opening.replay_protected_prefix(old, target, approved, export.block, cut, params, reader)?);
@@ -432,6 +433,7 @@ fn inspect_selected_cut<'a>(old: &Guard, mut checked: CheckedCut<'a>) -> io::Res
     // Also check ordinary pinned imports and restarts. A still-selected
     // tip alone does not establish the active notice checkpoint or the
     // absence of a Court stop on the state the writer is about to use.
+    let mut later = payments::Settlements::default();
     let mut visited = false;
     native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
         if visited {
@@ -440,7 +442,7 @@ fn inspect_selected_cut<'a>(old: &Guard, mut checked: CheckedCut<'a>) -> io::Res
         selection.check_state(state.last_point().map(|p| p.block), palw_committed_state_root_v2(state, params))?;
         old.check_writer_state(state, params, old.manifest)?;
         for external in &inherited {
-            external.inherited(state)?;
+            external.inherited(state, &mut later)?;
         }
         visited = true;
         Ok(())
@@ -448,6 +450,7 @@ fn inspect_selected_cut<'a>(old: &Guard, mut checked: CheckedCut<'a>) -> io::Res
     if !visited {
         return Err(invalid("missing selected writer history"));
     }
+    later.confirm(cut.tip, |a, b| Reader::Opening(native).ancestor(a, b))?;
     checked.selected = Some(selection);
     checked.confirm_selection()?;
     Ok(checked)

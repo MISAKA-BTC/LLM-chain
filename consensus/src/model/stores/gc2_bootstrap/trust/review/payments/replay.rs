@@ -124,8 +124,8 @@ impl Replay<'_> {
         observed.recompute(self.old, self.corrected, self.export).map(drop)
     }
 
-    pub(in super::super) fn inherited(&self, state: &PalwChainStateV2) -> io::Result<()> {
-        self.installed.rows().inherited(state)
+    pub(in super::super) fn inherited(&self, state: &PalwChainStateV2, later: &mut Settlements) -> io::Result<()> {
+        Inherited::Selected(self.installed.rows(), self.export).inherited(state, later)
     }
 }
 

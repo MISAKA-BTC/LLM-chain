@@ -7,7 +7,7 @@ use kaspa_consensus_core::palw_state_v2::PalwPayoutV2;
 pub(super) use live::Live;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Edge<'a> {
     pub parent: Hash64,
     pub block: Hash64,
@@ -60,7 +60,13 @@ impl<'a> Opening<'a> {
         let last = prefix.last().map_or(target.block, |edge| edge.block);
         check(old.block, last, prefix, read)?;
         let installed = self.corrected_external.installed(target.block, export, self.exported_external)?;
-        Ok(Inherited::Displaced { rows: installed, selected: installed.selected_locks(prefix) })
+        // Include pending locks that predate the first retained edge. They,
+        // too, were still unpaid at the last common block.
+        let mut selected = installed.lock_blocks();
+        for edge in &self.payments[end..] {
+            selected.remove(&edge.block);
+        }
+        Ok(Inherited::Displaced { rows: installed, selected, through: last })
     }
 
     // Two exports of the same corrected release can diverge above the
@@ -571,33 +577,79 @@ impl<'a> External<'a> {
     }
 }
 
+// A matching lock may have settled since the reviewed snapshot. The
+// accepting block must strictly follow the last shared unpaid point and
+// still belong to this tip. Do the ancestry reads after the schedule
+// callback releases the state reader. Multiple payments may share a block.
+#[derive(Default)]
+pub(super) struct Settlements(BTreeSet<(Hash64, Hash64)>);
+
+impl Settlements {
+    fn record(&mut self, through: Hash64, receipt: v2::Payment) {
+        self.0.insert((through, receipt.block));
+    }
+
+    pub(super) fn confirm(self, tip: Hash64, mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>) -> io::Result<()> {
+        for (through, paid) in self.0 {
+            if [through, paid, tip].contains(&Hash64::default())
+                || through == tip
+                || through == paid
+                || !accepted(through, paid)?
+                || (paid != tip && !accepted(paid, tip)?)
+            {
+                return Err(invalid("later payment does not follow the selected unpaid recovery prefix"));
+            }
+        }
+        Ok(())
+    }
+}
+
 // A detached tail cannot introduce reservations. The direct prefix we
 // replayed is still selected: keep its locks as well as every paid row.
 // These checks cannot authorize a resend.
 pub(super) enum Inherited<'a> {
-    Selected(External<'a>),
-    Displaced { rows: External<'a>, selected: BTreeSet<Hash64> },
+    Selected(External<'a>, Hash64),
+    Displaced { rows: External<'a>, selected: BTreeSet<Hash64>, through: Hash64 },
 }
 
 impl Inherited<'_> {
-    pub(super) fn inherited(&self, state: &PalwChainStateV2) -> io::Result<()> {
-        match self {
-            Self::Selected(rows) => rows.inherited(state),
-            Self::Displaced { rows, selected } => {
-                check_paid(rows.payouts, |id| state.external_payout_lock(id))?;
-                check_selected_locks(*rows, selected, |id| state.external_lock(id), |id| state.external_payout_lock(id))
-            }
-        }
+    pub(super) fn inherited(&self, state: &PalwChainStateV2, later: &mut Settlements) -> io::Result<()> {
+        self.inspect(|id| state.external_lock(id), |id| state.external_payout_lock(id), later)
+    }
+
+    fn inspect(
+        &self,
+        lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
+        mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
+        later: &mut Settlements,
+    ) -> io::Result<()> {
+        let (rows, through, selected) = match self {
+            Self::Selected(rows, through) => (*rows, *through, None),
+            Self::Displaced { rows, selected, through } => (*rows, *through, Some(selected)),
+        };
+        check_paid(rows.payouts, &mut payout)?;
+        check_required_locks(
+            rows,
+            |block| selected.is_none_or(|blocks| blocks.contains(&block)),
+            lock,
+            payout,
+            |receipt| later.record(through, receipt),
+        )
     }
 }
 
+#[cfg(test)]
 fn check_selected_locks(
     rows: External<'_>,
     selected: &BTreeSet<Hash64>,
     lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
     payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
 ) -> io::Result<()> {
-    check_required_locks(rows, |block| selected.contains(&block), lock, payout)
+    Inherited::Displaced { rows, selected: selected.clone(), through: Hash64::from_u64_word(35) }.inspect(
+        lock,
+        payout,
+        &mut Settlements::default(),
+    )
 }
 
 fn check_required_locks(
@@ -605,6 +657,7 @@ fn check_required_locks(
     selected: impl Fn(Hash64) -> bool,
     mut lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
     mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
+    mut settled: impl FnMut(v2::Payment),
 ) -> io::Result<()> {
     for prior in rows.locks.iter().filter(|row| selected(row.block)) {
         if lock(prior.request.id()?)?.as_ref() != Some(prior) {
@@ -612,8 +665,11 @@ fn check_required_locks(
         }
     }
     for prior in rows.payouts.iter().filter(|row| row.paid.is_none() && selected(row.block)) {
-        if payout(prior.request.id()?)?.is_none_or(|row| !preserved(prior, &row)) {
-            return Err(invalid("selected recovery prefix lost or changed a pending payout"));
+        let current = payout(prior.request.id()?)?
+            .filter(|row| preserved(prior, row))
+            .ok_or_else(|| invalid("selected recovery prefix lost or changed a pending payout"))?;
+        if let Some(receipt) = current.paid {
+            settled(receipt);
         }
     }
     Ok(())
@@ -803,6 +859,36 @@ fn displaced_export_keeps_pending_locks_only_on_the_replayed_prefix_and_allows_l
 
 #[cfg(test)]
 #[test]
+fn reopening_never_applies_a_later_receipt_to_the_same_unpaid_publication() {
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let row = v2::LockRow { paid: Some(receipt), ..lock };
+    let rows = External { locks: &[], payouts: &[lock] };
+    let inspect = |previous: &Inherited<'_>| {
+        let mut later = Settlements::default();
+        previous
+            .inspect(
+                |_| panic!(),
+                |id| {
+                    assert_eq!(id, lock.request.id()?);
+                    Ok(Some(row))
+                },
+                &mut later,
+            )
+            .unwrap();
+        later
+    };
+    for previous in
+        [Inherited::Selected(rows, h(40)), Inherited::Displaced { rows, selected: BTreeSet::from([lock.block]), through: h(40) }]
+    {
+        assert!(inspect(&previous).confirm(h(40), |_, _| panic!("same unpaid cut")).is_err());
+        inspect(&previous).confirm(receipt.block, |a, b| Ok((a, b) == (h(40), receipt.block))).unwrap();
+        assert!(inspect(&previous).confirm(h(41), |a, b| Ok((a, b) == (h(40), receipt.block))).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn recovery_requires_each_new_external_lock_in_its_own_interval_even_if_unpaid() {
     let h = Hash64::from_u64_word;
     let path = BTreeMap::from([(h(10), 0), (h(11), 1), (h(12), 2)]);
@@ -917,7 +1003,7 @@ fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_r
             |_| panic!(),
         )
         .unwrap();
-    assert!(retained.inherited(&PalwChainStateV2::genesis()).is_err());
+    assert!(retained.inherited(&PalwChainStateV2::genesis(), &mut Settlements::default()).is_err());
     let Inherited::Displaced { selected, .. } = &retained else { panic!("unexpected selected export") };
     assert!(selected.is_empty());
     for missing in [target.block, h(21), receipt.block, h(23)] {
@@ -963,7 +1049,12 @@ fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_r
             |_| Ok(false),
         )
         .unwrap();
-    unspent.inherited(&PalwChainStateV2::genesis()).unwrap();
+    // Its original lock predates the reviewed edges. Detaching the
+    // export does not turn a missing pre-existing reservation into success.
+    let Inherited::Displaced { selected, through, .. } = &unspent else { panic!() };
+    assert_eq!(selected, &BTreeSet::from([lock.block]));
+    assert_eq!(*through, target.block);
+    assert!(unspent.inherited(&PalwChainStateV2::genesis(), &mut Settlements::default()).is_err());
 }
 
 #[cfg(test)]

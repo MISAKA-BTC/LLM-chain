@@ -544,7 +544,7 @@ pub(super) fn check_selected_writer(
     }
     owner.check_writer_state(state, params, owner.manifest)?;
     for archive in owner.history.iter().chain(owner.archived.iter()) {
-        archive.check_live_payments(state, |block| accepted(block, tip))?;
+        archive.check_live_payments(state, tip, &accepted)?;
     }
     Ok(())
 }
@@ -822,6 +822,7 @@ impl Guard {
         // An independently approved snapshot cannot override a selected
         // consensus fault. This verifier has no activated recovery exception.
         let inherited = self.inherited_external(params, reader, cut)?;
+        let mut later = payments::Settlements::default();
         let mut visited = false;
         native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
             if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
@@ -829,9 +830,9 @@ impl Guard {
             }
             self.check_writer_state(state, params, target)?;
             for external in &inherited {
-                external.inherited(state)?;
+                external.inherited(state, &mut later)?;
             }
-            replay.inherited(state)?;
+            replay.inherited(state, &mut later)?;
             visited = true;
             Ok(())
         })?;
@@ -840,6 +841,7 @@ impl Guard {
         if !visited {
             return Err(super::unavailable("review changed across selected replay"));
         }
+        later.confirm(cut.tip, |a, b| reader.ancestor(a, b))?;
         self.reviewing(Progress::Distribution);
         self.stopped_origin(target)?;
         // An old source may be retained for investigation, but it cannot

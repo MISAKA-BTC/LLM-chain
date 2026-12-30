@@ -8,7 +8,8 @@ pub(in super::super) struct Live<'a> {
     // The corrected origin is checked separately. Only later receipts
     // can extend the mandatory part of this approved payment path.
     last_paid: Option<Hash64>,
-    later_locks: Vec<Hash64>,
+    mandatory: Hash64,
+    suffix: &'a [Edge<'a>],
     index: BTreeMap<Hash64, usize>,
 }
 
@@ -19,9 +20,8 @@ impl<'a> Opening<'a> {
         let end = required.checked_sub(1).map(|i| self.payments[i].block).unwrap_or(old.block);
         let suffix = &self.payments[required..];
         let pending = rows.selected_locks(suffix);
-        let later_locks: Vec<_> = suffix.iter().filter_map(|e| pending.contains(&e.block).then_some(e.block)).collect();
-        let index = later_locks.iter().enumerate().map(|(i, &block)| (block, i)).collect();
-        Ok(Live { rows, last_paid: (end != corrected.block).then_some(end), later_locks, index })
+        let index = suffix.iter().enumerate().filter_map(|(i, e)| pending.contains(&e.block).then_some((e.block, i))).collect();
+        Ok(Live { rows, last_paid: (end != corrected.block).then_some(end), mandatory: end, suffix, index })
     }
 }
 
@@ -29,9 +29,11 @@ impl Live<'_> {
     pub(in super::super) fn check(
         &self,
         state: &PalwChainStateV2,
-        selected: impl FnMut(Hash64) -> io::Result<bool>,
+        tip: Hash64,
+        accepted: impl Fn(Hash64, Hash64) -> io::Result<bool>,
     ) -> io::Result<()> {
-        self.verify(selected, |id| state.external_lock(id), |id| state.external_payout_lock(id))
+        self.verify(|block| accepted(block, tip), |id| state.external_lock(id), |id| state.external_payout_lock(id))?
+            .confirm(tip, accepted)
     }
 
     fn verify(
@@ -39,25 +41,31 @@ impl Live<'_> {
         mut selected: impl FnMut(Hash64) -> io::Result<bool>,
         lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
         mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Settlements> {
         if let Some(block) = self.last_paid
             && !selected(block)?
         {
             return Err(super::super::super::unavailable("selected writer lost a reviewed external payment point"));
         }
-        // The path is direct and ordered, including empty drains. Only the
-        // positions of pending locks can affect which rows to inherit.
-        let (mut lo, mut hi) = (0, self.later_locks.len());
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if selected(self.later_locks[mid])? {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
+        // The last shared edge may be empty. A settlement of a pending
+        // row must be later than that edge, not just later than its lock.
+        let count = match self.suffix.last() {
+            None => 0,
+            Some(_) if self.index.is_empty() && !self.rows.payouts.iter().any(|row| row.paid.is_none()) => 0,
+            Some(last) if selected(last.block)? => self.suffix.len(),
+            Some(_) => selected_prefix(self.suffix, 0, selected)?,
+        };
+        let through = self.suffix[..count].last().map_or(self.mandatory, |edge| edge.block);
         check_paid(self.rows.payouts, &mut payout)?;
-        check_required_locks(self.rows, |block| self.index.get(&block).is_none_or(|&i| i < lo), lock, payout)
+        let mut later = Settlements::default();
+        check_required_locks(
+            self.rows,
+            |block| self.index.get(&block).is_none_or(|&i| i < count),
+            lock,
+            payout,
+            |receipt| later.record(through, receipt),
+        )?;
+        Ok(later)
     }
 }
 
@@ -98,7 +106,7 @@ fn recovered_writers_recheck_paid_points_and_only_still_selected_locks_after_reo
     };
     let live = opening.check_archive(old, target, later.block).unwrap();
     assert_eq!(live.last_paid, Some(receipt.block));
-    assert_eq!(live.later_locks, [later.block]);
+    assert_eq!(live.index, BTreeMap::from([(later.block, 0)]));
     let read = |id| Ok(locks.iter().find(|row| row.request.id().unwrap() == id).copied());
     live.verify(|_| Ok(true), read, |_| Ok(Some(paid))).unwrap();
     // Same archive, another selected tip. Losing a paid point vetoes
@@ -131,7 +139,11 @@ fn a_changed_writer_cut_rechecks_pending_payouts_on_both_sides_of_a_fork() {
     let live = Live {
         rows: External { locks: &[], payouts: &rows },
         last_paid: None,
-        later_locks: vec![first.block, second.block],
+        mandatory: Hash64::from_u64_word(86),
+        suffix: &[
+            Edge { parent: Hash64::from_u64_word(86), block: first.block, coinbase: Hash64::from_u64_word(88), drain: &[] },
+            Edge { parent: first.block, block: second.block, coinbase: Hash64::from_u64_word(89), drain: &[] },
+        ],
         index: BTreeMap::from([(first.block, 0), (second.block, 1)]),
     };
     let selected = |block| Ok(block == first.block);
@@ -148,4 +160,44 @@ fn a_changed_writer_cut_rechecks_pending_payouts_on_both_sides_of_a_fork() {
     assert!(live.verify(selected, |_| panic!(), |_| Ok(Some(v2::LockRow { fee: first.fee + 1, ..first }))).is_err());
     assert!(live.verify(|_| Ok(true), |_| panic!(), |_| Ok(Some(settled))).is_err());
     live.verify(|_| Ok(false), |_| panic!(), |_| panic!()).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn later_payout_must_follow_the_last_shared_unpaid_block_even_on_a_detached_export() {
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let edges = [
+        Edge { parent: h(20), block: h(21), coinbase: h(31), drain: &[] },
+        Edge { parent: h(21), block: h(22), coinbase: h(32), drain: &[] },
+    ];
+    let live = Live {
+        rows: External { locks: &[], payouts: &[lock] },
+        last_paid: None,
+        mandatory: h(20),
+        suffix: &edges,
+        index: BTreeMap::new(),
+    };
+    let check = |shared, paid, tip| {
+        let row = v2::LockRow { paid: Some(v2::Payment { block: h(paid), ..receipt }), ..lock };
+        let later = live.verify(
+            |block| Ok(block == h(21) && shared >= 21 || block == h(22) && shared == 22),
+            |_| panic!(),
+            |_| Ok(Some(row)),
+        )?;
+        later.confirm(h(tip), |a, b| {
+            if b == h(99) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok((a, b) == (h(shared), h(23)) || (a, b) == (h(23), h(24)))
+        })
+    };
+    for through in [20, 21, 22] {
+        check(through, 23, 23).unwrap();
+        check(through, 23, 24).unwrap();
+        assert!(check(through, through, 24).is_err());
+        assert!(check(through, 19, 24).is_err());
+        assert!(check(through, 23, 25).is_err());
+        assert_eq!(check(through, 23, 99).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
 }
