@@ -542,7 +542,7 @@ pub(in crate::palw_state_v2) fn prior_relay_covers(
 /// A retained J belongs to the role which funded it. Shape and linkage
 /// only: the selected prefix still supplies signature and spend evidence.
 /// Cold row scans lack Open's signed window and can only check its floor.
-pub(crate) fn check_bound_join_relay_v2(
+pub fn check_bound_join_relay_v2(
     a: &AssignmentRow,
     f: &AssignmentProverFundingRow,
     auth: &FundingRelayAuthorizationRowV2,

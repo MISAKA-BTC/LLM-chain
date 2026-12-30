@@ -87,7 +87,9 @@ impl PalwSettlementObligationV1 {
         )
     }
 
-    pub(crate) fn assignment_service_v2(assignment: AssignmentId, response: Digest, provider: PrincipalId) -> Self {
+    /// Recompute the service subject from an authenticated response. This
+    /// does not establish performance, recipient eligibility or payment.
+    pub fn assignment_service_v2(assignment: AssignmentId, response: Digest, provider: PrincipalId) -> Self {
         Self::with_party(
             PalwSettlementLegV1::AssignmentServiceFee,
             palw_settlement_subject_v1(b"assignment-service/v2", &[&assignment.0.0, &response.0]),
@@ -98,7 +100,7 @@ impl PalwSettlementObligationV1 {
 
     /// The cursor is denominated in returned sompi for one original
     /// funding leg, independent of the account's current UTXO or row key.
-    pub(crate) fn assignment_return_v2(
+    pub fn assignment_return_v2(
         assignment: AssignmentId,
         original: NativeOutpoint,
         source: u8,
@@ -199,9 +201,9 @@ pub(super) fn assignment_marker(
     }
 }
 
-// Every retained A, C or J debit uses the same aux140 projection.
-// The caller also checks the leg-specific subject and evidence.
-pub(super) fn checked_assignment_marker(key: &[u8], bytes: &[u8], debit: NativeOutpoint, daa: u64) -> Option<PalwSettlementOnceRowV1> {
+/// Check the shared aux140 projection for an A, C or J debit. Callers
+/// must independently match the original obligation, amount and payment.
+pub fn checked_assignment_marker(key: &[u8], bytes: &[u8], debit: NativeOutpoint, daa: u64) -> Option<PalwSettlementOnceRowV1> {
     let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).ok()?;
     marker.validate_v1(key).ok()?;
     (marker.amount != 0 && marker == assignment_marker(marker.obligation, debit, marker.amount, daa)).then_some(marker)

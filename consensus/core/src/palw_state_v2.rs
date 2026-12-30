@@ -14691,7 +14691,8 @@ pub use positive_assignment_case::source::{QualifiedCaseSourceSpendV2, qualify_c
 pub use positive_assignment_case::source_read::{NativeAssignedSourceSnapshotV2, replay_assigned_source_lookup_v2, replay_assigned_source_projection_v2, replay_assigned_source_snapshot_v2};
 mod positive_assignment_funds;
 pub use positive_assignment_funds::retained::{RetainedCaseFundingV2, retained_case_transaction_v2};
-pub(crate) use positive_assignment_funds::successor::{check_bound_join_relay_v2, check_retained_join_work_v2};
+pub use positive_assignment_funds::successor::check_bound_join_relay_v2;
+pub(crate) use positive_assignment_funds::successor::check_retained_join_work_v2;
 pub(crate) use positive_assignment_funds::terminal::fixed_fees as assignment_fixed_fees;
 mod positive_assignment_materials;
 mod positive_assignment_raw;
@@ -14700,7 +14701,7 @@ pub use positive_assignment_backing::{
     NativeCommittedAssignedCaseV2, NativeCommittedAssignmentRecordV2, NativeCommittedCaseRecordV2, NativePositiveDecisionHistoryV2,
 };
 pub use positive_assignment_funds::{
-    settlement_prefix as assignment_settlement_prefix_v2,
+    checked_assignment_marker as checked_assignment_marker_v2, settlement_prefix as assignment_settlement_prefix_v2,
     AssignmentMoneyOwnerErrorV2, NativeAssignmentFullHistoryV2, qualify_rooted_assignment_candidate_v2, validate_assignment_once_reference_v2,
 };
 pub use positive_assignment_materials::{
