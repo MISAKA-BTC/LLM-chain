@@ -30,7 +30,7 @@ impl Openings {
         body: &[u8],
         max_record: u64,
         work: &mut u64,
-    ) -> io::Result<PanelWitnessCommit> {
+    ) -> io::Result<(PanelWitnessCommit, [u8; PUBKEY_BYTES])> {
         if self.next >= self.expected {
             return Err(different());
         }
@@ -65,7 +65,7 @@ impl Openings {
             return Err(different());
         }
         self.next = self.next.checked_add(1).ok_or_else(different)?;
-        Ok(witness)
+        Ok((witness, selected.panel_key))
     }
 
     pub(super) fn finish(&self) -> io::Result<()> {

@@ -219,10 +219,18 @@ impl<'a> RetainedCaseFundingV2<'a> {
         let subject = misaka_palw_positive_contract::native::certification_subject(&r.result);
         let key = (POSITIVE_CERTIFICATION_TABLE_V2, positive_certification_key_v2(subject));
         let raw = aux.get(&key).ok_or_else(different)?;
-        let work = (work - charge).checked_sub((raw.len() as u64).checked_mul(2).ok_or_else(unavailable)?).ok_or_else(unavailable)?;
-        let projection = retained_positive_projection_v2(&key.1, raw, tip).map_err(|_| different())?;
+        // Use the signed schedule before decoding or verifying. The
+        // shared ML-DSA leaf owns scratch, one physical vote at a time.
+        let scan = policy.work.court_body_work(raw.len() as u64).map_err(|_| unavailable())?;
+        let work = (work - charge).checked_sub(scan).ok_or_else(unavailable)?;
+        let (projection, votes) = retained_positive_projection_v2(&key.1, raw, tip).map_err(|_| different())?;
         check_assigned_certification_links_v2(&projection.fixed, &r, &c, &a, &original.certification_policy)
             .map_err(|_| different())?;
+        let count = u64::from(projection.tally.physical_votes);
+        let signatures = policy.work.court_operation_work(count, count, 0, 0).map_err(|_| unavailable())?;
+        let replay = if votes.is_empty() { 0 } else { policy.work.court_body_work(votes.len() as u64).map_err(|_| unavailable())? };
+        let work = work.checked_sub(signatures).and_then(|n| n.checked_sub(replay)).ok_or_else(unavailable)?;
+        projection.authenticate_retained_votes(votes, &r.result).map_err(|_| different())?;
         let payee = if n == 0 {
             None
         } else {
@@ -311,8 +319,11 @@ impl<'a> RetainedCaseFundingV2<'a> {
                     limits.max_opaque_bytes,
                     &mut self.work,
                 )?;
-                self.packets.open(self.aux, &witness, h.origin, &mut self.work)?;
+                self.packets.open(self.aux, witness, h.origin, &mut self.work)?;
             } else if shape.kind == 2 {
+                let schedule = &self.original.native_preimages.source_policy.work;
+                let signature = schedule.court_operation_work(1, 1, 0, 0).map_err(|_| unavailable())?;
+                self.work = self.work.checked_sub(signature).ok_or_else(unavailable)?;
                 self.packets.frame(
                     self.aux,
                     h.origin,

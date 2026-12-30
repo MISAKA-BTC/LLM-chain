@@ -1,9 +1,9 @@
 //! Cold comparison of the selected Case log with immutable packet receipts.
-//! Only the original native checker can verify an arithmetic relation or
-//! authenticate the Panel signature. No payment authority is reconstructed.
+//! Recheck every signature using the key of the original attempt, including
+//! charged rejections. Arithmetic and actual duties still require the native checker.
 use super::*;
 use misaka_palw_positive_contract::{
-    identity::{PrincipalId, SIGNATURE_BYTES, WitnessId},
+    identity::{SIGNATURE_BYTES, WitnessId},
     messages::{ClaimStatus, PanelWitnessCommit, WitnessStatus},
     rows::{CoverageRow, CoverageState, PacketReceiptRow},
     wire::EvidenceFrame,
@@ -14,7 +14,8 @@ use misaka_palw_positive_contract::{
 // causes an allocation. An attempt must reconcile before its successor.
 struct Attempt {
     coverage: CoverageRow,
-    author: PrincipalId,
+    witness: PanelWitnessCommit,
+    key: [u8; PUBKEY_BYTES],
     next: u64,
     last: AcceptedOrigin,
     status: WitnessStatus,
@@ -44,7 +45,7 @@ impl Packets {
     pub(super) fn open(
         &mut self,
         aux: &PositiveAuxRowsV2,
-        w: &PanelWitnessCommit,
+        (w, key): (PanelWitnessCommit, [u8; PUBKEY_BYTES]),
         at: AcceptedOrigin,
         work: &mut u64,
     ) -> io::Result<()> {
@@ -65,7 +66,7 @@ impl Packets {
         if c.witness != id || (c.case, c.result, c.plan) != (w.case, w.result, w.plan) {
             return Err(different());
         }
-        self.active = Some(Attempt { coverage: c, author: w.author, next: 0, last: at, status: WitnessStatus::Checking });
+        self.active = Some(Attempt { coverage: c, witness: w, key, next: 0, last: at, status: WitnessStatus::Checking });
         Ok(())
     }
 
@@ -90,8 +91,7 @@ impl Packets {
         let frame = EvidenceFrame::decode(bytes, max).map_err(|_| different())?;
         let h = frame.header();
         let c = &mut a.coverage;
-        if signature.len() != SIGNATURE_BYTES
-            || h.relation_count != 1
+        if h.relation_count != 1
             || h.first_relation != a.next
             || a.next >= c.mandatory_relations
             || (h.witness, h.case, h.result, h.plan) != (c.witness, c.case, c.result, c.plan)
@@ -100,6 +100,15 @@ impl Packets {
         }
         let remaining = c.frame_bytes.checked_sub(frame.wire_bytes()).ok_or_else(different)?;
         let signatures = c.signatures.checked_sub(1).ok_or_else(different)?;
+        // Only the old attempt's key can bind even a rejected frame. The
+        // signed body has already been charged. Include the second digest,
+        // the public key and the witness ID before the shared verifier runs.
+        let extra = frame.wire_bytes().checked_add((PUBKEY_BYTES + size_of::<PanelWitnessCommit>()) as u64).ok_or_else(unavailable)?;
+        *work = work.checked_sub(extra).ok_or_else(unavailable)?;
+        let signed_limit = max.checked_add(SIGNATURE_BYTES as u64).ok_or_else(different)?;
+        frame
+            .authenticate(&a.witness, &a.key, signature.try_into().map_err(|_| different())?, signed_limit)
+            .map_err(|_| different())?;
         let key = (KERNEL_AUX_TABLE, NativeRowKey::PacketReceipt { witness: c.witness, first_relation: a.next }.encode());
         if a.next < c.next_relation {
             let row = aux.get(&key).ok_or_else(different)?;
@@ -108,7 +117,7 @@ impl Packets {
                 witness: c.witness,
                 first_relation: a.next,
                 frame: frame.id(),
-                author: a.author,
+                author: a.witness.author,
                 signed_bytes: frame.signed_wire_bytes(),
                 origin: at,
             };

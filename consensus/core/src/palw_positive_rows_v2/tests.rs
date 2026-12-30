@@ -222,6 +222,41 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         });
         install(&mut route, &p);
         assert_eq!(p.positive_positions(), 3);
+        {
+            // One physical signature backs three seats. The scheduling
+            // projection alone does not authenticate its literal bytes.
+            use crate::palw_state_v2::PalwBlockContextV2;
+            use libcrux_ml_dsa::ml_dsa_87::portable;
+            use misaka_palw_positive_contract::certification::POSITIVE_ATTESTATION_SIGN_CONTEXT_V2;
+            let mut signed = p.clone();
+            let voter = portable::generate_key_pair([77; 32]);
+            let vote = &mut signed.votes[0];
+            vote.origin.accepted_tx_ordinal += 1;
+            vote.origin.carrier_transaction = NativeHash64([44; 64]);
+            vote.key = *voter.verification_key.as_ref();
+            vote.statement.verifier = principal(&vote.key);
+            let signature =
+                portable::sign(&voter.signing_key, &vote.statement.id().0, POSITIVE_ATTESTATION_SIGN_CONTEXT_V2, [78; 32]).unwrap();
+            vote.signature = *signature.as_ref();
+            let tip = PalwBlockContextV2 {
+                block: crate::Hash64::from_bytes(vote.origin.accepting_block.0),
+                daa_score: vote.origin.accepted_daa,
+                blue_score: vote.origin.accepted_blue_score,
+                subsidy: 0,
+            };
+            signed.authenticate_votes(r).unwrap();
+            let read = |row: &PositiveCertificationRowV2| {
+                let bytes = borsh::to_vec(row).unwrap();
+                let (projection, votes) = retained_positive_projection_v2(&key.1, &bytes, &tip)?;
+                projection.authenticate_retained_votes(votes, r)?;
+                Ok::<_, ContractError>(projection)
+            };
+            assert_eq!(read(&signed).unwrap().tally.physical_votes, 1);
+            signed.votes[0].signature[0] ^= 1;
+            signed.validate_shape().unwrap();
+            assert!(matches!(read(&signed), Err(ContractError::Signature)));
+            assert!(matches!(signed.authenticate_votes(r), Err(ContractError::Signature)));
+        }
         // Structural equality of the installed P image is independent
         // of seat count. It does not authenticate these fixture bytes.
         let installed = borsh::to_vec(&p).unwrap();

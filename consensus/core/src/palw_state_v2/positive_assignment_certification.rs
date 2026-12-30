@@ -955,18 +955,11 @@ fn bound_session_case(
     session: &NativeAssignedCaseSessionV2,
 ) -> Result<CaseRow, PalwStateV2Error> {
     let (assignment, bundle) = session.ensure_current(state, ctx)?;
-    let h = &row.fixed.header;
-    if &h.policy != session.certification_policy() {
-        return Err(refuse("P policy differs from original authenticated native admission"));
+    if session.assignment() != row.fixed.header.assignment {
+        return Err(refuse("P Assignment differs from the native checked session"));
     }
-    if session.assignment() != h.assignment
-        || h.worker != assignment.bundle.terms.worker
-        || h.worker_key != assignment.worker_key
-        || h.worker_gain != assignment.bundle.terms.worker_reward
-    {
-        return Err(refuse("P worker or Assignment differs from the native checked session"));
-    }
-    check_positive_certification_result_links_v2(h, &bundle.result, &bundle.case).map_err(refuse)?;
+    check_assigned_certification_links_v2(&row.fixed, &bundle.result, &bundle.case, &assignment, session.certification_policy())
+        .map_err(refuse)?;
     Ok(bundle.case)
 }
 

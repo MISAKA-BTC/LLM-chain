@@ -8,7 +8,9 @@ use crate::{
     palw_state_v2::{PalwBondKeyV2, PalwChainStateV2},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use misaka_palw_positive_contract::{ContractError, assignment::AssignmentId, certification::*, identity::*, rows::*};
+use misaka_palw_positive_contract::{
+    ContractError, assignment::AssignmentId, certification::*, identity::*, messages::MinerResultCommit, rows::*,
+};
 pub const POSITIVE_CERTIFICATION_TABLE_V2: u8 = 136;
 pub const POSITIVE_CERTIFICATION_PREFIX_V2: u8 = b'P';
 pub const MAX_POSITIVE_DRAW_POSITIONS_V2: u16 = 75;
@@ -291,6 +293,32 @@ pub struct PositiveCertificationRowV2 {
     pub draw: Option<PositiveCertificationDrawV2>,
     pub votes: Vec<PositiveCertificationVoteV2>,
 }
+impl PositiveCertificationVoteV2 {
+    fn authenticate_at(
+        &self,
+        fixed: &PositiveCertificationFixedV2,
+        draw: &PositiveCertificationDrawMetaV2,
+        result: &MinerResultCommit,
+    ) -> Result<(), ContractError> {
+        let finality = fixed.finality.ok_or(ContractError::Identity)?;
+        let h = &fixed.header;
+        self.statement.authenticate(
+            result,
+            &PositiveAttestationExpectationsV2 {
+                scope: h.scope,
+                policy: h.policy_id,
+                draw_anchor: draw.id,
+                witness: finality.witness,
+                verifier_bond: self.statement.verifier_bond,
+                verifier: principal(&self.key),
+                checked_material: finality.material.digest,
+            },
+            &self.key,
+            &self.signature,
+        )
+    }
+}
+
 impl PositiveCertificationRowV2 {
     pub fn positive_positions(&self) -> u32 {
         self.positions_with(PositiveCourtVerdictV2::PositiveChecked)
@@ -328,21 +356,7 @@ impl PositiveCertificationRowV2 {
         }
         for vote in &self.votes {
             let draw = self.draw.as_ref().ok_or(ContractError::Identity)?;
-            let finality = self.fixed.finality.ok_or(ContractError::Identity)?;
-            vote.statement.authenticate(
-                result,
-                &PositiveAttestationExpectationsV2 {
-                    scope: h.scope,
-                    policy: h.policy_id,
-                    draw_anchor: draw.meta.id,
-                    witness: finality.witness,
-                    verifier_bond: vote.statement.verifier_bond,
-                    verifier: principal(&vote.key),
-                    checked_material: finality.material.digest,
-                },
-                &vote.key,
-                &vote.signature,
-            )?;
+            vote.authenticate_at(&self.fixed, &draw.meta, result)?;
         }
         Ok(())
     }
@@ -575,7 +589,7 @@ pub(crate) fn checked_positive_projection_v2(
     raw: &[u8],
     wanted: Option<Digest>,
 ) -> Result<CheckedPositiveProjection, ContractError> {
-    project_positive_row(key, raw, wanted, None, None)
+    project_positive_row(key, raw, wanted, None, None).map(|(row, _)| row)
 }
 
 /// A later liability release may be visible in the restored image.
@@ -585,7 +599,7 @@ pub(crate) fn worker_projection_at_debit_v2(
     raw: &[u8],
     debit: AcceptedOrigin,
 ) -> Result<CheckedPositiveProjection, ContractError> {
-    project_positive_row(key, raw, None, Some(debit), None)
+    project_positive_row(key, raw, None, Some(debit), None).map(|(row, _)| row)
 }
 
 impl PositiveCertificationDrawOriginV2 {
@@ -595,13 +609,13 @@ impl PositiveCertificationDrawOriginV2 {
 }
 
 #[inline(never)]
-fn project_positive_row(
+fn project_positive_row<'a>(
     key: &[u8],
-    mut raw: &[u8],
+    mut raw: &'a [u8],
     wanted: Option<Digest>,
     debit: Option<AcceptedOrigin>,
-    selected: Option<PositiveCertificationDrawOriginV2>,
-) -> Result<CheckedPositiveProjection, ContractError> {
+    retained: Option<PositiveCertificationDrawOriginV2>,
+) -> Result<(CheckedPositiveProjection, &'a [u8]), ContractError> {
     use ContractError as E;
     if key.len() != 65 || key[0] != b'P' || raw.len() > MAX_POSITIVE_CERTIFICATION_ROW_BYTES_V2 {
         return Err(E::Budget);
@@ -631,6 +645,7 @@ fn project_positive_row(
         _ => return Err(E::NonCanonical),
     };
     let count = u32::deserialize(&mut raw).map_err(|_| E::NonCanonical)? as usize;
+    let vote_bytes = raw;
     // Physical votes are appended by the selected writer, one carrier per vote.
     let mut prior = fixed.finality.map(|f| f.origin);
     let votes = (0..count).map(|_| {
@@ -638,9 +653,9 @@ fn project_positive_row(
         if debit.is_some_and(|d| !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(vote.origin, d)) {
             return Err(E::Identity);
         }
-        if let Some(tip) = selected {
-            let anchor = draw.as_ref().ok_or(E::Identity)?.origin;
-            check_retained_vote_position(prior.ok_or(E::Identity)?, anchor, vote.origin, tip)?;
+        if let Some(tip) = retained {
+            let meta = draw.as_ref().ok_or(E::Identity)?;
+            check_retained_vote_position(prior.ok_or(E::Identity)?, meta.origin, vote.origin, tip)?;
             prior = Some(vote.origin);
         }
         Ok(vote)
@@ -649,7 +664,7 @@ fn project_positive_row(
     if !raw.is_empty() {
         return Err(E::NonCanonical);
     }
-    Ok(CheckedPositiveProjection { fixed, draw, tally })
+    Ok((CheckedPositiveProjection { fixed, draw, tally }, vote_bytes))
 }
 fn check_retained_vote_position(
     prior: AcceptedOrigin,
@@ -672,19 +687,19 @@ fn check_retained_vote_position(
 }
 
 /// The retained P row is separate from the Case journal. Reuse the bounded
-/// projection without materializing the vote list. Signature and ancestry
-/// checks still belong to authenticated selected replay.
-pub(crate) fn retained_positive_projection_v2(
+/// projection without materializing the vote list. Keep the exact checked
+/// bytes borrowed until the caller has reserved work for the physical votes.
+pub(crate) fn retained_positive_projection_v2<'a>(
     key: &[u8],
-    raw: &[u8],
+    raw: &'a [u8],
     selected: &crate::palw_state_v2::PalwBlockContextV2,
-) -> Result<CheckedPositiveProjection, ContractError> {
+) -> Result<(CheckedPositiveProjection, &'a [u8]), ContractError> {
     let tip = PositiveCertificationDrawOriginV2 {
         block: NativeHash64(selected.block.as_bytes()),
         daa: selected.daa_score,
         blue_score: selected.blue_score,
     };
-    let row = project_positive_row(key, raw, None, None, Some(tip))?;
+    let (row, votes) = project_positive_row(key, raw, None, None, Some(tip))?;
     let visible = |p: PositiveCertificationDrawOriginV2| p.visible_at_v2(tip.block, tip.daa, tip.blue_score);
     if !row.within_point(tip.daa, tip.blue_score)
         || row.draw.as_ref().is_some_and(|d| !visible(d.origin))
@@ -692,7 +707,22 @@ pub(crate) fn retained_positive_projection_v2(
     {
         return Err(ContractError::Identity);
     }
-    Ok(row)
+    Ok((row, votes))
+}
+
+impl CheckedPositiveProjection {
+    // One check per physical signature, including dissent and unavailable.
+    // Selected replay still checks the roster, ancestry and collateral.
+    pub(crate) fn authenticate_retained_votes(&self, mut bytes: &[u8], result: &MinerResultCommit) -> Result<(), ContractError> {
+        for _ in 0..self.tally.physical_votes {
+            let vote = PositiveCertificationVoteV2::deserialize(&mut bytes).map_err(|_| ContractError::NonCanonical)?;
+            vote.authenticate_at(&self.fixed, self.draw.as_ref().ok_or(ContractError::Identity)?, result)?;
+        }
+        if !bytes.is_empty() {
+            return Err(ContractError::NonCanonical);
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn check_assigned_certification_links_v2(

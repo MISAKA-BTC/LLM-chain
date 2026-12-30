@@ -7,7 +7,9 @@ fn insert(aux: &mut PositiveAuxRowsV2, body: NativeRowBody) {
     aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
 }
 
-fn fixture() -> (PanelWitnessCommit, AssignmentUseRow, CoverageRow, PacketReceiptRow, Vec<u8>) {
+type Opening = (PanelWitnessCommit, [u8; PUBKEY_BYTES]);
+
+fn fixture() -> (Opening, AssignmentUseRow, CoverageRow, PacketReceiptRow, Vec<u8>) {
     let (_, _, _, _, opening, mut coverage) = crate::palw_positive_rows_v2::tests::signed_bundle();
     let w = opening.witness;
     let binding = AssignmentUseRow {
@@ -46,8 +48,36 @@ fn fixture() -> (PanelWitnessCommit, AssignmentUseRow, CoverageRow, PacketReceip
     coverage.state = CoverageState::Matched;
     coverage.last_event = event(4).origin;
     let mut body = borsh::to_vec(&(2u16, 1u16, 2u8, frame.encode(2048).unwrap())).unwrap();
-    body.resize(body.len() + SIGNATURE_BYTES, 0);
-    (w, binding, coverage, packet, body)
+    use libcrux_ml_dsa::ml_dsa_87::portable;
+    use misaka_palw_positive_contract::identity::EVIDENCE_SIGN_CONTEXT;
+    let panel = portable::generate_key_pair([3; 32]);
+    let signature = portable::sign(&panel.signing_key, &packet.frame.0.0, EVIDENCE_SIGN_CONTEXT, [4; 32]).unwrap();
+    body.extend_from_slice(signature.as_ref());
+    ((w, opening.panel_key), binding, coverage, packet, body)
+}
+
+#[test]
+fn retained_packet_rechecks_the_opening_key_and_signature_even_without_a_receipt() {
+    let (w, _, mut c, packet, body) = fixture();
+    c.next_relation = 0;
+    c.last_event = packet.origin;
+    c.state = CoverageState::EndedUnverified;
+    let mut aux = PositiveAuxRowsV2::new();
+    insert(&mut aux, NativeRowBody::Coverage(c));
+    let mut work = u64::MAX;
+    let mut p = Packets::new(61);
+    let mut swapped = w.clone();
+    swapped.1[0] ^= 1;
+    p.open(&aux, swapped, event(2).origin, &mut work).unwrap();
+    assert!(p.frame(&aux, packet.origin, &body, 2048, &mut work).is_err());
+    let mut fresh = Packets::new(61);
+    fresh.open(&aux, w, event(2).origin, &mut work).unwrap();
+    let mut changed = body.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    assert!(fresh.frame(&aux, packet.origin, &changed, 2048, &mut work).is_err());
+    assert!(fresh.finish().is_err());
+    fresh.frame(&aux, packet.origin, &body, 2048, &mut work).unwrap();
+    fresh.finish().unwrap();
 }
 
 #[test]
@@ -58,7 +88,7 @@ fn retained_exact_frame_reopens_the_packet_before_finish_and_rejects_missing_or_
     let end = borsh::to_vec(&(2u16, 1u16, 5u8, b.case, b.result, c.witness)).unwrap();
     let mut p = Packets::new(61);
     let mut work = u64::MAX;
-    p.open(&aux, &w, event(2).origin, &mut work).unwrap();
+    p.open(&aux, w.clone(), event(2).origin, &mut work).unwrap();
     assert!(p.terminal(&b, c.last_event, &end).is_err());
     assert!(p.frame(&aux, packet.origin, &body, 2048, &mut work).is_err());
     for bad in
@@ -79,7 +109,7 @@ fn retained_exact_frame_reopens_the_packet_before_finish_and_rejects_missing_or_
     p.terminal(&b, c.last_event, &end).unwrap();
     assert_eq!(p.projection(), (ClaimStatus::PositivePassed, WitnessStatus::Complete, Some(c.witness)));
     assert!(p.terminal(&b, c.last_event, &end).is_err());
-    assert!(p.open(&aux, &w, event(5).origin, &mut work).is_err());
+    assert!(p.open(&aux, w.clone(), event(5).origin, &mut work).is_err());
     p.finish().unwrap();
 }
 
@@ -94,7 +124,7 @@ fn rejected_frame_keeps_its_charge_without_a_receipt_and_expiry_keeps_the_retire
     let at = AcceptedOrigin { accepted_daa: 61, ..event(5).origin };
     let run = |rows: &PositiveAuxRowsV2, mut work: u64| -> io::Result<u64> {
         let mut p = Packets::new(61);
-        p.open(rows, &w, event(2).origin, &mut work)?;
+        p.open(rows, w.clone(), event(2).origin, &mut work)?;
         assert!(p.frame(rows, at, &body, 2048, &mut work).is_err());
         p.frame(rows, packet.origin, &body, 2048, &mut work)?;
         assert!(p.frame(rows, packet.origin, &body, 2048, &mut work).is_err());
@@ -133,8 +163,8 @@ fn only_a_real_expiry_changes_the_live_attempt_at_the_original_cutoff() {
     insert(&mut aux, NativeRowBody::Coverage(c));
     let mut p = Packets::new(61);
     let mut work = u64::MAX;
-    assert!(p.open(&aux, &w, at, &mut work).is_err());
-    p.open(&aux, &w, event(2).origin, &mut work).unwrap();
+    assert!(p.open(&aux, w.clone(), at, &mut work).is_err());
+    p.open(&aux, w.clone(), event(2).origin, &mut work).unwrap();
     assert!(p.finish().is_err());
     let mut wrong = expiry.clone();
     *wrong.last_mut().unwrap() ^= 1;
