@@ -42,27 +42,41 @@ pub(super) struct History<'a> {
 }
 
 // At equal DAA use the actual Blue score. A conflicting block at the
-// floor is never an older, already-pruned payment. A missing tied header
-// must be reacquired before deciding which side owns the original.
+// floor is never an older, already-pruned event. A missing tied header
+// must be reacquired before deciding which side owns the observation.
 fn service_history_retained(
-    original: CourtPointV3,
+    point: CourtPointV3,
     floor: (Hash64, u64, u64),
     blue: impl FnOnce() -> io::Result<u64>,
 ) -> io::Result<bool> {
-    if original.block == floor.0 {
-        if original.daa != floor.1 {
-            return Err(invalid("Court Original disagrees with the payment history boundary"));
+    if point.block == floor.0 {
+        if point.daa != floor.1 {
+            return Err(invalid("Court event disagrees with the payment history boundary"));
         }
         return Ok(false);
     }
-    if original.daa != floor.1 {
-        return Ok(original.daa > floor.1);
+    if point.daa != floor.1 {
+        return Ok(point.daa > floor.1);
     }
     let score = blue()?;
     if score == floor.2 {
-        return Err(invalid("Court Original conflicts with the payment history boundary"));
+        return Err(invalid("Court event conflicts with the payment history boundary"));
     }
     Ok(score > floor.2)
+}
+
+// All signed publications are downstream of the selected G14 approval.
+// An older Original does not place that approval below the pinned floor.
+fn retained_supplier_start(
+    row: SelectedCourtV3,
+    floor: (Hash64, u64, u64),
+    blue: impl FnOnce(CourtPointV3) -> io::Result<u64>,
+) -> io::Result<Option<CourtPointV3>> {
+    let (at, _) = row.g14.ok_or_else(|| invalid("Court publication lacks its G14 approval"))?;
+    if at.daa < row.original.daa || at.ms < row.original.ms || at.block == row.original.block && at != row.original {
+        return Err(invalid("Court approval precedes its Original"));
+    }
+    Ok(service_history_retained(at, floor, || blue(at))?.then_some(at))
 }
 
 // A signed publication can follow the committed floor. An unpublished
@@ -551,15 +565,14 @@ impl<'a> History<'a> {
             let policy = self.vp.exec_schedule_policy_at(floor.1).ok_or_else(|| invalid("missing Court boundary schedule"))?;
             // A raw V1 timestamp would require a parent below the floor.
             if !matches!(policy.rate_clock, Clock::SelectedPrefixMonotonicV2 { .. }) {
-                return Ok(());
+                return self.retained_suppliers(state, row, history, through);
             }
             if self.payments.anchor(row.original, floor.2)? {
                 self.selected.court_payment_floor_v3(floor, absolute(policy.rate_clock, row.original.ms)?)?;
             }
             floor.2
         } else {
-            // No complete native payment span. Do not register a paid or zero prior.
-            return Ok(());
+            return self.retained_suppliers(state, row, history, through);
         };
         let clock = self.filing_clock(row, limits, through, origin)?;
         let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
@@ -577,6 +590,62 @@ impl<'a> History<'a> {
         }
     }
 
+    // The signed lease and every approval were checked at the docket
+    // boundary. Reopen each retained contributing transaction and actual
+    // debit even without a complete payment span. Keep this separate
+    // from payment priors, storage performance and liability findings.
+    fn retained_suppliers(
+        &mut self,
+        state: &PalwChainStateV2,
+        row: SelectedCourtV3,
+        history: Released<'_>,
+        through: u64,
+    ) -> io::Result<()> {
+        let Released::Published(book, records, _) = history else { return Ok(()) };
+        let floor = self.selected.court_history_floor_v3();
+        let Some(start) = retained_supplier_start(row, floor, |at| {
+            let header = self.vp.headers_store.get_header(at.block).map_err(reader_store_io_error)?;
+            check_history_header_v1(&header, at.block)?;
+            check_event(row.original.daa, through, at.daa, None, header.daa_score, header.blue_score)?;
+            Ok(header.blue_score)
+        })?
+        else {
+            return Ok(());
+        };
+        let approval = self.position(start, row.original.daa, through)?;
+        let certified = row.certificate.map(|(p, _)| self.position(p, start.daa, through)).transpose()?;
+        let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
+        self.check_publications(book, approval, certified, &account)?;
+        self.carrier_debits(records, floor.2, start.daa, through)?;
+        Ok(())
+    }
+
+    fn check_publications(&self, book: &Book, g14: u64, certified: Option<u64>, account: &MaterialAccount) -> io::Result<()> {
+        let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
+        let start = book.times.g14.ok_or_else(|| invalid("Court docket lost its first G14 publication"))?;
+        let economic = if let Some(window) = book.times.economic {
+            let blue = score(window.origin.block)?;
+            check_tied_openings(start.notice_end, window.origin, blue, account, &score)?;
+            Some(blue)
+        } else {
+            None
+        };
+        check_publication_order(g14, score(start.origin.block)?, certified, economic)
+    }
+
+    fn carrier_debits(&mut self, records: &[Carrier], after: u64, from: u64, through: u64) -> io::Result<OrdinaryFees> {
+        let mut meter = OrdinaryMeter::new(records)?;
+        let mut last = after;
+        for group in records.chunk_by(|a, b| a.position().block == b.position().block) {
+            let at = group[0].position();
+            let daa = self.vp.headers_store.get_daa_score(at.block).map_err(reader_store_io_error)?;
+            let blue = self.position(CourtPointV3 { block: at.block, daa, ms: at.ms }, from, through)?;
+            last = next_group(last, blue)?;
+            self.carriers(at.block, group, &mut meter)?;
+        }
+        meter.finish()
+    }
+
     fn filings(
         &mut self,
         state: &PalwChainStateV2,
@@ -590,15 +659,7 @@ impl<'a> History<'a> {
         let from = row.original.daa;
         let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
         let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
-        let start = book.times.g14.ok_or_else(|| invalid("Court docket lost its first G14 publication"))?;
-        let economic = if let Some(window) = book.times.economic {
-            let blue = score(window.origin.block)?;
-            check_tied_openings(start.notice_end, window.origin, blue, account, &score)?;
-            Some(blue)
-        } else {
-            None
-        };
-        check_publication_order(g14, score(start.origin.block)?, certified, economic)?;
+        self.check_publications(book, g14, certified, account)?;
         let failure = account.failure;
         self.cash.include(state, book, records, contract, failure)?;
         // Even if every First came later, the empty inventory at the
@@ -609,16 +670,7 @@ impl<'a> History<'a> {
         for entry in book.entries.values() {
             self.payments.include(score(entry.origin.block)?, entry.origin.block)?;
         }
-        let mut meter = OrdinaryMeter::new(records)?;
-        let mut last = origin;
-        for group in records.chunk_by(|a, b| a.position().block == b.position().block) {
-            let at = group[0].position();
-            let daa = self.vp.headers_store.get_daa_score(at.block).map_err(reader_store_io_error)?;
-            let blue = self.position(CourtPointV3 { block: at.block, daa, ms: at.ms }, from, through)?;
-            last = next_group(last, blue)?;
-            self.carriers(at.block, group, &mut meter)?;
-        }
-        let ordinary = meter.finish()?;
+        let ordinary = self.carrier_debits(records, origin, from, through)?;
         if self.subject.is_some() && self.ordinary.replace(ordinary).is_some() {
             return Err(invalid("duplicate native Court fee inventory"));
         }
@@ -705,6 +757,44 @@ mod tests {
         let sibling = service_history_retained(tied, floor, || Ok(90));
         assert_eq!(sibling.unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert!(service_history_retained(tied, floor, || Ok(91)).unwrap());
+    }
+
+    #[test]
+    fn pruned_original_still_reopens_a_retained_supplier_approval_without_creating_a_payment_anchor() {
+        let h = Hash64::from_u64_word;
+        let floor = (h(50), 40, 90);
+        let at = |n, daa| CourtPointV3 { block: h(n), daa, ms: 900 };
+        let original = at(38, 37);
+        let row = SelectedCourtV3 {
+            reservation: h(1),
+            claim: h(2),
+            original,
+            work: h(3),
+            g14: Some((at(51, 40), h(4))),
+            certificate: None,
+            adverse: None,
+            missed: None,
+            locked: Some(at(57, 50)),
+        };
+        assert!(!service_history_retained(original, floor, || panic!("pruned Original")).unwrap());
+        assert!(!service_from_boundary(row, floor, true));
+        let read = |score| {
+            retained_supplier_start(row, floor, |point| {
+                assert_eq!(point, at(51, 40));
+                score
+            })
+        };
+        assert_eq!(read(Ok(91)).unwrap(), Some(at(51, 40)));
+        assert_eq!(read(Ok(89)).unwrap(), None);
+        assert_eq!(read(Ok(90)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(read(Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let untied = |g14| retained_supplier_start(SelectedCourtV3 { g14, ..row }, floor, |_| panic!("unexpected header read"));
+        assert_eq!(untied(Some((at(51, 41), h(4)))).unwrap(), Some(at(51, 41)));
+        assert_eq!(untied(Some((at(50, 40), h(4)))).unwrap(), None);
+        assert_eq!(untied(Some((at(49, 39), h(4)))).unwrap(), None);
+        assert!(untied(Some((at(50, 41), h(4)))).is_err());
+        assert!(untied(Some((at(39, 36), h(4)))).is_err());
+        assert!(untied(None).is_err());
     }
 
     #[test]
