@@ -75,6 +75,31 @@ fn service_history_retained(
     Ok(score > floor.2)
 }
 
+// A ruling can survive even when Original, Publish and the first
+// deposit are outside the retained interval. Only its own position
+// determines whether we can cross the incoming award and offence.
+fn retained_ruling(
+    original: CourtPointV3,
+    decision: CourtPointV3,
+    floor: (Hash64, u64, u64),
+    header: impl FnOnce(Hash64) -> io::Result<(u64, u64)>,
+) -> io::Result<bool> {
+    if decision.daa < original.daa || decision.ms < original.ms || decision.block == original.block && decision != original {
+        return Err(invalid("Court ruling precedes its released Original"));
+    }
+    let retained = service_history_retained(decision, floor, || {
+        let (daa, blue) = header(decision.block)?;
+        if daa != decision.daa {
+            return Err(invalid("Court ruling differs from its selected DAA"));
+        }
+        Ok(blue)
+    })?;
+    if !retained && original.block == floor.0 && decision.block != floor.0 {
+        return Err(invalid("Court ruling precedes its pinned Original"));
+    }
+    Ok(retained)
+}
+
 // All signed publications are downstream of the selected G14 approval.
 // An older Original does not place that approval below the pinned floor.
 fn retained_supplier_start(
@@ -830,13 +855,17 @@ impl<'a> History<'a> {
             })?;
         }
         if let Some((decision, _)) = row.adverse {
-            // The lot and consumed offence precede the reporter sweep.
-            // Always include their actual edge, even with no funded debt.
-            self.cash.include_reporters(state, row.claim, decision)?;
             let blue = self.vp.headers_store.get_blue_score(decision.block).map_err(reader_store_io_error)?;
-            self.payments.include(blue, decision.block)?;
+            self.include_ruling(state, row.claim, decision, blue)?;
         }
         Ok(())
+    }
+
+    fn include_ruling(&mut self, state: &PalwChainStateV2, claim: Hash64, decision: CourtPointV3, blue: u64) -> io::Result<()> {
+        // The lot and consumed offence precede the reporter sweep.
+        // Always include their actual edge, even with no funded debt.
+        self.cash.include_reporters(state, claim, decision)?;
+        self.payments.include(blue, decision.block)
     }
 
     fn filing_clock(&mut self, row: SelectedCourtV3, limits: Limits, through: u64, origin: u64) -> io::Result<FilingClock> {
@@ -1054,9 +1083,24 @@ impl<'a> History<'a> {
     ) -> io::Result<()> {
         let floor = self.selected.court_history_floor_v3();
         let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
+        // Neither an unpublished failure nor an older funded book can
+        // exclude a later selected ruling. No earlier carrier is assured
+        // on this branch, so retain its predecessor as the stopping point.
+        let vp = self.vp;
+        let header = |id| -> io::Result<(u64, u64)> {
+            let h = vp.headers_store.get_header(id).map_err(reader_store_io_error)?;
+            check_history_header_v1(&h, id)?;
+            Ok((h.daa_score, h.blue_score))
+        };
+        if let Some((decision, _)) = row.adverse
+            && retained_ruling(row.original, decision, floor, header)?
+        {
+            let blue = self.position(decision, row.original.daa, through)?;
+            self.selected.court_debit_parent_v3(decision.block, blue)?;
+            self.include_ruling(state, row.claim, decision, blue)?;
+        }
         if let Some((block, daa)) = account.released_funded_tie_v3(state, row.claim)? {
             let grant = state.qf1_supplier_funding(row.claim).ok_or_else(|| invalid("Court funded turn lost its fee grant"))?;
-            let vp = self.vp;
             let mut score = |id| {
                 released_turn_score(
                     floor,
@@ -1084,12 +1128,6 @@ impl<'a> History<'a> {
                 self.payments.funded_boundary(point)?.include(state, book, records, contract, None)?;
             }
         }
-        let vp = self.vp;
-        let header = |id| -> io::Result<(u64, u64)> {
-            let h = vp.headers_store.get_header(id).map_err(reader_store_io_error)?;
-            check_history_header_v1(&h, id)?;
-            Ok((h.daa_score, h.blue_score))
-        };
         let score = |at: CourtPointV3| -> io::Result<u64> {
             let (daa, blue) = header(at.block)?;
             check_event(row.original.daa, through, at.daa, None, daa, blue)?;
@@ -1385,6 +1423,32 @@ mod tests {
         let sibling = service_history_retained(tied, floor, || Ok(90));
         assert_eq!(sibling.unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert!(service_history_retained(tied, floor, || Ok(91)).unwrap());
+    }
+
+    #[test]
+    fn released_ruling_reopens_after_pruned_original_even_without_a_retained_filing() {
+        let h = Hash64::from_u64_word;
+        let floor = (h(50), 40, 90);
+        let at = |n, daa| CourtPointV3 { block: h(n), daa, ms: 900 };
+        let original = at(38, 37);
+        let boundary = at(50, 40);
+        let tied = at(51, 40);
+        assert!(!retained_ruling(original, at(39, 38), floor, |_| panic!("pruned ruling")).unwrap());
+        assert!(!retained_ruling(original, boundary, floor, |_| panic!("no incoming award")).unwrap());
+        assert!(retained_ruling(original, at(52, 41), floor, |_| panic!("strict DAA")).unwrap());
+        let read = |result| {
+            retained_ruling(original, tied, floor, |block| {
+                assert_eq!(block, tied.block);
+                result
+            })
+        };
+        assert_eq!(read(Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(read(Ok((41, 91))).is_err());
+        assert!(read(Ok((40, 90))).is_err());
+        assert!(!read(Ok((40, 89))).unwrap());
+        assert!(read(Ok((40, 91))).unwrap());
+        assert!(retained_ruling(boundary, tied, floor, |_| Ok((40, 89))).is_err());
+        assert!(retained_ruling(original, CourtPointV3 { ms: 899, ..tied }, floor, |_| panic!()).is_err());
     }
 
     #[test]
