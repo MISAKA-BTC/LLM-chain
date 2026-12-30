@@ -10,6 +10,7 @@ use crate::{
 
 struct Expected {
     claim: Hash64,
+    filing: (Hash64, Hash64, u64),
     item: Option<Collection>,
     lease: Option<NativeDemandLeaseV1>,
 }
@@ -18,12 +19,17 @@ struct Expected {
 pub(in super::super) struct Edges(BTreeMap<Hash64, Expected>);
 
 impl Edges {
-    pub(in super::super) fn expect(&mut self, claim: Hash64, actual: Vec<Collection>) -> io::Result<()> {
+    pub(in super::super) fn expect(
+        &mut self,
+        claim: Hash64,
+        filing: (Hash64, Hash64, u64),
+        actual: Vec<Collection>,
+    ) -> io::Result<()> {
         for item in actual {
             let lease = reserve_native_pending_requests_v1(btree_node_envelope_bytes_v1::<Hash64, Expected>() as u64)
                 .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
             let std::collections::btree_map::Entry::Vacant(slot) = self.0.entry(item.offence) else { return Err(invalid()) };
-            let expected = slot.insert(Expected { claim, item: Some(item), lease });
+            let expected = slot.insert(Expected { claim, filing, item: Some(item), lease });
             if let Some(lease) = &expected.lease {
                 lease.materialized_v1();
             }
@@ -48,6 +54,24 @@ impl Edges {
                 || record.accused != item.funding.0
                 || record.amount != item.cap
                 || record.collected != item.debit
+            {
+                return Err(invalid());
+            }
+            // Both collectors open the reserve immediately after the
+            // consumed offence. Even a same-block award or forfeiture
+            // cannot replace this first, unallocated receipt.
+            let Some(Entry::KernelRouteRow { table: TABLE, key: k, old: None, new: Some(raw) }) = delta.entries.get(index + 1) else {
+                return Err(invalid());
+            };
+            let opened: RecoveryReceipt = borsh::from_slice(raw)?;
+            if *k != qf1::recovery_key(*key)
+                || opened.claim != expected.claim
+                || opened.decision != delta.point.block
+                || opened.case != opened.evidence_case
+                || (opened.evidence, opened.evidence_case, opened.filing_daa) != expected.filing
+                || (opened.funding, opened.lot, opened.opening_sequence) != (item.funding, item.lot, item.sequence)
+                || (opened.cap, opened.principal_debit, opened.initial_burn) != (item.cap, item.debit, item.initial_burn)
+                || opened.remaining_reserve() != Some(opened.finder_reserve)
             {
                 return Err(invalid());
             }
@@ -153,6 +177,25 @@ mod tests {
         }
     }
 
+    fn filing() -> (Hash64, Hash64, u64) {
+        let r = debit();
+        (r.evidence, r.evidence_case, r.filing_daa)
+    }
+
+    fn open(c: Collection) -> Entry {
+        let r = RecoveryReceipt {
+            funding: c.funding,
+            lot: c.lot,
+            opening_sequence: c.sequence,
+            cap: c.cap,
+            principal_debit: c.debit,
+            finder_reserve: c.debit - c.initial_burn,
+            initial_burn: c.initial_burn,
+            ..debit()
+        };
+        Entry::KernelRouteRow { table: TABLE, key: qf1::recovery_key(c.offence), old: None, new: Some(borsh::to_vec(&r).unwrap()) }
+    }
+
     fn journal(entries: Vec<Entry>) -> PalwStateDeltaV2 {
         PalwStateDeltaV2 { point: Point { block: debit().decision, daa_score: 44, blue_score: 1, subsidy: 0 }, entries }
     }
@@ -202,13 +245,14 @@ mod tests {
             row(bmr1::lot_key(key, c.lot), lot, Some(Lot { remaining: left, sequence: lot.sequence + 1, ..lot })),
             row(counter, c.cap, (left != 0).then_some(left)),
             mark(c, kind),
+            open(c),
             row(bmr1::source_key(key), after, Some(Source { reserved: after.reserved - 30, ..after })),
         ])
     }
 
     fn verify(c: Collection, delta: &PalwStateDeltaV2) -> io::Result<()> {
         let mut edges = Edges::default();
-        edges.expect(debit().claim, vec![c])?;
+        edges.expect(debit().claim, filing(), vec![c])?;
         edges.check(delta)
     }
 
@@ -264,17 +308,42 @@ mod tests {
     }
 
     #[test]
+    fn a_later_award_or_burn_cannot_replace_the_original_lot_receipt() {
+        let c = observed(debit()).unwrap();
+        let r = debit();
+        for replaced in [
+            RecoveryReceipt { decision: Hash64::from_u64_word(50), ..r },
+            RecoveryReceipt { evidence: Hash64::from_u64_word(51), ..r },
+            RecoveryReceipt { lot: r.lot + 1, ..r },
+            RecoveryReceipt { opening_sequence: r.opening_sequence + 1, ..r },
+            RecoveryReceipt { initial_burn: 9, finder_reserve: 4, ..r },
+            RecoveryReceipt { terminal_burn: r.finder_reserve, ..r },
+            RecoveryReceipt { finder_output: Some(Hash64::from_u64_word(52)), awarded: r.finder_reserve, ..r },
+        ] {
+            let mut delta = mixed(c, Purpose::Mining, 43);
+            let Entry::KernelRouteRow { new, .. } = &mut delta.entries[6] else { unreachable!() };
+            *new = Some(borsh::to_vec(&replaced).unwrap());
+            assert!(verify(c, &delta).is_err());
+        }
+        let mut delta = mixed(c, Purpose::Panel, 43);
+        delta.entries.remove(6);
+        assert!(verify(c, &delta).is_err());
+        verify(c, &mixed(c, Purpose::Panel, 43)).unwrap();
+    }
+
+    #[test]
     fn exhausted_lot_consumes_one_offence_without_reusing_another_roles_debit() {
         let c = observed(RecoveryReceipt { principal_debit: 0, initial_burn: 0, finder_reserve: 0, ..debit() }).unwrap();
         let entry = mark(c, Kind::ExecutorRefuted);
         assert!(verify(c, &journal(vec![])).is_err());
-        verify(c, &journal(vec![entry.clone()])).unwrap();
-        assert!(verify(c, &journal(vec![entry.clone(), entry.clone()])).is_err());
+        assert!(verify(c, &journal(vec![entry.clone()])).is_err());
+        verify(c, &journal(vec![entry.clone(), open(c)])).unwrap();
+        assert!(verify(c, &journal(vec![entry.clone(), open(c), entry.clone(), open(c)])).is_err());
         let second = Collection { offence: Hash64::from_u64_word(20), lot: 9, ..observed(debit()).unwrap() };
         let mut delta = mixed(second, Purpose::Panel, 43);
-        delta.entries.push(entry);
+        delta.entries.extend([entry, open(c)]);
         let mut edges = Edges::default();
-        edges.expect(debit().claim, vec![c, second]).unwrap();
+        edges.expect(debit().claim, filing(), vec![c, second]).unwrap();
         edges.check(&delta).unwrap();
     }
 }

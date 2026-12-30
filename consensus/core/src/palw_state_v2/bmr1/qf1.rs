@@ -250,6 +250,9 @@ pub(in crate::palw_state_v2) fn review_limit(state: &PalwChainStateV2, case: Has
     Ok(read(state, review_limit_key(case))?.unwrap_or(review_hold::PRIVATE_UNWIND_UNITS))
 }
 
+pub(in crate::palw_state_v2) fn recovery_key(offence: Hash64) -> Vec<u8> {
+    row(COLLECTION, offence.as_byte_slice())
+}
 fn row(tag: u8, suffix: &[u8]) -> Vec<u8> {
     [PREFIX, &[tag], suffix].concat()
 }
@@ -313,7 +316,7 @@ impl RecoveryReceipt {
         if self.remaining_reserve() != Some(self.finder_reserve) {
             return Err(INVALID);
         }
-        b.write_kernel_row_encoded_v1(TABLE, &row(COLLECTION, offence.as_byte_slice()), Some(self))
+        b.write_kernel_row_encoded_v1(TABLE, &recovery_key(offence), Some(self))
     }
 }
 wire_struct!(RecoveryReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKeyV2, u64, u64, u64, u64, u64, u64, u64, Option<Hash64>, u64, u64);
@@ -582,7 +585,7 @@ impl PalwChainStateV2 {
     }
 
     pub fn qf1_bmr1_recovery(&self, offence: Hash64) -> Option<RecoveryReceipt> {
-        self.kernel_route.as_ref()?.aux_row(TABLE, &row(COLLECTION, offence.as_byte_slice()))
+        self.kernel_route.as_ref()?.aux_row(TABLE, &recovery_key(offence))
     }
     pub fn qf1_bmr1_requires_consent(&self, claim: Hash64) -> bool {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, row(MINER, claim.as_byte_slice()))))
@@ -1137,7 +1140,7 @@ pub(in crate::palw_state_v2) fn has_court_reserve(state: &PalwChainStateV2, id: 
 
 pub(in crate::palw_state_v2) fn finish_distribution(b: &mut TransitionBuilder<'_>, offence: Hash64, amount: u64, payee: Option<Hash64>)
     -> Result<(), PalwStateV2Error> {
-    let key = row(COLLECTION, offence.as_byte_slice());
+    let key = recovery_key(offence);
     let Some(mut receipt) = read::<RecoveryReceipt>(&b.state, key.clone())? else {
         return producer_award::finish(b, offence, amount, payee);
     };

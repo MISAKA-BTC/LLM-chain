@@ -366,7 +366,8 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 let actual = recovery::read_selected(route, &row, Some(state))?;
                 let before = old.as_deref().map(borsh::from_slice::<Selected>).transpose()?;
                 if row.adverse.is_some() && before.is_none_or(|parent| parent.adverse.is_none()) {
-                    debits.expect(id, actual)?;
+                    let filing = crate::palw_state_v2::bmr1::qf1::filing_from_route(route, id)?;
+                    debits.expect(id, filing, actual)?;
                 }
                 if let Some(parent) = before {
                     parent.checked_publication(

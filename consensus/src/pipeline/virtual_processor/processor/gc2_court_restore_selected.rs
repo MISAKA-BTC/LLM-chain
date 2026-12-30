@@ -450,9 +450,10 @@ impl<'a> History<'a> {
                     .is_some_and(|extra| extra.is_empty());
             check_empty_turn(score(duty.requested)?, blue, duty.reply.map(score).transpose()?, free)?;
         }
-        if let Some((decision, _)) = row.adverse
-            && self.cash.include_reporters(state, row.claim, decision)?
-        {
+        if let Some((decision, _)) = row.adverse {
+            // The lot and consumed offence precede the reporter sweep.
+            // Always include their actual edge, even with no funded debt.
+            self.cash.include_reporters(state, row.claim, decision)?;
             let blue = self.vp.headers_store.get_blue_score(decision.block).map_err(reader_store_io_error)?;
             self.payments.include(blue, decision.block)?;
         }

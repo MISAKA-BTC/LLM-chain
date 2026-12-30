@@ -54,7 +54,8 @@ struct Segment {
 }
 
 impl CourtPaymentAuditV3 {
-    /// Called even for a successful direct refutation without paid uploads.
+    /// The result describes funded reporter debts only. Every ruling
+    /// must be visited, even with no eligible finder or no principal.
     pub fn include_reporters(&mut self, state: &State, claim: Hash64, decision: Observed) -> io::Result<bool> {
         if self.requested.is_some_and(|id| id != claim) {
             return Err(invalid());
@@ -304,10 +305,9 @@ impl CourtPaymentAuditV3 {
         self.closing.cross(point, entries, self.edge, &mut self.sources)?;
         for (index, entry) in entries.iter().enumerate().rev() {
             match entry {
-                Entry::KernelRouteRow { table: TABLE, key, old, new }
-                    if key.starts_with(court::TAG) && key.get(8) == Some(&CLAIM) && !self.unpublished.is_empty() =>
-                {
+                Entry::KernelRouteRow { table: TABLE, key, old, new } if key.starts_with(court::TAG) && key.get(8) == Some(&CLAIM) => {
                     let claim = Hash64::from_bytes(key[9..].try_into().map_err(|_| invalid())?);
+                    self.reporter.cross_ruling(claim, point, old.as_deref(), new.as_deref())?;
                     unpublished::cross(&mut self.unpublished, claim, point, old.as_deref(), new.as_deref())?;
                 }
                 Entry::KernelRouteRow { table: TABLE, key, old, new }

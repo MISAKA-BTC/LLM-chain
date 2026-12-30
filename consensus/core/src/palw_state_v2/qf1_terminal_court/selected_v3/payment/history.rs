@@ -34,6 +34,9 @@ struct Award {
 
 #[derive(Default)]
 pub(in super::super) struct Trace {
+    // Even without an award the original ruling can consume a lot.
+    // Hold only the selected receipt until its first transition is seen.
+    rulings: BTreeMap<Hash64, Held<Option<(Observed, Qf1RefutationReceipt)>>>,
     awards: BTreeMap<Hash64, Held<Award>>,
     decisions: BTreeMap<Hash64, Held<(u64, usize)>>,
     payees: BTreeMap<Hash64, Held<()>>,
@@ -66,27 +69,62 @@ impl Trace {
     }
 
     pub(in super::super) fn include(&mut self, state: &State, claim: Hash64, decision: Observed, display: bool) -> io::Result<bool> {
-        let Some((basis, funded, redeemed)) = basis::basis(state, claim, |key, payee, debt| {
+        let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
+        let selected = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
+        let ruling = selected.adverse.ok_or_else(invalid)?;
+        if selected.claim != claim || ruling.0 != decision || ruling.1.decision != decision.block {
+            return Err(invalid());
+        }
+        add(&mut self.rulings, claim, Some(ruling))?;
+        let observed = basis::basis(state, claim, |key, payee, debt| {
             if debt.accepted_daa < decision.daa {
                 return Err(invalid());
             }
             self.register(claim, key, payee, debt, decision)?;
             Ok(())
-        })?
-        else {
-            return Ok(false);
-        };
-        if display {
+        })?;
+        // Extend the undo walk even when there is no funded award.
+        if display && let Some((basis, funded, redeemed)) = observed {
             let report = CourtReporterV3 { basis, funded, redeemed, paid: 0, queued: 0, tranches: 0, history: basis };
             if self.observed.replace(report).is_some() {
                 return Err(invalid());
             }
         }
-        Ok(true)
+        Ok(observed.is_some())
+    }
+
+    // Called in the existing reverse CLAIM pass after the native child
+    // check has reconciled the bond, lot, balance and consumed offence.
+    pub(in super::super) fn cross_ruling(
+        &mut self,
+        claim: Hash64,
+        point: &Point,
+        old: Option<&[u8]>,
+        new: Option<&[u8]>,
+    ) -> io::Result<()> {
+        let Some(Held(expected, _)) = self.rulings.get_mut(&claim) else { return Ok(()) };
+        let child: Selected = borsh::from_slice(new.ok_or_else(invalid)?)?;
+        if child.claim != claim || child.adverse != *expected {
+            return Err(invalid());
+        }
+        let before = old.map(borsh::from_slice::<Selected>).transpose()?;
+        if before.is_some_and(|row| row.claim != claim) {
+            return Err(invalid());
+        }
+        let previous = before.and_then(|row| row.adverse);
+        if previous != *expected {
+            let (at, _) = expected.as_ref().ok_or_else(invalid)?;
+            if previous.is_some() || (point.block, point.daa_score) != (at.block, at.daa) {
+                return Err(invalid());
+            }
+            *expected = None;
+        }
+        Ok(())
     }
 
     pub(in super::super) fn finish(&self) -> io::Result<Option<CourtReporterV3>> {
-        if !self.decisions.is_empty()
+        if self.rulings.values().any(|r| r.0.is_some())
+            || !self.decisions.is_empty()
             || self.awards.values().any(|a| a.0.next.is_some())
             || self.observed.is_some_and(|v| v.paid.checked_add(v.queued) != Some(v.redeemed))
         {

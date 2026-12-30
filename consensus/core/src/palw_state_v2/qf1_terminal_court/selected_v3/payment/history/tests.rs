@@ -233,3 +233,49 @@ fn equal_amounts_cannot_move_a_finder_drain_to_a_sibling_or_another_payee() {
     assert!(check(h(2), h(11), Debt { accepted_daa: 8, ..row }).is_err());
     assert!(t.payment(&at(11, 9), None, Some((h(2), drain)), Some((h(11), row))).is_err());
 }
+
+#[test]
+fn a_ruling_without_reporter_debt_still_requires_its_first_selected_edge() {
+    let claim = h(10);
+    let decision = Observed { block: h(14), daa: 8, ms: 100 };
+    let receipt = Qf1RefutationReceipt {
+        case: h(11),
+        decision: decision.block,
+        verdict_marker: [3; 64],
+        filing: crate::palw_tb1::qf1_terminal_carrier::Qf1FilingSource { transaction: h(12), funding: None },
+    };
+    let prior = Selected {
+        claim,
+        reservation: h(1),
+        work: h(2),
+        original: Observed { block: h(4), daa: 7, ms: 10 },
+        g14: None,
+        certificate: None,
+        adverse: None,
+        missed: None,
+        locked: None,
+    };
+    let child = Selected { adverse: Some((decision, receipt)), ..prior };
+    let image = |row: Selected| borsh::to_vec(&row).unwrap();
+    let before = image(prior);
+    let after = image(child);
+    let start = || {
+        let mut trace = Trace::default();
+        add(&mut trace.rulings, claim, child.adverse).unwrap();
+        trace
+    };
+    let mut trace = start();
+    assert!(trace.finish().is_err());
+    let later = image(Selected { locked: Some(Observed { block: h(15), daa: 8, ms: 120 }), ..child });
+    trace.cross_ruling(claim, &at(15, 8), Some(&after), Some(&later)).unwrap();
+    assert!(trace.finish().is_err());
+    trace.cross_ruling(claim, &at(14, 8), Some(&before), Some(&after)).unwrap();
+    assert!(trace.finish().unwrap().is_none());
+    assert!(trace.cross_ruling(claim, &at(14, 8), Some(&before), Some(&after)).is_err());
+    for wrong in [at(15, 8), at(14, 9)] {
+        assert!(start().cross_ruling(claim, &wrong, Some(&before), Some(&after)).is_err());
+    }
+    let other = image(Selected { adverse: Some((decision, Qf1RefutationReceipt { case: h(20), ..receipt })), ..prior });
+    assert!(start().cross_ruling(claim, &at(14, 8), Some(&before), Some(&other)).is_err());
+    assert!(start().cross_ruling(claim, &at(14, 8), Some(&other), Some(&after)).is_err());
+}
