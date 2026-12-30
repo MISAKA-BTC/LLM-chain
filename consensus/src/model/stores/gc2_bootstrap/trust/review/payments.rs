@@ -1,8 +1,10 @@
 //! The release-reviewed projection is a list of original transactions and
 //! drain rows. It is local review data, not a digest domain or a wire format.
 use super::*;
+mod live;
 mod replay;
 use kaspa_consensus_core::palw_state_v2::PalwPayoutV2;
+pub(super) use live::Live;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,12 +92,6 @@ impl<'a> Opening<'a> {
 
     pub(super) fn require_verifier(self) -> io::Result<Recompute> {
         self.verifier.ok_or_else(|| super::super::unavailable("missing approved paid commitment verifier"))
-    }
-
-    // Verify retained independent originals even if a later reorg has
-    // displaced the physical suffix. This is not the selected replay.
-    pub(super) fn check_archive(self, old: ManifestV1, corrected: ManifestV1, export: Hash64) -> io::Result<()> {
-        self.recompute(old, corrected, export).map(drop)
     }
 
     // Return the number of direct edges which must remain selected even
@@ -418,7 +414,7 @@ use kaspa_consensus_core::{market_external_v1 as v1, market_external_v2 as v2, p
 
 /// Original locks in each version's authenticated primary-key order. Include
 /// pending requests. A missing paid row cannot turn into a new payable balance.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct External<'a> {
     pub locks: &'a [v1::LockRow],
     pub payouts: &'a [v2::LockRow],
@@ -546,13 +542,16 @@ impl<'a> External<'a> {
         Ok(required)
     }
 
-    fn selected_locks(self, prefix: &[Edge<'_>]) -> BTreeSet<Hash64> {
-        let pending: BTreeSet<_> = self
-            .locks
+    fn lock_blocks(self) -> BTreeSet<Hash64> {
+        self.locks
             .iter()
             .map(|row| row.block)
             .chain(self.payouts.iter().filter(|row| row.paid.is_none()).map(|row| row.block))
-            .collect();
+            .collect()
+    }
+
+    fn selected_locks(self, prefix: &[Edge<'_>]) -> BTreeSet<Hash64> {
+        let pending = self.lock_blocks();
         prefix.iter().filter_map(|edge| pending.contains(&edge.block).then_some(edge.block)).collect()
     }
 
@@ -595,15 +594,24 @@ impl Inherited<'_> {
 fn check_selected_locks(
     rows: External<'_>,
     selected: &BTreeSet<Hash64>,
+    lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
+    payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
+) -> io::Result<()> {
+    check_required_locks(rows, |block| selected.contains(&block), lock, payout)
+}
+
+fn check_required_locks(
+    rows: External<'_>,
+    selected: impl Fn(Hash64) -> bool,
     mut lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
     mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
 ) -> io::Result<()> {
-    for prior in rows.locks.iter().filter(|row| selected.contains(&row.block)) {
+    for prior in rows.locks.iter().filter(|row| selected(row.block)) {
         if lock(prior.request.id()?)?.as_ref() != Some(prior) {
             return Err(invalid("selected recovery prefix lost a V1 lock"));
         }
     }
-    for prior in rows.payouts.iter().filter(|row| row.paid.is_none() && selected.contains(&row.block)) {
+    for prior in rows.payouts.iter().filter(|row| row.paid.is_none() && selected(row.block)) {
         if payout(prior.request.id()?)?.is_none_or(|row| !preserved(prior, &row)) {
             return Err(invalid("selected recovery prefix lost or changed a pending payout"));
         }

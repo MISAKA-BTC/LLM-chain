@@ -331,6 +331,7 @@ mod tests {
             old: Arc::new(old),
             target: corrected,
             originals,
+            payments: Default::default(),
             issuer: Default::default(),
             current: Default::default(),
             original_end_ms: corrected.expires_ms,

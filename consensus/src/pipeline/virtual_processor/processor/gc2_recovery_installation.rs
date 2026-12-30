@@ -83,11 +83,22 @@ impl VirtualStateProcessor {
             if !self.gc2_is_chain_ancestor_inner_checked_v1(imported, tip)? {
                 return Ok(false);
             }
-            crate::model::stores::gc2_bootstrap::trust::check_published_prefix(
+            use crate::model::stores::gc2_bootstrap::trust;
+            // Only a recovered writer has independent records to inherit.
+            // Keep the state read under the same import/pruning view as the
+            // publication and recheck the physical sidecar after ancestry.
+            let native = trust::recovering(params)?.then(|| self.palw_certificate_state_v1(tip, None)).transpose()?;
+            trust::check_published_prefix(
                 params,
                 row,
+                native.as_ref().map(|point| &**point.state()),
                 |low, high| self.gc2_is_chain_ancestor_inner_checked_v1(low, high),
-                |expected| self.gc2_recovery_publication_v3(tip, version, Some(expected)).map(drop),
+                |expected| {
+                    if let Some(point) = &native {
+                        self.check_palw_historical_state_v1(point)?;
+                    }
+                    self.gc2_recovery_publication_v3(tip, version, Some(expected)).map(drop)
+                },
             )?;
             Ok(true)
         })

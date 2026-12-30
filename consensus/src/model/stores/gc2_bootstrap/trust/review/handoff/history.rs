@@ -340,6 +340,7 @@ mod tests {
             issuer: Default::default(),
             current: Default::default(),
             originals,
+            payments: Default::default(),
             original_end_ms: b.expires_ms,
         };
         let mut current = local(&active);

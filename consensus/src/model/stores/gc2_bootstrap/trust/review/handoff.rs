@@ -58,6 +58,7 @@ pub(in crate::model::stores::gc2_bootstrap::trust) struct Archive {
     issuer: std::sync::OnceLock<fs::File>,
     current: std::sync::OnceLock<fs::File>,
     originals: sources::Sources,
+    payments: std::sync::OnceLock<payments::Live<'static>>,
     pub(in crate::model::stores::gc2_bootstrap::trust) original_end_ms: u64,
 }
 
@@ -148,6 +149,7 @@ fn open_record(request: &Request, destination: &Path, profile: Gc2Profile, insta
         issuer: Default::default(),
         current: Default::default(),
         originals,
+        payments: Default::default(),
         original_end_ms: approved.original_end_ms,
     })
 }
@@ -219,8 +221,22 @@ impl Archive {
             return Err(invalid("archive no longer describes a resolved distribution conflict"));
         }
         remediation::retained(old, approved)?;
-        payments::independent(approved)?.check_archive(old.manifest, target, export.block)?;
-        old.with_drained_writers(|| originals.confirm(old, input, approved))
+        let checked = payments::independent(approved)?.check_archive(old.manifest, target, export.block)?;
+        old.with_drained_writers(|| originals.confirm(old, input, approved))?;
+        if let Err(later) = self.payments.set(checked)
+            && self.payments.get() != Some(&later)
+        {
+            return Err(invalid("reviewed payment inventory changed on reopen"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_live_payments(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        selected: impl FnMut(Hash64) -> io::Result<bool>,
+    ) -> io::Result<()> {
+        self.payments.get().ok_or_else(|| trust::unavailable("missing verified recovery payments"))?.check(state, selected)
     }
 }
 
