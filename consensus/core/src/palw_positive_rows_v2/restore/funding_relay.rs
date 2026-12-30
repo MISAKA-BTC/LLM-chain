@@ -28,12 +28,17 @@ pub(crate) fn check_replayed_custody_v2(
     };
     if let Some(previous) = old {
         custody.check_pair(&auth)?;
-        // The initial J is already present when its pending R is bound,
-        // and still present immediately before undo removes that binding.
         if custody.purpose == RelayFundingPurposeV2::ProverJoin {
-            let account = reader.bound_join(&auth, &custody)?;
-            if account.last_settlement.is_some() || account.current_outpoint != Some(account.original_outpoint) {
-                return inconsistent();
+            if matches!(auth.terms.target, RelayTargetV2::Continuation { .. }) {
+                // R2 binds before the debit moves J. Undo restores J before
+                // unbinding, so both directions see the exact predecessor.
+                reader.check_personal_registration(&auth, PersonalEdge::Bind(&custody))?;
+            } else {
+                // Initial R binds after the new J has been installed.
+                let account = reader.bound_join(&auth, &custody)?;
+                if account.last_settlement.is_some() || account.current_outpoint != Some(account.original_outpoint) {
+                    return inconsistent();
+                }
             }
         }
         let Some(binding) = custody.binding.take() else { return inconsistent() };
@@ -57,7 +62,7 @@ pub(crate) fn check_replayed_custody_v2(
     }
     reader.registered_pair(&auth, &custody)?;
     if custody.purpose == RelayFundingPurposeV2::ProverJoin && matches!(auth.terms.target, RelayTargetV2::Continuation { .. }) {
-        reader.check_personal_registration(&auth, false)?;
+        reader.check_personal_registration(&auth, PersonalEdge::Register)?;
     }
     Ok(())
 }
@@ -93,6 +98,34 @@ pub(crate) fn check_replayed_case_funding_v2(aux: &PositiveAuxRowsV2, funds: &Fu
     reader.validate_initial_case_relay_binding(&auth, &custody, binding, Some(funds))
 }
 
+enum PersonalEdge<'a> {
+    Register,
+    Bind(&'a FundingRelayCustodyRowV2),
+    Snapshot,
+}
+
+// Only a binding consumes an earned balance. A pending proposal can
+// precede the service, and a later snapshot can reflect more payments.
+// The complete delta separately proves each paid unit and its recipient.
+fn check_personal_debit(
+    custody: &FundingRelayCustodyRowV2,
+    lease: AcceptedMaterial,
+    before: u64,
+    continued: u64,
+    earned: u64,
+) -> Result<(), PositiveRowErrorV2> {
+    use crate::palw_positive_assignment_funds_v2::assignment_relay_rotation_reservation_v2;
+    let Some(binding) = custody.binding else { return inconsistent() };
+    if binding.predecessor.is_none()
+        || binding.reservation != assignment_relay_rotation_reservation_v2(binding.origin, lease, custody.reservation)
+        || continued == 0
+        || before.checked_sub(continued).is_none_or(|paid| paid == 0 || paid > earned)
+    {
+        return inconsistent();
+    }
+    Ok(())
+}
+
 impl Reader<'_> {
     // At this CAS the current J is still the predecessor on both edges.
     // At a later tip the predecessor can instead have been spent by
@@ -101,7 +134,7 @@ impl Reader<'_> {
     fn check_personal_registration(
         &mut self,
         next: &FundingRelayAuthorizationRowV2,
-        snapshot: bool,
+        edge: PersonalEdge<'_>,
     ) -> Result<(), PositiveRowErrorV2> {
         use crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2;
         use misaka_palw_positive_contract::assignment::AssignmentRoleV2;
@@ -125,7 +158,9 @@ impl Reader<'_> {
             return inconsistent();
         }
         if account.current_outpoint != Some(funding) {
-            if !snapshot || account.last_settlement.is_none_or(|last| !assignment_tx_precedes_v2(next.origin, last.origin)) {
+            if !matches!(edge, PersonalEdge::Snapshot)
+                || account.last_settlement.is_none_or(|last| !assignment_tx_precedes_v2(next.origin, last.origin))
+            {
                 return inconsistent();
             }
             AssignmentRelayOpenV2::check_competing_join_rotation_v2(&a, &role, &account, next)?;
@@ -154,6 +189,15 @@ impl Reader<'_> {
             (&auth, &custody),
             None,
         )?;
+        if let PersonalEdge::Bind(bound) = edge {
+            check_personal_debit(
+                bound,
+                account.reservation,
+                account.remaining()?,
+                next.terms.expected_amount,
+                account.earned_service_due,
+            )?;
+        }
         Ok(())
     }
 
@@ -270,7 +314,7 @@ impl Reader<'_> {
                 _ => return inconsistent(),
             }
         } else if row.purpose == RelayFundingPurposeV2::ProverJoin && matches!(auth.terms.target, RelayTargetV2::Continuation { .. }) {
-            self.check_personal_registration(&auth, true)?;
+            self.check_personal_registration(&auth, PersonalEdge::Snapshot)?;
         } else if let RelayTargetV2::InitialProver { prover, .. } = auth.terms.target {
             // A competing unaccepted proposal may remain pending. The
             // exact coin already installed by this Join cannot be pending.
@@ -669,6 +713,53 @@ fn check_case_relay_rotation_cursor(
 mod tests {
     use super::*;
     use crate::palw_positive_rows_v2::tests::signed_bundle;
+
+    #[test]
+    fn personal_binding_debits_only_earned_fees_and_keeps_both_reservations() {
+        use crate::palw_positive_assignment_funds_v2::assignment_relay_rotation_reservation_v2;
+        use crate::palw_positive_rows_v2::tests::{d, origin};
+        let lease = AcceptedMaterial { origin: origin(), digest: d(1) };
+        let pending = AcceptedMaterial { origin: origin(), digest: d(2) };
+        let at = AcceptedOrigin {
+            accepting_block: NativeHash64([15; 64]),
+            carrier_transaction: NativeHash64([16; 64]),
+            accepted_blue_score: origin().accepted_blue_score + 1,
+            event_ordinal: 0,
+            ..origin()
+        };
+        let previous = NativeOutpoint { transaction: NativeHash64([12; 64]), index: 0 };
+        let binding = FundingRelayBindingV2 {
+            origin: at,
+            original_funding: previous,
+            predecessor: Some(previous),
+            original_contract: d(3),
+            reservation: assignment_relay_rotation_reservation_v2(at, lease, pending),
+        };
+        let mut custody = FundingRelayCustodyRowV2 {
+            funding_outpoint: NativeOutpoint { transaction: at.carrier_transaction, index: 1 },
+            purpose: RelayFundingPurposeV2::ProverJoin,
+            terms: d(4),
+            relay_signature: [1; SIGNATURE_BYTES],
+            material: pending,
+            reservation: pending,
+            retention_until_daa: 100,
+            binding: Some(binding),
+        };
+        for left in [19, 18] {
+            check_personal_debit(&custody, lease, 20, left, 2).unwrap();
+        }
+        for (left, earned) in [(0, 20), (17, 2), (18, 1), (19, 0), (20, 2), (21, 2), (u64::MAX, 2)] {
+            assert!(check_personal_debit(&custody, lease, 20, left, earned).is_err());
+        }
+        assert!(check_personal_debit(&custody, pending, 20, 18, 2).is_err());
+        custody.reservation = lease;
+        assert!(check_personal_debit(&custody, lease, 20, 18, 2).is_err());
+        custody.reservation = pending;
+        custody.binding = Some(FundingRelayBindingV2 { predecessor: None, ..binding });
+        assert!(check_personal_debit(&custody, lease, 20, 18, 2).is_err());
+        custody.binding = None;
+        assert!(check_personal_debit(&custody, lease, 20, 18, 2).is_err());
+    }
 
     // Isolate the grouped debit reader. Pair signatures are checked in
     // the separate registration walk, even for unconsumed candidates.
