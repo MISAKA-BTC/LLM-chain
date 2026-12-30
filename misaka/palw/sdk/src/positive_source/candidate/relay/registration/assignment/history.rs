@@ -206,6 +206,7 @@ async fn selected(
     {
         return Err(invalid());
     }
+    before.state.check_assignment_debit_points_v2(&signed, Some(point(&signed, 1))).map_err(|_| invalid())?;
     sponsor::raw_owners(params, Some(&before), payment.accepted_daa, &entries)?;
     let continuation = TransactionOutpoint::new(expected, 1);
     let key = NativeRowKey::FundingRelayAuthorization { funding: point(&signed, 1), purpose: RelayFundingPurposeV2::PosterA };

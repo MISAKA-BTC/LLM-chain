@@ -266,6 +266,7 @@ pub(super) async fn check(
                 return Err(missing());
             }
             template.verify_spend_signature(tx, first, &c.relay_signature).map_err(|_| missing())?;
+            before.state.check_assignment_debit_points_v2(tx, None).map_err(|_| missing())?;
             let fee = payments(tx, &entries, owner, worker, &lines.services, returned)?;
             let (count, registered) =
                 sponsor::verify(params, Some(&before), at.accepted_daa, tx, entries, sponsor::Inputs::BoundRelay)?;

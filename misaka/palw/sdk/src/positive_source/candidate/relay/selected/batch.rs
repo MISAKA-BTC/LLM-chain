@@ -149,6 +149,7 @@ impl History {
             .map_err(|_| capacity())?;
         room.reserve(0, heap, bytes, work.checked_add(checks).ok_or_else(capacity)?, 0)?;
         let (next, _) = check_spend(tx, &entries, self.cursor, created, self.recipient, receipts.len())?;
+        before.state.check_assignment_debit_points_v2(tx, Some(next.point)).map_err(|_| held())?;
         self.check_prefix(&before.state, room, tx, paid, receipts)?;
         sponsor::verify(params, Some(before), paid.accepted_daa, tx, entries, sponsor::Inputs::All)?;
         self.cursor = next;

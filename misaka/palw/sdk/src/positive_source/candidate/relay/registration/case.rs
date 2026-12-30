@@ -138,6 +138,7 @@ fn pending(
     let rows = PositiveRowsV2::new(&before.state);
     let read = |key| rows.read(key).map_err(|_| held())?.map(|row| row.body).ok_or_else(held);
     let funding = point(spend, 1);
+    before.state.check_assignment_debit_points_v2(spend, Some(funding)).map_err(|_| held())?;
     let purpose = RelayFundingPurposeV2::CaseC;
     let NativeRowBody::FundingRelayAuthorization(auth) = read(NativeRowKey::FundingRelayAuthorization { funding, purpose })? else {
         return Err(held());

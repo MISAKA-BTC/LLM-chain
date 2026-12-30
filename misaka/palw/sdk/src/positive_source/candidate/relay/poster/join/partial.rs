@@ -167,6 +167,7 @@ pub(super) async fn check(
             )
             .map_err(|_| missing())?;
             let next = cursor.advance(group, tx, &entries, owner)?;
+            before.state.check_assignment_debit_points_v2(tx, Some(next.debit)).map_err(|_| missing())?;
             sponsor::verify(params, Some(&before), at.accepted_daa, tx, entries, sponsor::Inputs::All)?;
             Ok(next)
         }))

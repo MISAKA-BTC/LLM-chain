@@ -1,5 +1,6 @@
 //! Read-only planning for one earned C payment. Rebuild after a change of
 //! selected parent, archive import or competing spend. No signing authority.
+mod overlap;
 use super::*;
 use kaspa_consensus_core::{
     block::Block,
@@ -222,8 +223,8 @@ async fn locate(
             return Err(missing_history());
         }
     }
-    // Bound the additional Full copy before retaining the optional
-    // transaction. The raw block below must still match all signed fields.
+    // Bound the Full row retained for input reconstruction. The raw
+    // block below must still match all signed fields.
     if let Some(InputScope::HistoricalCase(max_body)) = populated {
         let body = accepted.payload.as_deref().and_then(|p| p.strip_prefix(&[1, 0, 176])).ok_or_else(held)?;
         if body.len() as u64 > max_body
@@ -253,7 +254,7 @@ async fn locate(
     }
     // GC2 can include a direct EXEC suffix outside the raw mergeset. Its
     // committed effective order, never a raw merge-list hint, decides this.
-    if h.version == GC2_HEADER_VERSION || params.isolated_gc2_profile_at(h.daa_score).is_some() {
+    let ordered = if h.version == GC2_HEADER_VERSION || params.isolated_gc2_profile_at(h.daa_score).is_some() {
         let view = PositionPublication::read(client, params.net, params.genesis.hash, parent_tip).await.map_err(|_| held())?;
         if view.import_epoch() != Some(import_epoch) || view.virtual_generation() != Some(generation) {
             return Err(held());
@@ -263,12 +264,22 @@ async fn locate(
         if source != carrier {
             return Err(held());
         }
-        return Ok((carrier, signed, Some(index), populated.map(|_| accepted.clone())));
-    }
-    if carrier != parent && !info.merge_set_blues_hashes.contains(&carrier) && !info.merge_set_reds_hashes.contains(&carrier) {
-        return Err(held());
-    }
-    Ok((carrier, signed, None, populated.map(|_| accepted.clone())))
+        Some(index)
+    } else {
+        if carrier != parent && !info.merge_set_blues_hashes.contains(&carrier) && !info.merge_set_reds_hashes.contains(&carrier) {
+            return Err(held());
+        }
+        None
+    };
+    let row = if populated.is_some() {
+        // Both pages and the ordered GC2 membership walk have finished.
+        // Reuse their already bounded Full image without cloning a page.
+        let page = Arc::try_unwrap(details.chain_block_accepted_transactions).map_err(|_| held())?.pop().ok_or_else(held)?;
+        Some(overlap::payment(params, r, page.accepted_transactions)?)
+    } else {
+        None
+    };
+    Ok((carrier, signed, ordered, row))
 }
 
 // Full history supplies the inputs at acceptance, never the virtual
