@@ -940,6 +940,70 @@ fn personal_rotation_selects_only_the_signed_previous_lock_and_never_installs_an
 }
 
 #[test]
+fn pending_join_snapshot_reopens_the_signed_predecessor_and_preserves_competing_outputs() {
+    let PersonalRelay { installed, f, next, r2, .. } = personal_relay_prefix();
+    let rows = &installed.kernel_route.as_ref().unwrap().aux;
+    let append = |rows: &mut PositiveAuxRowsV2, terms, origin| {
+        let (auth, hold) = signed_personal_registration(terms, origin);
+        insert(rows, Body::FundingRelayAuthorization(auth));
+        insert(rows, Body::FundingRelayCustody(hold));
+    };
+    let mut live = rows.clone();
+    append(&mut live, next, r2);
+    let mut second = next;
+    let RelayTargetV2::Continuation { parent_spend, .. } = &mut second.target else { panic!() };
+    *parent_spend = NativeHash64([91; 64]);
+    second.funding_outpoint.transaction = *parent_spend;
+    let registered =
+        AcceptedOrigin { carrier_transaction: NativeHash64([90; 64]), accepted_tx_ordinal: r2.accepted_tx_ordinal + 1, ..r2 };
+    append(&mut live, second, registered);
+    validate_positive_aux_restore_v2(&live).unwrap();
+
+    let mut other = second;
+    let RelayTargetV2::Continuation { original_contract, .. } = &mut other.target else { panic!() };
+    original_contract.0[0] ^= 1;
+    for bad in [other, FundingRelayTermsV2 { expected_amount: 9, ..second }, FundingRelayTermsV2 { expected_amount: 20, ..second }] {
+        let mut changed = live.clone();
+        append(&mut changed, bad, registered);
+        assert!(validate_positive_aux_restore_v2(&changed).is_err());
+    }
+    let mut missing = live;
+    for key in [
+        NativeRowKey::FundingRelayAuthorization { funding: f.original_outpoint, purpose: next.funding_purpose },
+        NativeRowKey::FundingRelayCustody { funding: f.original_outpoint, purpose: next.funding_purpose },
+    ] {
+        assert!(missing.remove(&(KERNEL_AUX_TABLE, key.encode())).is_some());
+    }
+    assert!(validate_positive_aux_restore_v2(&missing).is_err());
+}
+
+#[test]
+fn retired_join_competitor_uses_the_original_capital_after_another_partial_debit() {
+    let PersonalRelay { a, mut role, mut f, next, r2, spend, .. } = personal_relay_prefix();
+    role.retired = true;
+    let other = AcceptedOrigin { carrier_transaction: NativeHash64([85; 64]), ..spend };
+    f.current_outpoint = Some(NativeOutpoint { transaction: other.carrier_transaction, index: 1 });
+    f.last_settlement = Some(AcceptedMaterial { origin: other, digest: Digest([55; 64]) });
+    f.fee.paid += 2;
+    f.fee.remaining -= 2;
+    f.earned_service_due = 0;
+    let check = |terms| {
+        let (auth, _) = signed_personal_registration(terms, r2);
+        AssignmentRelayOpenV2::check_competing_join_rotation_v2(&a, &role, &f, &auth)
+    };
+    // The losing proposal may exceed the later balance, never the
+    // original lock, and cannot spend any capital reserved at Join.
+    check(FundingRelayTermsV2 { expected_amount: 19, ..next }).unwrap();
+    for amount in [9, 20] {
+        assert!(check(FundingRelayTermsV2 { expected_amount: amount, ..next }).is_err());
+    }
+    let mut wrong = next;
+    let RelayTargetV2::Continuation { original_contract, .. } = &mut wrong.target else { panic!() };
+    original_contract.0[0] ^= 1;
+    assert!(check(wrong).is_err());
+}
+
+#[test]
 fn personal_rotation_limits_count_pending_by_prover_and_keep_expired_continuations_charged() {
     use crate::palw_state_v2::{apply_delta_v2, revert_delta_v2};
     use misaka_palw_positive_contract::assignment::funding_relay_policy::{FundingRelayAuxScanBudgetV2, FundingRelayPolicyV2};

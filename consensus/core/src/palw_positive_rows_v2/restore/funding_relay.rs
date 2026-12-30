@@ -57,7 +57,7 @@ pub(crate) fn check_replayed_custody_v2(
     }
     reader.registered_pair(&auth, &custody)?;
     if custody.purpose == RelayFundingPurposeV2::ProverJoin && matches!(auth.terms.target, RelayTargetV2::Continuation { .. }) {
-        reader.check_personal_registration(&auth)?;
+        reader.check_personal_registration(&auth, false)?;
     }
     Ok(())
 }
@@ -95,10 +95,15 @@ pub(crate) fn check_replayed_case_funding_v2(aux: &PositiveAuxRowsV2, funds: &Fu
 
 impl Reader<'_> {
     // At this CAS the current J is still the predecessor on both edges.
-    // A snapshot can already contain a later debit or a competing R2,
-    // so this check belongs at the registration, not at the selected tip.
+    // At a later tip the predecessor can instead have been spent by
+    // another proposal. Never grant the losing candidate a new cursor.
     #[inline(never)]
-    fn check_personal_registration(&mut self, next: &FundingRelayAuthorizationRowV2) -> Result<(), PositiveRowErrorV2> {
+    fn check_personal_registration(
+        &mut self,
+        next: &FundingRelayAuthorizationRowV2,
+        snapshot: bool,
+    ) -> Result<(), PositiveRowErrorV2> {
+        use crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2;
         use misaka_palw_positive_contract::assignment::AssignmentRoleV2;
         let assignment = next.terms.assignment;
         let prover = next.terms.payer_bond;
@@ -115,7 +120,20 @@ impl Reader<'_> {
         else {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
-        let Some(funding) = account.current_outpoint else { return inconsistent() };
+        let RelayTargetV2::Continuation { predecessor: funding, .. } = next.terms.target else { return inconsistent() };
+        if account.payer_key != next.payer_key || account.current_outpoint == Some(next.terms.funding_outpoint) {
+            return inconsistent();
+        }
+        if account.current_outpoint != Some(funding) {
+            if !snapshot || account.last_settlement.is_none_or(|last| !assignment_tx_precedes_v2(next.origin, last.origin)) {
+                return inconsistent();
+            }
+            AssignmentRelayOpenV2::check_competing_join_rotation_v2(&a, &role, &account, next)?;
+            // Check the old pair when still within its rollback window.
+            // Absence after collection confers no authority. Native archive
+            // replay must still reopen the original registration prefix.
+            return self.check_retained_package(next, funding, None);
+        }
         let purpose = RelayFundingPurposeV2::ProverJoin;
         let NativeRowBody::FundingRelayAuthorization(auth) =
             self.required(NativeRowKey::FundingRelayAuthorization { funding, purpose })?
@@ -126,10 +144,7 @@ impl Reader<'_> {
         else {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
-        if account.payer_key != next.payer_key {
-            return inconsistent();
-        }
-        crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2::check_join_rotation_at_cursor_v2(
+        AssignmentRelayOpenV2::check_join_rotation_at_cursor_v2(
             &a,
             &role,
             &account,
@@ -254,6 +269,8 @@ impl Reader<'_> {
                 }
                 _ => return inconsistent(),
             }
+        } else if row.purpose == RelayFundingPurposeV2::ProverJoin && matches!(auth.terms.target, RelayTargetV2::Continuation { .. }) {
+            self.check_personal_registration(&auth, true)?;
         } else if let RelayTargetV2::InitialProver { prover, .. } = auth.terms.target {
             // A competing unaccepted proposal may remain pending. The
             // exact coin already installed by this Join cannot be pending.
@@ -440,10 +457,19 @@ impl Reader<'_> {
         auth: &FundingRelayAuthorizationRowV2,
         binding: FundingRelayBindingV2,
     ) -> Result<(), PositiveRowErrorV2> {
-        let terms = &auth.terms;
         let Some(previous) = binding.predecessor else {
             return inconsistent();
         };
+        self.check_retained_package(auth, previous, Some(binding))
+    }
+
+    fn check_retained_package(
+        &mut self,
+        auth: &FundingRelayAuthorizationRowV2,
+        previous: NativeOutpoint,
+        binding: Option<FundingRelayBindingV2>,
+    ) -> Result<(), PositiveRowErrorV2> {
+        let terms = &auth.terms;
         let purpose = terms.funding_purpose;
         // A rollback package may have aged out. While present it must be
         // bound to the very same contract and precede the registration.
@@ -470,7 +496,11 @@ impl Reader<'_> {
                 bound.origin,
                 authorization.terms.expected_amount,
             )?;
-            check_retained_predecessor(&bound, authorization.terms.expected_amount, &binding, terms.expected_amount, auth.origin)?;
+            if let Some(binding) = binding {
+                check_retained_predecessor(&bound, authorization.terms.expected_amount, &binding, terms.expected_amount, auth.origin)?;
+            } else {
+                crate::palw_positive_assignment_funds_v2::check_rotation_registration(terms, bound.origin, auth.origin)?;
+            }
         }
         Ok(())
     }
@@ -570,7 +600,10 @@ pub(super) fn retained_rotation(
     let NativeRowBody::FundingRelayCustody(custody) = reader.decode(&key, bytes)? else {
         return Err(PositiveRowErrorV2::WrongRowKind);
     };
-    let Some(binding) = custody.binding else { return Ok(false) };
+    // A competing R2 names another output. A retained package for
+    // this exact accepted continuation must have left the pending set,
+    // even when a later debit has already closed the account.
+    let Some(binding) = custody.binding else { return inconsistent() };
     let NativeRowBody::FundingRelayAuthorization(auth) =
         reader.required(NativeRowKey::FundingRelayAuthorization { funding: output, purpose })?
     else {
@@ -648,7 +681,11 @@ mod tests {
             original_contract: account.consent.id().0,
             reservation: AcceptedMaterial { origin, digest: Digest([1; 64]) },
         };
-        let registration = AcceptedOrigin { accepted_tx_ordinal: origin.accepted_tx_ordinal + 1, ..origin };
+        let registration = AcceptedOrigin {
+            accepted_tx_ordinal: origin.accepted_tx_ordinal + 1,
+            carrier_transaction: NativeHash64([80; 64]),
+            ..origin
+        };
         let next = FundingRelayBindingV2 {
             origin: AcceptedOrigin {
                 accepting_block: NativeHash64([81; 64]),
@@ -660,6 +697,8 @@ mod tests {
             ..old
         };
         assert!(check_retained_predecessor(&old, 10, &next, 9, registration).is_ok());
+        let reused = AcceptedOrigin { carrier_transaction: origin.carrier_transaction, ..registration };
+        assert!(check_retained_predecessor(&old, 10, &next, 9, reused).is_err());
         let same_block = FundingRelayBindingV2 {
             origin: AcceptedOrigin {
                 carrier_transaction: next.origin.carrier_transaction,

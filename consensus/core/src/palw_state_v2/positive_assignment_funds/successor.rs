@@ -593,15 +593,8 @@ pub(crate) fn check_bound_join_relay_v2(
     let last = f.last_settlement.ok_or(ContractError::Identity)?;
     let live = binding.origin == last.origin;
     let left = f.remaining()?;
-    if t.contract_network != signed.network
-        || t.contract_ruleset != signed.ruleset
-        || t.contract_anchor != signed.branch_anchor
-        || t.payer_bond != f.consent.prover
-        || t.payer != f.consent.payer
-        || t.refund_payload.0 != kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes()
-        || !assignment_tx_precedes_v2(at, auth.origin)
-        || t.expected_amount >= f.initial_locked
-        || live != (f.current_outpoint == Some(custody.funding_outpoint))
+    join_rotation_contract(a, f, auth)?;
+    if live != (f.current_outpoint == Some(custody.funding_outpoint))
         || (live && t.expected_amount != left)
         || (!live && (!assignment_tx_precedes_v2(binding.origin, last.origin) || t.expected_amount <= left))
     {
@@ -610,7 +603,59 @@ pub(crate) fn check_bound_join_relay_v2(
     Ok(())
 }
 
+fn join_rotation_contract(
+    a: &AssignmentRow,
+    f: &AssignmentProverFundingRow,
+    auth: &FundingRelayAuthorizationRowV2,
+) -> Result<(), ContractError> {
+    let t = &auth.terms;
+    let signed = &a.bundle.terms;
+    if t.contract_network != signed.network
+        || t.contract_ruleset != signed.ruleset
+        || t.contract_anchor != signed.branch_anchor
+        || t.payer_bond != f.consent.prover
+        || t.payer != f.consent.payer
+        || t.refund_payload.0 != kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes()
+        || !assignment_tx_precedes_v2(f.funding_origin, auth.origin)
+        || t.expected_amount >= f.initial_locked
+    {
+        return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
 impl crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2 {
+    /// A competing R2 may outlive the consumed predecessor. Only the
+    /// immutable contract and original capital are authoritative here,
+    /// never the latest cursor amount or the currently serving prover.
+    pub(crate) fn check_competing_join_rotation_v2(
+        a: &AssignmentRow,
+        role: &AssignmentRoleRow,
+        f: &AssignmentProverFundingRow,
+        next: &FundingRelayAuthorizationRowV2,
+    ) -> Result<(), ContractError> {
+        use crate::palw_positive_assignment_funds_v2::{check_rotation_registration, relay_covers_refund_v2};
+        let t = &next.terms;
+        let RelayTargetV2::Continuation { original_funding, original_contract, .. } = t.target else {
+            return Err(ContractError::Identity);
+        };
+        check_join_owner_v2(a, role, f)?;
+        check_rotation_registration(t, f.funding_origin, next.origin)?;
+        if original_funding != f.original_outpoint
+            || original_contract != f.consent.id()
+            || t.expected_amount < f.capital.initial
+            || !relay_covers_refund_v2(
+                t.custody_until_daa,
+                next.policy.rollback_margin_daa,
+                a.source_consent.budget.retention_until,
+                None,
+            )
+        {
+            return Err(ContractError::Identity);
+        }
+        join_rotation_contract(a, f, next)
+    }
+
     /// Check the original R2 registration prefix. No authority to admit
     /// a new Join, consume the predecessor, or skip the literal signatures.
     pub fn check_join_predecessor_v2(
