@@ -77,7 +77,7 @@ fn visit<E>(
 mod queue;
 #[cfg(test)]
 use queue::replay;
-pub(super) use queue::{enqueue, replay_selected};
+pub(super) use queue::{check_credit_edge, enqueue, replay_selected};
 
 /// The credit run immediately precedes its docket. The last entry of
 /// another case is its own docket, so no adjacent authority can borrow it.
@@ -690,6 +690,71 @@ mod tests {
         let cursor = b.entries.len();
         enqueue(&mut b, &after, &after).unwrap();
         assert_eq!(cursor, b.entries.len());
+    }
+
+    #[test]
+    fn abandoned_refund_crosses_the_real_parent_drain_and_each_shared_key_addition_once() {
+        use crate::palw_state_v2::{
+            PalwStateParamsV2, PalwTransitionExtrasV1, apply_delta_v2, apply_palw_transition_v2, revert_delta_v2,
+        };
+        let h = Hash64::from_u64_word;
+        let params = PalwStateParamsV2::new(100, 1, 1, 1, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = PalwTransitionExtrasV1::default();
+        let (mut book, part) = upload::test_filing_prefix();
+        let payer = book.entries[&part.case].start.refund;
+        let before = money::derive(&book).unwrap();
+        let at = terminal_position(h(501), book.entries[&part.case].next_end + 1);
+        book.sweep(at, &BTreeMap::from([(part.case, BTreeSet::new())])).unwrap();
+        let end = money::derive(&book).unwrap();
+        let release = &book.releases[&part.case];
+        assert_eq!(release.status, Status::Abandoned);
+        assert_eq!(end[&release.source].refund, Some((payer, 10)));
+        assert_eq!(end[&release.source].retained().unwrap(), 5);
+
+        let mut prior = TransitionBuilder::new(&State::genesis(), &params, false, false, false, false, &extras);
+        prior.add_panel_payout(payer, 7).unwrap();
+        let point = Point { block: at.block, daa_score: 1, blue_score: 1, subsidy: 0 };
+        let (paid, mut delta) = apply_palw_transition_v2(&prior.state, &params, &point, &[], None).unwrap();
+        let mut writer = TransitionBuilder::new(&paid, &params, false, false, false, false, &extras);
+        writer.add_panel_payout(payer, 3).unwrap();
+        let cut = delta.entries.len() + writer.entries.len();
+        enqueue(&mut writer, &before, &end).unwrap();
+        writer.add_panel_payout(payer, 6).unwrap();
+        delta.entries.extend_from_slice(&writer.entries);
+        let check = |edge: &PalwStateDeltaV2| {
+            let refund = &edge.entries[cut..=cut];
+            replay_selected(&writer.state, &before, &end, refund)?;
+            check_credit_edge(&prior.state, &writer.state, edge, refund)
+        };
+        check(&delta).unwrap();
+        // The increment still equals 10 and the tip can cover it. A
+        // disconnected opening, a missing later credit or a repeated
+        // credit must each prevent reporting this refund.
+        let mut disconnected = delta.clone();
+        disconnected.entries[cut] = row(payer, 2, 10);
+        replay_selected(&writer.state, &before, &end, &disconnected.entries[cut..=cut]).unwrap();
+        assert!(check(&disconnected).is_err());
+        let mut short = delta.clone();
+        short.entries.pop();
+        assert!(check(&short).is_err());
+        let mut repeated = delta.clone();
+        repeated.entries.insert(cut + 1, delta.entries[cut].clone());
+        assert!(check(&repeated).is_err());
+        let mut no_drain = delta.clone();
+        let removed = no_drain.entries.iter_mut().find(|e| matches!(e, Entry::Payout { new: None, .. })).unwrap();
+        *removed = row(payer, 0, 1);
+        assert!(check(&no_drain).is_err());
+        // After a later payout and its undo, the restored 19 units
+        // include this one refund only. Replaying pays that row once.
+        let key = palw_panel_payout_key_v1(&payer);
+        let next = Point { block: h(502), daa_score: 2, blue_score: 2, subsidy: 0 };
+        let (settled, drain) = apply_palw_transition_v2(&writer.state, &params, &next, &[], None).unwrap();
+        assert!(settled.pending_payout(&key).is_none());
+        let restored = revert_delta_v2(&settled, &drain, &params).unwrap();
+        assert_eq!(restored.pending_payout(&key).unwrap().amount, 19);
+        check_credit_edge(&prior.state, &restored, &delta, &delta.entries[cut..=cut]).unwrap();
+        assert_eq!(apply_delta_v2(&restored, &drain, &params).unwrap(), settled);
+        check(&delta).unwrap();
     }
 
     #[test]

@@ -122,6 +122,62 @@ pub(in super::super) fn replay_selected(state: &State, before: &Accounts, after:
     Run::checked(before, after, Basis::Replay(rows, Some(state))).map(drop)
 }
 
+// Standalone upload projections receive two selected states and a supplied
+// delta. Bind the verified docket increment to the parent and every later
+// update of the recipient, just as full native replay does.
+pub(in super::super) fn check_credit_edge(
+    parent: &State,
+    child: &State,
+    delta: &PalwStateDeltaV2,
+    credits: &[Entry],
+) -> io::Result<()> {
+    if credits.is_empty() {
+        return Ok(());
+    }
+    crate::palw_state_v2::block_preparation::queue_drain_workspace_v2::check_replayed_payouts(parent, delta).map_err(|_| invalid())?;
+    // Only track keys in this docket's already verified run. Other cases
+    // may contribute between the parent drain, our refund and the tip.
+    type Balance = (Hash64, Option<PalwPayoutV2>);
+    let bytes = credits.len().checked_mul(std::mem::size_of::<Balance>()).ok_or_else(invalid)?;
+    let lease = reserve_native_pending_requests_v1(bytes as u64).map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
+    let mut balances = Vec::<Balance>::new();
+    balances.try_reserve_exact(credits.len()).map_err(|_| io::ErrorKind::OutOfMemory)?;
+    for credit in credits {
+        let Entry::Payout { key, new: Some(_), .. } = credit else { return Err(invalid()) };
+        balances.push((*key, parent.pending_payout(key).copied()));
+    }
+    if let Some(l) = &lease {
+        l.materialized_v1();
+    }
+    balances.sort_unstable_by_key(|r| r.0);
+    balances.dedup_by_key(|r| r.0);
+    for event in &delta.entries {
+        let Entry::Payout { key, old, new } = event else { continue };
+        let Ok(index) = balances.binary_search_by_key(key, |r| r.0) else { continue };
+        let pending = &mut balances[index].1;
+        if *pending != *old {
+            return Err(invalid());
+        }
+        match new {
+            Some(row) => {
+                if palw_panel_payout_key_v1(&row.payload) != *key
+                    || row.amount == 0
+                    || old.is_some_and(|p| p.payload != row.payload || p.amount >= row.amount)
+                {
+                    return Err(invalid());
+                }
+            }
+            None if old.is_none() => return Err(invalid()),
+            None => {} // Exact parent prefix checked above.
+        }
+        *pending = *new;
+    }
+    if balances.iter().any(|(key, expected)| child.pending_payout(key) != expected.as_ref()) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) fn replay(before: &Accounts, after: &Accounts, rows: &[Entry]) -> io::Result<()> {
     Run::checked(before, after, Basis::Replay(rows, None)).map(drop)
