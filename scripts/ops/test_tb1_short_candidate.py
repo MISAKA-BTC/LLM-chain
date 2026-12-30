@@ -27,10 +27,10 @@ class Reader(unittest.TestCase):
         self.assertEqual(self.run.call_args.args[0], [self.path, '--version'])
         self.assertNotIn('MISAKA_PAID_DEVNET_CLOCK', self.run.call_args.kwargs['env'])
 
-    def test_reject_paired_inspector(self):
-        self.assertNotEqual(short.inputs.PINS['inspector'], short.Candidate.INSPECTOR)
+    def test_reject_previous_inspector(self):
+        self.assertEqual(short.inputs.PINS['inspector'], short.Candidate.INSPECTOR)
         self.reply.stdout = self.reply.stdout.replace(short.Candidate.COMMIT.encode(),
-                                                      short.build.paired_candidate.COMMIT.encode())
+                                                      b'44d0ecf7a59cfe0c35cab9282de0f93712b51918')
         with self.assertRaisesRegex(ValueError, 'revision'):
             self.check()
 

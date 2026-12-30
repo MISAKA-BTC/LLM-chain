@@ -9656,3 +9656,9 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - P0の初回回帰は984fec7e19。読取ツールの版照合と間接原本の固定後に resume06 の固定候補で再検証し、通常の隔離用6実行物を build06 へ記録する。実動用は既定の tb1-paired-test.toml の最適化を維持し、回帰用の最適化変更を持ち込まない。
 
 - 12月30日 P0 のネイティブ固定版033b443cf2は check06、node06、build06 と6本の版照合を完了。旧試験の固定版を変更せず、新しい検査入口 testnet12_tb1_short_candidate.py を追加。短期の入力検査結果 short-check06.json と対象回帰 python06b.log、python06-opsb.log を保存。[100倍時計による診断、実時間と合意日の判定、実動の再開点](docs/maintenance/t12-devnet-succession-progress.md#p0固定候補と100倍速の適用範囲2026-12-30)を参照。実走、全体CI合格、公開切替は未確認。
+
+### 2026-12-30　P0 初代の加速診断と配賦条件
+
+- ネイティブ版033b443cf2、独立検査と隔離workerの版・Job検査ツールを paired_candidate に一本化。旧版の会期・署名・起動権は持ち込まない。実行入口 testnet12_tb1_initial_diagnostic.py は prepare で新規の全46行・追加6群・8台・SmolLM2・原本一覧を作り、start で固定した起動前検査と照合する。証跡は ../evidence/t12-devnet-succession/g1-07/ 以降。停止確認と再開条件は同じ会期の台帳へ記録する。
+- 初代に限定した有償1件の加速診断。既存の短期2件枠内、追加Jobの権限なし、報酬要求合計最大3件、専用手数料見積5,554,025 sompi、準備最大3,000秒・停止余力45秒を含む総時間7,200秒、実空き12 GiB下限。初回復旧、4席、8台再起動、前回停止の提案・投票、配賦、Joint Ready、EXEC、Original、PANEL、G14、Finalと自然受賞を観測。実時間・長期・2件連続・公開の合格には加算しない。
+- 初回専用枠は1回だけ。今回の通常配賦予定はDAA 1452、G2のEXECは[613,620)。2件連続の本実装は初回選択Final後に通常配賦と適格な委員会が同時に揃う最初の世代を選択台帳で検査する。非隣接の引継ぎ辺、再編、原期限と二重署名防止の照合を維持。初代用の権限で追加Jobは出さない。

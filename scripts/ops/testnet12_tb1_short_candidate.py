@@ -1,7 +1,7 @@
 """Check the staged P0 binaries and SmolLM2 inputs before creating an isolated session.
 
-No clock activation, genesis, key material, DB, worker or RPC. The earlier
-paired trial keeps its own fixed source and inspector.
+No clock activation, genesis, key material, DB, worker or RPC. Uses the same
+reviewed source and inspector as the isolated first and paired drivers.
 """
 import argparse
 import json
@@ -14,16 +14,7 @@ import testnet12_tb1_paired_build as build
 import testnet12_tb1_paired_inputs as inputs
 from testnet12_public_fence_preflight import require
 from testnet12_tb1_edge_source import check_retention
-
-
-class Candidate:
-    COMMIT = '033b443cf257f627a7af4fbfc096a3429e2adcb1'
-    TREE = 'ab0517f1700ff297a6cdae36bba609a1ad58ed7f'
-    LOCK = 'fef81b9f8fc9b26ba19efd7155ff3fa84afbe4fa4d3219e934efa99cb46adf74'
-    VERSION = '1.1.0'
-    RELEASE = 'a2df35953e75e2c7b1a314f9650bd15febcc5417ba503c34a126cce39bf76e9c'
-    INSPECTOR = '8e735ca4ef35a78fcf1f212ec27cf345298a8e317d9ccf88b19b44cf570d17f2'
-    READER = '848a29a4252c21ed2f3115e2cc50531f08c17e52d124b277cd81e0a9ef7dec88'
+from testnet12_tb1_edge_worker import paired_candidate as Candidate
 
 
 def _reader(path, expected, stamp):
@@ -47,9 +38,9 @@ def verify(root, assets, data_dir):
     require(assets.inspector == inspector and set(inspector.parent.iterdir()) == {inspector, reader},
             'unexpected P0 reader inventory')
     artifacts = build.local.binaries(root)
-    versions = build._verify_revisions(root, artifacts, Candidate.RELEASE, Candidate)
-    pins = dict(inputs.PINS, inspector=Candidate.INSPECTOR)
-    records = inputs._verify_assets(assets, pins)
+    versions = build.verify_revisions(root, artifacts, Candidate.RELEASE)
+    pins = inputs.PINS
+    records = inputs.verify(assets)
     before = inputs.stamp(reader)
     with reader.open('rb') as stream:
         require(build.file_digest(stream, 'sha256').hexdigest() == Candidate.READER, 'different P0 Final reader')

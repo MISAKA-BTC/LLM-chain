@@ -78,10 +78,7 @@ def _inventory(build):
 
 def verify_revisions(build, artifacts, release):
     """Before any genesis or authority, verify the independently reviewed release on disk."""
-    return _verify_revisions(build, artifacts, release, paired_candidate)
-
-
-def _verify_revisions(build, artifacts, release, source):
+    source = paired_candidate
     before = _inventory(build)
     meta = decode(read(build/'build.json'))
     outputs = decode(read(build/'output.json'))

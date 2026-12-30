@@ -8,7 +8,7 @@ import subprocess
 
 from testnet12_mad2_payments import private_directory, retained, sync_directory
 from testnet12_public_fence_preflight import require
-from testnet12_tb1_edge_worker import job_plan
+from testnet12_tb1_edge_worker import job_plan, paired_candidate
 from testnet12_tb1_edge_worker.scope import ONE, PAIR, layout, FIRST_MODE
 from testnet12_tb1_edge_worker.paid_observer import parse, same
 from testnet12_tb1_isolated_rules import generation_bytes
@@ -24,7 +24,7 @@ TOKENIZER_ID = ('57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc
                 '9342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2')
 PINS = dict(artifact=job_plan.ARTIFACT,
             tokenizer='9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c',
-            inspector='e68f94b5ad5e01e79ed8fb87973e214e2b3191cd37198ca64915ad3bf927e0a2',
+            inspector=paired_candidate.INSPECTOR,
             base='fd15ab43fe675d9903d4a46286165260482b227bdb2e5dca8a8afd8c6d89990a',
             frame='cf46bdf362969909f7265e43b232b73506b06a2d9d782ee13638cf4a4b6fffe6')
 
@@ -46,12 +46,8 @@ def stamp(path):
 
 def verify(assets):
     """Read the large model in place. Never copy it into a new session."""
-    return _verify_assets(assets, PINS)
-
-
-def _verify_assets(assets, pins):
     records = {}
-    for name,pin in pins.items():
+    for name,pin in PINS.items():
         path = getattr(assets,name)
         records[name] = stamp(path)
         with os.fdopen(os.open(path,os.O_NOFOLLOW|os.O_RDONLY|os.O_NONBLOCK),'rb') as stream:
@@ -64,7 +60,6 @@ def _verify_assets(assets, pins):
 def verify_inspector(assets, records, commit):
     """Check the staged decoder after verify(), before opening an isolated session."""
     from tempfile import TemporaryDirectory
-    from testnet12_tb1_edge_worker import paired_candidate
     inspector = assets.inspector
     require(commit == paired_candidate.COMMIT and stamp(inspector) == records['inspector'],
             'different inspector source or executable')
