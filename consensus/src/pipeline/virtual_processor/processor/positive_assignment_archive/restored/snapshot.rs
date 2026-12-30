@@ -64,6 +64,20 @@ fn write_owner(store: &DbPalwStateV2Store, aux: &PositiveAuxRowsV2, a: &Assignme
                 .ok_or_else(|| invalid("snapshot Open storage"))?;
             let after_open =
                 policy.max_replay_work.min(m.custody.replay_work).checked_sub(quote.work).ok_or_else(|| wait("snapshot Open work"))?;
+            let room = |case| {
+                remaining_heap(
+                    m.custody.heap_bytes,
+                    policy.max_heap_bytes,
+                    m.native_preimages.physical.max_heap_bytes,
+                    case,
+                    OpenQuote::scratch_bytes() + quote.record_bytes,
+                )
+            };
+            let after_open = if original.relay_open().is_some() {
+                original.check_retained_relay_cursors_v2(aux, a, room(None)?, after_open)?
+            } else {
+                after_open
+            };
             let remaining = |left, worker_bytes| {
                 use crate::model::stores::palw_state_v2::assignment_journal::AssignmentJournalReadReportV2;
                 let used = m.native_assignment_journal_storage_limit_v2().checked_sub(left)?;
@@ -102,13 +116,7 @@ fn write_owner(store: &DbPalwStateV2Store, aux: &PositiveAuxRowsV2, a: &Assignme
                 return Err(invalid("snapshot assignment tip"));
             }
             if let Some(pin) = case_pin(a, |key| get(aux, key))? {
-                let heap = remaining_heap(
-                    m.custody.heap_bytes,
-                    policy.max_heap_bytes,
-                    m.native_preimages.physical.max_heap_bytes,
-                    Some(m.positive_policy.max_case_heap_bytes),
-                    OpenQuote::scratch_bytes() + quote.record_bytes,
-                )?;
+                let heap = room(Some(m.positive_policy.max_case_heap_bytes))?;
                 check_case(store, aux, m, pin, heap, work, |_, record| {
                     let raw = record.raw_bytes();
                     let n = u32::try_from(raw.len()).map_err(|_| invalid("snapshot Case size"))?;

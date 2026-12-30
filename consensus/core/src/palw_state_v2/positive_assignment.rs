@@ -1769,7 +1769,7 @@ impl TransitionBuilder<'_> {
         // Preserve the rollback tail from the original authenticated R
         // policy. It cannot also be sold as Assignment service time.
         let service_cutoff =
-            custody.retention_until_daa.checked_sub(auth.policy.rollback_margin_daa).ok_or_else(missing_assignment_history)?;
+            custody.covered_until_daa(&auth).checked_sub(auth.policy.rollback_margin_daa).ok_or_else(missing_assignment_history)?;
         Ok(CheckedInitialFundingRelayV2 { custody, service_cutoff, _lease: lease })
     }
 

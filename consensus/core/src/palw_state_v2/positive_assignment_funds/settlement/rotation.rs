@@ -194,7 +194,7 @@ pub(in crate::palw_state_v2) fn poster_package(
         || binding.original_funding != f.original_outpoint
         || binding.original_contract != a.bundle.id()
         || !relay_registered_before_funding_v2(auth.origin, binding.origin)
-        || !covers_poster_reserve(a, custody.retention_until_daa, auth.policy.rollback_margin_daa)
+        || !covers_poster_reserve(a, custody.covered_until_daa(auth), auth.policy.rollback_margin_daa)
     {
         return Err(mismatch());
     }

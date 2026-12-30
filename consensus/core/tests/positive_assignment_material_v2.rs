@@ -781,6 +781,22 @@ fn bounded_fixed_codec_and_original_job_profile_are_checked() {
 }
 
 #[test]
+fn selected_open_alone_decides_whether_restored_money_requires_relay_workspace() {
+    let aux = Default::default();
+    for required in [false, true] {
+        let (row, material, _) = fixture_with_relay(required);
+        let raw = payload(&row, &material);
+        let view = AssignmentAdmissionMaterialViewV2::decode(&row, &raw, &[2, 0, 1, 0, 8], limits()).unwrap();
+        let checked = view.check_retained_relay_cursors_v2(&aux, &row, 0, 23);
+        if required {
+            assert_eq!(checked.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        } else {
+            assert_eq!(checked.unwrap(), 23);
+        }
+    }
+}
+
+#[test]
 fn required_relay_profile_is_retained_in_original_material_without_current_policy_fallback() {
     let (row, material, _) = fixture_with_relay(true);
     assert!(material.funding_relay.requires_relay());

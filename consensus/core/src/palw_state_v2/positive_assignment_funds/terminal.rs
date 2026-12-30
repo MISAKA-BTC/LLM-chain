@@ -563,7 +563,7 @@ impl Account<'_> {
             c.check_pair(&r).ok()?;
         }
         if !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
-            c.retention_until_daa,
+            c.covered_until_daa(&r),
             r.policy.rollback_margin_daa,
             window.refund_at,
             Some(window.refund_before),
@@ -1195,7 +1195,7 @@ impl History<'_> {
 // Both preflight and final projection require the signed target of the
 // currently selected R/R2. check_pair alone only links the two relay rows
 // to each other, not to this source's original contract.
-fn relay_cursor(
+pub(super) fn relay_cursor(
     r: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
     binding: misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayBindingV2,
     original: NativeOutpoint,
@@ -1371,7 +1371,7 @@ impl crate::palw_positive_assignment_funds_v2::SelectedFundingV2 {
         if !matches_relay_unlock_v2(&first.signature_script, &c.relay_signature, key) {
             return Ok(None);
         }
-        let mut cutoff = c.retention_until_daa.checked_sub(r.policy.rollback_margin_daa).ok_or("invalid Full rollback tail")?;
+        let mut cutoff = c.covered_until_daa(&r).checked_sub(r.policy.rollback_margin_daa).ok_or("invalid Full rollback tail")?;
         if purpose == Purpose::ProverJoin && funding != original {
             let (_, initial) = super::successor::original_join_relay(&rows, &a, &self.assignment_prover[&point], None)
                 .ok_or("original Full Join registration missing or inconsistent")?;

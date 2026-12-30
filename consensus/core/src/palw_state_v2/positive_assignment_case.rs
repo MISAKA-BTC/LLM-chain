@@ -1516,7 +1516,7 @@ fn check_recovered_case_relay_v2(
                 })
                 || auth.payer_key != account.payer_key
                 || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
-                    current.retention_until_daa,
+                    current.covered_until_daa(auth),
                     auth.policy.rollback_margin_daa,
                     assignment.source_consent.budget.retention_until,
                     Some(minimum_service_cutoff),

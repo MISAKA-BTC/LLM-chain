@@ -216,6 +216,13 @@ pub struct FundingRelayCustodyRowV2 {
     pub binding: Option<FundingRelayBindingV2>,
 }
 impl FundingRelayCustodyRowV2 {
+    /// Coverage before subtracting the original rollback margin. Additional
+    /// physical retention cannot extend the payer's signed undertaking.
+    /// Callers still check the pair and retain the actual GC deadline.
+    pub fn covered_until_daa(&self, auth: &FundingRelayAuthorizationRowV2) -> u64 {
+        self.retention_until_daa.min(auth.terms.custody_until_daa)
+    }
+
     pub fn validate_shape(&self) -> Result<(), ContractError> {
         if self.retention_until_daa == 0 || self.retention_until_daa == u64::MAX {
             return Err(ContractError::Range);

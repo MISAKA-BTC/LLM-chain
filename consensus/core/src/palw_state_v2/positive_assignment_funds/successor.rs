@@ -565,8 +565,7 @@ pub(crate) fn check_bound_join_relay_v2(
         || !super::settlement::reservation_at(f.reservation, binding.predecessor.map(|_| binding.origin), custody)
         || f.consent.retention_until_daa > a.source_consent.budget.retention_until
         || refund_before.is_some_and(|end| end > signed.reserve_until_daa)
-        || !relay_covers_refund_v2(custody.retention_until_daa, margin, a.source_consent.budget.retention_until, refund_before)
-        || custody.retention_until_daa.checked_sub(margin).is_none_or(|end| end < f.consent.retention_until_daa)
+        || !relay_covers_refund_v2(custody.covered_until_daa(auth), margin, a.source_consent.budget.retention_until, refund_before)
     {
         return Err(ContractError::Identity);
     }
@@ -864,7 +863,7 @@ pub(super) fn original_join_relay(
         return None;
     }
     check_bound_join_relay_v2(a, f, &auth, &custody, refund_before).ok()?;
-    let cutoff = custody.retention_until_daa.checked_sub(auth.policy.rollback_margin_daa)?;
+    let cutoff = custody.covered_until_daa(&auth).checked_sub(auth.policy.rollback_margin_daa)?;
     Some((auth, cutoff))
 }
 

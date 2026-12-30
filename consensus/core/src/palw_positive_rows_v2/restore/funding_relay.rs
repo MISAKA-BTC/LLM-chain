@@ -451,7 +451,7 @@ impl Reader<'_> {
             || binding.original_contract != account.consent.id().0
             || binding.reservation != case.reservation
             || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
-                custody.retention_until_daa,
+                custody.covered_until_daa(auth),
                 auth.policy.rollback_margin_daa,
                 assignment.source_consent.budget.retention_until,
                 None,
@@ -514,7 +514,7 @@ impl Reader<'_> {
                 )
             || terms.expected_amount >= account.initial_locked
             || custody
-                .retention_until_daa
+                .covered_until_daa(auth)
                 .checked_sub(auth.policy.rollback_margin_daa)
                 .is_none_or(|end| end < contract.reserve_until_daa)
             || (account.current_outpoint == Some(custody.funding_outpoint)) != (binding.origin == last.origin)
@@ -625,7 +625,7 @@ impl Reader<'_> {
             || (binding.origin != last.origin && !relay_origin_precedes_v2(binding.origin, last.origin))
             || binding.reservation != case_relay_rotation_reservation_v2(binding.origin, case_row.reservation, custody.reservation)
             || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
-                custody.retention_until_daa,
+                custody.covered_until_daa(auth),
                 auth.policy.rollback_margin_daa,
                 assignment.source_consent.budget.retention_until,
                 None,

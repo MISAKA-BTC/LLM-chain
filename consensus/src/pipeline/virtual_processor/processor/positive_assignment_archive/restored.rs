@@ -213,6 +213,8 @@ fn check_journals(
             .min(policy.max_replay_work)
             .checked_sub(price.work)
             .ok_or_else(|| wait("Open exceeds original work"))?;
+        let aux = &state.kernel_route_state_v1().ok_or_else(|| invalid("missing assignment route"))?.aux;
+        let work = view.check_retained_relay_cursors_v2(aux, a, heap, work)?;
         let limits = AssignmentJournalReadLimitsV2 {
             max_frames: u64::from(policy.max_history_frames),
             max_record_bytes: policy
@@ -227,7 +229,6 @@ fn check_journals(
             max_heap_bytes: heap,
         };
         let pin = case_pin(a, |key| row(state, key))?;
-        let aux = &state.kernel_route_state_v1().ok_or_else(|| invalid("missing assignment route"))?.aux;
         let case_budget = |spent| {
             Ok::<_, io::Error>((
                 room(Some(m.positive_policy.max_case_heap_bytes))?,

@@ -1001,7 +1001,7 @@ impl NativeAssignedCourtV2 {
             || accepted.is_some_and(|at| at.accepted_daa != daa || !prior_case_relay(auth.origin, at))
             || daa >= auth.terms.funding_admission_before_daa
             || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
-                custody.retention_until_daa,
+                custody.covered_until_daa(&auth),
                 auth.policy.rollback_margin_daa,
                 assignment.source_consent.budget.retention_until,
                 Some(minimum_service_cutoff),

@@ -240,11 +240,18 @@ fn pending_case_rotation_requires_the_selected_case_reservation_and_a_positive_d
         ..first
     };
     let mut rows = PositiveAuxRowsV2::new();
-    insert(&mut rows, Body::Assignment(a));
+    insert(&mut rows, Body::Assignment(a.clone()));
     insert(&mut rows, Body::Funding(f));
     insert(&mut rows, Body::Case(c));
+    let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
+    assert!(open.retained_case(&rows, &a, &mut 4).is_err());
     insert(&mut rows, Body::FundingRelayAuthorization(old));
     insert(&mut rows, Body::FundingRelayCustody(hold));
+    let mut work = 4;
+    open.retained_case(&rows, &a, &mut work).unwrap();
+    assert_eq!(work, 0);
+    let longer = AssignmentRelayOpenV2 { refund_before: 501, ..open };
+    assert!(longer.retained_case(&rows, &a, &mut 4).is_err());
     replay_registration(&rows, terms, r2).unwrap();
     assert!(replay_registration(&rows, FundingRelayTermsV2 { expected_amount: first.expected_amount, ..terms }, r2).is_err());
     c.reservation.digest.0[0] ^= 1;
@@ -256,7 +263,9 @@ fn pending_case_rotation_requires_the_selected_case_reservation_and_a_positive_d
 fn pending_poster_rotation_reopens_the_unspent_account_and_bound_pair_on_both_edges() {
     use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture_for;
     let PersonalRelay { auth, next, r2, spend, .. } = personal_relay_prefix();
-    let (a, f, ..) = journal_fixture_for(auth.payer_key);
+    let (mut a, f, ..) = journal_fixture_for(auth.payer_key);
+    a.source_consent.budget.retention_until = 480;
+    a.bundle.source_consent = a.source_consent.id();
     let original = f.original_outpoint;
     let first = FundingRelayTermsV2 {
         assignment: a.id(),
@@ -286,7 +295,10 @@ fn pending_poster_rotation_reopens_the_unspent_account_and_bound_pair_on_both_ed
     let mut rows = PositiveAuxRowsV2::new();
     insert(&mut rows, Body::Assignment(a.clone()));
     insert(&mut rows, Body::AssignmentFunding(f.clone()));
+    let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
+    assert!(open.retained_cursors(&rows, &a, 0, 3).is_err());
     insert(&mut rows, Body::FundingRelayAuthorization(first_auth));
+    assert!(open.retained_cursors(&rows, &a, 0, 3).is_err());
     let terms = FundingRelayTermsV2 {
         target: RelayTargetV2::Continuation {
             original_funding: original,
@@ -301,10 +313,13 @@ fn pending_poster_rotation_reopens_the_unspent_account_and_bound_pair_on_both_ed
     let replay = |rows, terms| replay_registration(rows, terms, r2);
     assert!(replay(&rows, terms).is_err());
     insert(&mut rows, Body::FundingRelayCustody(hold.clone()));
+    assert_eq!(open.retained_cursors(&rows, &a, 0, 3).unwrap(), 0);
+    assert_eq!(open.retained_cursors(&rows, &a, 0, 2).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     replay(&rows, terms).unwrap();
     assert!(replay(&rows, FundingRelayTermsV2 { expected_amount: f.initial_locked, ..terms }).is_err());
     hold.binding = None;
     insert(&mut rows, Body::FundingRelayCustody(hold));
+    assert!(open.retained_cursors(&rows, &a, 0, 3).is_err());
     assert!(replay(&rows, terms).is_err());
 }
 
@@ -514,4 +529,86 @@ fn full_preflight_requires_the_selected_join_coin_and_literal_registered_unlock(
     assert_eq!(check(&tx, &entry), None);
     tx.payload.push(0);
     assert!(assignment_full_request_v2(&tx).is_none());
+}
+
+#[test]
+fn retained_join_requires_a_complete_live_pair_even_after_retirement_but_not_after_discharge() {
+    let PersonalRelay { mut installed, a, mut role, mut f, spend, .. } = personal_relay_prefix();
+    let rows = &mut installed.kernel_route.as_mut().unwrap().aux;
+    role.retired = true;
+    insert(rows, Body::AssignmentRole(role));
+    let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
+    let mut work = 3;
+    open.retained_joins(rows, &a, 1, &mut work).unwrap();
+    assert_eq!(work, 0);
+    assert!(open.retained_joins(rows, &a, 0, &mut 3).is_err());
+    let funding = f.original_outpoint;
+    let purpose = RelayFundingPurposeV2::ProverJoin;
+    for key in [NativeRowKey::FundingRelayAuthorization { funding, purpose }, NativeRowKey::FundingRelayCustody { funding, purpose }] {
+        rows.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
+        assert!(open.retained_joins(rows, &a, 1, &mut 3).is_err());
+    }
+    // Only a zero-balance cursor stops requiring the current pair.
+    // The separate settlement walk still verifies the actual refunds.
+    f.current_outpoint = None;
+    let at = AcceptedOrigin { accepted_daa: 490, ..spend };
+    f.last_settlement = Some(AcceptedMaterial { origin: at, digest: Digest(at.carrier_transaction.0) });
+    f.fee.remaining -= 2;
+    f.fee.paid = 2;
+    f.earned_service_due = 0;
+    f.liability_floor = 0;
+    for leg in [&mut f.fee, &mut f.capital, &mut f.surplus] {
+        leg.refunded = leg.remaining;
+        leg.remaining = 0;
+    }
+    f.validate_shape().unwrap();
+    insert(rows, Body::AssignmentProverFunding(f));
+    open.retained_joins(rows, &a, 1, &mut 1).unwrap();
+}
+
+#[test]
+fn retained_join_rotation_checks_the_current_coin_and_original_refund_tail_independently() {
+    let PersonalRelay { mut installed, a, mut f, custody, next, r2, spend, .. } = personal_relay_prefix();
+    let rows = &mut installed.kernel_route.as_mut().unwrap().aux;
+    let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
+    let original = f.original_outpoint;
+    f.current_outpoint = Some(next.funding_outpoint);
+    f.last_settlement = Some(AcceptedMaterial { origin: spend, digest: Digest([55; 64]) });
+    f.fee.paid += 2;
+    f.fee.remaining -= 2;
+    f.earned_service_due = 0;
+    let reservation = f.reservation;
+    insert(rows, Body::AssignmentProverFunding(f));
+    // The complete original pair cannot stand in for the current R2.
+    assert!(open.retained_joins(rows, &a, 1, &mut 3).is_err());
+    for until in [509, 510] {
+        let (auth, mut hold) = signed_personal_registration(FundingRelayTermsV2 { custody_until_daa: until, ..next }, r2);
+        hold.binding = Some(FundingRelayBindingV2 {
+            origin: spend,
+            predecessor: Some(original),
+            reservation: assignment_relay_rotation_reservation_v2(spend, reservation, hold.reservation),
+            ..custody.binding.unwrap()
+        });
+        if until == 509 {
+            // Present an internally consistent hold with the full window,
+            // but a payer signature that ends one tick too early.
+            hold.retention_until_daa = 510;
+            hold.reservation = auth.pending_reservation_material(510);
+            hold.binding.as_mut().unwrap().reservation =
+                assignment_relay_rotation_reservation_v2(spend, reservation, hold.reservation);
+            hold.check_pair(&auth).unwrap();
+        }
+        insert(rows, Body::FundingRelayAuthorization(auth));
+        insert(rows, Body::FundingRelayCustody(hold));
+        assert_eq!(open.retained_joins(rows, &a, 1, &mut 3).is_ok(), until == 510);
+    }
+    let purpose = RelayFundingPurposeV2::ProverJoin;
+    for key in [
+        NativeRowKey::FundingRelayAuthorization { funding: original, purpose },
+        NativeRowKey::FundingRelayCustody { funding: original, purpose },
+    ] {
+        rows.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
+    }
+    // This checks the live slot only. Full still needs the original Join.
+    open.retained_joins(rows, &a, 1, &mut 3).unwrap();
 }

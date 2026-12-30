@@ -108,7 +108,7 @@ fn case_package(
         || !retained_reservation(case.reservation, funds.last_settlement, c)
         || !prior_case_relay(auth.origin, binding.origin)
         || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
-            c.retention_until_daa,
+            c.covered_until_daa(auth),
             auth.policy.rollback_margin_daa,
             a.source_consent.budget.retention_until,
             refund_before,
