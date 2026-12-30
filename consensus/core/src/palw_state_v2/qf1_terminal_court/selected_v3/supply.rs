@@ -249,7 +249,7 @@ pub(super) fn replay(state: &State, delta: &PalwStateDeltaV2, now: Observed) -> 
     let mut writes = BTreeMap::new();
     for (i, e) in delta.entries.iter().enumerate() {
         if let Entry::KernelRouteRow { table: TABLE, key: k, old, new } = e
-            && is_row(k)
+            && (is_row(k) || k.len() == 73 && k.starts_with(court::TAG) && k[8] == CLAIM)
         {
             if new.is_none()
                 || route.aux.get(&(TABLE, k.clone())) != new.as_ref()
@@ -290,8 +290,14 @@ pub(super) fn replay(state: &State, delta: &PalwStateDeltaV2, now: Observed) -> 
         retained::check_turns(state, claim, now, &account.receipts, &delta.entries)?;
         spent.edge(&account.receipts, now, row.original)?;
         liability::current(route, &row, bounds, Some(now), &mut account.receipts)?;
-        if account.receipts.failure.is_some() {
-            allowance::check(state, claim, reservation, slot, now.daa)?;
+        let claim_write = writes.remove(&key(CLAIM, claim));
+        if let Some(failure) = account.receipts.failure
+            && allowance::check(state, claim, reservation, slot, failure.fixed.daa, now.daa)?
+            && failure.fixed == now
+            && slot.quote.limits.max_reward != 0
+        {
+            let (index, _) = claim_write.ok_or_else(invalid)?;
+            allowance::check_return(state, reservation, slot.quote.limits.max_reward, &delta.entries[index + 1..])?;
         }
     }
     if !writes.is_empty() {
@@ -360,8 +366,8 @@ impl State {
         }
         account.finish(route, &row, Some(now))?;
         liability::current(route, &row, limits, Some(now), &mut account.receipts)?;
-        if account.receipts.failure.is_some() {
-            allowance::check(self, claim, row.reservation, slot, now.daa)?;
+        if let Some(failure) = account.receipts.failure {
+            allowance::check(self, claim, row.reservation, slot, failure.fixed.daa, now.daa)?;
         }
         if row.locked.is_some() {
             // Preserve the independent retained signature and grant check

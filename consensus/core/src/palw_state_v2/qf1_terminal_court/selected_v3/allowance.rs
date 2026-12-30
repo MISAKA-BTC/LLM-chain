@@ -3,7 +3,10 @@
 //! issued reward from a successful C1. Existing DAA expiry owns the close.
 use super::*;
 use crate::{
-    palw_bond_budget_v1::{PalwBudgetOriginV1, PalwBudgetVectorV1},
+    palw_bond_budget_v1::{
+        PALW_BUDGET_TABLE_BONDS_V1, PALW_BUDGET_TABLE_CLAIMS_V1, PALW_BUDGET_TABLE_MODELS_V1, PalwBudgetBondRowV1,
+        PalwBudgetClaimRowV1, PalwBudgetOriginV1, PalwBudgetVectorV1, PalwModelBudgetRowV1,
+    },
     palw_state_v2::palw_bond_budget_fold_v1::PalwBudgetGrowthV1,
 };
 
@@ -11,9 +14,18 @@ use crate::{
 // Its award deadline can be earlier than its own reservation deadline.
 // Never write a second expiry or manufacture a zero receipt for a missing
 // live row. No conversion between RateClock and DAA is involved.
-fn active(state: &State, claim: Hash64, reservation: Hash64, slot: Moe2ExecSlot, daa: u64, expected: u64) -> io::Result<bool> {
+fn active(
+    state: &State,
+    claim: Hash64,
+    reservation: Hash64,
+    slot: Moe2ExecSlot,
+    fixed: u64,
+    daa: u64,
+    expected: u64,
+) -> io::Result<bool> {
     if slot.reservation_key() != reservation
-        || daa < slot.close_daa
+        || fixed < slot.close_daa
+        || daa < fixed
         || state.moe3_consumed_slot(reservation).map_err(|_| invalid())?.is_some()
         || state.confirmation_award(claim)?.is_some()
         || state.private_moe2_exec_settlement(&claim).is_some()
@@ -25,24 +37,32 @@ fn active(state: &State, claim: Hash64, reservation: Hash64, slot: Moe2ExecSlot,
     if window.is_some() != super::super::deferred_award_contract(route, claim).is_some() {
         return Err(invalid());
     }
-    if let Some((owner, end)) = window {
+    let expired = if let Some((owner, end)) = window {
         if owner != reservation || end <= slot.close_daa || end > slot.quote.deadline.checked_add(1).ok_or_else(invalid)? {
             return Err(invalid());
         }
+        let due = super::super::pending_deferred_award_due(route, end, claim)?;
         if daa >= end {
-            if state.qf1_expired_award(claim).is_none_or(|(id, at, _)| (id, at) != (reservation, end)) {
+            // The ordinary expiry sweep precedes Court observation, including
+            // on a jump over both cuts. Only an earlier failure paid back
+            // the room already. The retained receipt survives budget GC.
+            let amount = if fixed < end { 0 } else { slot.quote.limits.max_reward };
+            if due.is_some() || state.qf1_expired_award(claim) != Some((reservation, end, amount)) {
                 return Err(invalid());
             }
-            return Ok(false);
+        } else if due.is_none_or(|(_, id)| id != reservation) {
+            return Err(invalid());
         }
-    }
-    if state.qf1_expired_award(claim).is_some() {
+        daa >= end
+    } else {
+        daa > slot.quote.deadline
+    };
+    if (!expired || window.is_none()) && state.qf1_expired_award(claim).is_some() {
         return Err(invalid());
     }
-    if daa > slot.quote.deadline {
-        return Ok(false);
-    }
-    let held = state.bond_budget().and_then(|book| book.claim_row(&reservation)).ok_or_else(invalid)?;
+    let Some(held) = state.bond_budget().and_then(|book| book.claim_row(&reservation)) else {
+        return if expired { Ok(false) } else { Err(invalid()) };
+    };
     if !slot.matches_budget_origin(held.origin).map_err(|_| invalid())?
         || !slot.matches_budget_acceptance(held).map_err(|_| invalid())?
         || held.bond != slot.quote.funding_bond
@@ -54,13 +74,34 @@ fn active(state: &State, claim: Hash64, reservation: Hash64, slot: Moe2ExecSlot,
     if matches!(held.origin, PalwBudgetOriginV1::Moe2Exec { .. }) {
         return Ok(false);
     }
+    if let PalwBudgetOriginV1::FastExecBound { offer, offer_accepted_daa, source_anchor, close, slot: index, .. } = held.origin {
+        // Reopen the Job that funded this EXEC, not a second reservation
+        // reconstructed from the later quote or its reward amount.
+        let job = state.fast_cycle_offer(offer)?.ok_or_else(invalid)?;
+        if job.accepted.daa_score != offer_accepted_daa
+            || job.offer.source_anchor != source_anchor
+            || job.offer.job.quote != slot.quote
+            || job.phase != (crate::palw_state_v2::fast_jobs::JobPhaseV1::ExecBound { close, slot: index, reservation })
+            || state.bond_budget().and_then(|book| book.claim_row(&job.reward_reservation)).is_some()
+        {
+            return Err(invalid());
+        }
+    }
     if held.model.map(|(model, _)| model) != Some(slot.quote.model)
-        || !held.live
-        || !held.open
         || held.reserved.claims != 1
         || held.consumed != PalwBudgetVectorV1::ZERO
-        || held.reserved.reward_sompi != expected
     {
+        return Err(invalid());
+    }
+    if expired {
+        // A plain EXEC deadline closes the claim without shrinking the
+        // remaining window. A prior Court return or deferred expiry did shrink it.
+        if held.live || held.open || (window.is_some() || fixed <= slot.quote.deadline) && held.reserved.reward_sompi != 0 {
+            return Err(invalid());
+        }
+        return Ok(false);
+    }
+    if !held.live || !held.open || held.reserved.reward_sompi != expected {
         return Err(invalid());
     }
     Ok(true)
@@ -80,7 +121,7 @@ pub(super) fn release(
         return Ok(());
     }
     let amount = slot.quote.limits.max_reward;
-    if !active(&b.state, claim, reservation, slot, now.daa, amount).map_err(mismatch)? || amount == 0 {
+    if !active(&b.state, claim, reservation, slot, now.daa, now.daa, amount).map_err(mismatch)? || amount == 0 {
         return Ok(());
     }
     let returned = b
@@ -95,8 +136,64 @@ pub(super) fn release(
 
 // Redo and restore use the same signed slot as the writer. A later
 // normal DAA expiry may already have removed the budget row.
-pub(super) fn check(state: &State, claim: Hash64, reservation: Hash64, slot: Moe2ExecSlot, daa: u64) -> io::Result<()> {
-    active(state, claim, reservation, slot, daa, 0).map(|_| ())
+pub(super) fn check(state: &State, claim: Hash64, reservation: Hash64, slot: Moe2ExecSlot, fixed: u64, daa: u64) -> io::Result<bool> {
+    active(state, claim, reservation, slot, fixed, daa, 0)
+}
+
+// The first failure writes CLAIM and then the single budget operation.
+// Other claims and later expiry cannot stand in for this reversible edge.
+pub(super) fn check_return(state: &State, reservation: Hash64, amount: u64, tail: &[Entry]) -> io::Result<()> {
+    let book = state.bond_budget().ok_or_else(invalid)?;
+    let after = book.claim_row(&reservation).ok_or_else(invalid)?;
+    let mut before = *after;
+    before.reserved.reward_sompi = amount;
+    // Use adjacent operation rows, not the block's aggregate balance:
+    // another failure can use the same bond or model later in the block.
+    let mut tail = tail.iter();
+    if let Some((model, _)) = book.unissued_exec_model(after) {
+        let Some(Entry::BondBudgetRow { table: PALW_BUDGET_TABLE_MODELS_V1, key, old: Some(old), new: Some(new) }) = tail.next()
+        else {
+            return Err(invalid());
+        };
+        let mut expected: PalwModelBudgetRowV1 = borsh::from_slice(old)?;
+        expected.reserved_sompi = expected.reserved_sompi.checked_sub(amount).ok_or_else(invalid)?;
+        if key.as_slice() != model.as_byte_slice().as_slice()
+            || after.model != Some((model, expected.epoch))
+            || borsh::from_slice::<PalwModelBudgetRowV1>(new)? != expected
+        {
+            return Err(invalid());
+        }
+    }
+    if after.in_window {
+        let Some(Entry::BondBudgetRow { table: PALW_BUDGET_TABLE_BONDS_V1, key, old: Some(old), new: Some(new) }) = tail.next() else {
+            return Err(invalid());
+        };
+        let mut expected: PalwBudgetBondRowV1 = borsh::from_slice(old)?;
+        expected.window.reward_sompi = expected.window.reward_sompi.checked_sub(amount).ok_or_else(invalid)?;
+        if borsh::from_slice::<crate::palw_state_v2::PalwBondKeyV2>(key)? != after.bond
+            || borsh::from_slice::<PalwBudgetBondRowV1>(new)? != expected
+        {
+            return Err(invalid());
+        }
+    }
+    let mut seen = false;
+    for entry in tail {
+        let Entry::BondBudgetRow { table, key, old, new } = entry else { break };
+        if *table != PALW_BUDGET_TABLE_CLAIMS_V1 || key.as_slice() != reservation.as_byte_slice().as_slice() {
+            continue;
+        }
+        if seen
+            || old.as_deref().map(borsh::from_slice::<PalwBudgetClaimRowV1>).transpose()? != Some(before)
+            || new.as_deref().map(borsh::from_slice::<PalwBudgetClaimRowV1>).transpose()? != Some(*after)
+        {
+            return Err(invalid());
+        }
+        seen = true;
+    }
+    if !seen {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -148,10 +245,10 @@ mod tests {
             let start = b.entries.len();
             release(&mut b, claim, id, slot, None, cut).unwrap();
             assert_eq!(b.entries.len(), start);
-            assert!(check(&b.state, claim, id, slot, cut.daa).is_err());
+            assert!(check(&b.state, claim, id, slot, cut.daa, cut.daa).is_err());
             let outcome = failure(kind, cut);
             release(&mut b, claim, id, slot, Some(outcome), cut).unwrap();
-            check(&b.state, claim, id, slot, cut.daa).unwrap();
+            check(&b.state, claim, id, slot, cut.daa, cut.daa).unwrap();
             assert_eq!(b.state.qf1_deferred_award_window(claim), Some((id, 21)));
             assert_eq!(b.state.qf1_expired_award(claim), None);
             let budget = b.state.bond_budget().unwrap();
@@ -176,7 +273,7 @@ mod tests {
             assert_eq!(b.entries.len(), end);
             terminal::expire_deferred_awards(&mut b, 21).unwrap();
             assert_eq!(b.state.qf1_expired_award(claim), Some((id, 21, 0)));
-            check(&b.state, claim, id, slot, 21).unwrap();
+            check(&b.state, claim, id, slot, cut.daa, 21).unwrap();
             assert!(!b.state.bond_budget().unwrap().claim_row(&id).unwrap().live);
         }
     }
@@ -205,13 +302,123 @@ mod tests {
             expires_at,
             source_anchor: slot.quote.quote_anchor,
         };
-        assert!(active(&ready, claim, id, slot, cut.daa, slot.quote.limits.max_reward).is_err());
+        assert!(active(&ready, claim, id, slot, cut.daa, cut.daa, slot.quote.limits.max_reward).is_err());
         ready.bond_budget.as_mut().unwrap().claims.get_mut(&id).unwrap().accepted_daa = 2;
         let mut b = TransitionBuilder::new(&ready, &params, false, false, false, false, &extras);
-        release(&mut b, claim, id, slot, outcome, cut).unwrap();
-        let kept = b.state.bond_budget().unwrap().claim_row(&id).unwrap();
-        assert_eq!((kept.accepted_daa, kept.reserved.reward_sompi), (2, 0));
-        check(&b.state, claim, id, slot, cut.daa).unwrap();
+        // Matching the original clock alone cannot recover an absent Job.
+        assert!(release(&mut b, claim, id, slot, outcome, cut).is_err());
+        assert_eq!(b.state.bond_budget(), ready.bond_budget());
+    }
+
+    #[test]
+    fn adopted_exec_reopens_the_original_job_and_cannot_keep_two_holds() {
+        // Use the two real FastJobOffer -> FastExecBound moves from the
+        // expiry fixture. No Court eligibility is inferred for that profile.
+        let (mut state, claim, offer, _) = terminal::wallet_award_source(Hash64::from_u64_word(200));
+        let job = state.fast_cycle_offer(offer).unwrap().unwrap();
+        let source = state.gc2_original_source(claim).unwrap().unwrap();
+        let id = source.reservation;
+        let slot = Moe2ExecSlot {
+            registration: source.work.registration_id.as_bytes(),
+            close: source.work.execution_anchor,
+            slot: source.work.exec_slot,
+            close_daa: source.open_daa + 1,
+            quote: job.offer.job.quote,
+        };
+        assert_eq!(slot.reservation_key(), id);
+        assert!(job.accepted.daa_score < slot.close_daa);
+        let cut = state.last_point().unwrap().daa_score;
+        let old = job.reward_reservation;
+        let amount = job.reserved_reward_sompi;
+        assert!(active(&state, claim, id, slot, cut, cut, amount).unwrap());
+        let original = *state.bond_budget().unwrap().claim_row(&id).unwrap();
+        state.bond_budget.as_mut().unwrap().claims.insert(old, original);
+        assert!(active(&state, claim, id, slot, cut, cut, amount).is_err());
+        let budget = state.bond_budget.as_mut().unwrap();
+        budget.claims.remove(&old);
+        let mut expected = *budget.bond_row(&original.bond).unwrap();
+        expected.window.reward_sompi -= amount;
+        assert!(expected.window.reward_sompi > 0);
+        let mut model = *budget.model_row(&slot.quote.model).unwrap();
+        model.reserved_sompi -= amount;
+        let mut writes = Vec::new();
+        assert_eq!(budget.return_unissued_exec_reward(&id, &mut writes), Ok(amount));
+        assert_eq!(budget.bond_row(&original.bond), Some(&expected));
+        assert_eq!(budget.model_row(&slot.quote.model), Some(&model));
+        assert_eq!(budget.claim_row(&id).unwrap().accepted_daa, job.accepted.daa_score);
+        assert!(check(&state, claim, id, slot, cut, cut).unwrap());
+        let rows: Vec<_> = writes.into_iter().map(Entry::from).collect();
+        check_return(&state, id, amount, &rows).unwrap();
+        assert!(check_return(&state, id, amount, &rows[1..]).is_err());
+    }
+
+    #[test]
+    fn court_replay_needs_the_exact_unissued_debit_and_original_liability() {
+        let (params, extras, ready, subject) = fixture(u64::MAX);
+        let (claim, id) = (subject.source.claim, subject.source.reservation);
+        let owner = ready.bond_budget().unwrap().claim_row(&id).unwrap().bond;
+        let slot = first_slot(subject.class, owner, &crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1());
+        let amount = slot.quote.limits.max_reward;
+        let cut = Observed { block: Hash64::from_u64_word(412), daa: 12, ms: 12 };
+        let mut b = TransitionBuilder::new(&ready, &params, false, false, false, false, &extras);
+        let start = b.entries.len();
+        release(&mut b, claim, id, slot, Some(failure(Failure::NotCertified, cut)), cut).unwrap();
+        let tail = &b.entries[start..];
+        check_return(&b.state, id, amount, tail).unwrap();
+        assert!(check_return(&b.state, id, amount, &[]).is_err());
+        assert!(check_return(&b.state, id, amount, &tail[1..]).is_err());
+        assert!(check_return(&b.state, id, amount - 1, tail).is_err());
+        assert!(check_return(&b.state, id, amount, &[tail, tail].concat()).is_err());
+        let mut damaged = tail.to_vec();
+        let old = damaged
+            .iter_mut()
+            .find_map(|entry| match entry {
+                Entry::BondBudgetRow { table: PALW_BUDGET_TABLE_CLAIMS_V1, key, old: Some(old), .. }
+                    if key.as_slice() == id.as_byte_slice().as_slice() =>
+                {
+                    Some(old)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let mut row = borsh::from_slice::<PalwBudgetClaimRowV1>(old).unwrap();
+        row.liability_sompi += 1;
+        *old = borsh::to_vec(&row).unwrap();
+        assert!(check_return(&b.state, id, amount, &damaged).is_err());
+    }
+
+    #[test]
+    fn deferred_expiry_and_failure_share_one_return_even_on_a_jump_or_after_gc() {
+        let (params, extras, ready, subject) = fixture(u64::MAX);
+        let (claim, id) = (subject.source.claim, subject.source.reservation);
+        let owner = ready.bond_budget().unwrap().claim_row(&id).unwrap().bond;
+        let slot = first_slot(subject.class, owner, &crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1());
+        let mut b = TransitionBuilder::new(&ready, &params, false, false, false, false, &extras);
+        b.write_kernel_row_encoded_v1(
+            TABLE,
+            &terminal::public_key(terminal::DEFERRED_AWARD_CONTRACT, claim),
+            Some(&(Hash64::from_u64_word(1), 20u64, 1u64)),
+        )
+        .unwrap();
+        terminal::update_deferred_award_window(&mut b, claim, id, 20).unwrap();
+        terminal::expire_deferred_awards(&mut b, 23).unwrap();
+        let checkpoint = b.entries.len();
+        for fixed in [21, 23] {
+            let at = Observed { block: Hash64::from_u64_word(411 + fixed), daa: fixed, ms: 90 };
+            release(&mut b, claim, id, slot, Some(failure(Failure::Inconclusive, at)), at).unwrap();
+            assert!(!check(&b.state, claim, id, slot, fixed, 23).unwrap());
+        }
+        assert_eq!(b.entries.len(), checkpoint);
+        assert_eq!(b.state.qf1_expired_award(claim), Some((id, 21, slot.quote.limits.max_reward)));
+        // The exact same nonzero expiry receipt is impossible following
+        // an earlier failed cut, including after the budget window ages out.
+        assert!(check(&b.state, claim, id, slot, 20, 23).is_err());
+        let budget = b.state.bond_budget.as_mut().unwrap();
+        let end = budget.claim_row(&id).unwrap().reuse_not_before.max(23);
+        budget.release_due(end, &mut vec![]);
+        assert!(budget.claim_row(&id).is_none());
+        assert!(!check(&b.state, claim, id, slot, 21, end).unwrap());
+        assert!(check(&b.state, claim, id, slot, 20, end).is_err());
     }
 
     #[test]

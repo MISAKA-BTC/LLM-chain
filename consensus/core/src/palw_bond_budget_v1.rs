@@ -3512,6 +3512,16 @@ impl PalwBondBudgetStateV1 {
         self.release_unawarded_exec_reward(key, false, j)
     }
 
+    /// The award can refund only its own allocation epoch. Dedicated
+    /// first-EXEC room never becomes a credit against an ordinary model.
+    pub(crate) fn unissued_exec_model(&self, claim: &PalwBudgetClaimRowV1) -> Option<(Hash64, PalwModelBudgetRowV1)> {
+        let (model, epoch) = claim.model?;
+        if epoch == first_lead::DEDICATED_DEBIT && epoch > claim.accepted_daa {
+            return None;
+        }
+        self.model_row(&model).copied().filter(|row| row.epoch == epoch).map(|row| (model, row))
+    }
+
     fn release_unawarded_exec_reward(
         &mut self, key: &Hash64, expire: bool, j: &mut Vec<PalwBudgetWriteV1>,
     ) -> Result<u64, PalwBudgetRefusalV1> {
@@ -3527,10 +3537,7 @@ impl PalwBondBudgetStateV1 {
         if claim.in_window {
             bond.window = bond.window.checked_sub(freed).ok_or(PalwBudgetRefusalV1::Overflow)?;
         }
-        if let Some((model, epoch)) = claim.model
-            && !(epoch == first_lead::DEDICATED_DEBIT && epoch > claim.accepted_daa)
-            && let Some(mut row) = self.model_row(&model).copied().filter(|row| row.epoch == epoch)
-        {
+        if let Some((model, mut row)) = self.unissued_exec_model(&claim) {
             row.reserved_sompi = row.reserved_sompi.checked_sub(released).ok_or(PalwBudgetRefusalV1::Overflow)?;
             put(&mut self.models, PALW_BUDGET_TABLE_MODELS_V1, &model, Some(row), j);
         }
