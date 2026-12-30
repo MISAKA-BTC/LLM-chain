@@ -2772,7 +2772,7 @@ impl TransitionBuilder<'_> {
         } else {
             None
         };
-        if payload.basis.required_fee < horizon.case_money.fee || payload.basis.required_capital < horizon.case_money.capital {
+        if !horizon.case_money.covered_by(payload.basis.required_fee, payload.basis.required_capital) {
             return Err(refusal("Case funding does not cover the original native quote"));
         }
         Ok((relay, horizon, coverage, output, funding.payer_key))

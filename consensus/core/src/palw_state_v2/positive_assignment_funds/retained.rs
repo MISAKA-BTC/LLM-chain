@@ -27,7 +27,10 @@ use crate::{
         PositiveRowErrorV2,
         restore::{PositiveAuxRowsV2, assigned_receipt_count_v2, visit_assigned_sources_v2},
     },
-    palw_state_v2::positive_assignment_case::{case_replay_body_limits_v2, source::source_material},
+    palw_state_v2::positive_assignment_case::{
+        case_replay_body_limits_v2,
+        source::{retained_fee_reserve, source_material},
+    },
     tx::TransactionOutpoint,
 };
 pub use carrier::retained_case_transaction_v2;
@@ -153,9 +156,6 @@ impl<'a> RetainedCaseFundingV2<'a> {
         if c.case != case
             || c.result != binding.result
             || f.consent.case != case
-            || f.basis.schedule != original.native_preimages.case_fees.id()
-            || c.usage.fee > c.service.budget.fee
-            || c.usage.fee.checked_sub(f.fee.paid).is_none_or(|due| due > f.fee.remaining)
             || f.original_outpoint.index != f.consent.funding_output_index
             || f.funding_origin != binding.origin
             || f.original_outpoint.transaction != binding.origin.carrier_transaction
@@ -172,6 +172,9 @@ impl<'a> RetainedCaseFundingV2<'a> {
             return Err(different());
         }
         let NativeRowBody::Assignment(a) = row(aux, NativeRowKey::Assignment(id))? else { return Err(different()) };
+        if !retained_fee_reserve(original, &a, &c, &f) {
+            return Err(different());
+        }
         let cutoff = c.service.deadline.min(a.source_consent.service_before_daa);
         // Share the same rooted Result across all source openings and
         // witness attempts. A Case may have witnesses but no source payment.

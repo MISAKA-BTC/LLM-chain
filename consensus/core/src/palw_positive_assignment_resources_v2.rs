@@ -316,13 +316,25 @@ impl AssignmentCaseFeeScheduleV2 {
         record_bytes: u64,
         retained_bytes: u64,
     ) -> Result<AssignmentCaseMoneyQuoteV2, AssignmentResourceErrorV2> {
-        let fee = self
-            .source_catalog_due(source)?
-            .checked_add(self.case_service_due(attempt_relations, record_bytes)?)
-            .ok_or(AssignmentResourceErrorV2::Budget)?;
+        self.quote_counts(source.units, source.opening_bytes, attempt_relations, record_bytes, retained_bytes).map(|(q, _)| q)
+    }
+
+    /// Reuse the same pricing on the authenticated Open quantities during
+    /// restoration. No missing catalog content can be inferred from a fee.
+    pub(crate) fn quote_counts(
+        &self,
+        source_units: u64,
+        opening_bytes: u64,
+        attempt_relations: u64,
+        record_bytes: u64,
+        retained_bytes: u64,
+    ) -> Result<(AssignmentCaseMoneyQuoteV2, u64), AssignmentResourceErrorV2> {
+        let catalog = self.source_due(source_units, opening_bytes)?;
+        let fee =
+            catalog.checked_add(self.case_service_due(attempt_relations, record_bytes)?).ok_or(AssignmentResourceErrorV2::Budget)?;
         let capital = retained_bytes.checked_mul(self.capital_per_retained_byte).ok_or(AssignmentResourceErrorV2::Budget)?;
         fee.checked_add(capital).ok_or(AssignmentResourceErrorV2::Budget)?;
-        Ok(AssignmentCaseMoneyQuoteV2 { fee, capital, schedule: self.id() })
+        Ok((AssignmentCaseMoneyQuoteV2 { fee, capital, schedule: self.id() }, catalog))
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -330,6 +342,12 @@ pub struct AssignmentCaseMoneyQuoteV2 {
     pub fee: u64,
     pub capital: u64,
     pub schedule: Digest,
+}
+
+impl AssignmentCaseMoneyQuoteV2 {
+    pub(crate) fn covered_by(&self, fee: u64, capital: u64) -> bool {
+        fee >= self.fee && capital >= self.capital
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]

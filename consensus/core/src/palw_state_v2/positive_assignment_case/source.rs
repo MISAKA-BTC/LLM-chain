@@ -833,6 +833,15 @@ impl CaseFeeReserve {
         Ok(Self { catalog, other })
     }
 
+    // At a retained r1 checkpoint only source units can have consumed
+    // fees. Even unrequested catalog headroom is still part of this lock.
+    fn intact(self, earned: u64, paid: u64, remaining: u64) -> bool {
+        self.catalog
+            .checked_sub(earned)
+            .and_then(|headroom| self.after_payment(earned, paid, 0, headroom))
+            .is_some_and(|needed| needed <= remaining)
+    }
+
     pub(super) fn covers_services(self, measured: u64) -> bool {
         measured <= self.other
     }
@@ -844,6 +853,40 @@ impl CaseFeeReserve {
         }
         source_floor(earned, paid, outgoing, pending)?.checked_add(self.other)
     }
+}
+
+/// Reprice the original dimensions, including all attempts and the relay
+/// tail. A larger payer limit or an equal total across legs is insufficient.
+pub(in crate::palw_state_v2) fn retained_fee_reserve(
+    m: &AssignmentAdmissionMaterialV2,
+    a: &AssignmentRow,
+    c: &CaseRow,
+    f: &FundingRow,
+) -> bool {
+    let attempts = m.positive_policy.max_attempts;
+    let source = &m.source;
+    let Some(relations) = c.coverage.mandatory_relations.checked_mul(u64::from(attempts)) else { return false };
+    let Ok((records, retention)) = crate::palw_positive_assignment_horizon_v2::case_record_and_retention_v2(
+        &a.source_consent,
+        &m.positive_policy,
+        &m.funding_relay,
+        m.job.exact_decode_tokens,
+    ) else {
+        return false;
+    };
+    let Ok((quote, catalog)) =
+        m.native_preimages.case_fees.quote_counts(source.units, source.opening_bytes, relations, records, retention)
+    else {
+        return false;
+    };
+    f.basis.source_catalog == source.digest
+        && c.service.source_catalog == source.digest
+        && c.service.budget.witness_attempts == attempts
+        && c.service.budget.fee >= catalog
+        && f.basis.schedule == quote.schedule
+        && quote.covered_by(f.basis.required_fee, f.basis.required_capital)
+        && quote.covered_by(f.fee.initial, f.capital.remaining)
+        && CaseFeeReserve::new(quote.fee, catalog).is_ok_and(|reserve| reserve.intact(c.usage.fee, f.fee.paid, f.fee.remaining))
 }
 
 pub(super) fn source_floor(earned: u64, paid: u64, outgoing: u64, pending: u64) -> Option<u64> {
@@ -1655,6 +1698,35 @@ mod selected_source_tests {
         assert!(CaseFeeReserve::new(22, 23).is_err());
         let edge = CaseFeeReserve::new(u64::MAX, u64::MAX - 1).unwrap();
         assert_eq!(edge.after_payment(1, 0, 0, u64::MAX - 2), Some(u64::MAX));
+    }
+
+    #[test]
+    fn retained_case_reprices_each_leg_and_protects_unrequested_catalog_after_partial_debit() {
+        use crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2;
+        let prices = AssignmentCaseFeeScheduleV2 {
+            version: 2,
+            revision: 1,
+            admission: 2,
+            per_source_unit: 3,
+            per_source_opening_byte: 4,
+            per_checked_relation: 5,
+            per_record_byte: 6,
+            capital_per_retained_byte: 7,
+        };
+        let (quote, catalog) = prices.quote_counts(2, 9, 4, 8, 10).unwrap();
+        assert_eq!((catalog, quote.fee, quote.capital), (42, 112, 70));
+        assert!(quote.covered_by(112, 70));
+        assert!(quote.covered_by(113, 71));
+        assert!(!quote.covered_by(111, 71));
+        assert!(!quote.covered_by(113, 69));
+        let reserve = CaseFeeReserve::new(quote.fee, catalog).unwrap();
+        assert!(reserve.intact(27, 19, 93));
+        assert!(!reserve.intact(27, 19, 92));
+        assert!(!reserve.intact(18, 19, 93));
+        assert!(!reserve.intact(43, 19, 999));
+        assert!(reserve.intact(42, 42, 70));
+        assert!(prices.quote_counts(2, 9, 4, u64::MAX, 10).is_err());
+        assert!(prices.quote_counts(2, 9, 4, 8, u64::MAX).is_err());
     }
 
     #[test]
