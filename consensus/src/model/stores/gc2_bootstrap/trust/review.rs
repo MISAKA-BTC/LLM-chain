@@ -2,6 +2,7 @@
 //! authority is inferred from an operator-supplied document.
 use super::super::recovery::ReviewTip;
 use super::{Decision, Guard, Hash64, ManifestV1, Path, PathBuf, Release, companion, fs, invalid, io, read};
+use crate::model::stores::gc2_ledger::{Gc2VirtualPublication, Gc2VirtualSidecarV2};
 use kaspa_consensus_core::{
     api::ConsensusApi,
     config::{gc2_input::sha256_reader, params::Params},
@@ -490,6 +491,39 @@ fn checked_import_epoch(
         }
     }
     Ok(before.0.epoch)
+}
+
+// A portable DB identity alone does not establish the currently pinned
+// origin after a recovery. Never substitute a secure or latest point for
+// the confirmed head, or a still-unpublished reader for a live owner.
+pub(crate) fn check_published_prefix(
+    params: &Params,
+    row: Gc2VirtualPublication,
+    accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+    installed: impl FnOnce(Gc2VirtualSidecarV2) -> io::Result<()>,
+) -> io::Result<()> {
+    let owner = super::guard(params)?.ok_or_else(|| super::unavailable("missing pinned GC2 owner"))?;
+    check_live_prefix(owner, row, accepted, installed)
+}
+
+fn check_live_prefix(
+    owner: &Guard,
+    row: Gc2VirtualPublication,
+    accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+    installed: impl FnOnce(Gc2VirtualSidecarV2) -> io::Result<()>,
+) -> io::Result<()> {
+    if !owner.published.load(std::sync::atomic::Ordering::Acquire) || owner.is_held() {
+        return Err(super::unavailable("GC2 checkpoint owner is not live"));
+    }
+    let Gc2VirtualPublication::Confirmed(current) = row else {
+        return Err(super::unavailable("GC2 checkpoint needs a confirmed publication"));
+    };
+    let result = progress::confirmed_prefix(owner.manifest.block, current.confirmed_head, row.secure_head, row.ledger_tip, accepted)
+        .and_then(|()| installed(current));
+    // A concurrent stop or loss of payment custody vetoes the read even
+    // when the DB still describes the same generation and confirmed tip.
+    owner.recheck_live_custody()?;
+    result
 }
 
 fn continuity<const N: usize>(points: [Hash64; N], mut ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>) -> io::Result<()> {
@@ -1121,6 +1155,54 @@ mod tests {
         fs::write(&owner, borsh::to_vec(&guard.manifest).unwrap()).unwrap();
         assert!(guard.drained_issuer().is_err());
         assert!(guard.permit().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_checkpoint_requires_the_published_anchor_confirmed_in_the_same_physical_view() {
+        use crate::model::stores::gc2_ledger::Gc2VirtualSidecarV1;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(dir.path());
+        let h = Hash64::from_u64_word;
+        let base = Gc2VirtualSidecarV1 {
+            version: 1,
+            protocol_profile: q.manifest.roots.policy,
+            network: h(9),
+            genesis: q.manifest.genesis,
+            ledger_tip: h(13),
+            secure_head: h(12),
+            parent_palw_commitment: h(14),
+            parent_utxo_commitment: h(15),
+            parent_evm_commitment: h(16),
+            effective_order: h(17),
+            virtual_binding: h(18),
+            certified_index: h(19),
+            generation: 3,
+        };
+        let current = Gc2VirtualSidecarV2 { base, confirmed_head: h(11) };
+        let row = Gc2VirtualPublication::Confirmed(current);
+        let accepted = |a, b| Ok([(q.manifest.block, h(11)), (h(11), h(12)), (h(12), h(13))].contains(&(a, b)));
+        q.seal(true).unwrap();
+        assert!(check_live_prefix(&q, row, |_, _| panic!(), |_| panic!()).is_err());
+        q.publish_companion().unwrap();
+        assert!(check_live_prefix(&q, base.into(), |_, _| panic!(), |_| panic!()).is_err());
+        let behind = Gc2VirtualSidecarV2 { confirmed_head: h(10), ..current };
+        assert!(check_live_prefix(&q, behind.into(), accepted, |_| panic!()).is_err());
+        assert!(check_live_prefix(&q, row, accepted, |_| Err(io::ErrorKind::WouldBlock.into())).is_err());
+        assert!(!q.is_held());
+        check_live_prefix(&q, row, accepted, |stored| {
+            assert_eq!(stored, current);
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            check_live_prefix(&q, row, accepted, |_| {
+                q.stop_conflict(q.manifest, ManifestV1 { expires_ms: 19, ..q.manifest })?;
+                Ok(())
+            })
+            .is_err()
+        );
+        assert!(q.permit().is_err());
     }
 
     #[test]

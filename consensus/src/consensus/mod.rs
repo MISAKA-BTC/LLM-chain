@@ -7286,7 +7286,8 @@ impl ConsensusApi for Consensus {
         use crate::model::stores::gc2_bootstrap;
         // A continuously verified view retains its ledger rules after
         // bootstrap expiry. A safety hold still stops external publication.
-        if !gc2_bootstrap::trust::ready(&self.config.params, false)? {
+        let pinned = gc2_bootstrap::trust::ready(&self.config.params, false)?;
+        if !pinned {
             gc2_bootstrap::freshness::ready(&self.config.params, !self.config.is_archival)?;
         }
         if let Some(profile) = self.config.params.isolated_gc2_profile()
@@ -7304,7 +7305,13 @@ impl ConsensusApi for Consensus {
                 return Err(std::io::ErrorKind::WouldBlock.into());
             };
             let tip = row.ledger_tip;
-            let ancestry = self.virtual_processor.gc2_is_chain_ancestor_checked_v1(generation.block(), tip);
+            let ancestry = if pinned {
+                row.check_view(profile, &state).map_err(reader_store_io_error).and_then(|()| {
+                    self.virtual_processor.gc2_check_published_origin_v3(&self.config.params, generation.block(), version, row)
+                })
+            } else {
+                self.virtual_processor.gc2_is_chain_ancestor_checked_v1(generation.block(), tip)
+            };
             if self.lkg_virtual_state.load_versioned().0 != version {
                 use kaspa_consensus_core::errors::consensus::HistoryReadV1;
                 return Err(ConsensusError::History(HistoryReadV1::GenerationChanged, "GC2 checkpoint view changed".into()).into_history_io_v1());
@@ -7312,6 +7319,8 @@ impl ConsensusApi for Consensus {
             if !ancestry? {
                 return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "GC2 adopted checkpoint outside stable selected history"));
             }
+        } else if pinned {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "missing GC2 generation for pinned issuer"));
         }
         Ok(())
     }

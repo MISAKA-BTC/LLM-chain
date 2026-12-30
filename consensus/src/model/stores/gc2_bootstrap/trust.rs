@@ -24,7 +24,7 @@ mod issuer;
 mod mounted;
 mod persistence;
 mod review;
-pub(crate) use review::{adopt, check_recovered_cut, permit_successor, record_successor, recovering, retained_notice_anchor};
+pub(crate) use review::{adopt, check_published_prefix, check_recovered_cut, permit_successor, record_successor, recovering, retained_notice_anchor};
 use kaspa_consensus_core::pq_accounts::trust_anchor::companion;
 const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
 const BOUND_CUSTODY: &[u8] = b"gc2/t13/trust/custody/v2";

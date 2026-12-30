@@ -57,6 +57,30 @@ impl VirtualStateProcessor {
         self.gc2_recovery_row_locked_v3(tip, version, reviewed)
     }
 
+    // An approved handoff may advance the protected anchor in the same
+    // physical DB. Read all links under one import and pruning scope.
+    pub(crate) fn gc2_check_published_origin_v3(
+        &self,
+        params: &kaspa_consensus_core::config::params::Params,
+        imported: BlockHash,
+        version: u64,
+        row: Gc2VirtualPublication,
+    ) -> io::Result<bool> {
+        self.gc2_checked_history_read_v1(|| {
+            let tip = row.ledger_tip;
+            if !self.gc2_is_chain_ancestor_inner_checked_v1(imported, tip)? {
+                return Ok(false);
+            }
+            crate::model::stores::gc2_bootstrap::trust::check_published_prefix(
+                params,
+                row,
+                |low, high| self.gc2_is_chain_ancestor_inner_checked_v1(low, high),
+                |expected| self.gc2_recovery_publication_v3(tip, version, Some(expected)).map(drop),
+            )?;
+            Ok(true)
+        })
+    }
+
     pub(crate) fn gc2_review_installed_payments_v3(&self, tip: BlockHash, version: u64) -> io::Result<()> {
         let profile = self.native_redemption_params_v33.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
         self.gc2_checked_history_read_v1(|| {
