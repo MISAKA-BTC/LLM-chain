@@ -80,7 +80,7 @@ impl VirtualStateProcessor {
             // A is checked during both archive loads. Drawing the roster
             // does not run the initial Case checker or reopen C's package.
             let mut usage = poster_reads(Usage::default(), used, live_poster_relay(state, &a, relay)?, 2).ok_or_else(limit)?;
-            case::controls(state, id, r.origin, history.next_ordinal, limit, |at| {
+            case::controls(state, id, r.origin, history.next_ordinal, limit, |_, at| {
                 let input = archived_inputs(self, state, at, work, limit)?;
                 usage = add(Usage::default(), usage, input, 2).ok_or_else(limit)?;
                 Ok(())

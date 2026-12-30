@@ -36,6 +36,12 @@ fn initial_usage(direct: Usage, relay: bool, open: Usage, result: Usage) -> Opti
     add(direct, used, result, 2)
 }
 
+// Role signature, plus the original purpose and R pair on a relay Open.
+// A rotated R2 is counted separately from the selected personal row.
+fn join_checks(relay: bool) -> u64 {
+    if relay { 4 } else { 1 }
+}
+
 // BindResult is already included in the two journal reads above (or
 // in draw_usage for scheduled draws). Keep a single cross-check for both
 // paths. Each retained Join or partial debit has its own Full inputs.
@@ -46,7 +52,7 @@ pub(super) fn controls(
     result: AcceptedOrigin,
     next: u64,
     limit: impl Fn() -> RuleError,
-    visit: impl FnMut(AcceptedOrigin) -> Result<(), RuleError>,
+    visit: impl FnMut(Kind, AcceptedOrigin) -> Result<(), RuleError>,
 ) -> Result<(), RuleError> {
     let frames = (1..next).map(|ordinal| {
         let key = Key::AssignmentJournalFrame { assignment: id, ordinal };
@@ -67,7 +73,7 @@ fn visit_controls(
     frames: impl Iterator<Item = Result<(Kind, AcceptedOrigin), RuleError>>,
     result: AcceptedOrigin,
     limit: impl Fn() -> RuleError,
-    mut visit: impl FnMut(AcceptedOrigin) -> Result<(), RuleError>,
+    mut visit: impl FnMut(Kind, AcceptedOrigin) -> Result<(), RuleError>,
 ) -> Result<(), RuleError> {
     let mut bound = false;
     for entry in frames {
@@ -79,7 +85,7 @@ fn visit_controls(
                 }
                 bound = true;
             }
-            Kind::JoinProver | Kind::Settlement => visit(origin)?,
+            Kind::JoinProver | Kind::Settlement => visit(kind, origin)?,
             // Keep the same unassigned carriage boundary as
             // load_positive_assignment_carriage_v2.
             Kind::MetadataReceipt => return Err(unavailable()),
@@ -198,21 +204,30 @@ impl Quote<'_> {
         self.extra = poster_reads(self.direct, used, live_poster_relay(self.state, &a, relay)?, 1).ok_or_else(|| self.refuse())?;
         let txid = self.tx.id();
         let state = self.state;
+        let mut joins = 0u64;
         controls(
             state,
             id,
             r.origin,
             history.next_ordinal,
             || RuleError::TxInIsolationValidationFailed(txid, TxRuleError::AuthorizationResourceLimit),
-            |at| self.full(at, work, 1),
+            |kind, at| {
+                if kind == Kind::JoinProver {
+                    // check_prover_history_v2 verifies the signed role and,
+                    // on a relay Open, initial purpose and the R pair.
+                    self.ml(join_checks(relay))?;
+                    joins = joins.checked_add(1).ok_or_else(unavailable)?;
+                }
+                self.full(at, work, 1)
+            },
         )?;
-        if let Some(actor) = actor {
-            self.prover(&a, actor, history.next_ordinal, relay)?;
+        if actor.is_some() || joins != 0 {
+            self.prover(&a, actor, joins, relay)?;
         }
         Ok(())
     }
 
-    fn prover(&mut self, a: &AssignmentRow, actor: PrincipalId, bound: u64, relay: bool) -> Result<(), RuleError> {
+    fn prover(&mut self, a: &AssignmentRow, actor: Option<PrincipalId>, mut joins: u64, relay: bool) -> Result<(), RuleError> {
         // Match find_prover_step. A requester may instead be a drawn
         // verifier. Only matching roles authenticate, even if retired.
         let assignment = a.id();
@@ -220,7 +235,7 @@ impl Quote<'_> {
         prefix.truncate(prefix.len().checked_sub(64 + 4).ok_or_else(unavailable)?);
         let state = self.state;
         let route = state.kernel_route_state_v1().ok_or_else(unavailable)?;
-        let mut remaining = bound; // at most one original + one per Join
+        let mut remaining = joins.checked_add(1).ok_or_else(unavailable)?;
         for ((table, key), value) in route.aux.range((KERNEL_AUX_TABLE, prefix.clone())..) {
             if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
                 break;
@@ -232,18 +247,32 @@ impl Quote<'_> {
             if role.assignment != assignment || role.role != AssignmentRoleV2::Prover {
                 return Err(unavailable());
             }
-            if principal(&role.key) != actor {
-                continue;
+            let matching = actor == Some(principal(&role.key));
+            if matching {
+                self.ml(1)?;
             }
-            self.ml(1)?;
-            if relay && !role.retired && matches!(role.authorization, AssignmentRoleAuthorizationV2::Joined(_)) {
-                let Row::AssignmentProverFunding(f) =
-                    self.row(Key::AssignmentProverFunding { assignment, prover: role.bond }).map_err(|_| unavailable())?
-                else {
-                    return Err(unavailable());
-                };
-                self.ml(1 + u64::from(f.last_settlement.is_some()))?;
+            if matches!(role.authorization, AssignmentRoleAuthorizationV2::Joined(_)) {
+                joins = joins.checked_sub(1).ok_or_else(unavailable)?;
+                if relay {
+                    let Row::AssignmentProverFunding(f) =
+                        self.row(Key::AssignmentProverFunding { assignment, prover: role.bond }).map_err(|_| unavailable())?
+                    else {
+                        return Err(unavailable());
+                    };
+                    // History checks the current R2 even for retired roles.
+                    // find_prover_step independently opens the active pair.
+                    let rotated = f.last_settlement.is_some();
+                    if rotated {
+                        self.ml(1)?;
+                    }
+                    if matching && !role.retired {
+                        self.ml(1 + u64::from(rotated))?;
+                    }
+                }
             }
+        }
+        if remaining != 0 || joins != 0 {
+            return Err(unavailable());
         }
         Ok(())
     }
@@ -269,31 +298,37 @@ mod tests {
         let frames = [(Kind::JoinProver, at(1)), (Kind::Settlement, at(2)), (Kind::BindResult, at(3)), (Kind::Settlement, at(4))];
         let mut seen = Vec::new();
         let mut usage = initial_usage(ml, false, ml, ml).unwrap();
-        visit_controls(frames.into_iter().map(Ok), at(3), unavailable, |origin| {
-            seen.push(origin);
-            let inputs = if origin == at(2) { ml.times(2).unwrap() } else { ml };
-            usage = add(ml, usage, inputs, 1).ok_or_else(unavailable)?;
+        visit_controls(frames.into_iter().map(Ok), at(3), unavailable, |kind, origin| {
+            seen.push((kind, origin));
+            if kind == Kind::JoinProver {
+                usage = add(ml, usage, ml, join_checks(false)).ok_or_else(unavailable)?;
+            }
+            usage = add(ml, usage, ml, 1).ok_or_else(unavailable)?;
             Ok(())
         })
         .unwrap();
-        assert_eq!(seen, [at(1), at(2), at(4)]);
+        assert_eq!(seen, [frames[0], frames[1], frames[3]]);
         assert_eq!(usage.add_checked(ml).unwrap(), ml.times(18).unwrap());
         assert!(
-            visit_controls(frames.into_iter().map(Ok), at(3), unavailable, |_| {
+            visit_controls(frames.into_iter().map(Ok), at(3), unavailable, |_, _| {
                 add(ml, usage, ml, 1).map(drop).ok_or_else(unavailable)
             })
             .is_err()
         );
+        // A second Full input or the relay pair cannot fit this quote.
+        assert!(add(ml, usage, ml, 1).is_none());
+        assert_eq!(join_checks(true), 4);
+        assert!(add(ml, initial_usage(ml, true, ml, ml).unwrap(), ml, join_checks(true)).is_none());
         // A retained debit is not an alternative Result binding.
         for wrong in [Kind::Settlement, Kind::MetadataReceipt, Kind::Cancel, Kind::Expire, Kind::Open] {
             let mut invalid = frames;
             invalid[2].0 = wrong;
-            assert!(visit_controls(invalid.into_iter().map(Ok), at(3), unavailable, |_| Ok(())).is_err());
+            assert!(visit_controls(invalid.into_iter().map(Ok), at(3), unavailable, |_, _| Ok(())).is_err());
         }
         for extra in [Ok((Kind::BindResult, at(3))), Ok((Kind::MetadataReceipt, at(5))), Err(unavailable())] {
-            assert!(visit_controls(frames.into_iter().map(Ok).chain([extra]), at(3), unavailable, |_| Ok(())).is_err());
+            assert!(visit_controls(frames.into_iter().map(Ok).chain([extra]), at(3), unavailable, |_, _| Ok(())).is_err());
         }
-        assert!(visit_controls(frames.into_iter().map(Ok), at(4), unavailable, |_| Ok(())).is_err());
+        assert!(visit_controls(frames.into_iter().map(Ok), at(4), unavailable, |_, _| Ok(())).is_err());
     }
 
     #[test]

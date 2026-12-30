@@ -15,6 +15,7 @@ use misaka_palw_positive_contract::assignment::journal::AssignmentJournalRecordV
 /// present-day key, changed R, or equal balance on another output is not
 /// evidence of the original consent. This read cannot create a role or
 /// authorize a payment, including when the role has since retired.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn check_join_carriage(
     rules: &NativeAssignmentRulesV2,
     rows: &PositiveRowsV2<'_>,
@@ -23,6 +24,7 @@ pub(super) fn check_join_carriage(
     role: &AssignmentRoleRow,
     tx: &Transaction,
     available: u64,
+    check_paid: impl FnOnce(&AssignmentProverFundingRow) -> Result<(), PalwStateV2Error>,
 ) -> Result<(), PalwStateV2Error> {
     use super::super::positive_assignment_funds::successor::{join_refund_before, selected_join_capital};
     use crate::palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2};
@@ -38,12 +40,15 @@ pub(super) fn check_join_carriage(
     if before.read(key).map_err(refusal)?.is_some()
         || prefix.bond(&native_bond(role.bond)).is_none_or(|b| b.pubkey.as_slice() != role.key.as_slice())
         || !crate::palw_positive_assignment_funds_v2::matches_join_funding_tx_v2(&f, tx)
-        || (require_relay && (f.current_outpoint != Some(funding) || f.last_settlement.is_some()))
+        || (require_relay && f.last_settlement.is_none() && f.current_outpoint != Some(funding))
     {
         return Err(refusal("personal funding or registered key differs at join"));
     }
     if !require_relay {
         return crate::palw_positive_assignment_funds_v2::check_join_owner_v2(a, role, &f).map_err(refusal);
+    }
+    if f.last_settlement.is_some() {
+        check_paid(&f)?;
     }
     let end = join_refund_before(
         a.source_consent.budget.retention_until,
@@ -229,7 +234,9 @@ impl NativeAssignmentRulesV2 {
                 .map_err(refusal)?;
                 // The cooperative profile also needs the original registered
                 // key and F output. Only RequiresR has a prior relay pair.
-                check_join_carriage(&self, &rows, prefix, a, &role, tx, material.assignment_policy.max_heap_bytes)?;
+                check_join_carriage(&self, &rows, prefix, a, &role, tx, material.assignment_policy.max_heap_bytes, |_| {
+                    Err(refusal("unused first return cannot follow a personal debit"))
+                })?;
                 incumbent = role;
                 continue;
             }

@@ -298,7 +298,44 @@ impl NativeAssignmentRulesV2 {
                 return Err(refusal("prover handover differs from the original accepted control"));
             }
             next.authenticate(a).map_err(refusal)?;
-            close::check_join_carriage(self, &rows, prefix, a, &next, tx, spare)?;
+            close::check_join_carriage(self, &rows, prefix, a, &next, tx, spare, |selected| {
+                // selected_join_capital additionally checks the current
+                // R2 purpose and both selected rows when J has rotated.
+                charge(1, 2, 0)?;
+                let mut account = selected.clone();
+                let mut end = controls.len();
+                for _ in 0..2 {
+                    let Some(last) = account.last_settlement else { break };
+                    // At most admission and one completed retention. Price
+                    // the bounded search, exact frame and predecessor row.
+                    charge(0, u64::from(usize::BITS - end.leading_zeros()) + 3, 0)?;
+                    let pos = controls[..end].partition_point(|r| precedes(r.carriage().origin(), last.origin));
+                    if pos <= index || pos >= end {
+                        return Err(missing_assignment_history());
+                    }
+                    let debit = controls[pos].carriage();
+                    let ordinal = u64::try_from(pos).ok().and_then(|n| n.checked_add(1)).ok_or_else(capacity)?;
+                    let key = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal };
+                    let Some(NativeRowBody::AssignmentJournalFrame(frame)) = rows.read(key).map_err(refusal)?.map(|r| r.body) else {
+                        return Err(missing_assignment_history());
+                    };
+                    if debit.origin() != last.origin || frame.header.ordinal != ordinal {
+                        return Err(refusal("personal payment differs from retained carrier"));
+                    }
+                    let before = debit.prefix_state().map_err(|_| missing_assignment_history())?;
+                    account = super::super::positive_assignment_funds::settlement::archive::join_step(
+                        before,
+                        debit.transaction(),
+                        &frame,
+                        &account,
+                    )?;
+                    end = pos;
+                }
+                if account.last_settlement.is_some() || account.current_outpoint != Some(account.original_outpoint) {
+                    return Err(refusal("personal payments do not return to the original Join"));
+                }
+                Ok(())
+            })?;
             current = next;
             previous = at;
         }

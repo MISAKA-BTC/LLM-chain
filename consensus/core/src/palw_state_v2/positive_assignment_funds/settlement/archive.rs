@@ -185,6 +185,44 @@ fn retained_join(
     (&current == original).then_some(false).ok_or_else(mismatch)
 }
 
+// The native archive checked Full and every literal receipt at load time.
+// When a Case reopens a paid J, walk only its actual predecessors back to F.
+// An equal-sized A payment or another prover cannot explain the continuation.
+pub(in crate::palw_state_v2) fn join_step(
+    prefix: &PalwChainStateV2,
+    tx: &Transaction,
+    frame: &AssignmentJournalFrameRow,
+    current: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
+) -> Result<misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow, PalwStateV2Error> {
+    let key = NativeRowKey::AssignmentProverFunding { assignment: current.assignment, prover: current.consent.prover };
+    let Some(NativeRowBody::AssignmentProverFunding(old)) =
+        PositiveRowsV2::new(prefix).read(key).map_err(|_| mismatch())?.map(|r| r.body)
+    else {
+        return Err(mismatch());
+    };
+    let next = current.current_outpoint.ok_or_else(mismatch)?;
+    let before = old.current_outpoint.ok_or_else(mismatch)?;
+    let paid = current.fee.paid.checked_sub(old.fee.paid).ok_or_else(mismatch)?;
+    if frame.header.assignment != current.assignment
+        || frame.header.kind != AssignmentJournalEventKindV2::Settlement
+        || current.last_settlement != Some(frame.payload)
+        || frame.header.origin != frame.payload.origin
+        || tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+        || tx.payload.get(7) != Some(&12)
+        || next.transaction.0 != tx.id().as_bytes()
+        || tx.inputs.first().is_none_or(|input| input.previous_outpoint != native_assignment_outpoint_v2(before))
+        || !matches!(next.index, 1 | 2)
+        || !crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(
+            old.last_settlement.map_or(old.funding_origin, |s| s.origin),
+            frame.header.origin,
+        )
+    {
+        return Err(mismatch());
+    }
+    personal::reconcile(old.clone(), current, paid, next, frame.payload).ok_or_else(mismatch)?;
+    Ok(old)
+}
+
 // Reuse the forward/undo handover validator. Bound the scan to one
 // Assignment, two roles, one fresh J, optional R binding, frame and head.
 // No subsequent event may supply a missing row from this checkpoint.

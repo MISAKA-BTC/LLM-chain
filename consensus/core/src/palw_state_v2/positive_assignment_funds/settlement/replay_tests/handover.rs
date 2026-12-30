@@ -1271,6 +1271,14 @@ fn personal_service_replay(wrong_recipient: bool) {
         return;
     }
     archived(&delta, &tx).unwrap();
+    assert_eq!(archive::join_step(&prefix, &tx, &frame, &after).unwrap(), f);
+    assert!(archive::join_step(&tip, &tx, &frame, &after).is_err());
+    let mut changed = after.clone();
+    changed.liability_floor -= 1;
+    assert!(archive::join_step(&prefix, &tx, &frame, &changed).is_err());
+    let mut changed = frame;
+    changed.payload.digest.0[0] ^= 1;
+    assert!(archive::join_step(&prefix, &tx, &changed, &after).is_err());
     for invalid in [
         None,
         Some(AssignmentRelayOpenV2 { refund_before: 501, ..open }),
