@@ -220,7 +220,53 @@ impl Selected {
         {
             return Err(bad());
         }
+        self.check_reader(&b, &amounts).ok_or_else(bad)?;
         Ok(amounts)
+    }
+
+    /// Reader-side cross-check for the SDK. Price raw counts in a wider
+    /// accumulator, independently of the node's quote and payment helpers.
+    /// Unused openings and unassigned service capacity stay locked.
+    fn check_reader(&self, b: &PositiveSourceBasisV2, a: &SourceAmountsV2) -> Option<()> {
+        use kaspa_consensus_core::palw_positive_source_read_v2::SourceQuantityV2;
+        if b.catalog.units > u64::from(u32::MAX) {
+            return None;
+        }
+        let t = b.tariff;
+        let product = |rate: u64, count: u64| u128::from(rate) * u128::from(count);
+        let cost =
+            |q: SourceQuantityV2| product(t.per_source_unit, q.units).checked_add(product(t.per_source_opening_byte, q.opening_bytes));
+        for (q, amount) in [
+            (SourceQuantityV2 { units: 1, opening_bytes: b.unit_opening_bytes }, self.unit_amount),
+            (b.catalog, a.source_limit),
+            (b.reserved, self.reserved),
+            (b.unpaid, self.unpaid),
+            (b.paid, self.paid),
+        ] {
+            if cost(q)? != u128::from(amount) {
+                return None;
+            }
+        }
+        let capital = u128::from(self.close.retained_capital);
+        let current = u128::from(self.fee_remaining) + capital + u128::from(b.surplus);
+        let original = current + u128::from(self.paid);
+        // Check both envelopes against the opening fee once. A fee overage
+        // cannot replace missing retention capital, or vice versa.
+        let admission = u128::from(t.admission);
+        let relations = product(t.per_checked_relation, self.close.unassigned_relations);
+        let record = product(t.per_record_byte, self.close.unassigned_record_bytes);
+        let service_limit = admission
+            .checked_add(product(t.per_checked_relation, b.max_relations))?
+            .checked_add(product(t.per_record_byte, b.max_record_bytes))?;
+        let costs = a.service_costs;
+        (current == u128::from(b.current_locked)
+            && original == u128::from(b.original_locked)
+            && capital >= product(t.capital_per_retained_byte, b.retained_bytes)
+            && (admission, relations, record) == (u128::from(costs.admission), u128::from(costs.relations), u128::from(costs.record))
+            && admission.checked_add(relations)?.checked_add(record)? == u128::from(a.unassigned)
+            && service_limit == u128::from(a.service_limit)
+            && u128::from(a.source_limit) + service_limit <= u128::from(self.fee_remaining) + u128::from(self.paid))
+        .then_some(())
     }
 
     fn check(&self) -> io::Result<()> {
@@ -413,6 +459,11 @@ impl Observation {
         }
         if let Ok(s) = &o.status {
             s.check()?;
+            // Ordinals are local to a source kind. The combined catalog
+            // only gives an upper bound; the node checks the literal range.
+            if s.basis.is_some_and(|b| query.unit >= b.catalog.units) {
+                return Err(bad());
+            }
         }
         Ok(o)
     }
@@ -643,6 +694,46 @@ mod tests {
         assert!(s.check().is_err());
         s.current = Some(TransactionOutpoint::new(h(6), 3));
         assert!(s.check().is_err());
+    }
+
+    #[test]
+    fn source_reader_bounds_the_ordinal_and_rebuilds_the_coin_from_distinct_rate_classes() {
+        let s = priced();
+        let b = s.basis.unwrap();
+        let a = s.accounting().unwrap();
+        let decode = |unit| {
+            let q = Query { unit, ..query() };
+            let o = Observation {
+                kind: ACCOUNTING_VIEW.into(),
+                read_only: true,
+                genesis: h(22),
+                query: q,
+                status: Ok(s),
+                closure_hold: Some(s.closure_hold()),
+            };
+            Observation::decode_view(&reply(&o), h(22), q, true)
+        };
+        decode(0).unwrap();
+        assert!(decode(b.catalog.units).is_err());
+        assert!(decode(u64::MAX).is_err());
+        // The same total and continuation can hide a shifted earned fee,
+        // a capital shortfall or an underfunded full catalog.
+        for wrong in [
+            Selected { reserved: 7, unpaid: 7, ..s },
+            Selected { fee_remaining: 53, close: PositiveSourceCloseV2 { retained_capital: 69, ..s.close }, ..s },
+            Selected { fee_remaining: 51, close: PositiveSourceCloseV2 { retained_capital: 71, ..s.close }, ..s },
+        ] {
+            assert!(wrong.check_reader(&b, &a).is_none());
+        }
+        let mut wide = b;
+        wide.tariff.per_checked_relation = u64::MAX;
+        wide.tariff.per_record_byte = u64::MAX;
+        wide.max_relations = u64::MAX;
+        wide.max_record_bytes = u64::MAX;
+        assert!(s.check_reader(&wide, &a).is_none());
+        let mut swapped = a;
+        std::mem::swap(&mut swapped.service_costs.record, &mut swapped.service_costs.relations);
+        assert!(s.check_reader(&b, &swapped).is_none());
     }
 
     #[test]
