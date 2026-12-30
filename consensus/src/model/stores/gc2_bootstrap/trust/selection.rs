@@ -7,10 +7,19 @@ use crate::{
     pipeline::virtual_processor::VirtualStateProcessor,
 };
 use kaspa_consensus_core::palw_state_v2::PalwChainStateV2;
-use std::sync::{Arc, OnceLock, Weak};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock, Weak},
+};
 
-// Keep the allocation identity, never the DB or the worker itself.
-pub(super) struct Owner<T>(OnceLock<Weak<T>>);
+// Keep the allocation identity and verified predecessor openings,
+// never the DB or the worker itself. Both must come from the same cut.
+struct Installed<T> {
+    processor: Weak<T>,
+    prior_roots: BTreeMap<Hash64, Hash64>,
+}
+
+pub(super) struct Owner<T>(OnceLock<Installed<T>>);
 
 impl<T> Default for Owner<T> {
     fn default() -> Self {
@@ -25,16 +34,27 @@ impl<T> std::fmt::Debug for Owner<T> {
 }
 
 impl<T> Owner<T> {
-    pub(super) fn bind(&self, active: &Arc<T>) -> io::Result<()> {
-        let installed = self.0.get_or_init(|| Arc::downgrade(active));
-        if !std::ptr::eq(installed.as_ptr(), Arc::as_ptr(active)) {
+    pub(super) fn bind(&self, active: &Arc<T>, prior_roots: &BTreeMap<Hash64, Hash64>) -> io::Result<()> {
+        let installed = self.0.get_or_init(|| Installed { processor: Arc::downgrade(active), prior_roots: prior_roots.clone() });
+        if !std::ptr::eq(installed.processor.as_ptr(), Arc::as_ptr(active)) {
             return Err(invalid("a different processor cannot inherit a published issuer"));
+        }
+        if &installed.prior_roots != prior_roots {
+            return Err(invalid("published issuer cannot replace verified payout origins"));
         }
         Ok(())
     }
 
+    pub(super) fn prior_root(&self, block: Hash64) -> io::Result<Hash64> {
+        self.0
+            .get()
+            .filter(|owner| owner.processor.strong_count() != 0)
+            .and_then(|owner| owner.prior_roots.get(&block).copied())
+            .ok_or_else(|| unavailable("missing selected predecessor payout root"))
+    }
+
     fn owns(&self, reader: &T) -> bool {
-        self.0.get().is_some_and(|installed| std::ptr::eq(installed.as_ptr(), reader))
+        self.0.get().is_some_and(|installed| std::ptr::eq(installed.processor.as_ptr(), reader))
     }
 }
 
@@ -106,14 +126,34 @@ fn an_unpublished_or_staging_processor_cannot_withdraw_the_checked_owner() {
     let active = Arc::new(7u64);
     let staged = Arc::new(7u64);
     assert!(!binding.owns(&active));
-    binding.bind(&active).unwrap();
-    binding.bind(&active.clone()).unwrap();
+    binding.bind(&active, &BTreeMap::new()).unwrap();
+    binding.bind(&active.clone(), &BTreeMap::new()).unwrap();
     assert!(binding.owns(&active));
     assert!(!binding.owns(&staged));
-    assert!(binding.bind(&staged).is_err());
+    assert!(binding.bind(&staged, &BTreeMap::new()).is_err());
     drop(active);
     assert!(!binding.owns(&staged));
-    assert!(binding.bind(&staged).is_err());
+    assert!(binding.bind(&staged, &BTreeMap::new()).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn published_payout_origins_cannot_be_replaced_or_inherited_by_another_processor() {
+    let h = Hash64::from_u64_word;
+    let binding = Owner::<u64>::default();
+    let active = Arc::new(7u64);
+    let staged = Arc::new(7u64);
+    let original = BTreeMap::from([(h(1), h(2)), (h(3), h(4))]);
+    assert_eq!(binding.prior_root(h(1)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    binding.bind(&active, &original).unwrap();
+    binding.bind(&active, &original).unwrap();
+    assert!(binding.bind(&staged, &original).is_err());
+    assert!(binding.bind(&active, &BTreeMap::from([(h(1), h(2))])).is_err());
+    assert!(binding.bind(&active, &BTreeMap::from([(h(1), h(2)), (h(3), h(5))])).is_err());
+    assert_eq!(binding.prior_root(h(3)).unwrap(), h(4));
+    assert!(binding.prior_root(h(6)).is_err());
+    drop(active);
+    assert!(binding.prior_root(h(3)).is_err());
 }
 
 #[cfg(all(test, unix))]

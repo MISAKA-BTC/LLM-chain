@@ -92,6 +92,7 @@ pub(in super::super) struct Replay<'a> {
     export: Hash64,
     edges: Vec<Gc2ReviewedPaymentEdgeV3>,
     prior: Observed,
+    pub(in super::super) prior_root: Hash64,
     target: Observed,
     installed: Observed,
     pub(in super::super) authenticated: u64,
@@ -138,15 +139,20 @@ impl<'a> Opening<'a> {
         cut: Publication,
         params: &Params,
         reader: Reader<'_>,
-    ) -> io::Result<(Observed, Observed, u64)> {
+    ) -> io::Result<(Observed, Observed, u64, Hash64)> {
         if self.key != Binding::of(approved) || target.digest()? != self.key.corrected || guard.manifest.digest()? != self.key.old {
             return Err(invalid("payment inspection belongs to another approval"));
         }
 
-        guard.reviewing(Progress::Obligations);
-        let (old_ms, prior) = reader.read_route(|native| {
-            Point::anchor(guard.manifest, None).inspect(guard, native, params, cut.tip, |s| self.prior_external.exact(s))
+        // The predecessor manifest may commit a wrapper around the
+        // inner root. Take the signing root from the same verified state
+        // which supplied the original reservations, never the manifest.
+        guard.reviewing(Progress::PriorPayments);
+        let (old_ms, (prior, prior_root)) = reader.read_route(|native| {
+            Point::anchor(guard.manifest, None)
+                .inspect(guard, native, params, cut.tip, |s| Ok((self.prior_external.exact(s)?, s.state_root())))
         })?;
+        guard.reviewing(Progress::Obligations);
         let (authenticated, corrected) = reader.read_route(|native| {
             Point::anchor(target, Some(approved.paid_reference)).inspect(guard, native, params, cut.tip, |s| {
                 self.prior_external.inherited(s)?;
@@ -156,7 +162,7 @@ impl<'a> Opening<'a> {
         if old_ms > guard.manifest.issued_ms || authenticated > target.issued_ms {
             return Err(invalid("independently reviewed payment anchors have different times"));
         }
-        Ok((prior, corrected, authenticated))
+        Ok((prior, corrected, authenticated, prior_root))
     }
 
     // A reorg above a confirmed origin can displace the later export.
@@ -172,18 +178,19 @@ impl<'a> Opening<'a> {
         cut: Publication,
         params: &Params,
         reader: Reader<'_>,
-    ) -> io::Result<Inherited<'a>> {
-        self.read_anchors(guard, target, approved, cut, params, reader)?;
+    ) -> io::Result<(Inherited<'a>, Hash64)> {
+        let (_, _, _, prior_root) = self.read_anchors(guard, target, approved, cut, params, reader)?;
         guard.reviewing(Progress::PaidCommitment);
         let _ = self.require_verifier()?;
         guard.reviewing(Progress::Payments);
-        self.displaced(
+        let prefix = self.displaced(
             guard.manifest,
             target,
             export,
             |edge| selected_edge(cut, edge, reader).map(drop),
             |block| reader.ancestor(block, cut.tip),
-        )
+        )?;
+        Ok((prefix, prior_root))
     }
 
     pub(in super::super) fn replay(
@@ -197,7 +204,7 @@ impl<'a> Opening<'a> {
         reader: Reader<'_>,
     ) -> io::Result<Replay<'a>> {
         continuity([guard.manifest.block, target.block, export.block, cut.tip], |a, b| reader.ancestor(a, b))?;
-        let (prior, corrected, authenticated) = self.read_anchors(guard, target, approved, cut, params, reader)?;
+        let (prior, corrected, authenticated, prior_root) = self.read_anchors(guard, target, approved, cut, params, reader)?;
         guard.reviewing(Progress::Payments);
         let mut edges = reserved(self.payments.len())?;
         through_export(
@@ -242,6 +249,7 @@ impl<'a> Opening<'a> {
             export: export.block,
             edges,
             prior,
+            prior_root,
             target: corrected,
             installed,
             authenticated,
@@ -303,6 +311,7 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
             })
             .collect(),
         prior: empty.exact(&native).unwrap(),
+        prior_root: native.state_root(),
         target: empty.exact(&native).unwrap(),
         installed: empty.exact(&native).unwrap(),
         authenticated: 10,

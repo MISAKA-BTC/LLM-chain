@@ -737,6 +737,7 @@ impl<'a> Opening<'a> {
 #[derive(Default)]
 pub(super) struct Settlements<'a> {
     snapshots: BTreeMap<Hash64, Snapshot<'a>>,
+    prior_roots: BTreeMap<Hash64, Hash64>,
     later: BTreeSet<(Hash64, Hash64)>,
     signed: BTreeSet<(Hash64, Hash64)>,
     roots: BTreeMap<Hash64, Hash64>,
@@ -748,10 +749,12 @@ pub(super) struct Settlements<'a> {
 impl<'a> Settlements<'a> {
     // Collect every generation before inspecting the first receipt. This
     // keeps the check independent of which archive contained it first.
-    pub(super) fn bind(&mut self, reviewed: ReviewedPoints<'a>) -> io::Result<()> {
+    pub(super) fn bind(&mut self, reviewed: ReviewedPoints<'a>, prior_root: Hash64) -> io::Result<()> {
         if !self.receipts.is_empty() {
             return Err(invalid("reviewed payment snapshots changed during settlement checks"));
         }
+        let predecessor = reviewed.snapshots[0].block;
+        self.pin(v2::Prefix { block: predecessor, root: prior_root })?;
         self.pin(reviewed.roots.anchor)?;
         self.pin(reviewed.roots.export)?;
         for point in reviewed.snapshots {
@@ -759,6 +762,7 @@ impl<'a> Settlements<'a> {
                 return Err(invalid("recovery approvals disagree on the payout state of one block"));
             }
         }
+        self.prior_roots.insert(predecessor, prior_root);
         Ok(())
     }
 
@@ -816,7 +820,13 @@ impl<'a> Settlements<'a> {
         Ok(())
     }
 
-    pub(super) fn confirm(self, tip: Hash64, mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>) -> io::Result<()> {
+    // Only a complete review may carry authenticated predecessor roots
+    // forward to publication. Do not retain roots learned from receipts.
+    pub(super) fn confirm(
+        self,
+        tip: Hash64,
+        mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+    ) -> io::Result<BTreeMap<Hash64, Hash64>> {
         for (through, paid) in self.later {
             if [through, paid, tip].contains(&Hash64::default())
                 || through == tip
@@ -832,7 +842,7 @@ impl<'a> Settlements<'a> {
                 return Err(invalid("recovered payout no longer follows its original lock and signed prefix"));
             }
         }
-        Ok(())
+        Ok(self.prior_roots)
     }
 }
 

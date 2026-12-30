@@ -6,7 +6,11 @@ use super::*;
 use crate::model::stores::gc2_bootstrap::trust::CUSTODY;
 use crate::model::stores::gc2_bootstrap::trust::{self, Gc2Profile, HEAD, HEALTHY, Input, OBSERVED};
 use crate::model::stores::gc2_ledger::Gc2VirtualSidecarV2;
-use std::{collections::HashMap, io::Write, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io::Write,
+    sync::Arc,
+};
 
 mod history;
 mod interrupted;
@@ -298,20 +302,25 @@ impl Guard {
             }
             let roots = payments::ReviewedRoots::from_approved(approved, &export);
             let opening = payments::independent(approved)?;
-            settlements.bind(opening.points(old.manifest, target, roots, export.daa)?)?;
             continuity([old.manifest.block, target.block, cut.tip], |a, b| reader.ancestor(a, b))?;
             rows.extend([Selected(opening.prior_external, old.manifest.block), Selected(opening.corrected_external, target.block)]);
             // Keep the archived approval across reorgs, but never present
             // an orphaned export to the selected verifier as a live tip.
-            if export.block == cut.tip || reader.ancestor(export.block, cut.tip)? {
-                opening.replay(old, target, approved, &export, cut, params, reader)?.verify(publication(reader)?)?;
+            let prior_root = if export.block == cut.tip || reader.ancestor(export.block, cut.tip)? {
+                let replay = opening.replay(old, target, approved, &export, cut, params, reader)?;
+                let root = replay.prior_root;
+                replay.verify(publication(reader)?)?;
                 if let Some((_, external)) = opening.exported_external {
                     rows.push(Selected(external, export.block));
                 }
+                root
             } else {
-                rows.push(opening.replay_protected_prefix(old, target, approved, export.block, cut, params, reader)?);
+                let (prefix, root) = opening.replay_protected_prefix(old, target, approved, export.block, cut, params, reader)?;
+                rows.push(prefix);
                 confirm_publication(cut, publication(reader)?)?;
-            }
+                root
+            };
+            settlements.bind(opening.points(old.manifest, target, roots, export.daa)?, prior_root)?;
             archive.confirm()?;
         }
         Ok(rows)
@@ -351,6 +360,7 @@ pub(crate) struct CheckedCut<'a> {
     params: &'a Params,
     native: &'a crate::consensus::Consensus,
     selected: Option<WriterCut>,
+    prior_roots: BTreeMap<Hash64, Hash64>,
 }
 
 impl CheckedCut<'_> {
@@ -407,7 +417,7 @@ impl CheckedCut<'_> {
         trust::published(self.params, || {
             self.confirm_selection()?;
             if let Some(owner) = trust::guard(self.params)? {
-                owner.selection.bind(&self.native.virtual_processor)?;
+                owner.selection.bind(&self.native.virtual_processor, &self.prior_roots)?;
             }
             Ok(())
         })
@@ -419,7 +429,7 @@ pub(crate) fn check_recovered_cut<'a>(
     native: &'a crate::consensus::Consensus,
     progress: &mut crate::model::stores::gc2_bootstrap::recovery::progress::Recorder<'_>,
 ) -> io::Result<CheckedCut<'a>> {
-    let mut checked = CheckedCut { params, native, selected: None };
+    let mut checked = CheckedCut { params, native, selected: None, prior_roots: BTreeMap::new() };
     let Some(old) = trust::guard(params)? else { return Ok(checked) };
     if old.is_held() {
         // Only the already stopped reader may open without a writer view.
@@ -435,7 +445,7 @@ pub(crate) fn check_recovered_cut<'a>(
     })?;
     checked.selected = Some(selection);
     let mut resumed = false;
-    progress.retry(|_| {
+    checked.prior_roots = progress.retry(|_| {
         review_attempt(
             old,
             std::mem::replace(&mut resumed, true),
@@ -448,23 +458,29 @@ pub(crate) fn check_recovered_cut<'a>(
 
 // No lock, visitor, partial settlement inventory or unverified result
 // survives a wait. Acquisition already checked the first attempt's cut.
-fn review_attempt(
+fn review_attempt<T>(
     old: &Guard,
     resumed: bool,
     mut confirm: impl FnMut() -> io::Result<()>,
-    inspect: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
+    inspect: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
     old.review_with_custody(|| {
         if resumed {
             old.confirm_archives()?;
             confirm()?;
         }
-        inspect()?;
-        confirm()
+        let result = inspect()?;
+        confirm()?;
+        Ok(result)
     })
 }
 
-fn inspect_selected_cut(old: &Guard, params: &Params, native: &crate::consensus::Consensus, selection: WriterCut) -> io::Result<()> {
+fn inspect_selected_cut(
+    old: &Guard,
+    params: &Params,
+    native: &crate::consensus::Consensus,
+    selection: WriterCut,
+) -> io::Result<BTreeMap<Hash64, Hash64>> {
     let WriterCut { publication: cut, installed, recovered } = selection;
     if recovered {
         // The archived export can legitimately be detached. Recheck the
@@ -682,7 +698,7 @@ mod tests {
             Publication { import_epoch: 10, ..pin },
             Publication { tip: Hash64::from_u64_word(11), ..pin },
         ] {
-            let failed = review_attempt(&guard, true, || confirm_publication(pin, changed), || panic!("stale payment retry"));
+            let failed = review_attempt::<()>(&guard, true, || confirm_publication(pin, changed), || panic!("stale payment retry"));
             assert_eq!(Wait::classify(&failed.unwrap_err()), None);
         }
         let mut checks = 0;
@@ -699,7 +715,28 @@ mod tests {
         assert_eq!(checks, 2);
         assert!(guard.permit().is_err());
         guard.stop("new-stop", b"retained").unwrap();
-        assert!(review_attempt(&guard, true, || panic!("stopped reader"), || panic!("stopped replay")).is_err());
+        assert!(review_attempt::<()>(&guard, true, || panic!("stopped reader"), || panic!("stopped replay")).is_err());
+    }
+
+    #[test]
+    fn prior_payment_roots_are_returned_only_after_the_final_publication_check() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let guard = local(dir.path());
+        guard.seal(true).unwrap();
+        guard.prepare_initial_issuer().unwrap();
+        let h = Hash64::from_u64_word;
+        let pin = Publication { tip: h(1), generation: 7, import_epoch: 8 };
+        let changed = Publication { import_epoch: 9, ..pin };
+        let rejected =
+            review_attempt(&guard, false, || confirm_publication(pin, changed), || Ok(BTreeMap::from([(guard.manifest.block, h(2))])));
+        assert!(rejected.is_err());
+        assert!(guard.selection.prior_root(guard.manifest.block).is_err());
+        let retried =
+            review_attempt(&guard, true, || confirm_publication(pin, pin), || Ok(BTreeMap::from([(guard.manifest.block, h(3))])))
+                .unwrap();
+        assert_eq!(retried[&guard.manifest.block], h(3));
+        assert!(guard.selection.prior_root(guard.manifest.block).is_err());
+        assert!(guard.permit().is_err());
     }
 
     #[test]

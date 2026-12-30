@@ -567,12 +567,12 @@ pub(super) fn check_selected_writer(
     let mut settlements = payments::Settlements::default();
     let archives = owner.history.iter().chain(owner.archived.iter());
     for archive in archives.clone() {
-        archive.live_payments()?.bind(&mut settlements)?;
+        archive.live_payments()?.bind(&mut settlements, |block| owner.selection.prior_root(block))?;
     }
     for archive in archives {
         archive.live_payments()?.check(state, tip, &accepted, &mut settlements)?;
     }
-    settlements.confirm(tip, accepted)
+    settlements.confirm(tip, accepted).map(drop)
 }
 
 fn check_live_prefix(
@@ -845,10 +845,12 @@ impl Guard {
         let new_ms = replay.authenticated;
         // An independently approved snapshot cannot override a selected
         // consensus fault. This verifier has no activated recovery exception.
+        self.reviewing(Progress::PriorPayments);
         let mut later = payments::Settlements::default();
         let roots = payments::ReviewedRoots::from_approved(approved, &export);
-        later.bind(paid.points(self.manifest, target, roots, export.daa)?)?;
+        later.bind(paid.points(self.manifest, target, roots, export.daa)?, replay.prior_root)?;
         let inherited = self.inherited_external(params, reader, cut, &mut later)?;
+        self.reviewing(Progress::Obligations);
         let mut visited = false;
         native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
             if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
