@@ -2108,3 +2108,21 @@ GPT-6.3 Astra。合成入力のみ。主・Court・復旧のimplement（xhigh）
 | 230 資料搬送 review | `98a5c908c35fdec459c21cdacc6c7b553444308814a51b42dcc2aa40545ccd23` | 0 | 0（0） | 0 | プレビューのみ |
 
 課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。
+
+## 231　請求と初回応答、下限前の公開、再受理後の支払と隔離PQの発効条件
+
+GPT-6.3 Astra。合成入力のみ。主・Court・復旧のimplement（xhigh）、隔離PQのinvestigate（high）とimplement（xhigh）と、各担当の別会話のreview（high）。共通予算残5.092032米ドルに対し必要な予約額5.25米ドルのため全9件ともプレビューのみ。各入力とSHA256の一致を再照合。回答・採用なし。[手元での実装・回帰作成](t13-implementation-finish92-handoff.md#handoff231)と独立監査を区別する。
+
+| 担当と工程 | SHA256 | 入力 | 出力（推論） | 推定米ドル | 状態 |
+|---|---|---:|---:|---:|---|
+| 231 主 implement | `7e5d7cf7e4be75d5ab8c703db7ea460f6cdc72e12cf191aa87349c1c3f452344` | 0 | 0（0） | 0 | プレビューのみ |
+| 231 主 review | `4c25dcfe6b72581eac9509b4357b7d8f91c7728002a9da39c5bcea36beaeb646` | 0 | 0（0） | 0 | プレビューのみ |
+| 231 Court implement | `1e521d6f6f6ef45bf2fcc32a6efae922676e65ae20f307f713fa5f6d7365132e` | 0 | 0（0） | 0 | プレビューのみ |
+| 231 Court review | `f95f3654e574c38d60cdc741942ed3ad3afac527fa50c2c55882fb8cb00afcf9` | 0 | 0（0） | 0 | プレビューのみ |
+| 231 復旧 implement | `e33e83cf97bb9e5d6978e3ecbbb77cf75a0a565f7d228321314871cd21add8f9` | 0 | 0（0） | 0 | プレビューのみ |
+| 231 復旧 review | `669d7c9a0fdc0f02ccd283970f80a024fa6149e4d9277d9c964b8beb3a4cd474` | 0 | 0（0） | 0 | プレビューのみ |
+| 231 隔離PQ investigate | `36aa623d6b726f6ed49b6a4a967d81da60a20d4ad7f7afc0668c761415b06f0a` | 0 | 0（0） | 0 | プレビューのみ |
+| 231 隔離PQ implement | `20b241fa0f25e21162b1e7660553478dd413860f3563f7f5cb1b9945f43e9618` | 0 | 0（0） | 0 | プレビューのみ |
+| 231 隔離PQ review | `2595cb7653f40a9126870eb0163bb05edcf4e609fa05fb848f8766ed904c4da9` | 0 | 0（0） | 0 | プレビューのみ |
+
+課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。

@@ -2737,3 +2737,20 @@ kaspadは既定でevmを含み標準DevnetはDAA 0発効。非搭載版の `nati
 - R05・17、55eeb71374。中断・再開と復帰後の起動で保存時点の発行・保護時刻と当時の承認期限を照合。既払を再確認した起点と復帰先の発行者が同じなら時刻も一致させる。`recovered_head_must_have_been_fresh_at_its_saved_observation`、`payment_replay_requires_the_current_recovered_header_time_without_reusing_a_retired_clock`、既存の `committed_handoff_can_resume_on_either_side_of_archival_without_replacing_a_new_owner` を確認。
 
 99行は実装確認80、要修正16、検証のみ1、外部入力待ち2。交代時のA・J署名目録、終了枠・再提示とFullの通常受付、保管者別の全期間履行・失権・精算・返金、独立承認・既払原本と原因別の解除が未完。R19・63・66は実証担当。d357b77620以降Rust 26ファイル +1157/−143、新規回帰13件。Studio 867deaeは変更なし。構文はRust 1046・旧復旧枝26・Studio 30、Python 116、TOML 7、lock 1、JSON 3、TS/TSX 30とprotoを確認。[合成API](t13-recovery-closure-api.md)は予算不足で9件のプレビューのみ。型検査・ビルド・回帰実行・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds230)の実証は①。公開操作なし。
+
+<a id="handoff231"></a>
+## 第231回　初回応答・公開前後の会計と再受理後の支払
+
+### ①の対象回帰と期待値
+
+- R01系9行、a8ec7ecb6a。冷起動・選択履歴・Pruned原本の送受信で、既存の逆走査時にop3候補数を数え、順方向で元契約、請求範囲、期限、応答のRequestId、受理位置、初回受領書と実際のG14資料を照合する。通常の書込は状態が変わる場合だけ。再送はjournalに追記しないので、保存済みop4に初回受領書がなければ拒否する。元の料金表で対価を計算し、重なる要求を一度だけ数え、最新請求と完了数も再照合する。未回答分は未決。原署名や受理時の全検証を代替せず、支払権を増やさない。索引、検査作業、復号の予約が足りない場合は保留する。
+- 対象は `backward_case_request_count_uses_only_linked_native_bodies_without_a_third_read`、`retained_opening_distinguishes_temporary_allocation_pressure_from_malformed_data`、`retained_response_needs_its_own_earlier_request_even_where_ranges_overlap`、`retained_request_union_keeps_latest_overlap_gaps_and_pending_units`、`retained_source_body_keeps_the_request_id_and_excludes_signature_bytes_from_the_range`、`retained_source_reopens_original_prompt_form_and_rejects_same_size_wrong_data`。第230回の支払回帰も再実行する。
+- R06系5行、a4bb99c003。G14の最初の公開が下限前でも、固定下限の署名済み履歴にFirst・解放・不履行判定・閉鎖がなく、経済公開が未発生又は下限上の場合に、原時計から全後続申立・入金・料金とcoinbaseを再照合。下限原本不足は再取得。対象は `pruned_first_publication_reopens_unfunded_prefix_only_at_its_verified_checkpoint_clock`、`older_publication_requires_the_pinned_journal_even_if_its_header_survives`。
+- R05・R17、72407e6fd2。再編後の再受理は同じ要求IDに対応する現行枝の新しい予約・手数料・実支払を起動と通常writerで再照合。旧予約と新支払を合算しない。対象は `reaccepted_payout_after_a_detached_export_opens_only_the_new_lock_and_its_actual_receipt`、`recovered_writer_counts_reaccepted_requests_once_and_rejects_reused_transactions_or_fees`。
+- 0178f38d8c・72d111634c。隔離native PQも元ネットワーク、発効境界、口座と予約番号、凍結決定を復元時に検査し、Falcon・T12行の混入を拒否。設定を直接渡す場合も、隔離有償の復旧開始・共通規則・EVM占有検査の各発効点を守る。nativeの試験名簿を固定する前に発効点を検査。対象は `paid_native_restore_requires_its_own_network_and_activation_before_accepting_accounts`、`native_restore_binds_retained_freeze_and_rejects_foreign_authority_rows`、`paid_pq_trials_require_the_original_occupancy_and_recovery_floors_before_pinning` と既存拡張 `paid_falcon_restore_requires_the_same_kernel_network_and_no_public_receipt`。
+
+### 既存の市場と未解決条件
+
+通常市場のML-DSA-87認可、採掘POSITIONの直接付与、旧契約、D07は維持。EVM非搭載の有償全工程は未達。現行の占有検査は候補・再生のpalw_candidate_v3.rsと読取のread_selected_pq_accountで選択枝のEVM状態を要する。発効下限だけを外しても空きアドレスを判定できない。個別のEVM発効設定とモデル市場設定を含む元のGenesis・スケジュールを保持し、新規の公開値や権限を追加しない。
+
+99行は実装確認80、要修正16、検証のみ1、外部入力待ち2。交代時の署名済みA・J目録、閉鎖・再提示・Fullの通常受付、下限で入金済み又は両公開が下限前の照合、保管者別の全期間履行・失権・精算と返金、独立承認・既払原本と原因別解除は未完。R19・63・66は実証担当。e93a8451ad以降のRust 20ファイル +1114/−183、追加回帰13件。Studio 867deaeは変更なし。構文確認はRust 1055・旧復旧枝26・Studio 30、Python 116、TOML 7、lock 1、JSON 3、TS/TSX 30とproto。[合成API](t13-recovery-closure-api.md)は予算不足で9件のプレビューのみ。①が型検査・ビルド・対象回帰・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds231)を実施する。公開操作なし。
