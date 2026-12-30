@@ -34,7 +34,12 @@ pub(crate) fn check_replayed_join_service_v2(
         return inconsistent();
     }
     let a = reader.assignment(row.assignment)?;
-    reader.check_join_service(&a, &f, row)
+    reader.check_join_service(&a, &f, row)?;
+    if let Some(last) = f.last_settlement {
+        reader.check_join_debit(row.assignment, f.funding_origin, last)?;
+        reader.check_split_service(&a, &f, row, last.origin)?;
+    }
+    Ok(())
 }
 
 // The first frame is BindResult. Each Witness opening is another
@@ -88,6 +93,66 @@ impl Reader<'_> {
             return inconsistent();
         }
         Ok(())
+    }
+
+    // A partial R2 spend leaves exactly one continuation after its paid
+    // outputs. For a second partial spend there must have been just one
+    // prior unit, paid directly from the same original J. A and other J
+    // can intervene in this worker's common service ordinal sequence.
+    #[inline(never)]
+    fn check_split_service(
+        &mut self,
+        a: &AssignmentRow,
+        f: &AssignmentProverFundingRow,
+        row: &AssignmentSettlementRow,
+        last: AcceptedOrigin,
+    ) -> Result<(), PositiveRowErrorV2> {
+        use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin;
+        let NativeRowBody::FundingRelayCustody(custody) =
+            self.required(NativeRowKey::FundingRelayCustody { funding: row.debit, purpose: ProverJoin })?
+        else {
+            return inconsistent();
+        };
+        let Some(binding) = custody.binding else { return inconsistent() };
+        if row.debit.index != 1
+            || binding.origin != last
+            || binding.predecessor != Some(f.original_outpoint)
+            || binding.original_funding != f.original_outpoint
+            || binding.original_contract != f.consent.id()
+            || !assignment_tx_precedes_v2(last, row.origin)
+        {
+            return inconsistent();
+        }
+
+        // Use numeric ordinals, not LE key order. The selected sequence
+        // has already been checked by check_payment_predecessor / CAS.
+        // Never infer the other unit from an absent once marker.
+        let (mut lo, mut hi) = (0, row.ordinal);
+        while lo < hi {
+            let ordinal = lo + (hi - lo) / 2;
+            let key = NativeRowKey::AssignmentSettlement { assignment: row.assignment, leg: row.leg, party: row.party, ordinal };
+            let NativeRowBody::AssignmentSettlement(prior) = self.required(key)? else { return inconsistent() };
+            if prior.origin == last {
+                if prior.funding != row.funding
+                    || prior.debit != f.original_outpoint
+                    || prior.amount != f.fee.paid
+                    || prior.once.digest == row.once.digest
+                    || (prior.receipt.origin == f.funding_origin) == (row.receipt.origin == f.funding_origin)
+                {
+                    return inconsistent();
+                }
+                self.check_join_service(a, f, &prior)?;
+                return crate::palw_state_v2::validate_assignment_once_reference_v2(self.aux, &prior)
+                    .map_err(|_| PositiveRowErrorV2::InconsistentLinks);
+            } else if relay_origin_precedes_v2(prior.origin, last) {
+                lo = ordinal + 1;
+            } else if relay_origin_precedes_v2(last, prior.origin) {
+                hi = ordinal;
+            } else {
+                return inconsistent();
+            }
+        }
+        inconsistent()
     }
 
     fn check_last_relay(

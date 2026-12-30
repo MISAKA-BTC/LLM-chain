@@ -1557,6 +1557,7 @@ fn personal_service_replay(wrong_recipient: bool) {
         return;
     }
     archived(&delta, &tx).unwrap();
+    check_next_service(aux, new_head, next.funding_outpoint, row, marker);
     assert_eq!(archive::join_step(&prefix, &tx, &frame, &after).unwrap(), f);
     assert!(archive::join_step(&tip, &tx, &frame, &after).is_err());
     let mut changed = after.clone();
@@ -1610,4 +1611,104 @@ fn personal_service_replay(wrong_recipient: bool) {
         crate::palw_positive_rows_v2::restore::check_replayed_join_service_v2(&prefix.kernel_route.as_ref().unwrap().aux, &detached)
             .is_err()
     );
+}
+
+// Add a typed journal reference to the actual post-payment image above.
+// This checks the debit links only. No carrier admission or new entitlement.
+fn check_next_service(
+    aux: &PositiveAuxRowsV2,
+    head: AssignmentJournalHeadRow,
+    debit: NativeOutpoint,
+    first: AssignmentSettlementRow,
+    marker: PalwSettlementOnceRowV1,
+) {
+    use misaka_palw_positive_contract::assignment::journal::{AssignmentMetadataPurposeV2, AssignmentMetadataReceiptV2};
+    let mut rows = aux.clone();
+    let at = |index| AcceptedOrigin {
+        accepted_tx_ordinal: first.origin.accepted_tx_ordinal + u32::from(index),
+        carrier_transaction: NativeHash64([index; 64]),
+        ..first.origin
+    };
+    let receipt = AssignmentMetadataReceiptV2 {
+        version: 2,
+        revision: 1,
+        assignment: first.assignment,
+        purpose: AssignmentMetadataPurposeV2::FixedMetadataRetention,
+        provider: first.party,
+        bytes: 1,
+        work: 1,
+        fee: 1,
+        schedule: Digest([9; 64]),
+    };
+    let frame = assignment_frame_v2(
+        first.assignment,
+        head.next_ordinal,
+        head.last_frame,
+        AssignmentJournalEventKindV2::MetadataReceipt,
+        at(71),
+        &borsh::to_vec(&receipt).unwrap(),
+        4096,
+    )
+    .unwrap();
+    let updated = frame.append_to(Some(&head), head.retention_until_daa).unwrap();
+    insert(&mut rows, Body::AssignmentJournalFrame(frame));
+    insert(&mut rows, Body::AssignmentJournalHead(updated));
+    let once = PalwSettlementObligationV1::assignment_service_v2(first.assignment, frame.payload.digest, first.party);
+    let second = AssignmentSettlementRow {
+        debit,
+        origin: at(72),
+        ordinal: 1,
+        receipt: frame.payload,
+        amount: 1,
+        once: AcceptedMaterial { origin: at(72), digest: Digest(once.id_v1()) },
+        ..first
+    };
+    let check = crate::palw_positive_rows_v2::restore::check_replayed_join_service_v2;
+    check(&rows, &second).unwrap();
+    let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, first.once.digest.0.to_vec());
+    // The worker can receive an intervening payment from a different
+    // source. Its ordinal is adjacent, but its amount is irrelevant.
+    let mut interleaved = rows.clone();
+    let between = AssignmentSettlementRow {
+        funding: AssignmentSettlementFundingV2::Poster,
+        debit: NativeOutpoint { transaction: NativeHash64([90; 64]), index: 1 },
+        origin: at(70),
+        ordinal: 1,
+        once: AcceptedMaterial { origin: at(70), digest: Digest([91; 64]) },
+        ..first
+    };
+    insert(&mut interleaved, Body::AssignmentSettlement(between));
+    check(&interleaved, &AssignmentSettlementRow { ordinal: 2, ..second }).unwrap();
+    // The receipt and current coin cannot replace the first actual payment.
+    let mut absent = rows.clone();
+    absent.remove(&key).unwrap();
+    assert!(check(&absent, &second).is_err());
+    let admission = AssignmentSettlementRow {
+        receipt: first.receipt,
+        once: AcceptedMaterial { origin: second.origin, digest: first.once.digest },
+        ..second
+    };
+    assert!(check(&rows, &admission).is_err());
+    assert!(check(&absent, &admission).is_err());
+    let mut missing = rows.clone();
+    let previous = NativeRowKey::AssignmentSettlement {
+        assignment: first.assignment,
+        party: first.party,
+        leg: first.leg,
+        ordinal: first.ordinal,
+    };
+    missing.remove(&(KERNEL_AUX_TABLE, previous.encode())).unwrap();
+    assert!(check(&missing, &second).is_err());
+    let mut repriced = rows.clone();
+    insert(&mut repriced, Body::AssignmentSettlement(AssignmentSettlementRow { amount: 1, ..first }));
+    repriced.insert(key.clone(), borsh::to_vec(&assignment_marker(marker.obligation, first.debit, 1, marker.settled_daa)).unwrap());
+    assert!(check(&repriced, &second).is_err());
+    for wrong in [
+        assignment_marker(marker.obligation, first.debit, 1, marker.settled_daa),
+        assignment_marker(marker.obligation, first.debit, marker.amount, marker.settled_daa + 1),
+        assignment_marker(marker.obligation, debit, marker.amount, marker.settled_daa),
+    ] {
+        rows.insert(key.clone(), borsh::to_vec(&wrong).unwrap());
+        assert!(check(&rows, &second).is_err());
+    }
 }
