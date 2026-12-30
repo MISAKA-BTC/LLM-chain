@@ -1,5 +1,5 @@
-//! A relative follower may start before the miner. Only a pinned finite
-//! Individual series can supply a predecessor; no directory is searched.
+//! A follower may start before the miner. Only the pinned Individual
+//! series can supply a relative or allocation-dependent assignment.
 use super::{
     Assignment, JobGuard, MinerInputs, Series, SeriesAssignment, Target, award_receipts, checked_assignment,
     error, follow_on, job_binding, registration_resume, signing_journal,
@@ -24,9 +24,8 @@ struct Relative {
     root_id: (u64, u64),
     sha: String,
     genesis: Hash64,
-    binding: Value,
+    source: MinerSource,
     authority: Value,
-    chain: Vec<SeriesAssignment>,
     directory: PathBuf,
     miner: PathBuf,
     slot: u64,
@@ -34,6 +33,45 @@ struct Relative {
     registration_bytes: Vec<u8>,
     miner_bytes: Vec<u8>,
     signer_bytes: Option<Vec<u8>>,
+}
+
+enum MinerSource {
+    FollowOn { binding: Value, chain: Vec<SeriesAssignment> },
+    Ordered(Assignment),
+}
+
+impl MinerSource {
+    fn load(series: &Series, assignment: SeriesAssignment, base: &Path, root: &Path, sha: &str, cwd: &Path)
+        -> Result<Self, CliError> {
+        if let SeriesAssignment::Selected(selector @ Assignment::Eligible { .. }) = assignment {
+            super::selected_final::sequence(series, root)?;
+            if series.assignments[1].assignment != assignment {
+                return Err(error("ordered follower differs from the second authorized Job"));
+            }
+            return Ok(Self::Ordered(selector));
+        }
+        let goal = series.follow_on.as_ref().ok_or_else(|| error("missing finite confirmation goal"))?;
+        let target = Target::load(base, root, series.genesis, goal)?;
+        let binding = json!({"manifestSha256":sha,"genesis":series.genesis,"target":target.identity(),"workingDirectory":cwd});
+        // validate() ensures every link decreases and no selector repeats.
+        let mut chain = Vec::new();
+        let mut current = assignment;
+        while let SeriesAssignment::Prior { successor_of_job } = current {
+            current = series.assignments[successor_of_job].assignment;
+            chain.push(current);
+        }
+        chain.reverse();
+        Ok(Self::FollowOn { binding, chain })
+    }
+
+    fn ready(&self, root: &Path, authority: &Value) -> Result<bool, CliError> {
+        let goal = match self {
+            Self::FollowOn { binding, .. } => matches_record(&root.join(".follow-on-series.json"), binding, 16 << 10)?,
+            Self::Ordered(_) => true,
+        };
+        let series = matches_record(&root.join("miner-series-authority.json"), authority, 1 << 20)?;
+        Ok(goal && series)
+    }
 }
 
 pub(super) fn directory_id(path: &Path) -> Result<(u64, u64), CliError> {
@@ -48,6 +86,14 @@ fn target_pin(directory: &Path, genesis: Hash64) -> Result<Option<super::Assignm
     if !directory.try_exists().map_err(error)? { return Ok(None); }
     directory_id(directory)?;
     JobGuard::recorded_assignment(directory, genesis)
+}
+
+// An ordered pair has no follow-on sidecars. Its miner binds the second
+// registration only after checking the first Final and the model budget.
+fn ordered_bound(directory: &Path, genesis: Hash64, selector: Assignment) -> Result<bool, CliError> {
+    if !directory.try_exists().map_err(error)? { return Ok(false); }
+    directory_id(directory)?;
+    Ok(selector.recorded_identity(genesis, &directory.join("registration.json"))?.is_some())
 }
 
 fn matches_record(path: &Path, expected: &Value, limit: usize) -> Result<bool, CliError> {
@@ -73,14 +119,14 @@ impl Selector {
     pub(crate) fn load(raw: &str, manifest: Option<PathBuf>, digest: Option<String>, outbox: Option<PathBuf>,
         isolated: bool) -> Result<Self, CliError> {
         let assignment = parse_selector(raw)?;
-        if let SeriesAssignment::Selected(_) = assignment {
+        if let SeriesAssignment::Selected(Assignment::Exact(_) | Assignment::Successor { .. }) = assignment {
             if manifest.is_some() || digest.is_some() || outbox.is_some() {
-                return Err(error("series options require successor-of-job"));
+                return Err(error("series options require successor-of-job or eligible-after"));
             }
             return Ok(Self { assignment, series: None });
         }
         let (Some(manifest), Some(sha), Some(root)) = (manifest, digest, outbox) else {
-            return Err(error("successor-of-job requires --series-manifest, --series-sha256 and --series-outbox"));
+            return Err(error("series follower requires --series-manifest, --series-sha256 and --series-outbox"));
         };
         let root_id = directory_id(&root)?;
         if !manifest.is_absolute() || manifest.canonicalize().map_err(error)? != manifest {
@@ -92,32 +138,28 @@ impl Selector {
         series.validate(isolated)?;
         let genesis = series.genesis;
         let base = manifest.parent().ok_or_else(|| error("missing series directory"))?;
-        let goal = series.follow_on.as_ref().ok_or_else(|| error("missing finite confirmation goal"))?;
-        let target = Target::load(base, &root, genesis, goal)?;
         let cwd = std::env::current_dir().map_err(error)?;
-        let binding = json!({"manifestSha256":sha,"genesis":genesis,"target":target.identity(),"workingDirectory":cwd});
+        let source = MinerSource::load(&series, assignment, base, &root, &sha, &cwd)?;
         let mut jobs = Vec::new();
         let mut selected = None;
         for entry in &series.assignments {
             let miner = base.join(&entry.mine_request);
             let signers = entry.panel_signers.as_ref().map(|p| base.join(p));
             let inputs = MinerInputs::load(&base.join(&entry.request), &miner, signers.as_deref())?;
+            if let MinerSource::Ordered(Assignment::Eligible { accepted, .. }) = &source
+                && inputs.intent.accepted_model_decision() != *accepted
+            {
+                return Err(error("both ordered Jobs must use the same approved model decision"));
+            }
             jobs.push(job_binding(entry.assignment, &miner, &inputs, entry.panel_archive_provider)?);
             if entry.assignment == assignment { selected = Some((miner, inputs)); }
         }
         let (miner, inputs) = selected.ok_or_else(|| error("relative follower job not authorized in series"))?;
-        let authority = json!({"version":1,"genesis":genesis,"manifest":signing_journal::digest(&bytes)?,"jobs":jobs,"cwd":cwd});
-        // validate() ensures every link decreases and no selector repeats.
-        let mut chain = Vec::new();
-        let mut current = assignment;
-        while let SeriesAssignment::Prior { successor_of_job } = current {
-            current = series.assignments[successor_of_job].assignment;
-            chain.push(current);
-        }
-        chain.reverse();
+        let mut authority = json!({"version":1,"genesis":genesis,"manifest":signing_journal::digest(&bytes)?,"jobs":jobs,"cwd":cwd});
+        if matches!(source, MinerSource::Ordered(_)) { authority["afterSelectedFinal"] = json!(true); }
         let directory = root.join(assignment.directory_name());
         let opening = super::super::checked_miner_job(&inputs.intent, &inputs.miner)?;
-        let relative = Relative { root, root_id, sha, genesis, binding, authority, chain, directory, miner,
+        let relative = Relative { root, root_id, sha, genesis, source, authority, directory, miner,
             slot: inputs.miner.slot(), opening, registration_bytes: inputs.registration_bytes,
             miner_bytes: inputs.miner_bytes, signer_bytes: inputs.signer_bytes };
         relative.ready()?;
@@ -147,8 +189,13 @@ impl Selector {
         let Some(series) = &self.series else { return Ok(false) };
         if genesis != series.genesis { return Err(error("relative follower genesis differs from selected network")); }
         if !series.ready()? { return Ok(true); }
-        let pins = resolve_chain(&series.root, genesis, &series.chain, |_, _, _| Ok(true))?;
-        Ok(pins.is_none() || target_pin(&series.directory, genesis)?.is_none())
+        match &series.source {
+            MinerSource::Ordered(selector) => Ok(!ordered_bound(&series.directory, genesis, *selector)?),
+            MinerSource::FollowOn { chain, .. } => {
+                let pins = resolve_chain(&series.root, genesis, chain, |_, _, _| Ok(true))?;
+                Ok(pins.is_none() || target_pin(&series.directory, genesis)?.is_none())
+            }
+        }
     }
 
     pub(crate) fn resolve(&self, state: &PalwChainStateV2, genesis: Hash64, output: &Path) -> Result<Option<Hash64>, CliError> {
@@ -157,6 +204,9 @@ impl Selector {
         };
         if genesis != series.genesis { return Err(error("relative follower genesis differs from selected network")); }
         let Some(selector) = series.predecessor(state)? else { return Ok(None) };
+        if matches!(series.source, MinerSource::Ordered(_)) {
+            return selector.follow_eligible(state, genesis, &series.directory.join("registration.json"), output);
+        }
         // A predecessor can have different successors across a reorg. Wait
         // for the miner to bind the target before pinning the follower.
         let Some(pin) = target_pin(&series.directory, genesis)? else { return Ok(None) };
@@ -176,9 +226,12 @@ impl Selector {
         let selector = series.predecessor(&view.state)?.ok_or_else(|| error("lost miner series authority"))?;
         directory_id(&series.directory)?;
         let registration = series.directory.join("registration.json");
-        let pin = JobGuard::recorded_assignment(&series.directory, series.genesis)?
-            .ok_or_else(|| error("selected relative claim lacks its miner assignment pin"))?;
-        let selected = checked_assignment(&view.state, series.genesis, selector, &registration, Some(&pin))?;
+        let pin = match &series.source {
+            MinerSource::Ordered(_) => None,
+            MinerSource::FollowOn { .. } => Some(JobGuard::recorded_assignment(&series.directory, series.genesis)?
+                .ok_or_else(|| error("selected relative claim lacks its miner assignment pin"))?),
+        };
+        let selected = checked_assignment(&view.state, series.genesis, selector, &registration, pin.as_ref())?;
         if selected != assignment { return Err(error("relative claim changed assignment")); }
         let journal = registration_resume::journal_path(&registration, series.genesis, assignment, &series.miner,
             &series.registration_bytes, &series.miner_bytes, series.signer_bytes.as_deref(), false)?;
@@ -237,17 +290,18 @@ impl Selector {
 impl Relative {
     fn ready(&self) -> Result<bool, CliError> {
         if directory_id(&self.root)? != self.root_id { return Err(error("miner outbox replaced")); }
-        let goal = matches_record(&self.root.join(".follow-on-series.json"), &self.binding, 16 << 10)?;
-        let series = matches_record(&self.root.join("miner-series-authority.json"), &self.authority, 1 << 20)?;
-        Ok(goal && series)
+        self.source.ready(&self.root, &self.authority)
     }
 
     fn predecessor(&self, state: &PalwChainStateV2) -> Result<Option<Assignment>, CliError> {
         if !self.ready()? { return Ok(None); }
-        resolve_chain(&self.root, self.genesis, &self.chain, |selector, registration, pin| {
-            // An observing node may be behind the miner on the same chain.
-            Ok(award_receipts::retained_assignment(state, self.genesis, selector, registration, Some(pin))?.1)
-        })
+        match &self.source {
+            MinerSource::Ordered(selector) => Ok(ordered_bound(&self.directory, self.genesis, *selector)?.then_some(*selector)),
+            MinerSource::FollowOn { chain, .. } => resolve_chain(&self.root, self.genesis, chain, |selector, registration, pin| {
+                // An observing node may be behind the miner on the same chain.
+                Ok(award_receipts::retained_assignment(state, self.genesis, selector, registration, Some(pin))?.1)
+            }),
+        }
     }
 }
 
@@ -350,6 +404,10 @@ mod tests {
         }
         assert!(Selector::load("successor-of-job:0", None, None, None, false).is_err());
         let predecessor = Hash64::from_u64_word(9);
+        let eligible = format!("eligible-after:{predecessor}:{}:6", Hash64::from_u64_word(10));
+        assert!(parse_selector(&eligible).is_ok());
+        assert!(Selector::load(&eligible, None, None, None, false).is_err());
+        assert!(Selector::load(&eligible, Some("series.json".into()), Some("a".repeat(64)), None, false).is_err());
         for raw in [predecessor.to_string(), format!("successor-of:{predecessor}")] {
             let selector = Selector::load(&raw, None, None, None, false).unwrap();
             let mut report = json!({});
@@ -357,6 +415,71 @@ mod tests {
             assert_eq!(report, json!({"assignment":raw.parse::<Assignment>().unwrap()}));
             assert!(Selector::load(&raw, None, Some("a".repeat(64)), None, false).is_err());
         }
+    }
+
+    #[test]
+    fn eligible_follower_requires_the_same_ordered_pair_and_miner_authority() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let h = Hash64::from_u64_word;
+        let eligible = Assignment::Eligible { eligible_after: h(3), accepted: h(4), max_hops: 6 };
+        let job = |assignment| json!({"assignment":assignment,"request":"open","mine_request":"mine"});
+        let first = job(Assignment::Exact(h(2)));
+        let second = job(eligible);
+        let load = |assignments| {
+            let series: Series = serde_json::from_value(json!({"genesis":h(1),"assignments":assignments})).unwrap();
+            series.validate(true)?;
+            MinerSource::load(&series, SeriesAssignment::Selected(eligible), &root, &root, "digest", &root)
+        };
+        for invalid in [
+            json!([second]), json!([second, first]), json!([first, second, job(Assignment::Exact(h(5)))]),
+            json!([first, job(Assignment::Successor { successor_of:h(3) })]),
+            json!([first, job(Assignment::Eligible { eligible_after:h(3), accepted:h(5), max_hops:6 })]),
+            json!([first, job(Assignment::Eligible { eligible_after:h(3), accepted:h(4), max_hops:5 })]),
+        ] {
+            assert!(load(invalid).is_err());
+        }
+        let source = load(json!([first, second])).unwrap();
+        let record = root.join("miner-series-authority.json");
+        let expected = json!({"version":1, "manifest":h(8), "afterSelectedFinal":true});
+        assert!(!source.ready(&root, &expected).unwrap());
+        assert!(!record.exists());
+        std::fs::write(&record, json!({"version":1,"manifest":h(8)}).to_string()).unwrap();
+        assert!(source.ready(&root, &expected).is_err());
+        std::fs::write(&record, expected.to_string()).unwrap();
+        assert!(source.ready(&root, &expected).unwrap());
+        assert!(!root.join(".follow-on-series.json").exists());
+    }
+
+    #[test]
+    fn eligible_follower_waits_for_the_scoped_registration_binding_without_creating_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let h = Hash64::from_u64_word;
+        let selector = Assignment::Eligible { eligible_after:h(3), accepted:h(4), max_hops:6 };
+        let directory = root.join(selector.directory_name());
+        assert!(!ordered_bound(&directory, h(1), selector).unwrap());
+        assert!(!directory.exists());
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!ordered_bound(&directory, h(1), selector).unwrap());
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
+        let digest = blake2b_simd::blake2b(b"registration.json");
+        let path = directory.join(format!(".palw-successor-{}.json", digest.to_hex()));
+        let bytes = json!({"genesis":h(1),"predecessor":h(3),"accepted":h(4),"max_hops":6,
+            "assignment":h(7),"authority":h(8)}).to_string();
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(ordered_bound(&directory, h(1), selector).unwrap());
+        assert!(ordered_bound(&directory, h(9), selector).is_err());
+        for wrong in [
+            Assignment::Eligible { eligible_after:h(2), accepted:h(4), max_hops:6 },
+            Assignment::Eligible { eligible_after:h(3), accepted:h(5), max_hops:6 },
+            Assignment::Eligible { eligible_after:h(3), accepted:h(4), max_hops:5 },
+        ] {
+            assert!(ordered_bound(&directory, h(1), wrong).is_err());
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
     }
 
     #[test]

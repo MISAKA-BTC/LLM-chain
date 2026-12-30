@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+## 2026-12-30　初回Final後の通常予算と追従先
+
+[通常配賦と世代の照合](docs/maintenance/t12-devnet-succession-progress.md#ordered-budget)。初回の選択済みFinalを確認後、Minerが通常配賦と見積を照合し、2件目の委員会と権限を保存する。再実行・Final・受賞の各workerは同じ承認済み系列の保存先と選択枝を照合する。PANEL署名時は既存の権限ファイルを保持する。回帰と8台の無人運転を別に判定する。
+
 ## 2026-12-30　初回の独立記録と8台の共通観測
 
 [対象行と実測方法](docs/devnet/verification-46.md)・[進捗と時間制約](docs/maintenance/t12-devnet-succession-progress.md#eight-observers)。通常時計の起動監督から各台の読取を並行し、同一会期の原本を5試験で共有する。初回4台のFinal、連続2件の8台再照合、実費と手動介入の監査を区別する。加速診断の時計を実時間に換算しない。

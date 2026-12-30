@@ -2271,7 +2271,7 @@ async fn mine_authorized_assignment(
                     view.parent, None, Some(intent.deadline())));
             }
             let Some((first, slot)) = previous else { return Err(error("missing previous Job")) };
-            if !first.ordinary_budget(&node.params, &view.state, accepted, head.daa_score)
+            if !first.ordinary_budget(&node.params, &view.state, accepted, head.daa_score, intent.quoted_reward().map_err(error)?)
                 || selector.quote_eligible(&view.state)?.is_none()
                 || !first.selected(&node, &view.state, *slot).await?
                 || worker_sink(&node).await? != tip

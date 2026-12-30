@@ -190,12 +190,15 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
     {
         return Err(error("PANEL actor or registered bond key differs from local authority"));
     }
-    if local.assignment.resolve(&view.state, local.genesis, authority)? != Some(request.assignment) {
-        return Err(error("PANEL request is outside the selected assignment authority"));
-    }
     let sink = super::worker_sink(&node).await?;
     if sink != request.parent {
         return Err(error(format!("PANEL immediately before signing: requested parent {}, selected tip {sink}", request.parent)));
+    }
+    if !local.assignment.panel_matches(&view.state, local.genesis, authority, request.assignment)? {
+        return Err(error("PANEL request is outside the selected assignment authority"));
+    }
+    if super::worker_sink(&node).await? != request.parent {
+        return Err(error("PANEL parent changed during assignment check"));
     }
     let digest = panel_payee::message(&closure.round.chain_id, &closure.commitment(request.parent), id, bond, record.payout_payload);
     let consent = |key| {

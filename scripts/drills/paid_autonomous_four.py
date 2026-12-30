@@ -627,7 +627,7 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
                 require(slot == 0 and not selector.startswith('successor-of-job:'),
                         'single inspection requires the original slot')
             scope = None
-            if selector.startswith('successor-of-job:'):
+            if selector.startswith(('successor-of-job:', 'eligible-after:')):
                 scope = digest
                 relative.setdefault((selector, slot), []).append((digest, series, output))
             job = (selector, slot, scope)
@@ -667,7 +667,7 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
                 require(slot == 0 and not selector.startswith('successor-of-job:'),
                         'single inspection requires the original slot')
             scope = None
-            if selector.startswith('successor-of-job:'):
+            if selector.startswith(('successor-of-job:', 'eligible-after:')):
                 candidates = relative.get((selector, slot), [])
                 if 'seriesManifestSha256' in worker:
                     candidates = [c for c in candidates if c[0] == worker['seriesManifestSha256']]

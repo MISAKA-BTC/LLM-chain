@@ -1,5 +1,5 @@
 //! Resolve an explicitly authorized assignment or selected successor path.
-mod eligible;
+pub(super) mod eligible;
 use super::{error, write_new_json};
 use crate::{CliError, CliResult};
 use kaspa_consensus_core::{Hash64, palw_state_v2::PalwChainStateV2};
@@ -145,6 +145,59 @@ impl Assignment {
         Ok(Some(binding))
     }
 
+    /// Followers never elect an eligible cohort from their own observation
+    /// time. Verify the miner's saved identity against this selected branch.
+    pub(super) fn follow_eligible(
+        self, state: &PalwChainStateV2, genesis: Hash64, registration: &Path, output: &Path,
+    ) -> Result<Option<Hash64>, CliError> {
+        self.follow_binding(genesis, registration, output, |parent, limit, pair| {
+            eligible::retained(state, parent, limit, pair)
+        })
+    }
+
+    fn follow_binding(
+        self, genesis: Hash64, registration: &Path, output: &Path,
+        selected: impl FnOnce(Hash64, u8, (Hash64, Hash64)) -> Result<bool, CliError>,
+    ) -> Result<Option<Hash64>, CliError> {
+        let Self::Eligible { max_hops, .. } = self else { return Err(error("expected an eligible miner binding")) };
+        let Some(miner) = self.recorded_binding(genesis, registration)? else { return Ok(None) };
+        let saved = self.recorded_binding(genesis, output)?;
+        if saved.as_ref().is_some_and(|old| old != &miner) {
+            return Err(error("follower and miner selected different cohorts"));
+        }
+        if !selected(miner.predecessor, max_hops, (miner.assignment, miner.authority))? { return Ok(None); }
+        if saved.is_none() {
+            super::check_new_miner_output(output)?;
+            pin(&binding_path(output)?, &miner)?;
+        }
+        Ok(Some(miner.assignment))
+    }
+
+    // A PANEL authority is an existing input, never a new output packet.
+    // Check the requested assignment before committing its distinct sidecar.
+    pub(super) fn panel_matches(
+        self, state: &PalwChainStateV2, genesis: Hash64, input: &Path, requested: Hash64,
+    ) -> Result<bool, CliError> {
+        if let Self::Exact(id) = self { return Ok(id == requested); }
+        if let Some(saved) = self.retained_successor(state, genesis, input)? {
+            return Ok(saved.selected && saved.assignment == requested);
+        }
+        let Some((predecessor, accepted, max_hops)) = self.scope()? else { return Ok(false) };
+        let pair = match self {
+            Self::Eligible { eligible_after, accepted, max_hops } =>
+                eligible::current(state, eligible_after, accepted, max_hops)?,
+            Self::Successor { .. } => state.tb1_cohort_successor(predecessor).map_err(error)?
+                .map(|[assignment, authority, _]| (assignment, authority)),
+            Self::Exact(_) => unreachable!(),
+        };
+        let Some((assignment, authority)) = pair else { return Ok(false) };
+        if requested != assignment || state.tb1_cohort_authority(assignment).map_err(error)? != Some(authority) {
+            return Ok(false);
+        }
+        pin(&binding_path(input)?, &Binding { genesis, predecessor, assignment, authority, accepted, max_hops })?;
+        Ok(true)
+    }
+
     /// Used only to find an already signed journal when the selected branch loses the successor.
     pub(super) fn recorded_successor(self, genesis: Hash64, output: &Path) -> Result<Option<Hash64>, CliError> {
         Ok(self.recorded_identity(genesis, output)?.map(|(id, _)| id))
@@ -274,6 +327,56 @@ mod tests {
             assert!(changed.recorded_identity(h(1),&output).is_err());
         }
         assert_eq!(std::fs::read(&path).unwrap(), raw);
+    }
+
+    #[test]
+    fn follower_waits_for_miner_and_never_retargets_a_signed_packet() {
+        let h = Hash64::from_u64_word;
+        let root = tempfile::tempdir().unwrap();
+        let reg = root.path().join("registration.json");
+        let out = root.path().join("replay.json");
+        let path = binding_path(&out).unwrap();
+        let selector = Assignment::Eligible { eligible_after: h(2), accepted: h(5), max_hops: 6 };
+        let state = PalwChainStateV2::genesis();
+        assert_eq!(selector.follow_eligible(&state, h(1), &reg, &out).unwrap(), None);
+        let miner = Binding { genesis: h(1), predecessor: h(2), assignment: h(3), authority: h(4),
+            accepted: Some(h(5)), max_hops: Some(6) };
+        pin(&binding_path(&reg).unwrap(), &miner).unwrap();
+        assert_eq!(selector.follow_eligible(&state, h(1), &reg, &out).unwrap(), None);
+        assert!(!path.exists());
+        let follow = |file: &Path| selector.follow_binding(h(1), &reg, file, |prev, limit, pair| {
+            assert_eq!((prev, limit, pair), (h(2), 6, (h(3), h(4))));
+            Ok(true)
+        });
+        let orphan = root.path().join("signed.json");
+        std::fs::write(&orphan, b"existing").unwrap();
+        assert!(follow(&orphan).is_err());
+        assert!(!binding_path(&orphan).unwrap().exists());
+        assert_eq!(follow(&out).unwrap(), Some(h(3)));
+        assert_eq!(read_binding(&path).unwrap().as_ref(), Some(&miner));
+        std::fs::write(&out, b"retained").unwrap();
+        assert_eq!(selector.follow_eligible(&state, h(1), &reg, &out).unwrap(), None);
+        assert_eq!(follow(&out).unwrap(), Some(h(3)));
+        let conflict = root.path().join("conflict.json");
+        pin(&binding_path(&conflict).unwrap(), &Binding { authority: h(7), ..miner }).unwrap();
+        assert!(follow(&conflict).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"retained");
+    }
+
+    #[test]
+    fn panel_checks_existing_input_without_claiming_an_unselected_cohort() {
+        let h = Hash64::from_u64_word;
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("authority.json");
+        std::fs::write(&input, b"existing").unwrap();
+        let state = PalwChainStateV2::genesis();
+        for selector in [Assignment::Exact(h(4)), Assignment::Successor { successor_of: h(2) },
+            Assignment::Eligible { eligible_after: h(2), accepted: h(5), max_hops: 6 }]
+        {
+            assert!(!selector.panel_matches(&state, h(1), &input, h(3)).unwrap());
+        }
+        assert!(!binding_path(&input).unwrap().exists());
+        assert_eq!(std::fs::read(&input).unwrap(), b"existing");
     }
 
     #[test]

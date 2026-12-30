@@ -3,7 +3,7 @@
 //! never substitutes for an ordinary model allocation here.
 use super::{CliError, Hash64, PalwChainStateV2, error};
 use kaspa_consensus_core::{
-    palw_bond_budget_v1::PalwBondBudgetStateV1,
+    palw_bond_budget_v1::{PalwBondBudgetMirrorV1, PalwBondBudgetStateV1},
     palw_tb1::vss_public::successor_ready::CommonVssEpoch,
 };
 use std::collections::HashSet;
@@ -48,6 +48,29 @@ pub(super) fn retained(
          |id| state.tb1_cohort_authority(id).map_err(error))
 }
 
+// RFC-0012 §3.1. An initialized, empty snapshot has no per-model cap.
+// An absent snapshot cannot authorize a new binding. The one-shot EXEC
+// reservation is never counted as ordinary capacity.
+fn model_room(budget: &PalwBondBudgetStateV1, model: &Hash64, reward: u64) -> bool {
+    let Some(epoch) = budget.header.allocation else { return false };
+    if reward == 0 || budget.has_unattributed_income_v1() { return false; }
+    if budget.allocation_bootstrapping_v1() { return true; }
+    let Some(row) = budget.models.get(model) else { return false };
+    row.epoch == epoch.index && !PalwBondBudgetStateV1::is_allocation_aux_row_v1(row)
+        && row.capital > 0 && row.weight != 0u64 && budget.model_available(model) >= reward
+}
+
+pub(in crate::paid_submission) fn ordinary_room(
+    budget: &PalwBondBudgetStateV1, policy: &PalwBondBudgetMirrorV1, model: &Hash64, daa: u64, reward: u64,
+) -> bool {
+    let Some(allocation) = policy.allocation_at(daa) else { return false };
+    policy.active_at(daa) && budget.header.policy_digest == policy.policy.digest()
+        && budget.header.allocation.is_some_and(|e| Some(e.index) == policy.allocation_epoch_at(daa))
+        && model_room(budget, model, reward)
+        && (budget.allocation_bootstrapping_v1()
+            || budget.model_block_room_v1(allocation, model, daa).is_some_and(|room| room > 0))
+}
+
 pub(super) fn current(
     state: &PalwChainStateV2, start: Hash64, accepted: Hash64, limit: u8,
 ) -> Result<Option<(Hash64, Hash64)>, CliError> {
@@ -55,13 +78,7 @@ pub(super) fn current(
     let Some(decision) = state.common_admission_decision(accepted) else { return Ok(None) };
     let model = decision.proposal.model;
     let Some(budget) = state.bond_budget() else { return Ok(None) };
-    let Some(epoch) = budget.header.allocation else { return Ok(None) };
-    let Some(row) = budget.models.get(&model) else { return Ok(None) };
-    if !decision.yes || row.epoch != epoch.index || PalwBondBudgetStateV1::is_allocation_aux_row_v1(row)
-        || row.capital == 0 || row.weight == 0u64 || budget.model_available(&model) == 0
-    {
-        return Ok(None);
-    }
+    if !decision.yes || !model_room(budget, &model, 1) { return Ok(None); }
     let Some(cohort) = CommonVssEpoch::from_state(state).map_err(error)? else { return Ok(None) };
     let Some(authority) = cohort.authority_id else { return Ok(None) };
     let target = (cohort.assignment, authority);
@@ -85,6 +102,45 @@ pub(super) fn current(
 mod tests {
     use super::*;
     use Hash64 as H;
+
+    #[test]
+    fn only_an_initialized_current_zero_sum_snapshot_waives_the_model_cap() {
+        use kaspa_consensus_core::palw_bond_budget_v1::{
+            PalwAllocationEpochV1, PalwAllocationWeightV1 as Weight, PalwBondBudgetPolicyV1,
+            PalwModelAllocationPolicyV1, PalwModelBudgetRowV1,
+        };
+        let h = H::from_u64_word;
+        let allocation = PalwModelAllocationPolicyV1::equal_weight_v4();
+        let boundary = 12 + allocation.epoch_daa;
+        let mut policy = PalwBondBudgetMirrorV1 {
+            from_daa: 0, policy: PalwBondBudgetPolicyV1::unapproved_probe_v1(), allocation: Some((12, allocation)),
+        };
+        let mut book = PalwBondBudgetStateV1::new(0, &policy.policy);
+        assert!(!ordinary_room(&book, &policy, &h(2), 12, 10));
+        book.header.allocation = Some(PalwAllocationEpochV1 {
+            index: 0, start_daa: 12, sum_a: Weight::ZERO, accrued_sompi: 1000,
+        });
+        assert!(!ordinary_room(&book, &policy, &h(2), 11, 10));
+        assert!(!ordinary_room(&book, &policy, &h(2), 12, 0));
+        assert!(ordinary_room(&book, &policy, &h(2), 12, 10));
+        assert!(ordinary_room(&book, &policy, &h(2), boundary - 1, 10));
+        assert!(!ordinary_room(&book, &policy, &h(2), boundary, 10));
+        policy.from_daa = 13;
+        assert!(!ordinary_room(&book, &policy, &h(2), 12, 10));
+        policy.from_daa = 0;
+        let digest = book.header.policy_digest;
+        book.header.policy_digest = h(99);
+        assert!(!ordinary_room(&book, &policy, &h(2), 12, 10));
+        book.header.policy_digest = digest;
+        let one = Weight::from_u64(1);
+        book.header.allocation.as_mut().unwrap().sum_a = one;
+        book.models.insert(h(3), PalwModelBudgetRowV1 { epoch: 0, capital: 1, weight: one, reserved_sompi: 990 });
+        assert!(!ordinary_room(&book, &policy, &h(2), 12, 10));
+        assert!(model_room(&book, &h(3), 10));
+        assert!(!model_room(&book, &h(3), 11));
+        book.models.get_mut(&h(3)).unwrap().epoch = 1;
+        assert!(!model_room(&book, &h(3), 1));
+    }
 
     #[test]
     fn audit_every_intervening_selected_edge_and_enforce_the_grant() {

@@ -44,7 +44,7 @@ impl Previous {
     // this particular Job against the PREPARED state and candidate parent.
     pub(crate) fn ordinary_budget(
         &self, params: &kaspa_consensus_core::config::params::Params, state: &PalwChainStateV2,
-        accepted: Hash64, daa: u64,
+        accepted: Hash64, daa: u64, reward: u64,
     ) -> bool {
         let Some(decision) = state.common_admission_decision(accepted) else { return false };
         let model = decision.proposal.model;
@@ -53,13 +53,10 @@ impl Previous {
             return false;
         };
         let Some(policy) = bundle.state.bond_budget() else { return false };
-        let Some(allocation) = policy.allocation_at(daa) else { return false };
         let Some(budget) = state.bond_budget() else { return false };
         decision.yes && state.effective_admission_receipt_at_cut(model, daa, cut) == Some((accepted, decision))
             && state.model_mining_authorized_at_cut(model, daa, cut)
-            && budget.header.allocation.is_some_and(|e| Some(e.index) == policy.allocation_epoch_at(daa))
-            && budget.model_block_room_v1(allocation, &model, daa).is_some_and(|room| room > 0)
-            && budget.model_available(&model) > 0
+            && super::super::assignment::eligible::ordinary_room(budget, policy, &model, daa, reward)
     }
 
     pub(crate) async fn selected(&self, node: &wallet::NodeView, state: &PalwChainStateV2, slot: u64) -> Result<bool, CliError> {

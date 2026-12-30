@@ -78,6 +78,8 @@ class PaidFourFixture(unittest.TestCase):
                     self.assertEqual(cmd[-3:], [launch.GENERATION_FLAG, gen['path'], gen['sha256']])
                 return json.dumps(self.pin)
             if '--version' in cmd:
+                if Path(cmd[0]).name == 'reader':
+                    return 'tb1-ready-fixture v1 ' + 'a' * 40
                 return 'misaka v1 ' + 'a' * 40
             if '--help' in cmd:
                 return '--paid-devnet-profile --paid-falcon --common-role-release-v2 --tb1-generation-rules'
@@ -87,14 +89,20 @@ class PaidFourFixture(unittest.TestCase):
                 if inspect_jobs:
                     inspect_jobs(jobs)
                 return json.dumps(dict(genesis=self.pin['genesis'], jobs=[
-                    dict(assignment=j['assignment'], slot=0, jobOpening=opening, eligibleReplayActors=['c'*128], fundingInputs=[dict(transactionId='a'*128, index=i)])
+                    dict(assignment=j['assignment'], slot=0, jobOpening=opening, eligibleReplayActors=([c*128 for c in 'cde'] if '--after-selected-final' in cmd else ['c'*128]),
+                         producerActor='1'*128, executorActor='2'*128, fundingInputs=[dict(transactionId='a'*128, index=i)])
                     for i, j in enumerate(jobs)]))
             request = cmd[cmd.index('--request') + 1]
             auth = launch.read(request)
             assignment = cmd[cmd.index('--assignment') + 1]
             report = dict(assignment=assignment)
             if '--series-sha256' in cmd:
-                report.update(assignment={'successor_of_job': int(assignment.split(':')[1])},
+                if assignment.startswith('eligible-after:'):
+                    parent, accepted, hops = launch.eligible_after(assignment)
+                    scoped = dict(eligible_after=parent, accepted=accepted, max_hops=hops)
+                else:
+                    scoped = {'successor_of_job': int(assignment.split(':')[1])}
+                report.update(assignment=scoped,
                               seriesManifestSha256=cmd[cmd.index('--series-sha256') + 1])
                 if inspect_relative:
                     inspect_relative(report)
@@ -102,6 +110,50 @@ class PaidFourFixture(unittest.TestCase):
                                    stage=auth['operation']['stage'], jobOpening=auth.get('fixtureOpening', opening), actor=auth.get('fixtureActor', 'c'*128), fundingInputs=[dict(transactionId='b'*128, index=int(request.stem))]))
         with patch.object(launch.subprocess, 'check_output', side_effect=output):
             return launch.prepare(self.manifest, **options)
+
+    def test_eligible_followers_share_the_ordered_miner_series(self):
+        from t12_paid_replay import CANDIDATE, CANDIDATE_SHA
+        from tb1_selected_series import targets, target_digest
+        from t12_paid_profiles import pinned_json
+        workers = self.manifest['workers']
+        miner = workers[0]
+        miner['modelIds'] = [pinned_json(dict(path=CANDIDATE, sha256=CANDIDATE_SHA))['classId']] * 2
+        series = launch.read(miner['manifest']['path'])
+        second = dict(eligible_after='5'*128, accepted='6'*128, max_hops=6)
+        series['assignments'][1]['assignment'] = second
+        for i, job in enumerate(series['assignments']):
+            (self.root / f'miner{i}').mkdir()
+            job.update(request=f'miner{i}/register', mine_request=f'miner{i}/mine')
+            self.file(job['request'], dict(accepted=second['accepted']))
+            self.file(job['mine_request'], dict(slot=0, operation=dict(stage='mine')))
+            start = 1 + 3*i
+            for actor in 'de':
+                worker = workers[start+2].copy()
+                name = str(len(workers))
+                worker.update(outputPacket=str(self.root / ('packet'+name)),
+                              request=self.file(name+'.json', dict(slot=0, fixtureActor=actor*128, operation=dict(stage='replay'))))
+                workers.append(worker)
+            if i:
+                for worker in workers[start:start+3] + workers[-2:]:
+                    worker['assignment'] = launch.job_selector(second)
+        miner['manifest'] = self.file('series', series)
+        self.manifest['firstPaidFinal'] = dict(selectedSeries=True, reader=self.file('reader','reader'),
+            preparationSeconds=3000, sessionSeconds=7200, dedicatedEstimateSompi=5554025)
+        self.manifest['selectedInputsSha256'] = target_digest(targets(self.manifest, fresh=True, planning=True))
+        commands = self.prepare()[3]
+        self.assertIn('--after-selected-final', commands[0])
+        scoped = [cmd for cmd in commands if '--series-sha256' in cmd]
+        self.assertEqual(len(scoped), 5)
+        for cmd in scoped:
+            self.assertEqual(cmd[cmd.index('--assignment')+1], launch.job_selector(second))
+            self.assertEqual(cmd[cmd.index('--series-sha256')+1], miner['manifest']['sha256'])
+            self.assertEqual(cmd[cmd.index('--series-manifest')+1], self.root / 'series')
+            self.assertEqual(cmd[cmd.index('--series-outbox')+1], self.root)
+        with self.assertRaisesRegex(ValueError, 'relative follower scope differs'):
+            self.prepare(inspect_relative=lambda row: row.update(seriesManifestSha256='a'*64))
+        workers[4]['seriesManifestSha256'] = 'b'*64
+        with self.assertRaisesRegex(ValueError, 'one matching miner series'):
+            self.prepare()
 
     def test_pinned_builder_must_use_producer_rpc(self):
         for i in (1, 4):
