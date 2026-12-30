@@ -346,9 +346,10 @@ impl PalwChainStateV2 {
         self.require_free_assignment_points_v2(suffix.iter().map(|i| i.previous_outpoint).chain(next.map(|p| native_bond(p).0)))
     }
 
-    // Check the fee inputs and continuation together. Do not build an
-    // additional selected funding map or rescan the journal for each input.
-    fn require_free_assignment_points_v2(
+    /// Check candidate inputs or outputs against the selected purpose locks.
+    /// Pass only points whose availability must hold at this prefix. Callers
+    /// must authenticate the payment and verify the unspent output separately.
+    pub fn require_free_assignment_points_v2(
         &self,
         points: impl Iterator<Item = TransactionOutpoint> + Clone,
     ) -> Result<(), PalwStateV2Error> {
