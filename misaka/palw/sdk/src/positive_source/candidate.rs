@@ -275,7 +275,12 @@ async fn locate(
         // Both pages and the ordered GC2 membership walk have finished.
         // Reuse their already bounded Full image without cloning a page.
         let page = Arc::try_unwrap(details.chain_block_accepted_transactions).map_err(|_| held())?.pop().ok_or_else(held)?;
-        Some(overlap::payment(params, r, page.accepted_transactions)?)
+        let (payment, created) = overlap::payment(params, r, page.accepted_transactions)?;
+        drop(ids);
+        if !created.is_empty() {
+            Box::pin(relay::check_same_block_sponsors(client, params, r, &created)).await?;
+        }
+        Some(payment)
     } else {
         None
     };

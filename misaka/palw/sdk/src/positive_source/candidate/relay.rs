@@ -49,6 +49,21 @@ use misaka_palw_positive_contract::{
     rows::{CaseRow, FundingRow, NativeHash64, NativeOutpoint},
 };
 
+// A provisional funding output remains reserved through the end of the
+// accepting block. Only check sponsor outpoints actually created earlier
+// in that acceptance. The immediate child commits new A/C/J cursors and
+// unsettled escrow successors; ordinary change has no such reservation.
+// A later tip could already have retired these locks.
+pub(super) async fn check_same_block_sponsors(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    slot: &Position,
+    points: &[TransactionOutpoint],
+) -> io::Result<()> {
+    let after = Box::pin(registration::after_settlement(client, params, slot.accepting_block, slot.accepted_daa)).await?;
+    after.state.require_free_assignment_points_v2(points.iter().copied()).map_err(|_| held())
+}
+
 /// Borrow the caller's selected archive. Never infer an original relay
 /// profile from present-day rules, or a number of spends from paid units.
 pub struct CaseRelayArchive<'a> {

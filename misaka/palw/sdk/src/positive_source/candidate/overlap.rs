@@ -45,7 +45,7 @@ fn confirm_coin(
 // The caller checked the accepted ID set, transaction ordinal and GC2
 // order where applicable. On older profiles this remains an own-node
 // observation. No second block page or all-transactions index is built.
-pub(super) fn payment(params: &Params, slot: &Position, mut rows: Vec<Row>) -> io::Result<Row> {
+pub(super) fn payment(params: &Params, slot: &Position, mut rows: Vec<Row>) -> io::Result<(Row, Vec<TransactionOutpoint>)> {
     let ordinal = slot.tx_ordinal as usize;
     if ordinal == 0 || ordinal >= rows.len() {
         return Err(held());
@@ -64,6 +64,13 @@ pub(super) fn payment(params: &Params, slot: &Position, mut rows: Vec<Row>) -> i
     if inputs.windows(2).any(|pair| pair[0].0 == pair[1].0) || inputs.iter().any(|(p, _)| p.transaction_id == slot.transaction) {
         return Err(held());
     }
+    // Only op12 (including Full) consumes a purpose account at input
+    // zero. Its cursor is checked separately. In particular, op14 uses
+    // ordinary inputs starting at zero. The caller still compares the
+    // complete Full transaction to the signed carrier, including payload.
+    let payload = payment.payload.as_deref().ok_or_else(missing_history)?;
+    let debit = payload.starts_with(&[1, 0, 176, 2, 0, 1, 0, 12]).then(|| point(&payment.inputs[0])).transpose()?;
+    let mut created = Vec::new();
     for (i, other) in rows.into_iter().enumerate() {
         let info = other.verbose_data.as_ref().ok_or_else(missing_history)?;
         let id = info.transaction_id.ok_or_else(missing_history)?;
@@ -97,10 +104,16 @@ pub(super) fn payment(params: &Params, slot: &Position, mut rows: Vec<Row>) -> i
                 break;
             }
             confirm_coin(input, &source, locked, slot.accepted_daa)?;
+            if Some(*p) != debit {
+                if created.is_empty() {
+                    created.try_reserve_exact(inputs.len()).map_err(|_| held())?;
+                }
+                created.push(*p);
+            }
         }
     }
     drop(inputs);
-    Ok(payment)
+    Ok((payment, created))
 }
 
 #[cfg(test)]
@@ -161,7 +174,8 @@ mod tests {
         let parent =
             row(&Transaction::new(TX_VERSION, vec![], vec![], 0, kaspa_consensus_core::subnets::SUBNETWORK_ID_COINBASE, 0, vec![]));
         let verify = |pos: &Position, rows| payment(&SIMNET_PARAMS, pos, rows);
-        verify(&position, vec![parent.clone(), row(&source), pay.clone(), row(&other)]).unwrap();
+        let (_, points) = verify(&position, vec![parent.clone(), row(&source), pay.clone(), row(&other)]).unwrap();
+        assert_eq!(points, [TransactionOutpoint::new(source.id(), 1)]);
         assert!(verify(&position, vec![parent.clone(), row(&source), pay.clone(), row(&duplicate)]).is_err());
         let mut hidden = row(&duplicate);
         hidden.inputs[0].previous_outpoint = Some(TransactionOutpoint::new(source.id(), 0).into());
@@ -169,7 +183,34 @@ mod tests {
         position.tx_ordinal = 1;
         assert!(verify(&position, vec![parent.clone(), pay.clone(), row(&source)]).is_err());
         // The DAA can plateau. The coin may be from an older parent.
-        verify(&position, vec![parent, pay]).unwrap();
+        assert!(verify(&position, vec![parent, pay]).unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn same_block_lock_check_skips_only_the_op12_debit_and_keeps_registration_input_zero() {
+        let source = tx(TransactionOutpoint::new(Hash64::from_u64_word(7), 0), 1);
+        let first = TransactionOutpoint::new(source.id(), 1);
+        let fee = TransactionOutpoint::new(source.id(), 0);
+        let parent = tx(TransactionOutpoint::new(Hash64::from_u64_word(8), 0), 2);
+        let read = |op, missing| {
+            let (mut pos, mut original) = receipt(&source, 1);
+            let (_, second) = receipt(&source, 0);
+            let mut charge = tx(first, 3);
+            charge.inputs.push(TransactionInput::new(fee, vec![], 0, 1));
+            charge.payload = vec![1, 0, 176, 2, 0, 1, 0, op];
+            charge.finalize();
+            pos.transaction = charge.id();
+            let mut target = row(&charge);
+            original.inputs.extend(second.inputs);
+            target.inputs = original.inputs;
+            if missing {
+                target.payload = None;
+            }
+            payment(&SIMNET_PARAMS, &pos, vec![row(&parent), row(&source), target])
+        };
+        assert_eq!(read(12, false).unwrap().1, [fee]);
+        assert_eq!(read(14, false).unwrap().1, [fee, first]);
+        assert!(source_history_unavailable(&read(14, true).unwrap_err()));
     }
 
     #[test]
