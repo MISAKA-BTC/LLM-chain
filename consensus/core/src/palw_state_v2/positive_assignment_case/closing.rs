@@ -376,6 +376,7 @@ fn replay_for_close(
     state: &PalwChainStateV2,
     ctx: &PalwBlockContextV2,
     backing: &NativeCommittedAssignedCaseV2,
+    close: AcceptedOrigin,
 ) -> Result<Option<CloseReplay>, PalwStateV2Error> {
     use crate::palw_positive_assignment_resources_v2::{AssignmentSourceReleaseV2, AssignmentSourceResponsibilityV2};
     let id = backing.assignment().id();
@@ -439,7 +440,7 @@ fn replay_for_close(
     if attestors == AttestorState::Waiting {
         return Ok(None);
     }
-    let worker = checked_worker(state, ctx, backing, &bundle, &machine, finish, None)?;
+    let worker = checked_worker(state, ctx, backing, &bundle, &machine, finish, Some(close))?;
     let totals = source_totals(state, &a, &bundle, &machine)?;
     let fund = &bundle.funding;
     let unpaid = totals.reconcile(bundle.case.miner_data, bundle.case.usage.fee, fund.fee.paid, fund.fee.remaining)?;
@@ -501,7 +502,7 @@ pub(in crate::palw_state_v2) fn case_at_assignment_close_v2(
     {
         return Err(refuse("invalid Case close position"));
     }
-    let replay = match replay_for_close(state, ctx, backing) {
+    let replay = match replay_for_close(state, ctx, backing, close) {
         Err(PalwStateV2Error::NativeContextUnavailable(HistoryUnavailable)) => return Ok(CaseEndV2::Missing),
         Err(error) => return Err(error),
         Ok(None) => return Ok(CaseEndV2::Pending),

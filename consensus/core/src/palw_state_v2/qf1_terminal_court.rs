@@ -3689,7 +3689,7 @@ impl PalwChainStateV2 {
     // A boolean eligibility query may withhold permission on a failed
     // lookup. A release writer must retry the same edge, not journal a
     // deferral or skip a due release based on this node's free memory.
-    fn qf1_material_obligation_checked(&self, original: Hash64) -> Result<bool, PalwStateV2Error> {
+    pub(super) fn qf1_material_obligation_checked(&self, original: Hash64) -> Result<bool, PalwStateV2Error> {
         let Some(route) = self.kernel_route.as_ref() else { return Ok(false) };
         let Ok(status) = CourtStatus::read(route, original) else { return Ok(true) };
         if checked_first_refutation(route, original).is_err() { return Ok(true); }
@@ -4456,7 +4456,7 @@ pub(super) fn release_fast_winner_material(
     if released_block != point.block {
         return Err(PalwStateV2Error::DeltaMismatch("fast release belongs to another transition"));
     }
-    if builder.state.qf1_unresolved_post_final_duty(claim) {
+    if builder.state.qf1_unresolved_post_final_duty_checked(claim)? {
         return Err(PalwStateV2Error::DeltaMismatch("timely unresolved case still pins the required evidence"));
     }
     if let Some(clock) = builder.state.qf1_deadlines(claim) {

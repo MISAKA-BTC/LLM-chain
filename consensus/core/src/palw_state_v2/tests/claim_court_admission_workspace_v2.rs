@@ -371,6 +371,11 @@ fn winner_stock_and_sweep_wait_for_the_claims_held_lot() {
     }
     court::release_elapsed_winner_buckets(&mut builder, hard + 1).unwrap();
     assert_eq!(builder.state.winner_work_material_bytes(reservation), None);
+    // Replaying the same eligible cut cannot free a second slot or
+    // remove an unrelated reservation once the original was consumed.
+    let released = builder.state.state_root();
+    court::release_elapsed_winner_buckets(&mut builder, hard + 1).unwrap();
+    assert_eq!(builder.state.state_root(), released);
 }
 
 #[test]

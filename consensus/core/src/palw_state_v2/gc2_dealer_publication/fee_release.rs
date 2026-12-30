@@ -36,7 +36,7 @@ fn held(s:&PalwChainStateV2,p:&PendingFunding,now:u64)->Result<bool,PalwStateV2E
     let cases=[bmr1::common_tb1::OPEN_CASE,r.as_byte_slice()].concat();
     if route.aux.range((TABLE,cases.clone())..).next().is_some_and(|((t,k),_)|*t==TABLE && k.starts_with(&cases))
         || s.gc2_original_dealer_bonds_held_by_court(r,p.until_daa).map_err(map)?
-        || s.court_service_holds_claim_v1(&r) || s.qf1_unresolved_post_final_duty(r) {return Ok(true);}
+        || s.court_service_holds_claim_v1(&r) || s.qf1_unresolved_post_final_duty_checked(r)? {return Ok(true);}
     let Some(close)=record::milestone(s,p.grant.round.slot,record::CLOSE).map_err(map)? else{return Ok(false)};
     if !record::check_paid(s,&close).map_err(map)? {return Ok(true);}
     let claim=close.claim;

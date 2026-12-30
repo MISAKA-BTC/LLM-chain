@@ -404,7 +404,7 @@ fn occupied_winner_slots(state: &PalwChainStateV2, now: u64) -> Result<u64, Palw
     }
     for (_, bytes) in route.aux.range((table, winner_deadline_prefix(0))..(table, winner_deadline_prefix(now))) {
         let owner = borsh::from_slice::<Option<Hash64>>(bytes).map_err(|_| refused("invalid winner Court owner"))?;
-        if owner.is_some_and(|claim| state.qf1_material_obligation_open(claim)) {
+        if let Some(claim) = owner && state.qf1_material_obligation_checked(claim)? {
             occupied = occupied.checked_add(1).ok_or_else(|| refused("winner Court count overflow"))?;
         }
     }
@@ -415,7 +415,7 @@ fn occupied_winner_slots(state: &PalwChainStateV2, now: u64) -> Result<u64, Palw
         let owner = decode_winner_slot_owner(key, bytes).map_err(refused)?;
         let Some(claim) = owner else { continue };
         if state.qf1_deadlines(claim).is_some_and(|clock| clock.hard_until < now)
-            && state.qf1_material_obligation_open(claim) {
+            && state.qf1_material_obligation_checked(claim)? {
             occupied = occupied.checked_add(1).ok_or_else(|| refused("winner Court count overflow"))?;
         }
     }
@@ -944,7 +944,7 @@ pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>
             let key: [u8; 80] = key.as_slice().try_into().map_err(|_| refused("invalid winner Court reservation key"))?;
             let reservation = Hash64::from_bytes(key[16..].try_into().expect("fixed winner slot key"));
             if builder.state.elapsed_winner_material_retained(reservation, owner, now)?
-                || owner.is_some_and(|claim| builder.state.qf1_unresolved_post_final_duty(claim))
+                || owner.map(|claim| builder.state.qf1_unresolved_post_final_duty_checked(claim)).transpose()?.unwrap_or(false)
             {
                 continue;
             }

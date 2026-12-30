@@ -234,7 +234,7 @@ pub(super) fn release_amount(state: &PalwChainStateV2, id: Hash64, seat: u8, daa
     if !lot.held || pending(route, id, seat) || daa < b.duty.evidence_until_exclusive {
         return Err(INVALID);
     }
-    if unadjudicated || state.court_service_holds_claim_v1(&id) || state.qf1_unresolved_post_final_duty(id) {
+    if unadjudicated || state.court_service_holds_claim_v1(&id) || state.qf1_unresolved_post_final_duty_checked(id)? {
         return Ok(None);
     }
     Ok(Some(lot.remaining))
