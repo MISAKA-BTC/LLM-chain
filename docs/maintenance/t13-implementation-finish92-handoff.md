@@ -2826,3 +2826,17 @@ ba5f654015からRust 17ファイル +578/−69。LLMarket Rust 1065、Python 116
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件はRFC-0010 §11.1の明示適用、交代順と直前席を拘束する署名目録、再提示・閉鎖・Fullの通常受付が残る。r1に新規権限を付与しない。R06系5件は保管者別の全期間履行、失権・供給障害の認証原本、外部原資と未発行枠を含む同時精算が残る。GC2CRT03のPublish・First・Nextだけで失権を認定しない。R05系2件は独立配布・承認・既払原本と審査済み再計算の接続、原因別の解除が残る。
 
 f6d2ccfd17からRust 21ファイル +665/−238。構文確認はLLMarket Rust 1065、Python 116、TOML 7、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30。AGENTS.mdの既存差分を保全。[合成API](t13-recovery-closure-api.md)は共通予算の予約不足で9件ともプレビューのみ。①は型検査、ビルド、[回帰・全46項目](t13-recovery-closure-drill.md#funds237)、R19・R63・R66を別判定する。native市場と既存EVMの条件は維持。公開署名・資金操作・配備・push・発効なし。
+
+<a id="handoff238"></a>
+## 第238回　EVMを使わない通常市場と精算の復元
+
+通常市場のM01〜M04・S12・C03・R27は静的確認。moe3_order.rs の authenticated_first_payer_key と position_fill.rs の wallet_position を維持。対象契約では登録済み報酬受取先に直接付与できる。利用者側のEVM口座、Gas、ブリッジ、Falcon登録、中間Transferは不要。旧契約の残高を維持。kaspad既定はevm搭載。consensus/src/consensus/mod.rs はEVM非搭載時のnative PQ登録・隔離有償Falcon設定を拒否する。既存の選択枝でのアドレス占有検査を維持し、非搭載ノードでの有償一巡は未達。
+
+- de79040780。資料要求の本文と本人・署名を一緒に読み、保存時点の退役フラグに依存せず要求より前の最後のProverか元名簿の選出席で検査。選択済みBondと元の作業量上限を使用。再起動・スナップショット出入の共通検査で照合。同DAAのP判定との厳密な前後と当時の資本は元の処理順で検査する。対象は `retained_request_incumbent_follows_transaction_order_even_after_retirement`、`retained_request_checks_the_literal_principal_range_and_signature`、`p_terminal_case_requires_its_exact_result_scope_and_liability`。
+- fdfb713538。C口の部分支払と撤回・復元で実績から既払を控除し、他の役務分を留保。対象は `case_partial_debit_cannot_spend_beyond_the_earned_prefix`、`case_partial_allowance_excludes_prior_payments_and_preserves_other_services`、`case_payment_reopens_the_same_pre_event_head_on_attach_and_detach`。
+- 6377e5f96e。保管原本が保存下限以前でも下限後の裁定から親へ戻り、実支出と消込を照合。対象は `released_ruling_reopens_after_pruned_original_even_without_a_retained_filing`。
+- 313014a051。復旧時に旧枝の共通部分の実読を再計算へ渡し、世代変更・欠落時に停止を維持。対象は `displaced_payment_recomputation_uses_native_rows_through_the_exact_join_only`、`detached_export_replays_shared_native_drains_and_empty_edges_without_external_locks`。
+
+2eb86b2c20からRust 15ファイル +524/−78、新規回帰6件。静的確認はLLMarket Rust 1066、Python 116、TOML 7、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30。既存AGENTS.mdを保全。[合成API](t13-recovery-closure-api.md)は共通予算の予約不足で8件ともプレビューのみ。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は新規交代目録、非供給役務の給付、閉鎖・Full等、R06系5件は保存下限前の実入金、提供者別の全期間履行・失権等、R05系2件は独立配布・承認・審査済み再計算と原因別解除等が残る。未割当のwireや権限は追加せず、保管料は留保。①は型検査、ビルド、[回帰・全46行](t13-recovery-closure-drill.md#funds238)、R19・R63・R66を別判定する。公開署名・支出・発効・配備・pushなし。
