@@ -13,10 +13,13 @@ use kaspa_consensus_core::{
     tx::{Transaction, TransactionOutpoint, UtxoEntry},
     utxo::utxo_diff::UtxoDiff,
 };
-use kaspa_database::prelude::StoreError;
+use kaspa_database::{
+    prelude::{DbKey, StoreError},
+    registry::DatabaseStorePrefixes,
+};
 use std::io;
 
-fn first_debit(transactions: &[Transaction], order: u32, id: Hash64) -> io::Result<TransactionOutpoint> {
+fn first_debit(transactions: &[Transaction], order: u32, id: Hash64) -> io::Result<(&Transaction, TransactionOutpoint)> {
     let tx = transactions
         .get(order as usize)
         .filter(|tx| order != 0 && tx.id_is_current() && tx.id() == id)
@@ -27,7 +30,28 @@ fn first_debit(transactions: &[Transaction], order: u32, id: Hash64) -> io::Resu
     if deposit.previous_outpoint == fee.previous_outpoint {
         return Err(invalid("Court First reused its dedicated input for fees"));
     }
-    Ok(deposit.previous_outpoint)
+    Ok((tx, deposit.previous_outpoint))
+}
+
+// A contributor at or before bootstrap may have been pruned. Only
+// absence of its exact header/body is optional. An unrelated missing
+// key or a temporary read failure must still defer the whole audit.
+fn contributor<T>(source: Hash64, archived: bool, read: io::Result<T>) -> io::Result<Option<T>> {
+    match read {
+        Err(error)
+            if archived
+                && error.kind() == io::ErrorKind::WouldBlock
+                && matches!(error.get_ref().and_then(|e| e.downcast_ref::<StoreError>()),
+                    Some(StoreError::KeyNotFound(key)) if [
+                        DatabaseStorePrefixes::Headers,
+                        DatabaseStorePrefixes::CompressedHeaders,
+                        DatabaseStorePrefixes::BlockTransactions,
+                    ].into_iter().any(|tag| key.as_ref() == DbKey::new(&[tag as u8], source).as_ref())) =>
+        {
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
 }
 
 fn check_retired(
@@ -56,19 +80,27 @@ impl VirtualStateProcessor {
         // serving snapshot. Every new First has a post-activation source.
         // The separate acceptance replay verifies the actual UTXO value.
         let mut cached: Option<Block> = None;
-        state.visit_gc2_court_retired_with_inputs_v3(
-            |source, daa, order, id| {
-                if daa <= manifest.bootstrap.daa_score {
-                    return Ok(None);
-                }
+        state.visit_gc2_court_retired_with_carriers_v3(
+            |event, (source, daa, order, id)| {
+                let archived = daa <= manifest.bootstrap.daa_score;
                 if cached.as_ref().is_none_or(|b| b.hash() != source) {
-                    cached = Some(self.restored_body_v1(source)?);
+                    cached = contributor(source, archived, self.restored_body_v1(source))?;
+                    if cached.is_none() {
+                        return Ok(None);
+                    }
                 }
                 let body = cached
                     .as_ref()
                     .filter(|b| b.header.daa_score == daa)
                     .ok_or_else(|| invalid("Court First contributor clock changed"))?;
-                first_debit(&body.transactions, order, id).map(Some)
+                let (tx, point) = first_debit(&body.transactions, order, id)?;
+                if archived {
+                    // Outside ordinary edge replay, the signed First can
+                    // still bind its original amount and dedicated owner.
+                    // No fee or spent status is inferred from a signature.
+                    event.check_signed_first(source, daa, tx)?;
+                }
+                Ok(Some(point))
             },
             |point| {
                 if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
@@ -283,6 +315,25 @@ impl Cursor<'_> {
 mod tests {
     use super::*;
     #[test]
+    fn archived_first_only_skips_its_own_pruned_contributor_and_retries_other_reads() {
+        let h = Hash64::from_u64_word;
+        let missing = |prefix: DatabaseStorePrefixes, source| {
+            Err::<u64, _>(reader_store_io_error(StoreError::KeyNotFound(DbKey::new(&[prefix as u8], source))))
+        };
+        for prefix in
+            [DatabaseStorePrefixes::Headers, DatabaseStorePrefixes::CompressedHeaders, DatabaseStorePrefixes::BlockTransactions]
+        {
+            assert_eq!(contributor(h(1), true, missing(prefix, h(1))).unwrap(), None);
+            assert_eq!(contributor(h(1), false, missing(prefix, h(1))).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(contributor(h(1), true, missing(prefix, h(2))).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::InvalidData] {
+            assert_eq!(contributor::<u64>(h(1), true, Err(kind.into())).unwrap_err().kind(), kind);
+        }
+        assert_eq!(contributor(h(1), true, Ok(7)).unwrap(), Some(7));
+    }
+
+    #[test]
     fn retired_first_recovers_only_the_dedicated_input_at_the_committed_contributor_position() {
         use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::TransactionInput};
         let h = Hash64::from_u64_word;
@@ -301,7 +352,7 @@ mod tests {
         };
         let rows = [make(&[]), make(&[ordinary]), make(&[dedicated, ordinary]), make(&[ordinary, ordinary])];
         let id = rows[2].id();
-        assert_eq!(first_debit(&rows, 2, id).unwrap(), dedicated);
+        assert_eq!(first_debit(&rows, 2, id).unwrap().1, dedicated);
         for (index, expected) in [(0, rows[0].id()), (1, id), (1, rows[1].id()), (2, rows[1].id()), (3, rows[3].id()), (4, id)] {
             assert!(first_debit(&rows, index, expected).is_err());
         }

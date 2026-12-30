@@ -506,7 +506,7 @@ mod tests {
             retired::visit(
                 j,
                 receipt,
-                |_, _, _, _| Ok(None),
+                |_| Ok(None),
                 |p| {
                     points.push(p);
                     Ok(())
@@ -519,7 +519,7 @@ mod tests {
         assert!(inspect(&j, Some(confused)).is_err());
         assert_eq!(inspect(&j, Some(next_paid)).unwrap(), vec![deposit]);
         assert_eq!(
-            retired::visit(&j, None, |_, _, _, _| Ok(None), |_| Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(),
+            retired::visit(&j, None, |_| Ok(None), |_| Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
         let check = |receipt, result: io::Result<Option<TransactionOutpoint>>| {
@@ -528,9 +528,8 @@ mod tests {
             retired::visit(
                 &j,
                 receipt,
-                |block, daa, order, id| {
-                    let carrier = &j.accepted[2];
-                    assert_eq!((block, daa, order, id), (carrier.source_block, carrier.source_daa, carrier.at.order, carrier.tx));
+                |carrier| {
+                    assert_eq!(carrier, &j.accepted[2]);
                     original.take().unwrap()
                 },
                 |p| {

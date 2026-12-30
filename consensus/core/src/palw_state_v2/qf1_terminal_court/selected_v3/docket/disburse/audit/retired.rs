@@ -7,7 +7,7 @@ use crate::tx::TransactionOutpoint;
 pub(super) fn visit(
     journal: &Journal,
     adverse: Option<Qf1RefutationReceipt>,
-    mut first_input: impl FnMut(Hash64, u64, u32, Hash64) -> io::Result<Option<TransactionOutpoint>>,
+    mut first_input: impl FnMut(&Carrier) -> io::Result<Option<TransactionOutpoint>>,
     mut retired: impl FnMut(TransactionOutpoint) -> io::Result<()>,
 ) -> io::Result<()> {
     journal.book.check_delivery_carriers(&journal.accepted)?;
@@ -20,7 +20,7 @@ pub(super) fn visit(
             // The selected journal commits to the input by source id.
             // Reopen the preimage from the exact contributor, including
             // abandoned Firsts that never produced a ruling.
-            original = first_input(event.source_block, event.source_daa, event.at.order, event.tx)?;
+            original = first_input(event)?;
             if let Some(input) = original {
                 ruling::funding(event, input)?;
                 retired(input)?;
@@ -58,6 +58,16 @@ impl State {
     pub fn visit_gc2_court_retired_with_inputs_v3(
         &self,
         mut first_input: impl FnMut(Hash64, u64, u32, Hash64) -> io::Result<Option<TransactionOutpoint>>,
+        retired: impl FnMut(TransactionOutpoint) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.visit_gc2_court_retired_with_carriers_v3(|_, (source, daa, order, id)| first_input(source, daa, order, id), retired)
+    }
+
+    /// Keep the signed terms paired with the exact contributor locator.
+    /// A missing archived witness discloses no new retired input.
+    pub fn visit_gc2_court_retired_with_carriers_v3(
+        &self,
+        mut first_input: impl FnMut(&Carrier, (Hash64, u64, u32, Hash64)) -> io::Result<Option<TransactionOutpoint>>,
         mut retired: impl FnMut(TransactionOutpoint) -> io::Result<()>,
     ) -> io::Result<()> {
         let Some(route) = &self.kernel_route else { return Ok(()) };
@@ -67,7 +77,12 @@ impl State {
             if row.claim != claim || journal.book.times.claim != claim {
                 return Err(invalid());
             }
-            visit(&journal, row.adverse.map(|(_, r)| r), &mut first_input, &mut retired)?;
+            visit(
+                &journal,
+                row.adverse.map(|(_, r)| r),
+                |event| first_input(event, (event.source_block, event.source_daa, event.at.order, event.tx)),
+                &mut retired,
+            )?;
         }
         Ok(())
     }
