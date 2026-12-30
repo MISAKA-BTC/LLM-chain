@@ -55,7 +55,7 @@ fn assignment_checker_room_v2(cap: u64, open: u64) -> Result<u64, PalwStateV2Err
     ))
 }
 
-fn open_role_signature_bytes_v2<'a>(
+pub(super) fn open_role_signature_bytes_v2<'a>(
     rules: &NativeAssignmentRulesV2,
     row: &AssignmentRow,
     body: &'a [u8],
@@ -83,12 +83,31 @@ fn open_role_signature_bytes_v2<'a>(
     Ok(fixed)
 }
 
+/// Intake and historical replay must use the bond at the same prefix.
+/// Later retirement neither removes old duties nor grants new ones.
+pub(super) fn eligible_role_key_v2(
+    prefix: &PalwChainStateV2,
+    point: NativeOutpoint,
+    floor: u64,
+) -> Result<&[u8; PUBKEY_BYTES], PalwStateV2Error> {
+    let key = native_bond(point);
+    let bond = prefix.bond(&key).ok_or_else(|| refusal("missing role bond at admission"))?;
+    if !palw_bond_may_take_work_v2(bond, floor) {
+        return Err(refusal("role cannot accept work at admission"));
+    }
+    bond.pubkey.as_slice().try_into().map_err(refusal)
+}
+
 pub(super) fn matches_poster_open_v2(a: &AssignmentRow, f: &AssignmentFundingRow) -> bool {
     f.assignment == a.id()
         && f.funding_origin == a.origin
         && f.reservation == a.reservation
         && f.liability == a.liability
         && f.authorization == a.bundle.funding
+}
+
+pub(super) fn retains_nonce(accepted: AssignmentNonceV2, current: AssignmentNonceV2) -> bool {
+    current.next >= accepted.next && (!current.exhausted || current.next == u64::MAX) && (!accepted.exhausted || current.exhausted)
 }
 
 /// A later Open may advance the same poster's cursor. Require the exact
@@ -110,12 +129,7 @@ pub(super) fn check_poster_open_v2(
     };
     let accepted = nonce(prefix)?.after_accepting(terms.poster_nonce).map_err(refusal)?;
     let current = nonce(state)?;
-    if open.origin() != a.origin
-        || !matches_poster_open_v2(a, f)
-        || current.next < accepted.next
-        || (current.exhausted && current.next != u64::MAX)
-        || (accepted.exhausted && !current.exhausted)
-    {
+    if open.origin() != a.origin || !matches_poster_open_v2(a, f) || !retains_nonce(accepted, current) {
         return Err(refusal("Assignment settlement lost its original nonce or funding obligations"));
     }
     Ok(())
@@ -347,10 +361,7 @@ impl TransitionBuilder<'_> {
     /// Current registry ownership and ordinary work eligibility, distinct from
     /// an old signed duty which survives retirement. This is intake only.
     fn current_assignment_role_v2(&self, role: &AssignmentRoleRow) -> Result<(), PalwStateV2Error> {
-        let key = native_bond(role.bond);
-        let bond = self.state.bond(&key).ok_or_else(|| refusal("missing current native role bond"))?;
-        crate::palw_positive_metadata_v2::positive_registered_principal_v2(&self.state, &key).map_err(refusal)?;
-        if !palw_bond_may_take_work_v2(bond, self.params.min_collateral_sompi) || bond.pubkey.as_slice() != role.key.as_slice() {
+        if eligible_role_key_v2(&self.state, role.bond, self.params.min_collateral_sompi)? != &role.key {
             return Err(refusal("role key or current work eligibility changed"));
         }
         Ok(())
@@ -1281,11 +1292,7 @@ impl TransitionBuilder<'_> {
         self.check_assignment_live_slots_v2(consent.prover, None, rules)?;
         self.check_assignment_service_capacity_v2(ctx, rules, assignment_join_service_demand_v2(consent))?;
 
-        let bond = self.state.bond(&native_bond(consent.prover)).ok_or_else(|| refusal("missing current prover bond"))?;
-        if !palw_bond_may_take_work_v2(bond, self.params.min_collateral_sompi) {
-            return Err(refusal("current prover cannot accept work"));
-        }
-        let key: &[u8; PUBKEY_BYTES] = bond.pubkey.as_slice().try_into().map_err(refusal)?;
+        let key = eligible_role_key_v2(&self.state, consent.prover, self.params.min_collateral_sompi)?;
         consent.authenticate(&row.bundle, key, signature, ctx.daa_score).map_err(refusal)?;
         let (outpoint, amount) = crate::palw_positive_assignment_funds_v2::check_assignment_prover_funding_carriage_v2(
             &row.bundle,

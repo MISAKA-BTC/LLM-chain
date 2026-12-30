@@ -275,12 +275,17 @@ impl AssignmentControlBoundaryV2 {
         frame: AssignmentJournalFrameRow,
         tx: &Transaction,
         populated: &[crate::tx::UtxoEntry],
+        floor: u64,
     ) -> Result<(), PalwStateV2Error> {
         self.check_populated_data(tx, populated, self.fee).map_err(|_| mismatch())?;
         if self.origin != frame.header.origin || self.assignment != frame.header.assignment {
             return Err(mismatch());
         }
         let funds = join_image(states, delta, self.before_delta_end, frame)?;
+        if crate::palw_state_v2::positive_assignment::eligible_role_key_v2(states.0, funds.consent.prover, floor)? != &funds.payer_key
+        {
+            return Err(mismatch());
+        }
         crate::palw_positive_assignment_funds_v2::matches_join_funding_tx_v2(&funds, tx).then_some(()).ok_or_else(mismatch)
     }
 

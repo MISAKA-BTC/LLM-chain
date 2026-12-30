@@ -4,6 +4,7 @@
 use super::*;
 pub(in crate::palw_state_v2) mod archive;
 mod handover;
+mod open;
 #[cfg(test)]
 mod replay_tests;
 mod rotation;
@@ -180,7 +181,7 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
         return Ok(());
     }
     match (key_kind(key)?, old) {
-        (NativeRowKey::AssignmentRole { role: misaka_palw_positive_contract::assignment::AssignmentRoleV2::Prover, .. }, None) => {
+        (NativeRowKey::AssignmentRole { .. }, None) => {
             return handover::check_role(aux, key, new.ok_or_else(mismatch)?);
         }
         (NativeRowKey::FundingRelayCustody { .. }, _) => {
@@ -805,9 +806,17 @@ fn check_join_pair(
     let NativeRowBody::AssignmentProverFunding(f) = native(key, raw)? else {
         return Err(mismatch());
     };
+    use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin;
+    check_binding_presence(state, f.original_outpoint, ProverJoin, following)
+}
+
+fn check_binding_presence(
+    state: &PalwChainStateV2,
+    funding: NativeOutpoint,
+    purpose: misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2,
+    following: Option<&PalwDeltaEntryV2>,
+) -> Result<(), PalwStateV2Error> {
     let aux = &state.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
-    let funding = f.original_outpoint;
-    let purpose = misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin;
     let auth = NativeRowKey::FundingRelayAuthorization { funding, purpose }.encode();
     let custody = NativeRowKey::FundingRelayCustody { funding, purpose }.encode();
     let present = aux.contains_key(&(KERNEL_AUX_TABLE, auth));
@@ -839,6 +848,7 @@ fn visit_entries(
     // Both accounts use the same op12. A transaction cannot consume
     // two accounts, even when they have independent journal heads.
     let mut expected_head = None;
+    let mut opening = None;
     let mut join = handover::Handover::default();
     let mut registration = None;
     let mut prior_ordinal = None;
@@ -864,6 +874,17 @@ fn visit_entries(
             continue;
         }
         match key_kind(key)? {
+            NativeRowKey::AssignmentNonce(_) => {
+                if opening.is_some() || join.incomplete() || start.is_some() || pending.is_some() {
+                    return Err(mismatch());
+                }
+                opening = Some(i.checked_add(open::frame_offset(state, &entries[i..])?).ok_or_else(mismatch)?);
+            }
+            NativeRowKey::Assignment(_) | NativeRowKey::AssignmentFunding(_)
+                if old.is_none() && state.is_some() && opening.is_none() =>
+            {
+                return Err(mismatch());
+            }
             // The raw owner writes exactly two adjacent rows for each
             // registration. Never expose half a pair at a prefix boundary.
             NativeRowKey::FundingRelayAuthorization { funding, purpose } => {
@@ -906,7 +927,7 @@ fn visit_entries(
                 {
                     check_join_pair(state, key, new.as_deref().ok_or_else(mismatch)?, entries.get(i + 1))?;
                 }
-                join.observe(kind, entry)?;
+                join.observe(kind, entry, state.is_none() || opening.is_some())?;
             }
             NativeRowKey::AssignmentFunding(id) if old.is_some() => {
                 let first = start.take().ok_or_else(mismatch)?;
@@ -974,6 +995,12 @@ fn visit_entries(
                 let NativeRowBody::AssignmentJournalFrame(frame) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
                     return Err(mismatch());
                 };
+                if frame.header.kind == AssignmentJournalEventKindV2::Open && (state.is_some() || opening.is_some()) {
+                    if opening.take() != Some(i) {
+                        return Err(mismatch());
+                    }
+                    observe(frame.header.origin)?;
+                }
                 let group = std::mem::take(&mut join);
                 if group.pending() && frame.header.kind != AssignmentJournalEventKindV2::JoinProver {
                     return Err(mismatch());
@@ -1007,7 +1034,13 @@ fn visit_entries(
             _ => {}
         }
     }
-    if expected_head.is_some() || join.incomplete() || registration.is_some() || start.is_some() || pending.is_some() {
+    if opening.is_some()
+        || expected_head.is_some()
+        || join.incomplete()
+        || registration.is_some()
+        || start.is_some()
+        || pending.is_some()
+    {
         return Err(mismatch());
     }
     Ok(())

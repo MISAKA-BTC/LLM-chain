@@ -21,7 +21,7 @@ fn role_bond(row: &AssignmentRow, role: AssignmentRoleV2) -> NativeOutpoint {
     }
 }
 
-fn role_image(
+pub(in crate::palw_state_v2) fn role_image(
     row: &AssignmentRow,
     role: AssignmentRoleV2,
     key: &[u8],
@@ -47,7 +47,7 @@ fn role_image(
     })
 }
 
-pub(super) fn original_role(
+pub(in crate::palw_state_v2) fn original_role(
     prefix: &PalwChainStateV2,
     row: &AssignmentRow,
     role: AssignmentRoleV2,
@@ -61,7 +61,7 @@ pub(super) fn original_role(
     role_image(row, role, bond.pubkey.as_slice(), signature)
 }
 
-fn check_image(
+pub(in crate::palw_state_v2) fn check_image(
     mut expected: AssignmentRoleRow,
     selected: &AssignmentRoleRow,
     payer: &AssignmentFundingRow,

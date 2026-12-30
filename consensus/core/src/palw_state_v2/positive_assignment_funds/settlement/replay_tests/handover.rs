@@ -263,6 +263,143 @@ fn point(at: AcceptedOrigin) -> PalwBlockContextV2 {
     }
 }
 
+fn initial_delta() -> (PalwChainStateV2, PalwStateDeltaV2, AssignmentRow) {
+    use AssignmentRoleV2::*;
+    let (mut rows, a, ..) = open();
+    let id = a.id();
+    let t = a.bundle.terms;
+    // The common handover fixture already has a service accrual.
+    // At initial r1 acceptance there is no paid or accrued service.
+    edit(&mut rows, NativeRowKey::AssignmentFunding(id), |body| {
+        let Body::AssignmentFunding(f) = body else { panic!() };
+        f.earned_service_due = 0;
+    });
+    let keys = [
+        NativeRowKey::AssignmentNonce(t.poster),
+        NativeRowKey::Assignment(id),
+        NativeRowKey::AssignmentFunding(id),
+        NativeRowKey::AssignmentRole { assignment: id, role: Poster, bond: t.poster },
+        NativeRowKey::AssignmentRole { assignment: id, role: Worker, bond: t.worker },
+        NativeRowKey::AssignmentRole { assignment: id, role: Prover, bond: t.prover },
+        NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal: 0 },
+        NativeRowKey::AssignmentJournalHead(id),
+    ];
+    let entries = keys
+        .into_iter()
+        .map(|kind| {
+            let key = kind.encode();
+            let value = rows.remove(&(KERNEL_AUX_TABLE, key.clone())).unwrap();
+            PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: None, new: Some(value) }
+        })
+        .collect();
+    assert!(rows.is_empty());
+    (parent(rows), PalwStateDeltaV2 { point: point(a.origin), entries }, a)
+}
+
+#[test]
+fn archived_role_eligibility_uses_the_accepting_prefix_before_later_collateral_changes() {
+    use crate::palw_state_v2::{palw_bond_state_from_registration_v2, positive_assignment::eligible_role_key_v2};
+    let (mut prefix, _, a) = initial_delta();
+    let point = a.bundle.terms.worker;
+    let key = PalwBondKeyV2(native_assignment_outpoint_v2(point));
+    assert!(eligible_role_key_v2(&prefix, point, 100).is_err());
+    prefix.bonds.insert(
+        key,
+        palw_bond_state_from_registration_v2(&a.worker_key, &a.worker_key, 100, Hash64::default(), 0, Default::default()),
+    );
+    let mut selected = prefix.clone();
+    selected.bonds.get_mut(&key).unwrap().collateral = 99;
+    assert_eq!(eligible_role_key_v2(&prefix, point, 100).unwrap(), &a.worker_key);
+    assert!(eligible_role_key_v2(&prefix, point, 101).is_err());
+    assert!(eligible_role_key_v2(&selected, point, 100).is_err());
+}
+
+#[test]
+fn open_cannot_omit_a_prior_poster_binding_or_downgrade_half_a_pair() {
+    use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA;
+    let (mut state, delta, _) = initial_delta();
+    let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(raw), .. } = &delta.entries[2] else { panic!() };
+    let Body::AssignmentFunding(f) = native(key, raw).unwrap() else { panic!() };
+    let funding = f.original_outpoint;
+    let auth = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayAuthorization { funding, purpose: PosterA }.encode());
+    let custody = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose: PosterA }.encode());
+    let check = |s: &PalwChainStateV2| check_selected_entries(s, delta.point, &delta.entries);
+    check(&state).unwrap();
+    // Corrupt key-only rows model missing data. None may authorize a
+    // legacy Open, including when the other half has also been restored.
+    state.kernel_route.as_mut().unwrap().aux.insert(auth.clone(), Vec::new());
+    assert!(check(&state).is_err());
+    state.kernel_route.as_mut().unwrap().aux.insert(custody, Vec::new());
+    assert!(check(&state).is_err());
+    state.kernel_route.as_mut().unwrap().aux.remove(&auth);
+    assert!(check(&state).is_err());
+}
+
+#[test]
+fn open_nonce_funding_and_roles_replay_only_as_one_complete_original() {
+    use crate::palw_state_v2::{apply_delta_prefix_v2, apply_delta_v2, revert_delta_v2};
+    let (state, delta, a) = initial_delta();
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0).unwrap();
+    let next = apply_delta_v2(&state, &delta, &params).unwrap();
+    let tip = PositiveRowsV2::new(&next).assignment(a.id()).unwrap();
+    assert_eq!(tip.assignment, a);
+    assert_eq!(tip.funding.worker_reserve, a.bundle.terms.worker_reward);
+    let prefix = |i| apply_delta_prefix_v2(&state, &delta, i, &params);
+    assert_eq!(prefix(0).unwrap().state_root(), state.state_root());
+    for i in 1..delta.entries.len() {
+        assert!(prefix(i).is_err(), "incomplete Open at {i}");
+    }
+    assert_eq!(prefix(delta.entries.len()).unwrap().state_root(), next.state_root());
+    let undo = revert_delta_v2(&next, &delta, &params).unwrap();
+    assert_eq!(undo.state_root(), state.state_root());
+    assert_eq!(apply_delta_v2(&undo, &delta, &params).unwrap().state_root(), next.state_root());
+    for i in 0..delta.entries.len() {
+        let mut missing = delta.clone();
+        missing.entries.remove(i);
+        assert!(apply_delta_v2(&state, &missing, &params).is_err(), "lost row {i}");
+        assert!(revert_delta_v2(&next, &missing, &params).is_err(), "orphan row {i}");
+    }
+    // A complete row image alone cannot authenticate a role.
+    for i in [4, 5] {
+        let mut changed = delta.clone();
+        mutate(&mut changed.entries[i], |body| {
+            let Body::AssignmentRole(role) = body else { panic!() };
+            role.signature[0] ^= 1;
+        });
+        assert!(apply_delta_v2(&state, &changed, &params).is_err());
+    }
+    let mut later = delta.clone();
+    later.entries.push(delta.entries[0].clone());
+    assert_eq!(apply_delta_prefix_v2(&state, &later, delta.entries.len(), &params).unwrap().state_root(), next.state_root());
+    assert!(apply_delta_v2(&state, &later, &params).is_err());
+}
+
+#[test]
+fn open_rejects_a_different_nonce_released_floor_or_moved_role_even_at_equal_value() {
+    let (state, delta, _) = initial_delta();
+    let check = |d: &PalwStateDeltaV2| check_selected_entries(&state, d.point, &d.entries);
+    check(&delta).unwrap();
+    for index in [0, 2, 3, 4, 5] {
+        let mut changed = delta.clone();
+        mutate(&mut changed.entries[index], |row| match row {
+            Body::AssignmentNonce(n) => n.nonce.next += 1,
+            Body::AssignmentFunding(f) => f.liability_floor -= 1,
+            Body::AssignmentRole(r) => r.lease.digest.0[0] ^= 1,
+            _ => panic!(),
+        });
+        assert!(check(&changed).is_err());
+    }
+    for i in 1..6 {
+        assert!(check_selected_entries(&state, delta.point, &delta.entries[i..=i]).is_err());
+    }
+    let mut moved = delta.clone();
+    moved.entries.swap(4, 5);
+    assert!(check(&moved).is_err());
+    let mut next_block = delta.clone();
+    next_block.point.block = Hash64::from_u64_word(900);
+    assert!(check(&next_block).is_err());
+}
+
 #[test]
 fn join_replay_preserves_retired_duties_and_requires_the_entire_signed_transition() {
     use crate::palw_state_v2::{apply_delta_prefix_v2, apply_delta_v2, revert_delta_v2};

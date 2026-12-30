@@ -22,7 +22,12 @@ impl<'a> Handover<'a> {
     pub(super) fn pending(&self) -> bool {
         self.retired.is_some() || self.successor.is_some() || self.account.is_some()
     }
-    pub(super) fn observe(&mut self, kind: NativeRowKey, entry: &'a PalwDeltaEntryV2) -> Result<(), PalwStateV2Error> {
+    pub(super) fn observe(
+        &mut self,
+        kind: NativeRowKey,
+        entry: &'a PalwDeltaEntryV2,
+        allow_initial: bool,
+    ) -> Result<(), PalwStateV2Error> {
         let PalwDeltaEntryV2::KernelRouteRow { key, old, new: Some(raw), .. } = entry else { return Err(mismatch()) };
         let field = match kind {
             NativeRowKey::Assignment(_) => &mut self.assignment,
@@ -33,7 +38,7 @@ impl<'a> Handover<'a> {
                     return Err(mismatch());
                 }
                 if r.authorization == AssignmentRoleAuthorizationV2::Initial {
-                    return Ok(());
+                    return if allow_initial { Ok(()) } else { Err(mismatch()) };
                 }
                 &mut self.successor
             }
@@ -130,12 +135,14 @@ fn change(entry: Option<&PalwDeltaEntryV2>) -> Result<(NativeRowBody, NativeRowB
 #[inline(never)]
 pub(super) fn check_role(aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>, key: &[u8], raw: &[u8]) -> Result<(), PalwStateV2Error> {
     let NativeRowBody::AssignmentRole(role) = native(key, raw)? else { return Err(mismatch()) };
-    let AssignmentRoleAuthorizationV2::Joined(join) = role.authorization else { return Ok(()) };
     let get = |kind: NativeRowKey| {
         let k = (KERNEL_AUX_TABLE, kind.encode());
         native(&k.1, aux.get(&k).ok_or_else(mismatch)?)
     };
     let NativeRowBody::Assignment(mut a) = get(NativeRowKey::Assignment(role.assignment))? else { return Err(mismatch()) };
+    let AssignmentRoleAuthorizationV2::Joined(join) = role.authorization else {
+        return role.authenticate(&a).map_err(|_| mismatch());
+    };
     let NativeRowBody::AssignmentJournalHead(head) = get(NativeRowKey::AssignmentJournalHead(role.assignment))? else {
         return Err(mismatch());
     };

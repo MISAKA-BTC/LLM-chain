@@ -136,7 +136,12 @@ impl NativeAssignmentIbdPrefixV2<'_> {
 /// Private concrete boundary selection. This is not a successful replay or
 /// arbitrary provider interface. Each subject keeps its own rooted boundary.
 enum NativeArchiveBoundaryV2<'a> {
-    Assignment(AssignmentControlBoundaryV2, AssignmentJournalFrameRow, Option<&'a PalwChainStateV2>),
+    Assignment(
+        AssignmentControlBoundaryV2,
+        AssignmentJournalFrameRow,
+        Option<&'a PalwChainStateV2>,
+        &'a AssignmentAdmissionMaterialV2,
+    ),
     Case(AssignmentCaseBoundaryV2, CaseJournalRecordView<'a>),
     // A sealed request may retain the very same delta used by this loader.
     // No journal opcode or empty receipt dispatches to this branch.
@@ -709,7 +714,7 @@ impl VirtualStateProcessor {
                 .map_err(|_| E::Unavailable("original Result payout prefix"))?;
             let accepted = self.load_positive_assignment_carriage_v2(
                 (parent, state),
-                record,
+                (record, &open.material),
                 payload,
                 result_prefix,
                 *remaining_heap,
@@ -1098,7 +1103,7 @@ impl VirtualStateProcessor {
         let replay_heap = view.material.custody.heap_bytes.min(view.material.native_preimages.physical.max_heap_bytes);
         let accepted = self.load_positive_assignment_carriage_v2(
             (parent, state),
-            record,
+            (record, &view.material),
             max_payload,
             None,
             replay_heap,
@@ -1269,7 +1274,7 @@ impl VirtualStateProcessor {
     fn load_positive_assignment_carriage_v2(
         &self,
         (current_selected_parent, current_state): (BlockHash, &PalwChainStateV2),
-        record: AssignmentJournalRecordViewV2<'_>,
+        (record, material): (AssignmentJournalRecordViewV2<'_>, &AssignmentAdmissionMaterialV2),
         maximum_payload: u64,
         result_prefix: Option<&PalwChainStateV2>,
         maximum_heap: u64,
@@ -1284,7 +1289,7 @@ impl VirtualStateProcessor {
         let accepted = self.load_positive_accepted_carriage_v2(
             current_selected_parent,
             current_state,
-            NativeArchiveBoundaryV2::Assignment(boundary, record.frame(), result_prefix),
+            NativeArchiveBoundaryV2::Assignment(boundary, record.frame(), result_prefix, material),
             maximum_heap,
             maximum_work,
         )?;
@@ -1821,12 +1826,24 @@ impl VirtualStateProcessor {
             charge_archive_work_v2(&mut remaining_work, work)
         };
         match &boundary {
-            NativeArchiveBoundaryV2::Assignment(b, frame, _) if frame.header.kind == AssignmentJournalEventKindV2::JoinProver => {
+            NativeArchiveBoundaryV2::Assignment(b, frame, _, material) if frame.header.kind == AssignmentJournalEventKindV2::Open => {
                 charge_debit(4)?;
-                b.check_archived_join_v2((&prefix, current_state), &delta, *frame, tx, &populated.entries)
-                    .map_err(|e| debit_fault_v2(e, "retained Join differs from original Full carrier"))?;
+                b.check_archived_open_v2((&prefix, current_state), &delta, *frame, tx, material, params.min_collateral_sompi())
+                    .map_err(|e| debit_fault_v2(e, "retained Open differs from original nonce, roles or A funding"))?;
             }
-            NativeArchiveBoundaryV2::Assignment(b, frame, result_prefix)
+            NativeArchiveBoundaryV2::Assignment(b, frame, ..) if frame.header.kind == AssignmentJournalEventKindV2::JoinProver => {
+                charge_debit(4)?;
+                b.check_archived_join_v2(
+                    (&prefix, current_state),
+                    &delta,
+                    *frame,
+                    tx,
+                    &populated.entries,
+                    params.min_collateral_sompi(),
+                )
+                .map_err(|e| debit_fault_v2(e, "retained Join differs from original Full carrier"))?;
+            }
+            NativeArchiveBoundaryV2::Assignment(b, frame, result_prefix, _)
                 if frame.header.kind == AssignmentJournalEventKindV2::Settlement =>
             {
                 charge_debit(4)?;
