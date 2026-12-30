@@ -94,6 +94,12 @@ pub(crate) fn relay_registered_before_funding_v2(
     registration.in_earlier_block_than(funding)
 }
 
+/// Join admission and historical readers all use the policy pinned by
+/// Open. Personal retention is a separate floor, never a refund window.
+pub fn assignment_refund_before_v2(retention: u64, window: u64, reserved: u64) -> Option<u64> {
+    retention.checked_add(window).filter(|&end| end > retention && end <= reserved)
+}
+
 /// Outer clock shared by live admission, refund and historical replay.
 /// The actual signed cancellation may end earlier. Its two signatures
 /// and the exact earlier cutoff remain mandatory at native verification.
@@ -1055,7 +1061,7 @@ pub fn poster_funding_coin_matches_v2(row: &AssignmentFundingRow, current: Trans
             )
         })
 }
-fn point(point: TransactionOutpoint) -> NativeOutpoint {
+pub(crate) fn point(point: TransactionOutpoint) -> NativeOutpoint {
     NativeOutpoint { transaction: NativeHash64(point.transaction_id.as_bytes()), index: point.index }
 }
 fn add(values: impl IntoIterator<Item = u64>) -> Result<u64, AssignmentFundsErrorV2> {

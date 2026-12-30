@@ -181,6 +181,55 @@ fn bind_result_only_shares_the_exact_case_registration_within_one_action() {
 }
 
 #[test]
+fn full_join_preflight_reopens_the_personal_reservation_after_a_partial_spend() {
+    use crate::palw_positive_assignment_funds_v2::{SelectedFundingV2, native_assignment_outpoint_v2};
+    use crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2;
+    let PersonalRelay { mut installed, a, mut f, custody, next, r2, spend, .. } = personal_relay_prefix();
+    let (auth, mut hold) = signed_personal_registration(next, r2);
+    hold.binding = Some(FundingRelayBindingV2 {
+        origin: spend,
+        predecessor: Some(f.original_outpoint),
+        reservation: assignment_relay_rotation_reservation_v2(spend, f.reservation, hold.reservation),
+        ..custody.binding.unwrap()
+    });
+    f.current_outpoint = Some(next.funding_outpoint);
+    f.last_settlement = Some(AcceptedMaterial { origin: spend, digest: Digest([55; 64]) });
+    f.fee.paid += 2;
+    f.fee.remaining -= 2;
+    f.earned_service_due = 0;
+    let source = native_assignment_outpoint_v2(next.funding_outpoint);
+    let amount = f.remaining().unwrap();
+    let template = FundingRelaySignatureTemplateV2::new(a.id(), source, amount, auth.payer_key).unwrap();
+    let script = template.unlock_script(&hold.relay_signature).unwrap();
+    let spk = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&next.refund_payload.0);
+    let entry = UtxoEntry::new(amount, spk.clone(), spend.accepted_daa, false);
+    let tx = Transaction::new(
+        0,
+        vec![TransactionInput::new(source, script, 0, 1)],
+        vec![TransactionOutput::new(amount, spk)],
+        0,
+        crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        0,
+        assignment_relay_payload_v2(a.id()).to_vec(),
+    );
+    let rows = &mut installed.kernel_route.as_mut().unwrap().aux;
+    insert(rows, Body::AssignmentProverFunding(f));
+    insert(rows, Body::FundingRelayAuthorization(auth.clone()));
+    insert(rows, Body::FundingRelayCustody(hold.clone()));
+    let locks = SelectedFundingV2::read(&installed).unwrap();
+    assert_eq!(locks.full_relay_source_v2(&installed, &tx, &entry), Ok(Some(a.id())));
+    // The pair still authenticates the same input, amount and script.
+    // Replacing the personal lease cannot authorize this selected R2.
+    let saved = hold.clone();
+    hold.binding.as_mut().unwrap().reservation.digest.0[0] ^= 1;
+    hold.check_pair(&auth).unwrap();
+    insert(&mut installed.kernel_route.as_mut().unwrap().aux, Body::FundingRelayCustody(hold));
+    assert!(locks.full_relay_source_v2(&installed, &tx, &entry).is_err());
+    insert(&mut installed.kernel_route.as_mut().unwrap().aux, Body::FundingRelayCustody(saved));
+    assert_eq!(locks.full_relay_source_v2(&installed, &tx, &entry), Ok(Some(a.id())));
+}
+
+#[test]
 fn full_preflight_requires_the_selected_join_coin_and_literal_registered_unlock() {
     use crate::palw_positive_assignment_funds_v2::{SelectedFundingV2, native_assignment_outpoint_v2};
     use crate::palw_positive_relay_signature_v2::{assignment_full_request_v2, assignment_relay_payload_v2};
@@ -229,6 +278,18 @@ fn full_preflight_requires_the_selected_join_coin_and_literal_registered_unlock(
     let key = NativeRowKey::FundingRelayCustody { funding: f.original_outpoint, purpose: RelayFundingPurposeV2::ProverJoin };
     missing.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
     assert!(locks.full_relay_source_v2(&missing, &tx, &entry).is_err());
+    let key = NativeRowKey::FundingRelayAuthorization { funding: f.original_outpoint, purpose: RelayFundingPurposeV2::ProverJoin };
+    missing.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
+    assert_eq!(locks.full_relay_source_v2(&missing, &tx, &entry), Ok(None));
+    let requires = |row: &AssignmentRow, cutoff: Option<u64>| {
+        assert_eq!(row.id(), a.id());
+        cutoff.map(Some).ok_or("reacquire")
+    };
+    assert_eq!(locks.with_full_relay_source_v2(&missing, &tx, &entry, requires), Err("reacquire"));
+    assert_eq!(
+        locks.with_full_relay_source_v2(&installed, &tx, &entry, requires),
+        Ok(Some(custody.retention_until_daa - auth.policy.rollback_margin_daa))
+    );
     tx.inputs.push(tx.inputs[0].clone());
     tx.finalize();
     assert_eq!(check(&tx, &entry), None);

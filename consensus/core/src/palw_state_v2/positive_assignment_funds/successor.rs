@@ -531,11 +531,7 @@ pub(in crate::palw_state_v2) fn target(
     Ok(())
 }
 
-/// Join admission and historical readers all use the policy pinned by
-/// Open. Personal retention is a separate floor, never a refund window.
-pub(in crate::palw_state_v2) fn join_refund_before(retention: u64, window: u64, reserved: u64) -> Option<u64> {
-    retention.checked_add(window).filter(|&end| end > retention && end <= reserved)
-}
+pub(in crate::palw_state_v2) use crate::palw_positive_assignment_funds_v2::assignment_refund_before_v2 as join_refund_before;
 
 /// R may follow Open in the same accepting block, but F must see
 /// the personally signed R in its selected parent. Equal DAA scores

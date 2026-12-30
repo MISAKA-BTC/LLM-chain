@@ -174,6 +174,15 @@ pub(in crate::pipeline::virtual_processor) enum NativeAssignmentArchiveErrorV2 {
     Resource(NativeCoverageV1),
 }
 
+fn check_full_custody_v2(retention: u64, window: u64, reserved: u64, cutoff: Option<u64>) -> Result<(), &'static str> {
+    let before = kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_refund_before_v2(retention, window, reserved)
+        .ok_or("inconsistent original Full refund window")?;
+    if cutoff.ok_or("required current Full registration missing")? < before {
+        return Err("Full registration would consume the rollback tail");
+    }
+    Ok(())
+}
+
 /// A terminal relay and a receipt-bearing return share opcode 12.
 /// Diagnose the exact former only after recovering the original Open.
 /// The current network policy cannot add a terminal slot to r1.
@@ -672,20 +681,24 @@ impl VirtualStateProcessor {
         let _owner = reserve_native_requests_v1(inputs)?.ok_or_else(|| unavailable("Full input owner is not armed"))?;
         // Ok only means that the ordinary lock refusal can stand. There
         // is no fallback to a receipt-based permission for any purpose.
-        let Some(id) = funding.full_relay_source_v2(state, tx, first).map_err(unavailable)? else { return Ok(()) };
-        let Some(NativeRowBody::Assignment(row)) = PositiveRowsV2::new(state)
-            .read(NativeRowKey::Assignment(id))
-            .map_err(|_| unavailable("unreadable Full Assignment"))?
-            .map(|r| r.body)
-        else {
-            return Err(unavailable("missing Full Assignment"));
-        };
-        let eligible = self
-            .with_assignment_open_v2(state, &row, |m| {
-                m.funding_relay.requires_relay() && !r1_terminal_request_v2(m.version, m.revision, id, &tx.payload[3..])
+        let eligible = funding
+            .with_full_relay_source_v2(state, tx, first, |row, cutoff| {
+                self.with_assignment_open_v2(state, row, |m| {
+                    if !m.funding_relay.requires_relay() {
+                        return Ok(None);
+                    }
+                    check_full_custody_v2(
+                        row.source_consent.budget.retention_until,
+                        m.assignment_policy.refund_window_daa,
+                        row.bundle.terms.reserve_until_daa,
+                        cutoff,
+                    )?;
+                    Ok((!r1_terminal_request_v2(m.version, m.revision, row.id(), &tx.payload[3..])).then_some(()))
+                })
+                .ok_or("selected Full Open unavailable")?
             })
-            .ok_or_else(|| unavailable("selected Full Open unavailable"))?;
-        if !eligible {
+            .map_err(unavailable)?;
+        if eligible.is_none() {
             return Ok(());
         }
         // Only an authenticated close can construct a Full spend. No
@@ -3196,6 +3209,17 @@ mod archive_fault_tests {
         assert!(matches!(archive.original_parent_v3(), Err(NativeAssignmentArchiveErrorV2::Unavailable(_))));
         archive.original_parent = Some(NativeChainStateV1::try_from_clone_v1(&later).unwrap());
         assert!(matches!(archive.original_parent_v3(), Err(NativeAssignmentArchiveErrorV2::Invalid(_))));
+    }
+
+    #[test]
+    fn full_custody_must_cover_the_original_refund_window_before_the_rollback_tail() {
+        assert!(check_full_custody_v2(480, 20, 500, Some(500)).is_ok());
+        for cutoff in [None, Some(480), Some(499)] {
+            assert!(check_full_custody_v2(480, 20, 500, cutoff).is_err());
+        }
+        assert!(check_full_custody_v2(480, 20, 499, Some(501)).is_err());
+        assert!(check_full_custody_v2(480, 0, 500, Some(501)).is_err());
+        assert!(check_full_custody_v2(u64::MAX, 1, u64::MAX, Some(u64::MAX)).is_err());
     }
 
     #[test]
