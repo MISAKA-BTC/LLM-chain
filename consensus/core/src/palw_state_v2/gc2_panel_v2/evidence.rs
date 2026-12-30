@@ -330,7 +330,13 @@ impl PalwChainStateV2 {
     /// Candidate keys only. Use the same retained, independently signed
     /// positions and the same offence derivation as settle_evidence. A
     /// future C1 or a panel's unsigned capacity contributes no targets.
-    pub(in crate::palw_state_v2) fn gc2_unsettled_vote_keys(&self, claim: Hash64, daa: u64) -> io::Result<Vec<Hash64>> {
+    pub(in crate::palw_state_v2) fn gc2_unsettled_vote_keys(
+        &self,
+        claim: Hash64,
+        evidence: Hash64,
+        daa: u64,
+    ) -> io::Result<Vec<Hash64>> {
+        use super::super::bmr1::{CourtLot, Duty};
         let route = self.kernel_route.as_ref().ok_or_else(|| invalid("missing P2 vote route"))?;
         let src = self.gc2_original_source(claim)?.ok_or_else(|| invalid("missing P2 Original"))?;
         let manifest = self.gc2_protocol_manifest()?.ok_or_else(|| invalid("missing P2 profile"))?;
@@ -351,8 +357,17 @@ impl PalwChainStateV2 {
             if daa >= r.terms.retention_until_daa {
                 return Err(invalid("no remaining P2 disclosure window"));
             }
-            for j in 0..r.vote.positions.len() {
-                ids.push(offence(&src, &r, j)?);
+            for (j, pos) in r.vote.positions.iter().enumerate() {
+                let id = offence(&src, &r, j)?;
+                let grant = CourtLot {
+                    duty: Duty::Gc2GateC,
+                    bond: r.terms.bond,
+                    index: r.first_lot.checked_add(j as u64).ok_or_else(|| invalid("P2 lot overflow"))?,
+                    maximum: r.terms.position_liability(j as u16)?,
+                };
+                if self.gc2_possible_finder_v3(claim, evidence, id, pos.reservation.resource_slot, r.terms.model, r.operator, grant)? {
+                    ids.push(id);
+                }
             }
         }
         Ok(ids)

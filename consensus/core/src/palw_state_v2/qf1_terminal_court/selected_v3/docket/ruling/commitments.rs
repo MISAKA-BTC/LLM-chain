@@ -76,10 +76,9 @@ impl State {
                 NativeDecodeErrorV1::Decode(_) => invalid(),
             })?;
         let digest = checked_evidence(&manifest, witness, start.quote.verification, result)?;
-        let mut keys = vec![self.qf1_bmr1_offence(claim, false).ok_or_else(invalid)?];
-        keys.extend(self.qf1_bmr1_offence(claim, true));
+        let mut keys = self.gc2_precommit_roles_v3(claim, row.original.block, digest, daa)?;
         if row.certificate.is_some() {
-            keys.extend(self.gc2_unsettled_vote_keys(claim, daa)?);
+            keys.extend(self.gc2_unsettled_vote_keys(claim, digest, daa)?);
         }
         let mut out = Vec::with_capacity(keys.len());
         let mut seen = BTreeSet::new();
