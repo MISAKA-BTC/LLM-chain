@@ -298,6 +298,9 @@ pub(super) fn check_selected_payment_tail(
 ) -> Result<(), PalwStateV2Error> {
     use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2;
     check_payment_tail(aux, row)?;
+    if row.leg == AssignmentSettlementLegV2::ServiceFee && row.funding == AssignmentSettlementFundingV2::Poster {
+        return crate::palw_positive_rows_v2::restore::check_replayed_poster_service_v2(aux, row).map_err(|_| mismatch());
+    }
     if !matches!(row.leg, AssignmentSettlementLegV2::WorkerPayment | AssignmentSettlementLegV2::Refund) {
         return Ok(());
     }
@@ -466,6 +469,7 @@ pub(super) struct Paid {
     refunds: [u64; 4],
     burned: u64,
     paid_outputs: u32,
+    fixed_units: [bool; 2],
 }
 
 fn plus(total: &mut u64, amount: u64) -> Result<(), PalwStateV2Error> {
@@ -486,7 +490,11 @@ impl Paid {
             Leg::ServiceFee => {
                 // The once key binds the receipt digest, not its ordered origin.
                 // Reopen the original funding interval on both delta walks.
-                if !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(
+                if !crate::palw_positive_assignment_funds_v2::record_fixed_service_v2(
+                    &mut self.fixed_units,
+                    old.original_outpoint,
+                    row.receipt.origin.carrier_transaction,
+                ) || !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(
                     old.funding_origin,
                     row.receipt.origin,
                     row.origin,
@@ -558,7 +566,11 @@ impl Paid {
         // Every direct payment has one output. All refund legs share
         // one output before the continuation, then foreign change follows.
         let index = self.paid_outputs.checked_add(u32::from(self.refunds.iter().any(|n| *n != 0))).ok_or_else(mismatch)?;
-        if new.current_outpoint.is_some_and(|p| p.index != index) || burned != self.burned || !poster_progress(old, new) {
+        if self.paid[1] > old.earned_service_due
+            || new.current_outpoint.is_some_and(|p| p.index != index)
+            || burned != self.burned
+            || !poster_progress(old, new)
+        {
             return Err(mismatch());
         }
         Ok(())

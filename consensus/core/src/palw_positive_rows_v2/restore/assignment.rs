@@ -16,6 +16,28 @@ fn observe_debit(last: &mut Option<AcceptedOrigin>, event: AcceptedOrigin) -> Re
     Ok(())
 }
 
+// The live writer, both CAS directions and the archive see the actual
+// predecessor A. Cold restore replays the entire debit chain separately.
+pub(crate) fn check_replayed_poster_service_v2(
+    aux: &PositiveAuxRowsV2,
+    row: &AssignmentSettlementRow,
+) -> Result<(), PositiveRowErrorV2> {
+    let mut reader = Reader { aux, report: PositiveRestoreReportV2::default() };
+    let a = reader.assignment(row.assignment)?;
+    let NativeRowBody::AssignmentFunding(f) = reader.required(NativeRowKey::AssignmentFunding(row.assignment))? else {
+        return inconsistent();
+    };
+    if row.funding != AssignmentSettlementFundingV2::Poster
+        || row.leg != AssignmentSettlementLegV2::ServiceFee
+        || f.current_outpoint != Some(row.debit)
+        || !crate::palw_positive_assignment_funds_v2::matches_poster_open_v2(&a, &f)
+        || row.amount > f.earned_service_due
+    {
+        return inconsistent();
+    }
+    reader.check_fixed_service(&a, a.admission_material, row)
+}
+
 // Forward and reverse CAS both see the predecessor J and its admission.
 // The current prover may be a different bond. A later retention payment
 // needs its own earlier typed writer frame, not another admission.
@@ -75,19 +97,52 @@ impl Reader<'_> {
             return inconsistent();
         };
         crate::palw_positive_assignment_funds_v2::check_join_owner_v2(a, &role, f)?;
-        if row.party != principal(&a.worker_key)
-            || row.recipient.0 != kaspa_hashes::blake2b_512_address_payload(&a.worker_key).as_bytes()
+        self.check_fixed_service(a, role.admission, row)
+    }
+
+    // Admission refers to the admitted material, not the digest of the
+    // entire carrier. Retention instead names its own later writer event.
+    // Neither a matching amount nor a valid once key identifies a payee.
+    #[inline(never)]
+    fn check_fixed_service(
+        &mut self,
+        a: &AssignmentRow,
+        admitted: AcceptedMaterial,
+        row: &AssignmentSettlementRow,
+    ) -> Result<(), PositiveRowErrorV2> {
+        let NativeRowBody::AssignmentRole(worker) = self.required(NativeRowKey::AssignmentRole {
+            assignment: row.assignment,
+            role: AssignmentRoleV2::Worker,
+            bond: a.bundle.terms.worker,
+        })?
+        else {
+            return inconsistent();
+        };
+        if crate::palw_positive_assignment_funds_v2::fixed_service_provider_v2(a, &worker) != Some((row.party, row.recipient))
             || !assignment_tx_precedes_v2(row.receipt.origin, row.origin)
+            || row.once.digest.0
+                != PalwSettlementObligationV1::assignment_service_v2(row.assignment, row.receipt.digest, row.party).id_v1()
         {
             return inconsistent();
         }
-        if row.receipt.origin == role.origin {
-            if row.receipt != role.admission {
+        if row.receipt.origin == admitted.origin {
+            if row.receipt != admitted {
                 return inconsistent();
             }
-            return self.control_frame(row.assignment, role.origin, AssignmentJournalEventKindV2::JoinProver);
+            if row.funding == AssignmentSettlementFundingV2::Poster {
+                let first = self.assignment_frame(row.assignment, 0)?;
+                if admitted.origin != a.origin
+                    || first.header.origin != a.origin
+                    || first.header.kind != AssignmentJournalEventKindV2::Open
+                {
+                    return inconsistent();
+                }
+                return Ok(());
+            }
+            return self.control_frame(row.assignment, admitted.origin, AssignmentJournalEventKindV2::JoinProver);
         }
-        if !assignment_tx_precedes_v2(role.origin, row.receipt.origin)
+        if !assignment_tx_precedes_v2(admitted.origin, row.receipt.origin)
+            || row.receipt.digest == admitted.digest
             || self.control_payload(row.assignment, row.receipt.origin, AssignmentJournalEventKindV2::MetadataReceipt)? != row.receipt
         {
             return inconsistent();
@@ -526,12 +581,9 @@ impl Reader<'_> {
     }
     pub(super) fn validate_assignment_funding_row(&mut self, row: &AssignmentFundingRow) -> Result<(), PositiveRowErrorV2> {
         let a = self.assignment(row.assignment)?;
-        if row.authorization != a.bundle.funding
+        if !crate::palw_positive_assignment_funds_v2::matches_poster_open_v2(&a, row)
             || !crate::palw_positive_assignment_funds_v2::poster_floors_match_v2(row)
-            || row.funding_origin != a.origin
             || row.worker.initial != a.bundle.terms.worker_reward
-            || row.reservation != a.reservation
-            || row.liability != a.liability
         {
             return inconsistent();
         }
@@ -599,7 +651,12 @@ impl Reader<'_> {
         self.control_frame(row.assignment, row.origin, AssignmentJournalEventKindV2::Settlement)?;
         self.check_payment_predecessor(row)?;
         let funded = match row.funding {
-            AssignmentSettlementFundingV2::Poster => a.origin,
+            AssignmentSettlementFundingV2::Poster => {
+                if row.leg == AssignmentSettlementLegV2::ServiceFee {
+                    self.check_fixed_service(&a, a.admission_material, row)?;
+                }
+                a.origin
+            }
             AssignmentSettlementFundingV2::Prover(prover) => {
                 if row.leg == AssignmentSettlementLegV2::WorkerPayment {
                     return inconsistent();
@@ -684,6 +741,14 @@ impl Reader<'_> {
             let mid = lo + (hi - lo) / 2;
             let frame = self.assignment_frame(assignment, mid)?;
             if frame.header.origin == origin && frame.header.kind == kind {
+                if kind == AssignmentJournalEventKindV2::MetadataReceipt {
+                    // A receipt attached to *any* Open/Join in this journal
+                    // cannot serve as an independent retention presentation.
+                    let parent = self.assignment_frame(assignment, mid - 1)?;
+                    if frame.header.previous != parent.header.id() || !assignment_tx_precedes_v2(parent.header.origin, origin) {
+                        return inconsistent();
+                    }
+                }
                 return Ok(frame.payload);
             }
             if relay_origin_precedes_v2(frame.header.origin, origin) {

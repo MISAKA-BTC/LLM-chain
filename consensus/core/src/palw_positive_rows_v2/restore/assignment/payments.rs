@@ -154,6 +154,7 @@ impl Ledger {
                         poster.authorization.payer,
                         [poster.worker, poster.fee, poster.capital, poster.surplus].map(|leg| leg.refunded),
                     )?;
+                    check_fixed_units(account.original, lines, false)?;
                     poster_totals = account.check(lines, |output, previous, event, left| {
                         retained_rotation(
                             reader,
@@ -305,16 +306,17 @@ impl Account {
     }
 }
 
-// A live J with a bound R2 has paid only for service. The Join itself
-// supplies admission, a later presentation supplies retention. Neither
-// new payment ordinals nor a second presentation create another unit.
-// check_join_service checks the exact role admission or journal payload.
-fn check_live_join_units(original: NativeOutpoint, lines: &[Line]) -> Result<(), PositiveRowErrorV2> {
+// The original Open/Join and one later presentation are distinct units.
+// Check per original across every debit, even after the last coin drains.
+// A live R2-backed Join additionally permits only service payments.
+fn check_fixed_units(original: NativeOutpoint, lines: &[Line], service_only: bool) -> Result<(), PositiveRowErrorV2> {
     let mut seen = [false; 2];
     for line in lines {
+        if !service_only && line.leg != Leg::ServiceFee {
+            continue;
+        }
         let Reference::Service(tx) = line.reference else { return inconsistent() };
-        let index = usize::from(tx != original.transaction);
-        if line.leg != Leg::ServiceFee || std::mem::replace(&mut seen[index], true) {
+        if line.leg != Leg::ServiceFee || !crate::palw_positive_assignment_funds_v2::record_fixed_service_v2(&mut seen, original, tx) {
             return inconsistent();
         }
     }
@@ -354,9 +356,7 @@ fn check_join(
         live_rotation |= bound && Some(output) == account.current;
         Ok(bound)
     })?;
-    if live_rotation {
-        check_live_join_units(account.original, lines)?;
-    }
+    check_fixed_units(account.original, lines, live_rotation)?;
     let Some((input, before)) = totals.last_input else { return inconsistent() };
     reader.check_last_relay(assignment, purpose, account.current, account.last, input, before)?;
     totals.check_legs(&[row.fee, row.capital, row.surplus], 0, row.fee.paid)
@@ -530,7 +530,7 @@ mod tests {
         };
         let admission = service(2, 4, original);
         let retained = service(3, 5, coin(4, 1));
-        let check = |lines: &[Line]| check_live_join_units(original, lines);
+        let check = |lines: &[Line]| check_fixed_units(original, lines, true);
         check(&[admission, retained]).unwrap();
         check(&[service(3, 4, original), service(2, 5, coin(4, 1))]).unwrap();
         check(&[admission, service(3, 4, original)]).unwrap();
@@ -538,6 +538,25 @@ mod tests {
         assert!(check(&[service(3, 4, original), service(5, 6, coin(4, 1))]).is_err());
         assert!(check(&[admission, retained, service(6, 7, coin(5, 1))]).is_err());
         assert!(check(&[admission, line(7, coin(4, 1), Leg::Refund, 1)]).is_err());
+    }
+
+    #[test]
+    fn poster_and_closed_join_cannot_charge_another_presentation_after_a_refund() {
+        let original = coin(1, 0);
+        for owner in [Owner::Poster, Owner::Prover(coin(30, 2))] {
+            let service = |receipt, spend, input| Line {
+                owner,
+                reference: Reference::Service(at(receipt).carrier_transaction),
+                ..line(spend, input, Leg::ServiceFee, 1)
+            };
+            let admission = service(1, 2, original);
+            let refund = Line { owner, ..line(3, coin(2, 1), Leg::Refund, 2) };
+            let retention = service(4, 5, coin(3, 1));
+            let check = |lines: &[Line]| check_fixed_units(original, lines, false);
+            check(&[admission, refund, retention]).unwrap();
+            assert!(check(&[admission, refund, service(1, 5, coin(3, 1))]).is_err());
+            assert!(check(&[refund, retention, service(6, 7, coin(5, 1))]).is_err());
+        }
     }
 
     #[test]

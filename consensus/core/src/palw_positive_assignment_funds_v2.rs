@@ -339,6 +339,50 @@ pub(crate) fn matches_join_funding_body_v2(
     crate::palw_positive_funding_relay_v2::canonical_equal(&(2u16, 1u16, 13u8, &funds.consent, &funds.payer_signature), body)
 }
 
+pub(crate) fn matches_poster_open_v2(
+    a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    f: &AssignmentFundingRow,
+) -> bool {
+    f.assignment == a.id()
+        && f.funding_origin == a.origin
+        && f.reservation == a.reservation
+        && f.liability == a.liability
+        && f.authorization == a.bundle.funding
+}
+
+// Validated receipts use the original carrier for admission and a
+// distinct carrier for retention. A new outpoint or ordinal is not a unit.
+pub(crate) fn record_fixed_service_v2(seen: &mut [bool; 2], original: NativeOutpoint, receipt: NativeHash64) -> bool {
+    !std::mem::replace(&mut seen[usize::from(receipt != original.transaction)], true)
+}
+
+// A and every J pay the initial source worker for fixed material.
+// The successful inference payout is a separate bond-based entitlement.
+pub(crate) fn fixed_service_provider_v2(
+    a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    worker: &misaka_palw_positive_contract::assignment::rows::AssignmentRoleRow,
+) -> Option<(misaka_palw_positive_contract::identity::PrincipalId, Digest)> {
+    use misaka_palw_positive_contract::assignment::{AssignmentRoleV2, rows::AssignmentRoleAuthorizationV2};
+    if worker.assignment != a.id()
+        || worker.role != AssignmentRoleV2::Worker
+        || worker.bond != a.bundle.terms.worker
+        || worker.retired
+        || worker.authorization != AssignmentRoleAuthorizationV2::Initial
+        || worker.key != a.worker_key
+        || worker.origin != a.origin
+        || worker.lease != a.reservation
+        || worker.admission != a.admission_material
+        || worker.bundle != a.bundle.id()
+        || worker.funding.is_some()
+    {
+        return None;
+    }
+    Some((
+        misaka_palw_positive_contract::identity::principal(&worker.key),
+        Digest(kaspa_hashes::blake2b_512_address_payload(&worker.key).as_bytes()),
+    ))
+}
+
 /// Common to the close census, live Case and cold restore. A separate payer
 /// row is insufficient unless the actual role owns this lease and coin.
 pub(crate) fn check_join_owner_v2(

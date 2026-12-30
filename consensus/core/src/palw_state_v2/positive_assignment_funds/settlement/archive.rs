@@ -513,6 +513,9 @@ impl AssignmentControlBoundaryV2 {
             if matches!(row.funding, AssignmentSettlementFundingV2::Prover(_)) {
                 let aux = &prefix.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
                 crate::palw_positive_rows_v2::restore::check_replayed_join_service_v2(aux, &row).map_err(|_| mismatch())?;
+            } else if row.leg == Leg::ServiceFee {
+                let aux = &prefix.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
+                crate::palw_positive_rows_v2::restore::check_replayed_poster_service_v2(aux, &row).map_err(|_| mismatch())?;
             }
             if row.leg == Leg::WorkerPayment {
                 let recipient = crate::palw_state_v2::positive_assignment_certification::worker_recipient_at_result_v2(

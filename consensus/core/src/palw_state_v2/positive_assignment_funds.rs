@@ -273,10 +273,14 @@ impl TransitionBuilder<'_> {
 
     fn next_assignment_settlement_ordinal_v2(
         &mut self,
-        id: AssignmentId,
-        leg: AssignmentSettlementLegV2,
-        party: misaka_palw_positive_contract::identity::PrincipalId,
+        funds: &AssignmentFundingRow,
+        due: &AssignmentAuthorizedDueV2,
+        origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
     ) -> Result<u64, PalwStateV2Error> {
+        use crate::palw_positive_assignment_funds_v2::record_fixed_service_v2;
+        let (id, leg, party) = (funds.assignment, due.kind, due.party);
+        let mut units = [false; 2];
+        let (mut previous, mut paying) = (0u64, due.amount);
         if self.native_writers_tracking_v1() {
             let mut quote = native_writers::NativeWriteQuoteV1::new("Assignment settlement ordinal prefix keys");
             quote.exact::<u8>(2 * 142)?;
@@ -298,6 +302,15 @@ impl TransitionBuilder<'_> {
             if row.assignment != id || row.leg != leg || row.party != party {
                 return Err(refused("different settlement sequence"));
             }
+            // The ordinal spans A and all J. Reuse this scan to reconcile
+            // A alone, including earlier outputs of the current carrier.
+            if leg == AssignmentSettlementLegV2::ServiceFee && row.funding == AssignmentSettlementFundingV2::Poster {
+                if !record_fixed_service_v2(&mut units, funds.original_outpoint, row.receipt.origin.carrier_transaction) {
+                    return Err(refused("repeated fixed service in poster history"));
+                }
+                let total = if row.origin == origin { &mut paying } else { &mut previous };
+                *total = total.checked_add(row.amount).ok_or_else(|| refused("poster service sum overflow"))?;
+            }
             next = next.max(row.ordinal.checked_add(1).ok_or_else(|| refused("settlement ordinal exhausted"))?);
             count = count.checked_add(1).ok_or_else(|| refused("settlement count exhausted"))?;
         }
@@ -305,6 +318,13 @@ impl TransitionBuilder<'_> {
         // The canonical keys are unique, so count == max + 1 excludes holes.
         if count != next {
             return Err(refused("missing settlement predecessor"));
+        }
+        if leg == AssignmentSettlementLegV2::ServiceFee
+            && (previous != funds.fee.paid
+                || paying > funds.earned_service_due
+                || !record_fixed_service_v2(&mut units, funds.original_outpoint, due.receipt.origin.carrier_transaction))
+        {
+            return Err(refused("poster service already paid or inconsistent with the selected fee balance"));
         }
         Ok(next)
     }
@@ -366,7 +386,7 @@ impl TransitionBuilder<'_> {
                     due.amount,
                     ctx.daa_score,
                 )?;
-                let ordinal = self.next_assignment_settlement_ordinal_v2(id, due.kind, due.party)?;
+                let ordinal = self.next_assignment_settlement_ordinal_v2(&plan.old, due, origin)?;
                 let row = AssignmentSettlementRow {
                     assignment: id,
                     funding: AssignmentSettlementFundingV2::Poster,
@@ -411,7 +431,7 @@ impl TransitionBuilder<'_> {
 // different person. Retirement never transfers a completed unit to the
 // successor. Role and signature authentication remain the journal owner's job.
 pub(super) fn fixed_provider(aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>, assignment: AssignmentId) -> Option<(PrincipalId, Digest)> {
-    use misaka_palw_positive_contract::assignment::{AssignmentRoleV2, rows::AssignmentRoleAuthorizationV2};
+    use misaka_palw_positive_contract::assignment::AssignmentRoleV2;
     let read = |key: NativeRowKey| {
         let key = (KERNEL_AUX_TABLE, key.encode());
         Some(NativeRowValue::decode(&key.1, aux.get(&key)?).ok()?.body)
@@ -419,20 +439,7 @@ pub(super) fn fixed_provider(aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>, assignment:
     let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(assignment))? else { return None };
     let key = NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Worker, bond: a.bundle.terms.worker };
     let NativeRowBody::AssignmentRole(worker) = read(key)? else { return None };
-    if worker.authorization != AssignmentRoleAuthorizationV2::Initial
-        || worker.key != a.worker_key
-        || worker.origin != a.origin
-        || worker.lease != a.reservation
-        || worker.admission != a.admission_material
-        || worker.bundle != a.bundle.id()
-        || worker.funding.is_some()
-    {
-        return None;
-    }
-    Some((
-        misaka_palw_positive_contract::identity::principal(&worker.key),
-        Digest(kaspa_hashes::blake2b_512_address_payload(&worker.key).as_bytes()),
-    ))
+    crate::palw_positive_assignment_funds_v2::fixed_service_provider_v2(&a, &worker)
 }
 
 /// Validate the original payer and role on every selected J reference.

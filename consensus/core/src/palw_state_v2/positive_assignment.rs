@@ -81,13 +81,7 @@ pub(super) fn eligible_role_key_v2(
     bond.pubkey.as_slice().try_into().map_err(refusal)
 }
 
-pub(super) fn matches_poster_open_v2(a: &AssignmentRow, f: &AssignmentFundingRow) -> bool {
-    f.assignment == a.id()
-        && f.funding_origin == a.origin
-        && f.reservation == a.reservation
-        && f.liability == a.liability
-        && f.authorization == a.bundle.funding
-}
+pub(super) use crate::palw_positive_assignment_funds_v2::matches_poster_open_v2;
 
 pub(super) fn retains_nonce(accepted: AssignmentNonceV2, current: AssignmentNonceV2) -> bool {
     current.next >= accepted.next && (!current.exhausted || current.next == u64::MAX) && (!accepted.exhausted || current.exhausted)

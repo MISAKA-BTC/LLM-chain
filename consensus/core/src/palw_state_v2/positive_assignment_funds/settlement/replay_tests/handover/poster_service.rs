@@ -50,6 +50,7 @@ fn poster_service_replay_binds_the_original_admission_worker_destination_and_spe
     let (rows, a, _, head) = open();
     let payment = charge(&rows, &a);
     replay(&rows, payment, true);
+    replay(&rows, AssignmentSettlementRow { amount: payment.amount + 1, ..payment }, false);
     let mut missing = rows.clone();
     let first = NativeRowKey::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 };
     missing.remove(&(KERNEL_AUX_TABLE, first.encode())).unwrap();
@@ -178,4 +179,68 @@ fn poster_retention_replay_cannot_charge_a_secondary_open_or_join_admission() {
         payment.receipt = metadata(&mut prefix, &a, head, secondary, &payment);
         replay(&prefix, payment, false);
     }
+}
+
+// This is the writer's existing ordinal scan. Keep a J payment by
+// the same worker in the middle, and reuse the original prefix on undo.
+#[test]
+fn poster_writer_counts_only_its_own_earned_units_before_and_during_a_spend() {
+    let (mut rows, a, _, _) = open();
+    let paid = charge(&rows, &a);
+    let key = NativeRowKey::AssignmentFunding(a.id()).encode();
+    let Body::AssignmentFunding(mut funds) = native(&key, &rows[&(KERNEL_AUX_TABLE, key.clone())]).unwrap() else { panic!() };
+    let at = |n: u8| AcceptedOrigin { accepted_tx_ordinal: u32::from(n), carrier_transaction: NativeHash64([n; 64]), ..a.origin };
+    let retention = AssignmentAuthorizedDueV2 {
+        source_leg: 1,
+        kind: paid.leg,
+        party: paid.party,
+        recipient: paid.recipient,
+        amount: 3,
+        receipt: AcceptedMaterial { origin: at(5), digest: Digest([6; 64]) },
+    };
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0).unwrap();
+    let extras = PalwTransitionExtrasV1::default();
+    let mut builder = TransitionBuilder::new(&parent(PositiveAuxRowsV2::new()), &params, false, false, false, false, &extras);
+    let check = |b: &mut TransitionBuilder<'_>, f: &AssignmentFundingRow, due: &AssignmentAuthorizedDueV2| {
+        b.next_assignment_settlement_ordinal_v2(f, due, at(6))
+    };
+    let original = rows.clone();
+    builder.state.kernel_route.as_mut().unwrap().aux = original.clone();
+    assert_eq!(check(&mut builder, &funds, &retention).unwrap(), 0);
+    let first =
+        AssignmentSettlementRow { amount: 2, once: AcceptedMaterial { origin: paid.origin, digest: Digest([11; 64]) }, ..paid };
+    insert(&mut rows, Body::AssignmentSettlement(first));
+    let other = AssignmentSettlementRow {
+        ordinal: 1,
+        origin: at(4),
+        once: AcceptedMaterial { origin: at(4), digest: Digest([12; 64]) },
+        funding: AssignmentSettlementFundingV2::Prover(a.bundle.terms.prover),
+        ..paid
+    };
+    insert(&mut rows, Body::AssignmentSettlement(other));
+    builder.state.kernel_route.as_mut().unwrap().aux = rows;
+    assert!(check(&mut builder, &funds, &retention).is_err());
+    let fresh = funds.clone();
+    funds.fee.paid = 2;
+    funds.fee.remaining -= 2;
+    funds.earned_service_due -= 2;
+    assert_eq!(check(&mut builder, &funds, &retention).unwrap(), 2);
+    let again = AssignmentAuthorizedDueV2 { receipt: first.receipt, ..retention.clone() };
+    assert!(check(&mut builder, &funds, &again).is_err());
+    let over = AssignmentAuthorizedDueV2 { amount: 4, ..retention.clone() };
+    assert!(check(&mut builder, &funds, &over).is_err());
+    let mut same = original.clone();
+    insert(
+        &mut same,
+        Body::AssignmentSettlement(AssignmentSettlementRow {
+            origin: at(6),
+            once: AcceptedMaterial { origin: at(6), ..first.once },
+            ..first
+        }),
+    );
+    builder.state.kernel_route.as_mut().unwrap().aux = same;
+    assert_eq!(check(&mut builder, &fresh, &retention).unwrap(), 1);
+    assert!(check(&mut builder, &fresh, &over).is_err());
+    builder.state.kernel_route.as_mut().unwrap().aux = original;
+    assert_eq!(check(&mut builder, &fresh, &retention).unwrap(), 0);
 }
