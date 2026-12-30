@@ -2909,3 +2909,15 @@ EVM非搭載の有償チェーンは起動段階に制約がある。consensus/s
 e623360c2e以降のRust差分は19ファイル +1410/−32、回帰8件追加。通貨台帳、DB、署名形式は維持。静的確認はLLMarket Rust 1078、Python 116、TOML 8、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30とTS/TSX 30。既存AGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は共通予算の予約不足で未送信。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代の署名目録・再提示・閉鎖・Full通常受付、R06系5件は外部原資とlotの対応・提供者別全期間履行・失権・全額精算、R05系2件は独立原本配布・審査済みの読取と再計算・独立承認と原因別解除が残る。①は型検査、ビルド、[対象回帰・全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds243)、R19・R63・R66を判定。公開発効、署名、資金操作、配備、pushなし。
+
+<a id="handoff244"></a>
+## 第244回　C口の外部手数料、P2解放履歴と保存中断時の原本復旧
+
+- b813dd82a4・616d16d045。op227の運用者向け positive-source-fee-coin-v2 で、未払Caseと同じ選択親、取込世代、受理履歴、仮想UTXOを再照合。既存のpopulate_selected_fundingからA・C・J、Bond、TB1、GC2、審査、Job、市場の拘束とburnを確認。未成熟coinbaseと未確定払出しを除外。取得不能を別の候補が使える根拠にしない。SDKは元の署名形式でサイズ、支払者、手数料、釣銭を見積もり、準備前後に同じ現物を照合する。対象は `source_fee_requires_native_value_and_the_full_unanchored_coinbase_age`、`source_fee_never_borrows_reserved_principal_or_the_amount_owed_as_burn`、`source_fee_exclusion_and_unavailable_are_distinct_and_pin_the_full_publication`、`case_fee_selection_binds_the_sponsor_and_excludes_both_case_points_and_immature_coins`、`case_fee_recheck_requires_the_whole_selected_entry_and_literal_spend`、`case_fee_quote_rejects_dust_change_or_unsigned_only_pricing_without_raising_the_fee`。
+- 57717f5672・3832b86da0。CLIは元支払者の別UTXOを選び、元の返金期限に必要な保管余裕を加え、登録・入金の両期限を現行規則内で制限。再開は元の入力と登録に固定する。SDKとmempoolの最低手数料・少額出力計算を共通化し、乗算を広幅化。料率、署名形式、市場例外とDB形式は維持。対象は `source_fee_preview_requires_a_finite_cap_or_the_original_coin_and_never_both`、`payer_relay_window_keeps_the_original_refund_and_bounds_both_admission_clocks`、`relay_costs_preserve_the_signed_native_dust_boundary_and_full_width_fee_cap`。
+- 7dfbec8a54。C1後に不利裁定を受けたP2の署名済み席を、再適用後・撤回前に元登録、lot、役務ポインタと共同残高の解放差分に照合。対象は `archived_release_returns_only_the_signers_uncollected_principal_to_shared_capacity`、`exhausted_signed_position_unlinks_without_releasing_a_transferred_g14_lot_twice`。
+- 79d99c886e。独立復旧の起動時審査で、保存意図だけ残る場合や部分書込みの場合も選択済みCourt障害原本を補完。承認済みの内容と一致しない場合は保留。停止を解除しない。対象は `cold_fault_reacquisition_requires_the_pinned_original_and_unchanged_predecessor_intent`、`cold_fault_completion_waits_for_the_selected_receipts_own_acceptance_block`。
+
+0f5c042cdb以降はRust 25ファイル +1713/−130、追加回帰13件。静的確認はLLMarket Rust 1086、Python 116、TOML 8、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30とTS/TSX 30。AGENTS.mdの既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予約額不足で未送信。EVM非搭載の有償PQ登録には引き続き[第243回](#handoff243)の制約がある。通常売買にEVM口座やGasは要求しない。
+
+[99行](t13-implementation-finish92.md)の判定は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代の署名目録・再提示・閉鎖・Full通常受付と無人署名・提出、R06系5件は外部原資とlotの対応・提供者別全期間履行・失権・全額精算、R05系2件は独立原本と承認、審査済みの読取・再計算器と原因別解除が残る。①は型検査、ビルド、[対象回帰・全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds244)、R19・R63・R66を判定。署名・実資金操作・配備・push・公開発効なし。
