@@ -242,6 +242,16 @@ pub struct AssignmentCaseFeeScheduleV2 {
     pub per_record_byte: u64,
     pub capital_per_retained_byte: u64,
 }
+
+/// Components of one service quote. No recipient or right to spend is implied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaseServiceCostsV2 {
+    pub admission: u64,
+    pub record: u64,
+    pub relations: u64,
+    pub total: u64,
+}
+
 impl AssignmentCaseFeeScheduleV2 {
     pub fn id(&self) -> Digest {
         hash(b"misaka/positive/assignment-case-fee-schedule/v2/r1", self)
@@ -282,12 +292,21 @@ impl AssignmentCaseFeeScheduleV2 {
     /// Use the same tariff for the all-attempt reservation and the observed
     /// prefix. A measured charge alone never identifies a creditor.
     pub(crate) fn case_service_due(&self, relations: u64, record_bytes: u64) -> Result<u64, AssignmentResourceErrorV2> {
+        Ok(self.case_service_costs(relations, record_bytes)?.total)
+    }
+
+    pub(crate) fn case_service_costs(
+        &self,
+        relations: u64,
+        record_bytes: u64,
+    ) -> Result<CaseServiceCostsV2, AssignmentResourceErrorV2> {
+        use AssignmentResourceErrorV2::Budget;
         self.validate()?;
-        self.per_checked_relation
-            .checked_mul(relations)
-            .and_then(|n| self.per_record_byte.checked_mul(record_bytes).and_then(|x| n.checked_add(x)))
-            .and_then(|n| n.checked_add(self.admission))
-            .ok_or(AssignmentResourceErrorV2::Budget)
+        let admission = self.admission;
+        let relations = self.per_checked_relation.checked_mul(relations).ok_or(Budget)?;
+        let record = self.per_record_byte.checked_mul(record_bytes).ok_or(Budget)?;
+        let total = relations.checked_add(record).and_then(|n| n.checked_add(admission)).ok_or(Budget)?;
+        Ok(CaseServiceCostsV2 { admission, record, relations, total })
     }
 
     pub fn quote(

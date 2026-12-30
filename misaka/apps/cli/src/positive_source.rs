@@ -13,7 +13,7 @@ use misaka_palw_sdk::{
 };
 use serde_json::{Value, json};
 
-fn document(network: &str, report: Observation, amounts_only: bool) -> Result<Value, CliError> {
+fn document(network: &str, report: Observation, amounts_only: bool, service_costs: bool) -> Result<Value, CliError> {
     let q = report.query;
     let mut doc = json!({
         "kind":"positive-source-payment-v2","version":2,"network":network,"genesis":report.genesis,
@@ -57,6 +57,12 @@ fn document(network: &str, report: Observation, amounts_only: bool) -> Result<Va
             "unassigned": amounts.unassigned, "surplus": basis.surplus,
             "originalLocked": basis.original_locked, "currentLocked": basis.current_locked
         });
+        if service_costs {
+            let costs = amounts.service_costs;
+            doc["details"]["serviceCosts"] = json!({
+                "admission":costs.admission, "record":costs.record, "relations":costs.relations
+            });
+        }
     }
     fn decimal(v: &mut Value) {
         match v {
@@ -102,6 +108,14 @@ fn summary(d: &Value) -> String {
             text(&a["unassigned"])
         );
     }
+    if let Some(c) = x.get("serviceCosts") {
+        out += &format!(
+            "Within unassigned cost · admission {} · record {} · relations {} sompi\n",
+            text(&c["admission"]),
+            text(&c["record"]),
+            text(&c["relations"])
+        );
+    }
     if d["status"] == "paid" {
         let o = &x["delivery"]["output"];
         out += &format!("Historical output {}:{}\n", text(&o["transactionId"]), text(&o["index"]));
@@ -110,7 +124,15 @@ fn summary(d: &Value) -> String {
     out
 }
 
-pub(crate) async fn read(ctx: &Ctx, request: Hash64, result: Hash64, unit: u64, json: bool, amounts_only: bool) -> CliResult {
+pub(crate) async fn read(
+    ctx: &Ctx,
+    request: Hash64,
+    result: Hash64,
+    unit: u64,
+    json: bool,
+    amounts_only: bool,
+    service_costs: bool,
+) -> CliResult {
     if request == Hash64::default() || result == Hash64::default() {
         return Err(CliError::generic("enter the accepted source RequestId and ResultId"));
     }
@@ -136,7 +158,7 @@ pub(crate) async fn read(ctx: &Ctx, request: Hash64, result: Hash64, unit: u64, 
         {
             return Err(changed());
         }
-        document(&ctx.network, observation, amounts_only)
+        document(&ctx.network, observation, amounts_only, service_costs)
     }
     .await;
     let _ = client.disconnect().await;
@@ -156,6 +178,7 @@ mod tests {
             "devnet-1",
             Observation::derive(h(4), q, Err(kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Missing)),
             false,
+            true,
         )
         .unwrap();
         assert_eq!(d["reason"], "missingOriginal");
@@ -165,6 +188,8 @@ mod tests {
         let result = q.result.to_string();
         let args = ["misaka", "palw", "positive-source-payment", "--request", &request, "--result", &result, "--unit", "0"];
         assert!(crate::Cli::try_parse_from(args).is_ok());
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--service-costs"])).is_ok());
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--service-costs", "--amounts-only"])).is_err());
         assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--amounts-only"])).is_ok());
         assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--key-file", "unused"])).is_err());
     }

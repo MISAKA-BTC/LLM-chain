@@ -195,8 +195,26 @@ impl Selected {
             Charge::Paid { .. } => b.paid,
         };
         let amounts = b.reprice(self.schedule, &self.close).ok_or_else(bad)?;
+        // Each op12 writes one output per paid unit, then the continuation.
+        // Count disjoint spends only. The original deposit index is unrelated.
+        let current = self.current.ok_or_else(bad)?;
+        let mut minimum_units = if current == self.original { 0 } else { u64::from(current.index) };
+        if let Charge::Paid { debit, output, .. } = self.charge {
+            if output.transaction_id != current.transaction_id {
+                minimum_units += u64::from(output.index) + 1;
+            } else if output.index >= current.index || (debit == self.original && minimum_units != b.paid.units) {
+                return Err(bad());
+            }
+            if debit != self.original {
+                if debit.index == 0 || debit.transaction_id == current.transaction_id || debit.transaction_id == output.transaction_id
+                {
+                    return Err(bad());
+                }
+                minimum_units += u64::from(debit.index);
+            }
+        }
         if !b.includes_unit(group)
-            || self.current.is_none()
+            || minimum_units > b.paid.units
             || (amounts.unit, amounts.reserved, amounts.unpaid, amounts.paid, amounts.fee_remaining)
                 != (self.unit_amount, self.reserved, self.unpaid, self.paid, self.fee_remaining)
         {
@@ -581,6 +599,8 @@ mod tests {
         s.check().unwrap();
         let a = s.accounting().unwrap();
         assert_eq!((a.source_limit, a.service_limit, a.unassigned), (84, 87, 77));
+        let costs = a.service_costs;
+        assert_eq!((costs.admission, costs.record, costs.relations, costs.total), (7, 60, 10, 77));
         let Charge::Paid { duty, response, .. } = s.charge else { unreachable!() };
         let mut prior = s;
         prior.charge = Charge::Unpaid { duty, response };
@@ -600,6 +620,29 @@ mod tests {
         prior.check().unwrap();
         assert_eq!(prior.accounting().unwrap().unassigned, 77);
         assert_eq!(s.accounting().unwrap(), a);
+    }
+
+    #[test]
+    fn distinct_payment_outputs_and_continuations_fit_the_selected_paid_unit_count() {
+        let mut s = priced();
+        s.check().unwrap();
+        // Two paid units cannot fund two outputs in a prior transaction
+        // and a third in the current one, even at identical total cost.
+        s.current = Some(TransactionOutpoint::new(h(20), 1));
+        assert!(s.check().is_err());
+        let Charge::Paid { ref mut output, .. } = s.charge else { unreachable!() };
+        output.index = 0;
+        s.check().unwrap();
+        let Charge::Paid { ref mut debit, .. } = s.charge else { unreachable!() };
+        *debit = TransactionOutpoint::new(h(21), 1);
+        assert!(s.check().is_err());
+        s.current = Some(TransactionOutpoint::new(h(6), 1));
+        s.check().unwrap();
+        let Charge::Paid { ref mut debit, .. } = s.charge else { unreachable!() };
+        *debit = s.original;
+        assert!(s.check().is_err());
+        s.current = Some(TransactionOutpoint::new(h(6), 3));
+        assert!(s.check().is_err());
     }
 
     #[test]

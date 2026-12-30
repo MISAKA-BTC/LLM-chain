@@ -158,6 +158,8 @@ pub struct SourceAmountsV2 {
     pub source_limit: u64,
     pub service_limit: u64,
     pub unassigned: u64,
+    /// Breakdown of the same unassigned amount, never an additional debit.
+    pub service_costs: crate::palw_positive_assignment_resources_v2::CaseServiceCostsV2,
     pub reserved: u64,
     pub unpaid: u64,
     pub paid: u64,
@@ -196,7 +198,7 @@ impl PositiveSourceBasisV2 {
         };
         let source_limit = price(self.catalog)?;
         let service_limit = t.case_service_due(self.max_relations, self.max_record_bytes).ok()?;
-        let unassigned = t.case_service_due(close.unassigned_relations, close.unassigned_record_bytes).ok()?;
+        let service_costs = t.case_service_costs(close.unassigned_relations, close.unassigned_record_bytes).ok()?;
         let paid = price(self.paid)?;
         let unpaid = price(self.unpaid)?;
         let reserved = price(self.reserved)?;
@@ -210,7 +212,8 @@ impl PositiveSourceBasisV2 {
         Some(SourceAmountsV2 {
             source_limit,
             service_limit,
-            unassigned,
+            unassigned: service_costs.total,
+            service_costs,
             paid,
             unpaid,
             reserved,
