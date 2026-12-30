@@ -459,7 +459,7 @@ impl Guard {
         self.reviewing(Progress::Originals);
         let (target, export) = approved.check(self, input)?;
         self.reviewing(Progress::PaymentBinding);
-        paid.preflight(self, target, export.block)?;
+        paid.preflight(self, target, (&export).into())?;
         Ok(ReviewInputs { approved, originals, target, export, paid })
     }
 

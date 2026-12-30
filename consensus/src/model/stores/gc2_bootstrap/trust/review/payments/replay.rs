@@ -153,7 +153,7 @@ pub(in super::super) struct Replay<'a> {
     opening: Opening<'a>,
     old: ManifestV1,
     corrected: ManifestV1,
-    export: Hash64,
+    export: PaymentCut,
     edges: Vec<Gc2ReviewedPaymentEdgeV3>,
     prior: Observed,
     pub(in super::super) prior_root: Hash64,
@@ -197,14 +197,14 @@ impl<'a> Replay<'a> {
             payments: &edges,
             prior_external: self.prior.rows(),
             corrected_external: self.target.rows(),
-            exported_external: (self.corrected.block != self.export).then(|| (self.export, self.installed.rows())),
+            exported_external: (self.corrected.block != self.export.block).then(|| (self.export.block, self.installed.rows())),
         };
         if observed.payments != self.opening.payments
             || observed.prior_external != self.opening.prior_external
             || observed.corrected_external != self.opening.corrected_external
             || observed.exported_external != self.opening.exported_external
             || self.installed.rows()
-                != observed.corrected_external.installed(self.corrected.block, self.export, observed.exported_external)?
+                != observed.corrected_external.installed(self.corrected.block, self.export.block, observed.exported_external)?
         {
             return Err(invalid("native payment openings changed before verification"));
         }
@@ -212,14 +212,14 @@ impl<'a> Replay<'a> {
         Ok(Recomputed {
             key: self.opening.key,
             cut: current,
-            export: self.export,
+            export: self.export.block,
             prior_root: self.prior_root,
             authenticated: self.authenticated,
         })
     }
 
     pub(in super::super) fn installed_rows(&self) -> Inherited<'_> {
-        Inherited::Selected(self.installed.rows(), self.export)
+        Inherited::Selected(self.installed.rows(), self.export.block)
     }
 }
 
@@ -310,7 +310,7 @@ impl<'a> Opening<'a> {
         guard: &Guard,
         target: ManifestV1,
         approved: &Approved<'_>,
-        export: Hash64,
+        export: PaymentCut,
         cut: Publication,
         params: &Params,
         reader: Reader<'_>,
@@ -411,7 +411,7 @@ impl<'a> Opening<'a> {
             opening: self,
             old: guard.manifest,
             corrected: target,
-            export: export.block,
+            export: export.into(),
             edges,
             prior,
             prior_root,
@@ -463,7 +463,7 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
         opening,
         old,
         corrected,
-        export: cut.tip,
+        export: PaymentCut::at(cut.tip),
         edges: edges
             .iter()
             .map(|edge| Gc2ReviewedPaymentEdgeV3 {
@@ -547,7 +547,7 @@ fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_r
                 corrected_external: empty,
                 exported_external: None,
             },
-            export: corrected.block,
+            export: PaymentCut::at(corrected.block),
             edges: vec![],
             prior: empty.exact(&native).unwrap(),
             prior_root: native.state_root(),
@@ -791,7 +791,7 @@ fn detached_export_replays_shared_native_drains_and_empty_edges_without_external
         let prefix = opening.read_displaced_prefix(
             old,
             target,
-            h(7),
+            PaymentCut::at(h(7)),
             |edge| {
                 read_edge(cut, edge, |tip, block| {
                     assert_ne!(block, h(6));
@@ -822,9 +822,9 @@ fn detached_export_replays_shared_native_drains_and_empty_edges_without_external
         let parent = next_drain(drain.iter().copied())?;
         let actual = displaced_edges(cut, cut, old.block, through, &edges, &native, &parent)?;
         let observed = Opening { payments: &actual, ..opening };
-        observed.recompute(old, target, h(7))?;
+        observed.recompute(old, target, PaymentCut::at(h(7)))?;
         let wrong = Opening { key: Binding { commitment: h(30), ..opening.key }, ..observed };
-        assert!(wrong.recompute(old, target, h(7)).is_err());
+        assert!(wrong.recompute(old, target, PaymentCut::at(h(7))).is_err());
         Ok::<_, io::Error>(visited)
     };
     assert_eq!(replay(h(99)).unwrap(), [target.block, h(4), h(5)]);

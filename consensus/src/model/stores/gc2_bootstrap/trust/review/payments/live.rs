@@ -21,11 +21,14 @@ impl<'a> Opening<'a> {
         corrected: ManifestV1,
         roots: ReviewedRoots,
         export_daa: u64,
+        export: PaymentCut,
     ) -> io::Result<Live<'a>> {
+        if roots.export.block != export.block {
+            return Err(invalid("payment heads differ from the archived export"));
+        }
         let reviewed = self.points(old, corrected, roots, export_daa)?;
-        let export = roots.export.block;
         let required = self.recompute(old, corrected, export)?;
-        let rows = self.corrected_external.installed(corrected.block, export, self.exported_external)?;
+        let rows = self.corrected_external.installed(corrected.block, export.block, self.exported_external)?;
         let end = required.checked_sub(1).map(|i| self.payments[i].block).unwrap_or(old.block);
         let suffix = &self.payments[required..];
         let pending = rows.selected_locks(suffix);
@@ -149,8 +152,8 @@ fn recovered_writers_recheck_paid_points_and_only_still_selected_locks_after_reo
         anchor: v2::Prefix { block: target.block, root: h(91) },
         export: v2::Prefix { block: later.block, root: h(93) },
     };
-    assert!(opening.check_archive(old, target, reviewed_fixture(), 17).is_err());
-    let live = opening.check_archive(old, target, reviewed, 17).unwrap();
+    assert!(opening.check_archive(old, target, reviewed_fixture(), 17, PaymentCut::at(later.block)).is_err());
+    let live = opening.check_archive(old, target, reviewed, 17, PaymentCut::at(later.block)).unwrap();
     assert_eq!(live.last_paid, Some(receipt.block));
     assert_eq!(live.index, BTreeMap::from([(later.block, 0)]));
     let read = |id| Ok(locks.iter().find(|row| row.request.id().unwrap() == id).copied());

@@ -224,7 +224,7 @@ impl Archive {
         }
         remediation::retained(old, approved)?;
         let roots = payments::ReviewedRoots::from_approved(approved, &export);
-        let checked = opening.check_archive(old.manifest, target, roots, export.daa)?;
+        let checked = opening.check_archive(old.manifest, target, roots, export.daa, (&export).into())?;
         old.with_drained_writers(|| originals.confirm(old, input, approved))?;
         if let Err(later) = self.payments.set(checked)
             && self.payments.get() != Some(&later)
@@ -344,7 +344,7 @@ impl Guard {
                 (root, clock)
             } else {
                 let (prefix, root, clock) =
-                    opening.replay_protected_prefix(old, target, approved, export.block, cut, params, reader)?;
+                    opening.replay_protected_prefix(old, target, approved, (&export).into(), cut, params, reader)?;
                 rows.push(prefix);
                 confirm_publication(cut, publication(reader)?)?;
                 (root, clock)
