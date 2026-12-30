@@ -501,6 +501,42 @@ impl PalwBondBudgetStateV1 {
         self.bonds.get(&palw_bond_hold_shadow_bond_v1(PalwHoldViewV1::Liability, bond)).map_or(0, |r| r.open_liability_sompi)
     }
 
+    /// Active day and burst views of the same EXEC. After natural expiry
+    /// there is no row. A surviving view must cover the entire reward,
+    /// including when the original Job has moved to its EXEC key.
+    pub(crate) fn unissued_exec_views(
+        &self,
+        claim_id: Hash64,
+        claim: &PalwBudgetClaimRowV1,
+    ) -> Result<[Option<(Hash64, PalwBudgetClaimRowV1)>; 2], PalwBudgetRefusalV1> {
+        let mut views = [None; 2];
+        for (out, view) in views.iter_mut().zip([PalwHoldViewV1::Day, PalwHoldViewV1::Burst]) {
+            let id = palw_bond_hold_shadow_claim_v1(view, &claim_id);
+            let Some(row) = self.claims.get(&id) else { continue };
+            if row.origin != view.origin()
+                || row.bond != palw_bond_hold_shadow_bond_v1(view, &claim.bond)
+                || row.accepted_daa != claim.accepted_daa
+                || row.model.is_some()
+                || row.open
+                || row.live
+                || !row.in_window
+                || row.liability_sompi != 0
+                || row.consumed != PalwBudgetVectorV1::ZERO
+                || row.reserved.claims != claim.reserved.claims
+                || row.reserved.reward_sompi != claim.reserved.reward_sompi
+                || !self.releases.contains(&(row.reuse_not_before, id))
+                || self
+                    .bonds
+                    .get(&row.bond)
+                    .is_none_or(|b| b.latest_release_daa < row.reuse_not_before || b.window.checked_sub(row.reserved).is_none())
+            {
+                return Err(PalwBudgetRefusalV1::BadShrink);
+            }
+            *out = Some((id, *row));
+        }
+        Ok(views)
+    }
+
     /// **Follow a same-block shrink or a block-unit transfer into the shadows** (riders re-attribute their lead's block and escrow in
     /// the acceptance block; the riders' own reservations write their own shadows). Only ever lowers a shadow, never below zero.
     pub(super) fn shrink_hold_shadows_v1(&mut self, claim_id: &Hash64, freed: &PalwBudgetVectorV1, j: &mut Vec<PalwBudgetWriteV1>) {

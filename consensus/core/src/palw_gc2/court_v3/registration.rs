@@ -112,11 +112,21 @@ pub(crate) const RESPONSE_HISTORY_BYTES: u64 =
 // settlement start or profile progress bound joining the two clocks.
 // A signed amount alone must not authorize that combined contract.
 // Generic accounting can still read and itemize Assignment receivables.
-fn check_settlement_clocks(sources: &[Source]) -> io::Result<()> {
+fn check_settlement_bindings(sources: &[Source]) -> io::Result<()> {
     if sources.iter().any(|s| s.asset == settlement::Asset::Assignment) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "GC2CRT03 lacks a bound from the Court lock to the Assignment settlement start",
+        ));
+    }
+    // The EXEC reservation has its own one-time allowance return. It
+    // cannot authenticate an external issued coin. GC2CRT03 has no
+    // opening for the original outpoint, success lock and maturity cut,
+    // so a signed arithmetic split cannot be accepted as a real burn.
+    if sources.iter().any(|s| s.asset == settlement::Asset::IssuedSuccess) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "GC2CRT03 lacks the original issued reward outpoint and maturity binding",
         ));
     }
     Ok(())
@@ -201,7 +211,7 @@ impl Contract {
             return Err(invalid());
         }
         self.failure.check(&self.sources)?;
-        check_settlement_clocks(&self.sources)?;
+        check_settlement_bindings(&self.sources)?;
         self.notice.maximum(a.max_notice_bytes)?;
         self.calendar.check(&self.reservations)?;
         history_cover(l, &self.reservations)?;
@@ -419,11 +429,35 @@ mod tests {
             recipient: h(4), refund: h(5), burn: h(6), cap: 12,
         };
         let assignment = Source { id: h(7), asset: Asset::Assignment, ..service };
-        check_settlement_clocks(&[service]).unwrap();
-        assert!(check_settlement_clocks(&[service, assignment]).is_err());
+        check_settlement_bindings(&[service]).unwrap();
+        assert!(check_settlement_bindings(&[service, assignment]).is_err());
         let credit = assignment.close(Prior { paid: 4, ..Default::default() }).unwrap();
         assert_eq!(credit.refund_credit, 6);
         assert_eq!(credit.service_credit, 0);
+    }
+
+    #[test]
+    fn signed_success_amount_is_not_an_immature_coin_even_beside_an_equal_allowance() {
+        use settlement::{Asset, Prior};
+        let h = Hash64::from_u64_word;
+        let slot = Source {
+            id: h(1), owner: h(2), currency: h(3), asset: Asset::Unissued, opening: 10,
+            recipient: h(4), refund: h(5), burn: h(6), cap: 12,
+        };
+        let coin = Source { id: h(7), asset: Asset::IssuedSuccess, ..slot };
+        let plan = Plan { variants: std::array::from_fn(|_| vec![slot, coin]) };
+        plan.check(&[slot, coin]).unwrap();
+        // Keep the historical accounting projection readable. No UTXO
+        // permission follows from the source id, amount or owner.
+        let release = slot.close(Prior::default()).unwrap();
+        assert_eq!((release.release_allowance, release.burn), (10, 0));
+        let debit = coin.close(Prior { burned: 3, ..Default::default() }).unwrap();
+        assert_eq!((debit.release_allowance, debit.burn), (0, 7));
+        check_settlement_bindings(&[slot]).unwrap();
+        for variant in &plan.variants {
+            assert!(check_settlement_bindings(variant).is_err());
+        }
+        assert!(check_settlement_bindings(&[coin]).is_err());
     }
 
     #[test]

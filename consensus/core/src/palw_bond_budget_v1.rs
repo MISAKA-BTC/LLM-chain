@@ -3532,6 +3532,9 @@ impl PalwBondBudgetStateV1 {
         }
         let released = claim.reserved.reward_sompi;
         if !claim.live && released == 0 { return Ok(0); }
+        // Both expiry and a Court return must validate the short windows
+        // before the first write. A clamped shrink could leave a partial debit.
+        self.unissued_exec_views(*key, &claim)?;
         let freed = PalwBudgetVectorV1 { reward_sompi: released, ..PalwBudgetVectorV1::ZERO };
         let mut bond = self.bonds.get(&claim.bond).copied().unwrap_or_default();
         if claim.in_window {

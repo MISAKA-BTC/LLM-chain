@@ -93,6 +93,12 @@ fn active(
     {
         return Err(invalid());
     }
+    if expected == 0 || expired {
+        // The original DAA expiry can leave the closed main claim in
+        // its long window. A surviving short view still owes the same
+        // accounting until its own release, even after the Court cut.
+        state.bond_budget().ok_or_else(invalid)?.unissued_exec_views(reservation, held).map_err(|_| invalid())?;
+    }
     if expired {
         // A plain EXEC deadline closes the claim without shrinking the
         // remaining window. A prior Court return or deferred expiry did shrink it.
@@ -145,8 +151,10 @@ pub(super) fn check(state: &State, claim: Hash64, reservation: Hash64, slot: Moe
 pub(super) fn check_return(state: &State, reservation: Hash64, amount: u64, tail: &[Entry]) -> io::Result<()> {
     let book = state.bond_budget().ok_or_else(invalid)?;
     let after = book.claim_row(&reservation).ok_or_else(invalid)?;
-    let mut before = *after;
-    before.reserved.reward_sompi = amount;
+    if amount == 0 || after.reserved.reward_sompi != 0 {
+        return Err(invalid());
+    }
+    let views = book.unissued_exec_views(reservation, after).map_err(|_| invalid())?;
     // Use adjacent operation rows, not the block's aggregate balance:
     // another failure can use the same bond or model later in the block.
     let mut tail = tail.iter();
@@ -164,34 +172,45 @@ pub(super) fn check_return(state: &State, reservation: Hash64, amount: u64, tail
             return Err(invalid());
         }
     }
-    if after.in_window {
-        let Some(Entry::BondBudgetRow { table: PALW_BUDGET_TABLE_BONDS_V1, key, old: Some(old), new: Some(new) }) = tail.next() else {
+    // The writer always emits the main pair, then each surviving
+    // short window in order. Their aggregate rows may be shared with
+    // other Jobs, but this return can change only one reward dimension.
+    for (id, row) in std::iter::once((reservation, *after)).chain(views.into_iter().flatten()) {
+        if row.in_window {
+            let Some(Entry::BondBudgetRow { table: PALW_BUDGET_TABLE_BONDS_V1, key, old: Some(old), new: Some(new) }) = tail.next()
+            else {
+                return Err(invalid());
+            };
+            let mut expected: PalwBudgetBondRowV1 = borsh::from_slice(old)?;
+            expected.window.reward_sompi = expected.window.reward_sompi.checked_sub(amount).ok_or_else(invalid)?;
+            if borsh::from_slice::<crate::palw_state_v2::PalwBondKeyV2>(key)? != row.bond
+                || borsh::from_slice::<PalwBudgetBondRowV1>(new)? != expected
+                || expected.window.checked_sub(row.reserved).is_none()
+            {
+                return Err(invalid());
+            }
+        }
+        let Some(Entry::BondBudgetRow { table: PALW_BUDGET_TABLE_CLAIMS_V1, key, old: Some(old), new: Some(new) }) = tail.next()
+        else {
             return Err(invalid());
         };
-        let mut expected: PalwBudgetBondRowV1 = borsh::from_slice(old)?;
-        expected.window.reward_sompi = expected.window.reward_sompi.checked_sub(amount).ok_or_else(invalid)?;
-        if borsh::from_slice::<crate::palw_state_v2::PalwBondKeyV2>(key)? != after.bond
-            || borsh::from_slice::<PalwBudgetBondRowV1>(new)? != expected
+        let mut before = row;
+        before.reserved.reward_sompi = amount;
+        if key.as_slice() != id.as_byte_slice().as_slice()
+            || borsh::from_slice::<PalwBudgetClaimRowV1>(old)? != before
+            || borsh::from_slice::<PalwBudgetClaimRowV1>(new)? != row
         {
             return Err(invalid());
         }
     }
-    let mut seen = false;
     for entry in tail {
-        let Entry::BondBudgetRow { table, key, old, new } = entry else { break };
-        if *table != PALW_BUDGET_TABLE_CLAIMS_V1 || key.as_slice() != reservation.as_byte_slice().as_slice() {
-            continue;
-        }
-        if seen
-            || old.as_deref().map(borsh::from_slice::<PalwBudgetClaimRowV1>).transpose()? != Some(before)
-            || new.as_deref().map(borsh::from_slice::<PalwBudgetClaimRowV1>).transpose()? != Some(*after)
+        let Entry::BondBudgetRow { table, key, .. } = entry else { break };
+        if *table == PALW_BUDGET_TABLE_CLAIMS_V1
+            && (key.as_slice() == reservation.as_byte_slice().as_slice()
+                || views.iter().flatten().any(|(id, _)| key.as_slice() == id.as_byte_slice().as_slice()))
         {
             return Err(invalid());
         }
-        seen = true;
-    }
-    if !seen {
-        return Err(invalid());
     }
     Ok(())
 }
@@ -350,6 +369,104 @@ mod tests {
         let rows: Vec<_> = writes.into_iter().map(Entry::from).collect();
         check_return(&state, id, amount, &rows).unwrap();
         assert!(check_return(&state, id, amount, &rows[1..]).is_err());
+    }
+
+    #[test]
+    fn court_return_requires_both_live_short_windows_and_keeps_their_original_expiries() {
+        use crate::palw_bond_budget_v1::{PalwHoldViewV1, palw_bond_hold_shadow_claim_v1};
+        let (_, _, mut ready, subject) = fixture(u64::MAX);
+        let id = subject.source.reservation;
+        let book = ready.bond_budget.as_mut().unwrap();
+        let original = book.clone();
+        let amount = original.claims[&id].reserved.reward_sompi;
+        let mut journal = Vec::new();
+        assert_eq!(book.return_unissued_exec_reward(&id, &mut journal), Ok(amount));
+        let rows: Vec<_> = journal.iter().cloned().map(Entry::from).collect();
+        check_return(&ready, id, amount, &rows).unwrap();
+
+        for view in [PalwHoldViewV1::Day, PalwHoldViewV1::Burst] {
+            let k = palw_bond_hold_shadow_claim_v1(view, &id);
+            let mut expected = original.claims[&k];
+            assert_eq!(expected.reserved.reward_sompi, amount);
+            expected.reserved.reward_sompi = 0;
+            assert_eq!(ready.bond_budget().unwrap().claims[&k], expected);
+            let index = rows
+                .iter()
+                .position(|e| {
+                    matches!(e,
+                        Entry::BondBudgetRow { table: PALW_BUDGET_TABLE_CLAIMS_V1, key, .. }
+                            if key.as_slice() == k.as_byte_slice().as_slice()
+                    )
+                })
+                .unwrap();
+            let mut missing = rows.clone();
+            missing.drain(index - 1..=index);
+            assert!(check_return(&ready, id, amount, &missing).is_err());
+            let mut swapped = rows.clone();
+            swapped.swap(index - 1, index);
+            assert!(check_return(&ready, id, amount, &swapped).is_err());
+            let mut altered = rows.clone();
+            let Entry::BondBudgetRow { old: Some(bytes), .. } = &mut altered[index] else { panic!() };
+            let mut old = original.claims[&k];
+            old.reuse_not_before += 1;
+            *bytes = borsh::to_vec(&old).unwrap();
+            assert!(check_return(&ready, id, amount, &altered).is_err());
+
+            // A partial short-window debit must not be clamped down after
+            // the main debit or an earlier shadow has already been written.
+            for damage in 0..3 {
+                let mut corrupt = original.clone();
+                match damage {
+                    0 => corrupt.bonds.get_mut(&expected.bond).unwrap().window.reward_sompi = amount - 1,
+                    1 => corrupt.claims.get_mut(&k).unwrap().reserved.reward_sompi = amount - 1,
+                    _ => assert!(corrupt.releases.remove(&(expected.reuse_not_before, k))),
+                }
+                let before = corrupt.clone();
+                let mut writes = Vec::new();
+                assert!(corrupt.return_unissued_exec_reward(&id, &mut writes).is_err());
+                assert_eq!(before, corrupt);
+                assert!(corrupt.expire_unawarded_exec_reward(&id, &mut writes).is_err());
+                assert_eq!(before, corrupt);
+                assert!(writes.is_empty());
+            }
+        }
+        let book = ready.bond_budget.as_mut().unwrap();
+        for e in journal.iter().rev() {
+            let crate::palw_bond_budget_v1::PalwBudgetWriteV1::Row { table, key, old, new } = e else { panic!() };
+            book.apply_row(*table, key, old, new, true).unwrap();
+        }
+        assert_eq!(*book, original);
+        let mut replay = Vec::new();
+        assert_eq!(book.return_unissued_exec_reward(&id, &mut replay), Ok(amount));
+        assert_eq!(replay, journal);
+    }
+
+    #[test]
+    fn later_exec_expiry_cannot_restore_a_failed_reward_in_a_surviving_short_window() {
+        use crate::palw_bond_budget_v1::{PalwHoldViewV1, palw_bond_hold_shadow_claim_v1};
+        let (_, _, mut state, subject) = fixture(u64::MAX);
+        let (claim, id) = (subject.source.claim, subject.source.reservation);
+        let book = state.bond_budget.as_mut().unwrap();
+        let slot =
+            first_slot(subject.class, book.claims[&id].bond, &crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1());
+        let end = slot.quote.deadline + 1;
+        let day = palw_bond_hold_shadow_claim_v1(PalwHoldViewV1::Day, &id);
+        let due = book.claims[&day].reuse_not_before;
+        assert!(due > end);
+        assert_eq!(book.return_unissued_exec_reward(&id, &mut vec![]), Ok(slot.quote.limits.max_reward));
+        book.release_due(end, &mut vec![]);
+        assert!(!check(&state, claim, id, slot, 12, end).unwrap());
+        let book = state.bond_budget.as_mut().unwrap();
+        let bond = book.claims[&day].bond;
+        book.claims.get_mut(&day).unwrap().reserved.reward_sompi = 1;
+        book.bonds.get_mut(&bond).unwrap().window.reward_sompi += 1;
+        assert!(check(&state, claim, id, slot, 12, end).is_err());
+        let book = state.bond_budget.as_mut().unwrap();
+        book.claims.get_mut(&day).unwrap().reserved.reward_sompi = 0;
+        book.bonds.get_mut(&bond).unwrap().window.reward_sompi -= 1;
+        book.release_due(due, &mut vec![]);
+        assert!(!book.claims.contains_key(&day));
+        assert!(!check(&state, claim, id, slot, 12, due).unwrap());
     }
 
     #[test]
