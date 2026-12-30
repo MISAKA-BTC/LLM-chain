@@ -79,6 +79,15 @@ impl PaymentCandidate {
     }
 }
 
+// A transport position, never a generated service receipt.
+struct Position {
+    accepting_block: Hash64,
+    transaction: Hash64,
+    accepted_daa: u64,
+    accepted_blue_score: u64,
+    tx_ordinal: u32,
+}
+
 // Compare just the first selected edge. Later pages may have grown by
 // the second RPC. The chained ID root alone does not commit to order.
 async fn locate(
@@ -86,7 +95,7 @@ async fn locate(
     params: &Params,
     parent_tip: Hash64,
     selected: &Selected,
-    r: Receipt,
+    r: &Position,
 ) -> io::Result<(Hash64, Hash64, Option<u32>)> {
     let raw = client.get_block(r.accepting_block, false).await.map_err(|_| held())?;
     let h = Header::try_from(&raw.header).map_err(|_| held())?;
@@ -97,9 +106,7 @@ async fn locate(
         || h.hash != info.hash
         || h.daa_score != r.accepted_daa
         || h.blue_score != r.accepted_blue_score
-        || r.event_ordinal != 0
         || r.tx_ordinal == 0
-        || r.digest != r.transaction
     {
         return Err(held());
     }
@@ -157,6 +164,37 @@ async fn locate(
     Ok((carrier, signed, None))
 }
 
+async fn accepted_carrier<T>(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    report: &Observation,
+    s: &Selected,
+    r: &Position,
+    inspect: impl FnOnce(Hash64, &Transaction) -> io::Result<T>,
+) -> io::Result<(Hash64, Option<u32>, T)> {
+    let (carrier, signed, ordered_carrier_index) = locate(client, params, report.query.selected_parent, s, r).await?;
+    {
+        let raw = client.get_block(carrier, true).await.map_err(|_| held())?;
+        if raw.header.hash != carrier {
+            return Err(held());
+        }
+        let block = Block::try_from(raw).map_err(|_| held())?;
+        verify_accepted_body(&block, carrier).map_err(|_| held())?;
+        let mut matches = block.transactions.iter().enumerate().filter(|(_, tx)| tx.id() == r.transaction);
+        let (index, tx) = matches.next().ok_or_else(held)?;
+        if matches.next().is_some()
+            || !tx.id_is_current()
+            || tx.is_coinbase()
+            || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+            || hash(tx) != signed
+            || ordered_carrier_index.is_some_and(|n| n as usize != index)
+        {
+            return Err(held());
+        }
+        Ok((carrier, ordered_carrier_index, inspect(carrier, tx)?))
+    }
+}
+
 /// Return no candidate for a reservation or a previously settled unit.
 /// Missing/pruned evidence and selection changes are explicit holds.
 /// Without GC2, cross-checked own-node observations are the only source
@@ -178,19 +216,17 @@ pub async fn selected_source_candidate(
     if params.genesis.hash != report.genesis {
         return Err(held());
     }
-    let (carrier, signed, ordered_carrier_index) = locate(client, params, report.query.selected_parent, &s, r).await?;
-    let payload = {
-        let raw = client.get_block(carrier, true).await.map_err(|_| held())?;
-        if raw.header.hash != carrier {
-            return Err(held());
-        }
-        let block = Block::try_from(raw).map_err(|_| held())?;
-        verify_accepted_body(&block, carrier).map_err(|_| held())?;
-        let mut matches = block.transactions.iter().enumerate().filter(|(_, tx)| tx.id() == r.transaction);
-        let (index, tx) = matches.next().ok_or_else(held)?;
-        if matches.next().is_some() || hash(tx) != signed || ordered_carrier_index.is_some_and(|n| n as usize != index) {
-            return Err(held());
-        }
+    if r.event_ordinal != 0 || r.digest != r.transaction {
+        return Err(held());
+    }
+    let position = Position {
+        accepting_block: r.accepting_block,
+        transaction: r.transaction,
+        accepted_daa: r.accepted_daa,
+        accepted_blue_score: r.accepted_blue_score,
+        tx_ordinal: r.tx_ordinal,
+    };
+    let (carrier, ordered_carrier_index, payload) = accepted_carrier(client, params, report, &s, &position, |carrier, tx| {
         PositiveSourcePaymentV2::source_payment_payload_v2(
             s.assignment,
             s.case,
@@ -199,8 +235,9 @@ pub async fn selected_source_candidate(
             (r.accepted_daa, r.accepted_blue_score, r.tx_ordinal),
             b.unit_opening_bytes,
         )
-        .ok_or_else(held)?
-    };
+        .ok_or_else(held)
+    })
+    .await?;
     if selected_source_accounting(client, report.genesis, report.query).await? != *report {
         return Err(held());
     }
@@ -258,3 +295,6 @@ mod tests {
         assert!(c.unsigned(&current, external, &fee_coin, 3).is_err());
     }
 }
+
+mod relay;
+pub use relay::{CaseRelayArchive, CaseRelayPlan, CaseRelayWindow};
