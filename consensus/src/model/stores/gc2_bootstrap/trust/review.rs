@@ -451,6 +451,22 @@ impl<'a> Reader<'a> {
             Self::Opening(native) => native,
         }
     }
+
+    fn ancestor(self, low: Hash64, high: Hash64) -> io::Result<bool> {
+        match self {
+            Self::Online(native) => native.palw_gc2_checked_ancestor_v1(low, high),
+            Self::Opening(native) => native.virtual_processor.gc2_recovery_ancestor_v3(low, high),
+        }
+    }
+
+    // Each attempt owns its observations. Only a completed point or edge
+    // may be appended to the review, never a partial callback result.
+    fn read_route<T>(self, mut read: impl FnMut(&dyn ConsensusApi) -> io::Result<T>) -> io::Result<T> {
+        match self {
+            Self::Online(native) => read(native),
+            Self::Opening(native) => native.virtual_processor.gc2_recovery_route_v3(|| read(native)),
+        }
+    }
 }
 
 fn publication(reader: Reader<'_>) -> io::Result<Publication> {
@@ -515,15 +531,28 @@ fn check_live_prefix(
     if !owner.published.load(std::sync::atomic::Ordering::Acquire) || owner.is_held() {
         return Err(super::unavailable("GC2 checkpoint owner is not live"));
     }
-    let Gc2VirtualPublication::Confirmed(current) = row else {
-        return Err(super::unavailable("GC2 checkpoint needs a confirmed publication"));
-    };
-    let result = progress::confirmed_prefix(owner.manifest.block, current.confirmed_head, row.secure_head, row.ledger_tip, accepted)
-        .and_then(|()| installed(current));
+    let result = writer_prefix(owner.manifest, row, accepted).and_then(installed);
     // A concurrent stop or loss of payment custody vetoes the read even
     // when the DB still describes the same generation and confirmed tip.
     owner.recheck_live_custody()?;
     result
+}
+
+// Opening readers do not yet hold a writer lease. They must establish
+// the same confirmed origin as a live checkpoint before acquiring one.
+fn writer_prefix(
+    issuer: ManifestV1,
+    row: Gc2VirtualPublication,
+    accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+) -> io::Result<Gc2VirtualSidecarV2> {
+    let Gc2VirtualPublication::Confirmed(current) = row else {
+        return Err(super::unavailable("GC2 checkpoint needs a confirmed publication"));
+    };
+    if row.genesis != issuer.genesis || row.protocol_profile != issuer.roots.policy {
+        return Err(invalid("GC2 writer publication belongs to another issuer profile"));
+    }
+    progress::confirmed_prefix(issuer.block, current.confirmed_head, row.secure_head, row.ledger_tip, accepted)?;
+    Ok(current)
 }
 
 fn continuity<const N: usize>(points: [Hash64; N], mut ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>) -> io::Result<()> {
@@ -730,7 +759,7 @@ impl Guard {
         self.reviewing(Progress::RetainedIssuer);
         self.stopped_origin(target)?;
         self.reviewing(Progress::SelectedHistory);
-        continuity([self.manifest.block, target.block, export.block, cut.tip], |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
+        continuity([self.manifest.block, target.block, export.block, cut.tip], |a, b| reader.ancestor(a, b))?;
         // An opaque approved digest cannot substitute for the original
         // appointment, C1, accepted position or admissible-parent replay.
         self.reviewing(Progress::Notices);
@@ -739,7 +768,7 @@ impl Guard {
         let paid = payments::independent(approved)?;
         self.reviewing(Progress::PaidCommitment);
         let _ = paid.require_verifier()?;
-        let replay = paid.replay(self, target, approved, &export, cut, params, native)?;
+        let replay = paid.replay(self, target, approved, &export, cut, params, reader)?;
         let new_ms = replay.authenticated;
         // An independently approved snapshot cannot override a selected
         // consensus fault. This verifier has no activated recovery exception.
@@ -777,7 +806,7 @@ impl Guard {
             Reader::Opening(cold) => cold.gc2_review_reopened_generation(tip, generation, index, order, secure, confirmed),
         })?;
         self.reviewing(Progress::ConfirmedAnchor);
-        progress::confirmed_anchor(target.block, &export, |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
+        progress::confirmed_anchor(target.block, &export, |a, b| reader.ancestor(a, b))?;
         confirm_publication(cut, publication(reader)?)?;
         // Don't let an old binary attest a corrected generation, even
         // when the releases happen to use the same verifier version.

@@ -287,7 +287,7 @@ pub(super) fn recheck<'a>(
             guard.retained.review(guard, params, native, id, Inspection::Pinned(item.original.sha256), |branch, bytes| {
                 // Consume the same bounded envelope authenticated by the old
                 // replay. No reopen, reconstructed witness or peer's decision.
-                if branch != target.block && !native.palw_gc2_checked_ancestor_v1(branch, target.block)? {
+                if branch != target.block && !reader.ancestor(branch, target.block)? {
                     return Err(invalid("recovery anchor does not cover the retained notice observation"));
                 }
                 if guard.corrected.is_none() {

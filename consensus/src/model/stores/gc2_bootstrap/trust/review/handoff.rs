@@ -264,7 +264,6 @@ impl Guard {
         cut: Publication,
     ) -> io::Result<Vec<payments::Inherited<'static>>> {
         use super::payments::Inherited::Selected;
-        let native = reader.api();
         let mut rows = Vec::new();
         for archive in self.history.iter().chain(self.archived.iter()) {
             let old = &archive.old;
@@ -275,17 +274,17 @@ impl Guard {
                 return Err(invalid("prior payment review has another protected origin"));
             }
             let opening = payments::independent(approved)?;
-            continuity([old.manifest.block, target.block, cut.tip], |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
+            continuity([old.manifest.block, target.block, cut.tip], |a, b| reader.ancestor(a, b))?;
             rows.extend([Selected(opening.prior_external), Selected(opening.corrected_external)]);
             // Keep the archived approval across reorgs, but never present
             // an orphaned export to the selected verifier as a live tip.
-            if export.block == cut.tip || native.palw_gc2_checked_ancestor_v1(export.block, cut.tip)? {
-                opening.replay(old, target, approved, &export, cut, params, native)?.verify(publication(reader)?)?;
+            if export.block == cut.tip || reader.ancestor(export.block, cut.tip)? {
+                opening.replay(old, target, approved, &export, cut, params, reader)?.verify(publication(reader)?)?;
                 if let Some((_, external)) = opening.exported_external {
                     rows.push(Selected(external));
                 }
             } else {
-                rows.push(opening.replay_protected_prefix(old, target, approved, export.block, cut, params, native)?);
+                rows.push(opening.replay_protected_prefix(old, target, approved, export.block, cut, params, reader)?);
                 confirm_publication(cut, publication(reader)?)?;
             }
             archive.confirm()?;
@@ -301,20 +300,38 @@ fn confirm_installation(native: &crate::consensus::Consensus, cut: Publication, 
     confirm_publication(cut, publication(Reader::Opening(native))?)
 }
 
+#[derive(Clone, Copy)]
+struct WriterCut {
+    publication: Publication,
+    installed: Gc2VirtualSidecarV2,
+    recovered: bool,
+}
+
+impl WriterCut {
+    fn check_state(&self, block: Option<Hash64>, root: Hash64) -> io::Result<()> {
+        if block != Some(self.publication.tip)
+            || self.installed.base.ledger_tip != self.publication.tip
+            || self.installed.base.parent_palw_commitment != root
+        {
+            return Err(invalid("writer state differs from the selected installation"));
+        }
+        Ok(())
+    }
+}
+
 // Never cache this across factory opens. A retry of a management write
 // must still refer to the very same native reader and selected history.
 #[must_use]
 pub(crate) struct CheckedCut<'a> {
     params: &'a Params,
     native: &'a crate::consensus::Consensus,
-    selected: Option<Publication>,
-    installed: Option<Gc2VirtualSidecarV2>,
+    selected: Option<WriterCut>,
 }
 
 impl CheckedCut<'_> {
     pub(crate) fn confirm_material_source(&self, generation: u64, tip: Hash64, import_epoch: u64) -> io::Result<()> {
         let cut = self.selected.ok_or_else(|| invalid("stopped reader cannot promote an import"))?;
-        confirm_publication(Publication { tip, generation, import_epoch }, cut)
+        confirm_publication(Publication { tip, generation, import_epoch }, cut.publication)
     }
 
     pub(crate) fn confirm(&self) -> io::Result<()> {
@@ -339,11 +356,17 @@ impl CheckedCut<'_> {
         if owner.is_held() {
             return Err(invalid("issuer stopped during generation switch"));
         }
-        match (owner.archived.is_some(), self.installed) {
-            (true, Some(installed)) => confirm_installation(self.native, cut, installed),
-            (false, None) => confirm_publication(cut, observe_publication(self.native, |_| Ok(()))?),
-            _ => Err(invalid("recovery archive changed during generation switch")),
+        if owner.archived.is_some() != cut.recovered {
+            return Err(invalid("recovery archive changed during generation switch"));
         }
+        if cut.recovered {
+            return confirm_installation(self.native, cut.publication, cut.installed);
+        }
+        // An ordinary reader has no authority to invoke the cold recovery
+        // verifier. Re-read its physical publication before issuing a lease.
+        let publication = cut.publication;
+        self.native.virtual_processor.gc2_recovery_publication_v3(publication.tip, publication.generation, Some(cut.installed))?;
+        confirm_publication(publication, observe_publication(self.native, |_| Ok(()))?)
     }
 
     pub(crate) fn publish(&self) -> io::Result<()> {
@@ -355,7 +378,7 @@ impl CheckedCut<'_> {
 }
 
 pub(crate) fn check_recovered_cut<'a>(params: &'a Params, native: &'a crate::consensus::Consensus) -> io::Result<CheckedCut<'a>> {
-    let checked = CheckedCut { params, native, selected: None, installed: None };
+    let checked = CheckedCut { params, native, selected: None };
     let Some(old) = trust::guard(params)? else { return Ok(checked) };
     if old.is_held() {
         // Only the already stopped reader may open without a writer view.
@@ -366,12 +389,13 @@ pub(crate) fn check_recovered_cut<'a>(params: &'a Params, native: &'a crate::con
 
 fn inspect_selected_cut<'a>(old: &Guard, mut checked: CheckedCut<'a>) -> io::Result<CheckedCut<'a>> {
     let (params, native) = (checked.params, checked.native);
-    if old.archived.is_some() {
-        let cut = publication(Reader::Opening(native))?;
+    let recovered = old.archived.is_some();
+    let cut = if recovered { publication(Reader::Opening(native))? } else { observe_publication(native, |_| Ok(()))? };
+    let installed = native.virtual_processor.gc2_recovery_publication_v3(cut.tip, cut.generation, None)?;
+    let selection = WriterCut { publication: cut, installed, recovered };
+    if recovered {
         // The archived export can legitimately be detached. Recheck the
-        // *current* confirmed prefix and actual payments/custody outside
-        // the management and writer locks, including for later imports.
-        let installed = native.virtual_processor.gc2_recovery_publication_v3(cut.tip, cut.generation, None)?;
+        // actual payments and custody outside the management and writer locks.
         native.gc2_review_reopened_generation(
             cut.tip,
             cut.generation,
@@ -380,32 +404,29 @@ fn inspect_selected_cut<'a>(old: &Guard, mut checked: CheckedCut<'a>) -> io::Res
             installed.base.secure_head,
             installed.confirmed_head,
         )?;
-        progress::confirmed_prefix(old.manifest.block, installed.confirmed_head, installed.base.secure_head, cut.tip, |a, b| {
-            native.palw_gc2_checked_ancestor_v1(a, b)
-        })?;
-        let inherited = old.inherited_external(params, Reader::Opening(native), cut)?;
-        let mut visited = false;
-        native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
-            if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
-                return Err(invalid("recovered generation changed selected history"));
-            }
-            old.check_writer_state(state, params, old.manifest)?;
-            for external in &inherited {
-                external.inherited(state)?;
-            }
-            visited = true;
-            Ok(())
-        })?;
-        if !visited {
-            return Err(invalid("missing recovered selected history"));
-        }
-        checked.installed = Some(installed);
-        checked.selected = Some(cut);
-    } else {
-        // Initial pinned imports have no independent recovery archive.
-        // Compare their selection without granting cold recovery authority.
-        checked.selected = Some(observe_publication(native, |_| Ok(()))?);
     }
+    writer_prefix(old.manifest, installed.into(), |a, b| native.virtual_processor.gc2_recovery_ancestor_v3(a, b))?;
+    let inherited = if recovered { old.inherited_external(params, Reader::Opening(native), cut)? } else { Vec::new() };
+    // Also check ordinary pinned imports and restarts. A still-selected
+    // tip alone does not establish the active notice checkpoint or the
+    // absence of a Court stop on the state the writer is about to use.
+    let mut visited = false;
+    native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
+        if visited {
+            return Err(invalid("multiple selected writer histories"));
+        }
+        selection.check_state(state.last_point().map(|p| p.block), palw_committed_state_root_v2(state, params))?;
+        old.check_writer_state(state, params, old.manifest)?;
+        for external in &inherited {
+            external.inherited(state)?;
+        }
+        visited = true;
+        Ok(())
+    })?;
+    if !visited {
+        return Err(invalid("missing selected writer history"));
+    }
+    checked.selected = Some(selection);
     checked.confirm_selection()?;
     Ok(checked)
 }
@@ -535,6 +556,52 @@ mod tests {
             paid: Hash64::from_u64_word(51),
             adopt: None,
         }
+    }
+
+    #[test]
+    fn fresh_and_recovered_writers_require_the_confirmed_issuer_and_same_selected_state_before_publication() {
+        use crate::model::stores::gc2_ledger::Gc2VirtualSidecarV1;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let guard = local(dir.path());
+        let issuer = guard.manifest;
+        let h = Hash64::from_u64_word;
+        let base = Gc2VirtualSidecarV1 {
+            version: 1,
+            protocol_profile: issuer.roots.policy,
+            network: h(9),
+            genesis: issuer.genesis,
+            ledger_tip: h(13),
+            secure_head: h(12),
+            parent_palw_commitment: h(14),
+            parent_utxo_commitment: h(15),
+            parent_evm_commitment: h(16),
+            effective_order: h(17),
+            virtual_binding: h(18),
+            certified_index: h(19),
+            generation: 3,
+        };
+        let row = Gc2VirtualSidecarV2 { base, confirmed_head: h(11) };
+        let selected = |a, b| Ok([(issuer.block, h(11)), (h(11), h(12)), (h(12), h(13))].contains(&(a, b)));
+        let installed = writer_prefix(issuer, row.into(), selected).unwrap();
+        assert!(writer_prefix(issuer, base.into(), selected).is_err());
+        for other in [
+            Gc2VirtualSidecarV2 { confirmed_head: h(10), ..row },
+            Gc2VirtualSidecarV2 { base: Gc2VirtualSidecarV1 { protocol_profile: h(20), ..base }, ..row },
+            Gc2VirtualSidecarV2 { base: Gc2VirtualSidecarV1 { genesis: h(21), ..base }, ..row },
+        ] {
+            assert!(writer_prefix(issuer, other.into(), selected).is_err());
+        }
+        let publication = Publication { tip: base.ledger_tip, generation: 7, import_epoch: 8 };
+        for recovered in [false, true] {
+            let cut = WriterCut { publication, installed, recovered };
+            cut.check_state(Some(h(13)), h(14)).unwrap();
+            assert!(cut.check_state(None, h(14)).is_err());
+            assert!(cut.check_state(Some(h(13)), h(22)).is_err());
+            assert!(cut.check_state(Some(h(23)), h(14)).is_err());
+            let changed = WriterCut { publication: Publication { tip: h(23), ..publication }, ..cut };
+            assert!(changed.check_state(Some(h(23)), h(14)).is_err());
+        }
+        assert!(guard.permit().is_err());
     }
 
     #[test]

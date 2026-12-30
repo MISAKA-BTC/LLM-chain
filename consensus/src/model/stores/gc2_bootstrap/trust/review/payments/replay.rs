@@ -80,6 +80,10 @@ fn read_edge(
     Ok(row)
 }
 
+fn selected_edge(cut: Publication, edge: &Edge<'_>, reader: Reader<'_>) -> io::Result<Gc2ReviewedPaymentEdgeV3> {
+    read_edge(cut, edge, |tip, child| reader.read_route(|native| native.gc2_read_payment_edge_v3(tip, child)))
+}
+
 pub(in super::super) struct Replay<'a> {
     cut: Publication,
     opening: Opening<'a>,
@@ -133,20 +137,22 @@ impl<'a> Opening<'a> {
         approved: &Approved<'_>,
         cut: Publication,
         params: &Params,
-        native: &dyn ConsensusApi,
+        reader: Reader<'_>,
     ) -> io::Result<(Observed, Observed, u64)> {
         if self.key != Binding::of(approved) || target.digest()? != self.key.corrected || guard.manifest.digest()? != self.key.old {
             return Err(invalid("payment inspection belongs to another approval"));
         }
 
         guard.reviewing(Progress::Obligations);
-        let (old_ms, prior) =
-            Point::anchor(guard.manifest, None).inspect(guard, native, params, cut.tip, |s| self.prior_external.exact(s))?;
-        let (authenticated, corrected) =
+        let (old_ms, prior) = reader.read_route(|native| {
+            Point::anchor(guard.manifest, None).inspect(guard, native, params, cut.tip, |s| self.prior_external.exact(s))
+        })?;
+        let (authenticated, corrected) = reader.read_route(|native| {
             Point::anchor(target, Some(approved.paid_reference)).inspect(guard, native, params, cut.tip, |s| {
                 self.prior_external.inherited(s)?;
                 self.corrected_external.exact(s)
-            })?;
+            })
+        })?;
         if old_ms > guard.manifest.issued_ms || authenticated > target.issued_ms {
             return Err(invalid("independently reviewed payment anchors have different times"));
         }
@@ -165,9 +171,9 @@ impl<'a> Opening<'a> {
         export: Hash64,
         cut: Publication,
         params: &Params,
-        native: &dyn ConsensusApi,
+        reader: Reader<'_>,
     ) -> io::Result<Inherited<'a>> {
-        self.read_anchors(guard, target, approved, cut, params, native)?;
+        self.read_anchors(guard, target, approved, cut, params, reader)?;
         guard.reviewing(Progress::PaidCommitment);
         let _ = self.require_verifier()?;
         guard.reviewing(Progress::Payments);
@@ -175,8 +181,8 @@ impl<'a> Opening<'a> {
             guard.manifest,
             target,
             export,
-            |edge| read_edge(cut, edge, |tip, child| native.gc2_read_payment_edge_v3(tip, child)).map(drop),
-            |block| native.palw_gc2_checked_ancestor_v1(block, cut.tip),
+            |edge| selected_edge(cut, edge, reader).map(drop),
+            |block| reader.ancestor(block, cut.tip),
         )
     }
 
@@ -188,10 +194,10 @@ impl<'a> Opening<'a> {
         export: &ReviewTip,
         cut: Publication,
         params: &Params,
-        native: &dyn ConsensusApi,
+        reader: Reader<'_>,
     ) -> io::Result<Replay<'a>> {
-        continuity([guard.manifest.block, target.block, export.block, cut.tip], |a, b| native.palw_gc2_checked_ancestor_v1(a, b))?;
-        let (prior, corrected, authenticated) = self.read_anchors(guard, target, approved, cut, params, native)?;
+        continuity([guard.manifest.block, target.block, export.block, cut.tip], |a, b| reader.ancestor(a, b))?;
+        let (prior, corrected, authenticated) = self.read_anchors(guard, target, approved, cut, params, reader)?;
         guard.reviewing(Progress::Payments);
         let mut edges = reserved(self.payments.len())?;
         through_export(
@@ -200,7 +206,7 @@ impl<'a> Opening<'a> {
             export.block,
             self.payments,
             |edge| {
-                edges.push(read_edge(cut, edge, |tip, child| native.gc2_read_payment_edge_v3(tip, child))?);
+                edges.push(selected_edge(cut, edge, reader)?);
                 Ok(())
             },
             || guard.reviewing(Progress::PhysicalPayments),
@@ -219,9 +225,11 @@ impl<'a> Opening<'a> {
         };
         guard.reviewing(Progress::ExternalPayments);
         let expected = self.corrected_external.installed(target.block, export.block, self.exported_external)?;
-        let (export_ms, installed) = exported.inspect(guard, native, params, cut.tip, |s| {
-            self.corrected_external.inherited(s)?;
-            expected.exact(s)
+        let (export_ms, installed) = reader.read_route(|native| {
+            exported.inspect(guard, native, params, cut.tip, |s| {
+                self.corrected_external.inherited(s)?;
+                expected.exact(s)
+            })
         })?;
         if export_ms != export.timestamp {
             return Err(invalid("independently reviewed payment points have different times"));

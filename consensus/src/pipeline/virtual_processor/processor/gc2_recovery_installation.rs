@@ -34,6 +34,18 @@ fn same_installation(
 }
 
 impl VirtualStateProcessor {
+    // A cold reader has no running service to finish a long ancestry walk.
+    // Resume only a single fixed route, never an entire payment review or
+    // handoff. Unknown holds, changed views and stalled cursors still fail.
+    pub(crate) fn gc2_recovery_route_v3<T>(&self, read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        let view = self.palw_historical_view_checked_v1()?;
+        super::super::gc2_ancestry_v1::resume_route(view.chain_history_scope_v1(), || self.gc2_recovery_guard_v1(view), read)
+    }
+
+    pub(crate) fn gc2_recovery_ancestor_v3(&self, low: BlockHash, high: BlockHash) -> io::Result<bool> {
+        self.gc2_recovery_route_v3(|| self.gc2_is_chain_ancestor_checked_v1(low, high))
+    }
+
     // The caller owns a short virtual_stores read guard.
     fn gc2_recovery_row_locked_v3(
         &self,
@@ -120,6 +132,27 @@ mod tests {
     use crate::model::stores::gc2_ledger::Gc2VirtualSidecarV1;
 
     #[test]
+    fn cold_payment_edges_resume_separately_and_reject_a_changed_pruning_point() {
+        use super::super::super::gc2_ancestry_v1::{Gc2RouteContinuationV1, resume_route};
+        use kaspa_consensus_core::api::ChainHistoryScopeV1;
+        let h = BlockHash::from_u64_word;
+        let scope = ChainHistoryScopeV1 { import_epoch: 1, pruning_point: h(2) };
+        let slice = |scope, progress| io::Error::new(ErrorKind::WouldBlock, Gc2RouteContinuationV1 { scope, progress });
+        let mut edges = Vec::new();
+        // Progress is local to one edge. A second payment starts at a
+        // smaller cursor and must never repeat an already observed row.
+        for (block, first) in [(h(3), 20), (h(4), 1)] {
+            let mut attempts = [Err(slice(scope, first)), Err(slice(scope, first + 1)), Ok(block)].into_iter();
+            edges.push(resume_route(scope, || Ok(()), || attempts.next().unwrap()).unwrap());
+        }
+        assert_eq!(edges, [h(3), h(4)]);
+        let moved = ChainHistoryScopeV1 { pruning_point: h(9), ..scope };
+        let mut attempts = [Err(slice(scope, 1)), Err(slice(moved, 2)), Ok(h(5))].into_iter();
+        assert!(resume_route(scope, || Ok(()), || attempts.next().unwrap()).is_err());
+        assert_eq!(attempts.len(), 1);
+    }
+
+    #[test]
     fn installed_recovery_requires_the_exact_virtual_binding_even_at_the_same_tip() {
         let h = BlockHash::from_u64_word;
         let base = Gc2VirtualSidecarV1 {
@@ -155,6 +188,7 @@ mod tests {
             (7, Some(publication(Gc2VirtualSidecarV1 { certified_index: h(17), ..base })), h(4)),
             (7, Some(publication(Gc2VirtualSidecarV1 { virtual_binding: h(14), ..base })), h(4)),
             (7, Some(publication(Gc2VirtualSidecarV1 { parent_utxo_commitment: h(13), ..base })), h(4)),
+            (7, Some(publication(Gc2VirtualSidecarV1 { parent_palw_commitment: h(18), ..base })), h(4)),
         ] {
             assert_eq!(same_installation(7, generation, active, stored, tip, None).unwrap_err().kind(), ErrorKind::WouldBlock);
             if let Some(current) = stored {

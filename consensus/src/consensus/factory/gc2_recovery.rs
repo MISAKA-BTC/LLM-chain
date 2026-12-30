@@ -912,7 +912,7 @@ impl Import {
             let row = DbGc2LedgerStore::new(db.clone()).virtual_record().map_err(hold)?
                 .ok_or_else(||hold("missing verified confirmation index"))?;
             let confirmed = row.confirmed_head().ok_or_else(||hold("unconfirmed protection point"))?;
-            if !consensus.virtual_processor.gc2_is_chain_ancestor_checked_v1(anchor.block, confirmed).map_err(hold)? {
+            if !consensus.virtual_processor.gc2_recovery_ancestor_v3(anchor.block, confirmed).map_err(hold)? {
                 return Err(hold("bootstrap origin outside confirmed history"));
             }
         }
@@ -927,7 +927,8 @@ impl Import {
         // ambiguous, reread the complete management image under the lock
         // before retrying or accepting an already durable publication.
         let (before, after) = progress.retry(|_| {
-            let store = factory.management_store.read();
+            let management = &factory.management_store;
+            let store = management.read();
             let before = store.writer_metadata().map_err(availability::completed)?;
             let mut after = before.clone();
             let bound = if let Some(archive) = &self.archive {
@@ -955,8 +956,20 @@ impl Import {
                 let (_, id) = previous.as_ref().ok_or_else(|| invalid("GC2 prior identity missing"))?;
                 after.props.insert(RETIRING.to_vec(), retirement(prior.key, &bound, id));
             }
+            let mut held = Some(store);
             trust::stage(&factory.config.params, &mut after.props, false, |prior, next| {
-                consensus.virtual_processor.gc2_is_chain_ancestor_checked_v1(prior, next)
+                // A protected update may span many history slices. Never
+                // keep the management lock across the walk or stage the
+                // next issuer against a changed predecessor afterwards.
+                drop(held.take());
+                let accepted = consensus.virtual_processor.gc2_recovery_ancestor_v3(prior, next)?;
+                checked.confirm()?;
+                let current = management.read();
+                if current.writer_metadata().map_err(availability::completed)? != before {
+                    return Err(availability::generation_changed("GC2 owner changed during protected history review"));
+                }
+                held = Some(current);
+                Ok(accepted)
             })?;
             after.props.insert(VERIFIED.to_vec(), bound);
             trust::record_successor(&factory.config.params, &before.props, &mut after.props)?;
