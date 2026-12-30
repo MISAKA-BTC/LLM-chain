@@ -788,6 +788,7 @@ struct PersonalRelay {
 
 #[path = "../../../../../tests/support/positive_assignment.rs"]
 mod assignment_probe;
+mod poster_service;
 mod rotation;
 
 fn signed_personal_body(terms: FundingRelayTermsV2) -> FundingRelayRegistrationBodyV2 {
