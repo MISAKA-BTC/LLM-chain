@@ -96,6 +96,8 @@
 
 [第194回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff194)でJ口の支払と継続候補、提供者の初回と後続の署名、復帰後の既払と選択中の未決を照合。①は[全46項目](docs/maintenance/t13-recovery-closure-drill.md#funds194)を同一会期で確認する。
 
+[第195回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff195)でA・Jの既払と返金原本、重複本文の回収条件、明細外の返金と選択確定前の発行許可を照合。①は[全46項目](docs/maintenance/t13-recovery-closure-drill.md#funds195)を同一会期で確認する。
+
 ## 2026-12-28　T13 通常経路と復元の要件照合　Codex②
 
 `codex/t13-recovery-closure` の分岐元は `8b22eee2546959ab57eea52c2268e6e17d299a8d`。実装基準48bcc796cf・共有資料基準89cde7c3ab・②a9b2e96a7f・④54be88967cを含む。[担当仕様](docs/maintenance/t13-codex2-closure-goal.md)、[共通の20行と判定条件](docs/maintenance/t13-rfc-closure.md)、[共有資料の受入条件](docs/maintenance/t13-codex2-material-retention-goal.md)を適用。T13新規Genesis。T12移行、隔離V2の公開利用、実マージ、ビルド、型検査、試験実行、公開操作は対象外。
