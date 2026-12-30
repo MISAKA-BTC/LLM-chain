@@ -309,24 +309,16 @@ impl TransitionBuilder<'_> {
         ctx: &PalwBlockContextV2,
         id: AssignmentId,
         material: &AssignmentAdmissionMaterialV2,
+        installed: &crate::palw_positive_rows_v2::PositiveRowBundleV2,
     ) -> Result<(), PalwStateV2Error> {
         let a = assignment(&self.state, id)?;
         material.check_row(&a).map_err(refuse)?;
         let AssignmentStatusV2::Consumed { case, result } = a.status else {
             return Err(refuse("unconsumed Assignment has no P subject"));
         };
-        let bundle = PositiveRowsV2::new(&self.state)
-            .bundle(
-                PositiveRowsV2::new(&self.state)
-                    .read(NativeRowKey::Result(result))
-                    .map_err(refuse)?
-                    .and_then(|v| match v.body {
-                        NativeRowBody::Result(r) => Some(r.result.claim_id()),
-                        _ => None,
-                    })
-                    .ok_or_else(|| refuse("actual Result missing"))?,
-            )
-            .map_err(refuse)?;
+        // This is still the op9 checkpoint. Read back all four actual
+        // rows, including the live legs, before committing the draw slot.
+        let bundle = PositiveRowsV2::new(&self.state).installed_bundle(installed).map_err(refuse)?;
         if bundle.case.case != case || bundle.result.result.id() != result {
             return Err(refuse("C/Result binding"));
         }

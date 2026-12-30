@@ -148,7 +148,7 @@ fn live_poster_relay(state: &PalwChainStateV2, a: &AssignmentRow, relay: bool) -
     Ok(f.current_outpoint.is_some())
 }
 
-// Both folds share one live PosterA job per raw Open or payment.
+// One live signature pair per raw Open, BindResult or Poster payment.
 // The selected registration archive has its own independent check.
 const POSTER_PAYMENT_BINDINGS: u64 = 1;
 
@@ -156,15 +156,25 @@ const POSTER_PAYMENT_BINDINGS: u64 = 1;
 // native_static already includes the first literal pass. A strict
 // replay executes one more live fold, never another archive capture.
 fn control_rechecks(kind: u8) -> Option<(u64, u64)> {
-    let (literal, inner) = match kind {
-        8 => (3, 3),         // Open roles, then installation
-        9 => (2, 3 + 2 + 2), // original roles, validate_bundle and certification
-        10 | 14 => (2, 0),   // cancellation or fresh relay registration
-        11 => (0, 0),        // expiry still needs the live census
-        13 => (1, 0),        // incoming prover
+    let literal = match kind {
+        8 => 3, // Open installation reads back all three authenticated roles
+        // One immutable Open, plus miner and payer once per live fold.
+        9 => return Some((3 + 2, 2)),
+        10 | 14 => 2, // cancellation or fresh relay registration
+        11 => 0,      // expiry still needs the live census
+        13 => 1,      // incoming prover
         _ => return None,
     };
-    Some((literal + 2 * inner, literal + inner))
+    Some((literal, literal))
+}
+
+// Source zero is the selected parent. Its script is skipped only on
+// the old unregistered path. The registered verifier checks all inputs
+// even with SkipScriptChecks. Case and both op12 walks already charge
+// their own capture. Own-block accounting has no delayed Full pass yet.
+// Local admission separately estimates the minimum at source zero.
+fn extra_control_capture(kind: u8, delayed_source: Option<usize>, registered: bool) -> bool {
+    matches!(kind, 8..=11 | 13 | 14) && delayed_source.is_some_and(|index| index != 0 || registered)
 }
 
 fn relay_checks(bindings: u64) -> Option<u64> {
@@ -403,8 +413,7 @@ impl Quote<'_> {
                 if relay {
                     let b: AssignedResultPayloadV2 =
                         borsh::from_slice(raw.get(69..).ok_or_else(|| self.refuse())?).map_err(|_| self.refuse())?;
-                    self.relay(Purpose::CaseC, self.output(b.consent.funding_output_index)?, 2)?;
-                    self.strict_ml(2)?;
+                    self.relay(Purpose::CaseC, self.output(b.consent.funding_output_index)?, 1)?;
                 }
             }
             10 | 11 | 13 => {
@@ -481,7 +490,7 @@ impl VirtualStateProcessor {
         state: Option<&PalwChainStateV2>,
         tx: &Transaction,
         daa: u64,
-        delayed: bool,
+        delayed_source: Option<usize>,
     ) -> Result<(), RuleError> {
         if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
             return Ok(());
@@ -515,9 +524,19 @@ impl VirtualStateProcessor {
             strict_checks: 0,
             append: None,
         };
+        let registered = self.native_redemption_params_v33.native_pq_launch().is_some_and(|rules| daa >= rules.activation_daa);
+        if extra_control_capture(*raw.get(4).ok_or_else(refuse)?, delayed_source, registered) {
+            use kaspa_consensus_core::pq_accounts::auth_limits::native_input_shape;
+            // native_static has already bounded count and validated shapes.
+            // Capture reruns inputs, not the body's literal signatures.
+            for input in &tx.inputs {
+                let usage = native_input_shape(&input.signature_script, input.sig_op_count).map_err(|_| refuse())?;
+                quote.charge(usage, 1)?;
+            }
+        }
         quote.price(raw, params.palw_positive_funding_relay_v2_at(daa).is_some(), meter)?;
         meter.reserve_assignment_extra_v2(quote.extra, quote.append).map_err(|_| refuse())?;
-        if delayed && quote.strict_checks != 0 {
+        if delayed_source.is_some() && quote.strict_checks != 0 {
             let ordinary = direct.add_checked(quote.extra).map_err(|_| refuse())?;
             meter.note_assignment_strict_v2(ordinary, quote.strict_checks).map_err(|_| refuse())?;
         }
@@ -590,6 +609,40 @@ mod tests {
     }
 
     #[test]
+    fn delayed_controls_count_registered_parent_and_merge_inputs_without_rebilling_case_or_close() {
+        for kind in 1..=14 {
+            let control = matches!(kind, 8..=11 | 13..=14);
+            assert!(!extra_control_capture(kind, None, true));
+            assert!(!extra_control_capture(kind, Some(0), false));
+            assert_eq!(extra_control_capture(kind, Some(0), true), control);
+            assert_eq!(extra_control_capture(kind, Some(1), false), control);
+            assert_eq!(extra_control_capture(kind, Some(1), true), control);
+        }
+        let ml = Scheme::MlDsa87.cost();
+        let dual = kaspa_consensus_core::pq_accounts::auth_limits::dual();
+        // One ordinary and one registered dual input are checked twice.
+        let current = ml.add_checked(dual).unwrap();
+        let direct = current.add_checked(ml.times(3).unwrap()).unwrap();
+        let captured = add(direct, Usage::default(), current, 1).unwrap();
+        assert_eq!(direct.add_checked(captured).unwrap(), current.times(2).unwrap().add_checked(ml.times(3).unwrap()).unwrap());
+    }
+
+    #[test]
+    fn registered_local_trial_rejects_unaffordable_capture_before_the_next_parent() {
+        let ml = Scheme::MlDsa87.cost();
+        for (kind, literal, inputs, archives, own) in [(8, 3, 4, 1, 15), (9, 2, 3, 2, 16)] {
+            let direct = ml.times(inputs + literal).unwrap();
+            let checks = control_rechecks(kind).unwrap().0 + archives + relay_checks(1).unwrap();
+            let extra = add(direct, Usage::default(), ml, checks).unwrap();
+            assert_eq!(direct.add_checked(extra).unwrap(), ml.times(own).unwrap());
+            assert!(extra_control_capture(kind, Some(0), true));
+            assert!(add(direct, extra, ml, inputs).is_none());
+            let one_less = ml.times(inputs - 1 + literal).unwrap();
+            assert!(add(one_less, extra, ml, inputs - 1).is_some());
+        }
+    }
+
+    #[test]
     fn control_replay_reserves_each_live_fold_but_one_poster_package() {
         let ml = Scheme::MlDsa87.cost();
         let (extra, strict) = control_rechecks(8).unwrap();
@@ -597,12 +650,19 @@ mod tests {
         // registration has one archived input and two signature pairs.
         let direct = ml.times(4).unwrap();
         let open = add(direct, Usage::default(), ml, extra + 1 + relay_checks(POSTER_PAYMENT_BINDINGS).unwrap()).unwrap();
-        assert_eq!(direct.add_checked(open).unwrap(), ml.times(18).unwrap());
-        assert_eq!(strict, 6);
-        assert!(add(direct, open, ml, strict).is_none());
+        assert_eq!(direct.add_checked(open).unwrap(), ml.times(12).unwrap());
+        assert_eq!(strict, 3);
+        let captured = add(direct, open, ml, 1).unwrap();
+        assert_eq!(direct.add_checked(add(direct, captured, ml, strict).unwrap()).unwrap(), ml.times(16).unwrap());
         let (result, ordered) = control_rechecks(9).unwrap();
-        assert_eq!((result, ordered), (16, 9));
-        assert!(add(ml.times(3).unwrap(), Usage::default(), ml, result).is_none());
+        assert_eq!((result, ordered), (5, 2));
+        let literal = ml.times(3).unwrap(); // current input and two signatures
+        let bind = add(literal, Usage::default(), ml, result + 2 + relay_checks(1).unwrap()).unwrap();
+        assert_eq!(literal.add_checked(bind).unwrap(), ml.times(14).unwrap());
+        let captured = add(literal, bind, ml, 1).unwrap();
+        let checked = add(literal, captured, ml, ordered).unwrap();
+        assert_eq!(literal.add_checked(checked).unwrap(), ml.times(17).unwrap());
+        assert!(add(literal, checked, ml, 2).is_none());
         assert_eq!(control_rechecks(10), Some((2, 2)));
         assert_eq!(control_rechecks(11), Some((0, 0)));
         assert_eq!(control_rechecks(12), None);
@@ -613,7 +673,7 @@ mod tests {
     #[test]
     fn relay_meter_separates_payment_open_and_case_binding_counts() {
         assert_eq!(relay_checks(1), Some(4));
-        assert_eq!(relay_checks(2), Some(6)); // C or J, rehearsal and application
+        assert_eq!(relay_checks(2), Some(6)); // J, rehearsal and application
         assert_eq!(relay_checks(3), Some(8)); // C, also checks the preview
         assert_eq!(relay_checks(u64::MAX / 2), None);
         assert_eq!(relay_checks(u64::MAX), None);

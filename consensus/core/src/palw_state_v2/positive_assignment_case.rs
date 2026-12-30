@@ -130,7 +130,7 @@ impl std::ops::Deref for AssignedCaseAnchorV2 {
 
 // This comparison is separate from fee and liability reconciliation.
 // It must cover all arguments of the miner and funding verifiers.
-fn same_bind_signatures(
+pub(super) fn same_bind_signatures(
     b: &PositiveRowBundleV2,
     payload: &crate::palw_positive_court_v2::coordinator::assignment_body::AssignedResultPayloadV2,
     miner: &[u8; PUBKEY_BYTES],

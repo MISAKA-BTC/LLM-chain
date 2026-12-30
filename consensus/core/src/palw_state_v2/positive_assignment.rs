@@ -8,7 +8,7 @@
 use super::*;
 use crate::{
     palw_positive_assignment_material_v2::{AssignmentAdmissionMaterialV2, AssignmentAdmissionMaterialViewV2, AssignmentRelayOpenV2},
-    palw_positive_rows_v2::PositiveRowsV2,
+    palw_positive_rows_v2::{PositiveRowBundleV2, PositiveRowsV2},
 };
 use misaka_palw_positive_contract::{
     assignment::{
@@ -26,7 +26,8 @@ use misaka_palw_positive_contract::{
     identity::{Digest, PUBKEY_BYTES, SIGNATURE_BYTES},
     native::{KERNEL_AUX_TABLE, NativeRowKey},
     rows::{
-        AcceptedOrigin, CaseRow, ClaimIndexRow, FundingRow, NativeOutpoint, NativeRowBody, NativeRowValue, ResultRow, validate_bundle,
+        AcceptedOrigin, CaseRow, ClaimIndexRow, FundingRow, NativeOutpoint, NativeRowBody, NativeRowValue, ResultRow,
+        validate_bundle_links,
     },
 };
 
@@ -222,6 +223,32 @@ mod service_capacity_tests {
     }
 
     #[test]
+    fn open_install_matches_all_three_original_key_and_signature_slots() {
+        use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
+        let (assignment, funding, ..) = journal_fixture();
+        let signed = assignment.bundle;
+        let signatures = [funding.payer_signature, [11; SIGNATURE_BYTES], [12; SIGNATURE_BYTES]];
+        let keys = [funding.payer_key, assignment.worker_key, [8; PUBKEY_BYTES]];
+        let mut plan = AssignmentInstallV2 { open: &[], signed: &signed, assignment, keys, signatures: &signatures };
+        for (index, name) in [AssignmentRoleV2::Poster, AssignmentRoleV2::Worker, AssignmentRoleV2::Prover].into_iter().enumerate() {
+            let role = inventory::role_image(&plan.assignment, name, &keys[index], &signatures[index]).unwrap();
+            assert!(plan.matches_initial(&role));
+            let mut changed = role.clone();
+            changed.key[0] ^= 1;
+            assert!(!plan.matches_initial(&changed));
+            let mut changed = role.clone();
+            changed.signature[1] ^= 1;
+            assert!(!plan.matches_initial(&changed));
+            let mut changed = role.clone();
+            changed.origin.accepted_tx_ordinal ^= 1;
+            assert!(!plan.matches_initial(&changed));
+            plan.assignment.bundle.terms.poster_nonce ^= 1;
+            assert!(!plan.matches_initial(&role));
+            plan.assignment.bundle = signed;
+        }
+    }
+
+    #[test]
     fn prover_journal_uses_selected_order_and_rejects_equal_clock_substitutions() {
         use misaka_palw_positive_contract::rows::NativeHash64;
         let mut selected = [origin(3), origin(1), origin(2)];
@@ -357,18 +384,35 @@ impl PalwChainStateV2 {
     }
 }
 
-pub(super) struct AssignmentInstallV2<'a> {
-    pub open: &'a [u8],
-    pub assignment: AssignmentRow,
+struct AssignmentInstallV2<'a> {
+    open: &'a [u8],
+    assignment: AssignmentRow,
+    signed: &'a misaka_palw_positive_contract::assignment::AssignmentAdmissionBundleV2,
+    keys: [[u8; PUBKEY_BYTES]; 3],
+    signatures: &'a [[u8; SIGNATURE_BYTES]; 3],
+}
+
+impl AssignmentInstallV2<'_> {
+    fn matches_initial(&self, role: &AssignmentRoleRow) -> bool {
+        let slot = match role.role {
+            AssignmentRoleV2::Poster => 0,
+            AssignmentRoleV2::Worker => 1,
+            AssignmentRoleV2::Prover => 2,
+        };
+        &self.assignment.bundle == self.signed
+            && role.assignment == self.assignment.id()
+            && role.origin == self.assignment.origin
+            && role.bundle == self.signed.id()
+            && matches!(&role.authorization, AssignmentRoleAuthorizationV2::Initial)
+            && role.key == self.keys[slot]
+            && role.signature == self.signatures[slot]
+    }
 }
 
 struct AssignedCaseInstallV2<'a> {
-    pub material: &'a AssignmentAdmissionMaterialV2,
-    pub expected_assignment: AssignmentRow,
-    pub index: ClaimIndexRow,
-    pub result: ResultRow,
-    pub case: CaseRow,
-    pub funding: FundingRow,
+    material: &'a AssignmentAdmissionMaterialV2,
+    expected_assignment: AssignmentRow,
+    bundle: PositiveRowBundleV2,
 }
 
 /// Pending R authenticated against the selected parent and current prefix.
@@ -639,12 +683,17 @@ impl TransitionBuilder<'_> {
     fn assignment_open_roles_v2(
         &self,
         action: &PositiveAssignmentRawActionV2,
-        row: &AssignmentRow,
+        plan: &AssignmentInstallV2<'_>,
     ) -> Result<[AssignmentRoleRow; 3], PalwStateV2Error> {
+        let row = &plan.assignment;
         let mut fixed = open_role_signature_bytes_v2(action.rules(), row, &action.transaction().payload[3..])?;
         let mut read_role = |role| -> Result<AssignmentRoleRow, PalwStateV2Error> {
             let role = inventory::original_role(&self.state, row, role, &mut fixed, || refusal("missing current native role bond"))?;
-            role.authenticate(row).map_err(refusal)?;
+            // original_role reconstructs every initial field from this row
+            // and prefix. Bind it to the three verifications in THIS fold.
+            if !plan.matches_initial(&role) {
+                return Err(refusal("installation changed the authenticated Open key or signature"));
+            }
             self.current_assignment_role_v2(&role)?;
             self.require_absent_assignment_key_v2(NativeRowKey::AssignmentRole {
                 assignment: row.id(),
@@ -765,7 +814,7 @@ impl TransitionBuilder<'_> {
     /// One admission checkpoint owns the permanent poster counter, all three
     /// role signatures, initial A lock, reservation/liability references and
     /// journal. A later error undoes every one of them.
-    pub(super) fn install_positive_assignment_v2(
+    fn install_positive_assignment_v2(
         &mut self,
         ctx: &PalwBlockContextV2,
         plan: AssignmentInstallV2<'_>,
@@ -830,7 +879,7 @@ impl TransitionBuilder<'_> {
         self.check_assignment_service_capacity_v2(ctx, rules, assignment_service_demand_v2(&row.source_consent, &row.prover_consent))?;
         self.require_absent_assignment_key_v2(NativeRowKey::AssignmentFunding(id))?;
         self.require_absent_assignment_key_v2(NativeRowKey::AssignmentUse(id))?;
-        let roles = self.assignment_open_roles_v2(&action, row)?;
+        let roles = self.assignment_open_roles_v2(&action, &plan)?;
         let poster = &roles[0];
         let funding = crate::palw_positive_assignment_funds_v2::qualify_assignment_funding_output_v2(
             &row.bundle,
@@ -896,7 +945,7 @@ impl TransitionBuilder<'_> {
     fn consume_positive_assignment_v2(
         &mut self,
         ctx: &PalwBlockContextV2,
-        plan: AssignedCaseInstallV2<'_>,
+        install: AssignedCaseInstallV2<'_>,
         relay: Option<CheckedInitialFundingRelayV2>,
         horizon: crate::palw_positive_assignment_horizon_v2::AssignmentHorizonSpecV2,
     ) -> Result<(), PalwStateV2Error> {
@@ -908,7 +957,8 @@ impl TransitionBuilder<'_> {
             rows::{AcceptedMaterial, AggregateUsage},
         };
 
-        let expected = &plan.expected_assignment;
+        let AssignedCaseInstallV2 { material, expected_assignment, bundle: plan } = install;
+        let expected = &expected_assignment;
         let id = expected.id();
         let origin = plan.result.origin;
         self.assignment_origin_v2(origin, ctx)?;
@@ -920,17 +970,18 @@ impl TransitionBuilder<'_> {
         {
             return Err(refusal("BindResult does not belong to the current pre-op9 boundary"));
         }
-        plan.material.check_row(expected).map_err(refusal)?;
+        material.check_row(expected).map_err(refusal)?;
         let literal = &action.transaction().payload[3..];
         scan_assignment_body_v2(literal, action.rules().body_limits().map_err(refusal)?).map_err(refusal)?;
         let carried = borsh::from_slice::<AssignedResultPayloadV2>(&literal[69..]).map_err(refusal)?;
         if scan_assignment_continuation_id_v2(literal).map_err(refusal)? != id
-            || carried.result != plan.result.result
-            || carried.miner_signature != plan.result.miner_signature
-            || carried.service != plan.case.service
-            || carried.basis != plan.funding.basis
-            || carried.consent != plan.funding.consent
-            || carried.payer_signature != plan.funding.payer_signature
+            || !super::positive_assignment_case::same_bind_signatures(
+                &plan,
+                &carried,
+                &expected.worker_key,
+                &plan.funding.payer_key,
+                action.origin(),
+            )
         {
             return Err(refusal("BindResult rows differ from the literal carrier"));
         }
@@ -954,7 +1005,10 @@ impl TransitionBuilder<'_> {
         {
             return Err(refusal("Assignment is stale, expired, consumed or differently bound"));
         }
-        validate_bundle(&plan.index, &plan.result, &plan.case, &plan.funding).map_err(refusal)?;
+        // check_assigned_result_carriage_v2 authenticated the literal payload
+        // before resource derivation. The same binding as archive replay
+        // above pins both signatures. Reopen the original A payer below.
+        validate_bundle_links(&plan.index, &plan.result, &plan.case, &plan.funding).map_err(refusal)?;
         super::positive_assignment_case::reject_legacy_aliases(&self.state, expected, &plan.result.result)?;
         let future = expected.bundle.future_case;
         if plan.funding.consent.payer != future.payer
@@ -996,7 +1050,8 @@ impl TransitionBuilder<'_> {
             ctx.daa_score,
         )
         .map_err(refusal)?;
-        if plan.funding.original_outpoint != output.outpoint()
+        if plan.funding.payer_key != a_funding.payer_key
+            || plan.funding.original_outpoint != output.outpoint()
             || plan.funding.current_outpoint != Some(output.outpoint())
             || plan.funding.initial_locked != output.amount()
             || [plan.funding.fee, plan.funding.capital, plan.funding.surplus] != output.initial_legs()[1..]
@@ -1009,7 +1064,7 @@ impl TransitionBuilder<'_> {
         // No mutation intervenes between native carriage validation and this
         // checkpoint. Keep the checked relay's capacity owner through install.
         horizon
-            .check_case_maturity_v2(ctx.daa_score, plan.case.maturity_daa, plan.material.assignment_policy.refund_window_daa)
+            .check_case_maturity_v2(ctx.daa_score, plan.case.maturity_daa, material.assignment_policy.refund_window_daa)
             .map_err(refusal)?;
         if plan.case.reservation
             != crate::palw_positive_assignment_material_v2::assigned_case_reservation_v2(expected, origin, &plan.case, &plan.funding)
@@ -1018,12 +1073,12 @@ impl TransitionBuilder<'_> {
         }
 
         let head = self.assignment_head_v2(id)?;
-        let policy = &plan.material.assignment_policy;
+        let policy = &material.assignment_policy;
         self.check_assignment_next_journal_extent_v2(
             expected,
             &head,
             policy,
-            plan.material.native_assignment_journal_storage_limit_v2(),
+            material.native_assignment_journal_storage_limit_v2(),
             literal.len(),
         )?;
         let checkpoint = self.try_checkpoint()?;
@@ -1049,12 +1104,12 @@ impl TransitionBuilder<'_> {
                 binding: AcceptedMaterial { origin, digest: frame.header.id() },
             };
             let scope = plan.result.result.scope;
-            let mut row = plan.expected_assignment;
+            let mut row = expected_assignment;
             row.status = AssignmentStatusV2::Consumed { case, result };
             row.last_event = origin;
             self.write_assignment_aux_v2(NativeRowBody::Assignment(row))?;
             self.write_assignment_aux_v2(NativeRowBody::AssignmentUse(use_row))?;
-            self.write_assignment_aux_v2(NativeRowBody::Result(plan.result))?;
+            self.write_assignment_aux_v2(NativeRowBody::Result(plan.result.clone()))?;
             self.write_assignment_aux_v2(NativeRowBody::ClaimIndex(plan.index))?;
             if let Some(CheckedInitialFundingRelayV2 { mut custody, _lease, .. }) = relay {
                 custody.binding = Some(FundingRelayBindingV2 {
@@ -1067,11 +1122,11 @@ impl TransitionBuilder<'_> {
                 self.write_assignment_aux_v2(NativeRowBody::FundingRelayCustody(custody))?;
             }
             self.write_assignment_aux_v2(NativeRowBody::Case(plan.case))?;
-            self.write_assignment_aux_v2(NativeRowBody::Funding(plan.funding))?;
-            self.begin_positive_certification_v2(ctx, id, plan.material)?;
+            self.write_assignment_aux_v2(NativeRowBody::Funding(plan.funding.clone()))?;
+            self.begin_positive_certification_v2(ctx, id, material, &plan)?;
             self.append_assignment_frame_v2(frame, head.retention_until_daa)?;
             self.emit_assignment_material_v2(&frame, &payload, policy.max_frame_bytes)?;
-            self.write_initial_assigned_case_journal_v2(&use_row, scope, &frame.header, &plan.material.positive_policy)
+            self.write_initial_assigned_case_journal_v2(&use_row, scope, &frame.header, &material.positive_policy)
         })();
         if result.is_err() {
             self.restore(checkpoint);
@@ -1740,9 +1795,11 @@ impl TransitionBuilder<'_> {
         };
         lease.materialized_v1();
         let signature_workspace = auth.quote.usage.heap_bytes.checked_sub(workspace).ok_or_else(missing_assignment_history)?;
-        let verification = if purpose == RelayFundingPurposeV2::PosterA && matches!(action.transaction().payload.get(7), Some(8 | 12))
-        {
-            action.poster_relay_signatures_v2().verify(&body, payer_key, signature_workspace)
+        let verification = if matches!(
+            (purpose, action.transaction().payload.get(7)),
+            (RelayFundingPurposeV2::PosterA, Some(8 | 12)) | (RelayFundingPurposeV2::CaseC, Some(9))
+        ) {
+            action.live_relay_signatures_v2().verify(&body, payer_key, signature_workspace)
         } else {
             verify_funding_relay_package_signatures_v2(&body, payer_key, signature_workspace)
         };
@@ -2364,7 +2421,7 @@ impl TransitionBuilder<'_> {
                     {
                         return Err(refusal("independently derived native job/source catalog differs from signed bundle"));
                     }
-                    resources.binding().authenticate_bundle_roles(&self.state, bundle, signatures).map_err(refusal)?;
+                    let keys = resources.binding().authenticated_open_keys(&self.state, bundle, signatures).map_err(refusal)?;
                     let (horizon, _) = assignment_horizon_v2(rules, bundle, source, prover, resources, ctx.daa_score)?;
                     self.check_initial_assignment_relay_v2(ctx, action, bundle, (funding.outpoint(), funding.amount()), payer_key)?;
                     let (anchor, anchor_daa) = action.signed_anchor_clock_v2().ok_or_else(missing_assignment_history)?;
@@ -2453,7 +2510,10 @@ impl TransitionBuilder<'_> {
                     if open.len() as u64 > encode_cap {
                         return Err(refusal("Open encoding exceeds its original capacity reservation"));
                     }
-                    self.install_positive_assignment_v2(ctx, AssignmentInstallV2 { open: &open, assignment })
+                    self.install_positive_assignment_v2(
+                        ctx,
+                        AssignmentInstallV2 { open: &open, assignment, signed: bundle, signatures, keys },
+                    )
                 }
                 O::AdmitAssignedResult { assignment, payload } => {
                     let row = self
@@ -2524,7 +2584,11 @@ impl TransitionBuilder<'_> {
                         crate::palw_positive_assignment_material_v2::assigned_case_reservation_v2(&row, origin, &case, &funding);
                     self.consume_positive_assignment_v2(
                         ctx,
-                        AssignedCaseInstallV2 { material, expected_assignment: row, index, result, case, funding },
+                        AssignedCaseInstallV2 {
+                            material,
+                            expected_assignment: row,
+                            bundle: PositiveRowBundleV2 { index, result, case, funding },
+                        },
                         relay,
                         horizon,
                     )
@@ -2693,7 +2757,10 @@ impl TransitionBuilder<'_> {
         {
             return Err(missing_assignment_history());
         }
-        binding.authenticate_bundle_roles(prefix, bundle, signatures).map_err(|_| missing_assignment_history())?;
+        // This action holds exactly one immutable Open carriage and prefix.
+        // All current Assignment, funding and resource checks still run.
+        (*action.original_roles_v2().get_or_init(|| binding.authenticate_bundle_roles(prefix, bundle, signatures)))
+            .map_err(|_| missing_assignment_history())?;
         binding.check_result(&payload.result).map_err(refusal)?;
         use misaka_palw_positive_contract::{
             messages::{CheckProfile, CoverageDescriptor, coverage_plan_id},

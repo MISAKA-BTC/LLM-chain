@@ -170,7 +170,9 @@ struct PositiveAssignmentRawDataV2 {
     registered_class: Option<AssignmentRegisteredDescriptorV2>,
     relay_carrier_fees: Option<FundingRelayCarrierFeesV2>,
     pending_relay_replay: Option<NativePendingRelayReplayV2>,
-    poster_signatures: crate::palw_positive_funding_relay_v2::PosterRelaySignaturesV2,
+    live_relay_signatures: crate::palw_positive_funding_relay_v2::LiveRelaySignaturesV2,
+    // Only the immutable original Open, never current-prefix roles.
+    original_roles: std::sync::OnceLock<Result<(), crate::palw_positive_assignment_v2::AssignmentBindingErrorV2>>,
     // Transient UTXO diff provenance. Never an authorization to settle.
     poster_debit: bool,
     case_relay_contract: Option<(AssignmentId, AssignmentRelayOpenV2)>,
@@ -214,7 +216,8 @@ impl PositiveAssignmentRawActionV2 {
             registered_class: None,
             relay_carrier_fees: None,
             pending_relay_replay: None,
-            poster_signatures: Default::default(),
+            live_relay_signatures: Default::default(),
+            original_roles: Default::default(),
             poster_debit: false,
             case_relay_contract: None,
             _transport: Arc::new(transport),
@@ -331,8 +334,8 @@ impl PositiveAssignmentRawActionV2 {
         Ok(self)
     }
 
-    pub(super) fn poster_relay_signatures_v2(&self) -> &crate::palw_positive_funding_relay_v2::PosterRelaySignaturesV2 {
-        &self.0.poster_signatures
+    pub(super) fn live_relay_signatures_v2(&self) -> &crate::palw_positive_funding_relay_v2::LiveRelaySignaturesV2 {
+        &self.0.live_relay_signatures
     }
 
     pub(super) fn pending_relay_replay_v2(&self) -> Option<NativePendingRelayReplayV2> {
@@ -408,6 +411,11 @@ impl PositiveAssignmentRawActionV2 {
         data.original_open = Some(Arc::new(carriage));
         data._decode.materialized_v1();
         Ok(self)
+    }
+    pub(super) fn original_roles_v2(
+        &self,
+    ) -> &std::sync::OnceLock<Result<(), crate::palw_positive_assignment_v2::AssignmentBindingErrorV2>> {
+        &self.0.original_roles
     }
     pub(super) fn original_open_carriage_v2(&self) -> Option<&NativeAcceptedCaseCarriageV2> {
         self.0.original_open.as_deref()
@@ -599,7 +607,8 @@ impl NativeHeapV1 for PositiveAssignmentRawActionV2 {
             registered_class: _,
             relay_carrier_fees: _,
             pending_relay_replay: _,
-            poster_signatures: _,
+            live_relay_signatures: _,
+            original_roles: _,
             poster_debit: _,
             case_relay_contract: _,
             _transport: _,

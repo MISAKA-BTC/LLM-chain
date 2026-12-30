@@ -151,13 +151,13 @@ pub fn verify_funding_relay_package_signatures_v2(
         .map_err(FundingRelayBodyErrorV2::Contract)
 }
 
-/// All live PosterA checks of one Open or payment share one signature job. Never
+/// One raw Open, BindResult or Poster payment owns one live pair. Never
 /// populated from replay data, shared across transactions or persisted.
 /// Neither the archived pair nor current custody checks are replaced.
 #[derive(Default)]
-pub(crate) struct PosterRelaySignaturesV2(std::sync::OnceLock<Result<misaka_palw_positive_contract::identity::Digest, ContractError>>);
+pub(crate) struct LiveRelaySignaturesV2(std::sync::OnceLock<Result<misaka_palw_positive_contract::identity::Digest, ContractError>>);
 
-impl PosterRelaySignaturesV2 {
+impl LiveRelaySignaturesV2 {
     pub(crate) fn verify(
         &self,
         body: &FundingRelayRegistrationBodyV2,
@@ -169,7 +169,9 @@ impl PosterRelaySignaturesV2 {
         // Even a second fold must own the original workspace. Resource
         // failures are retryable and never initialize the signature job.
         let lease = funding_relay_signature_workspace_v2(maximum_requests)?;
-        if body.terms.funding_purpose != RelayFundingPurposeV2::PosterA || principal(payer_key) != body.terms.payer {
+        if !matches!(body.terms.funding_purpose, RelayFundingPurposeV2::PosterA | RelayFundingPurposeV2::CaseC)
+            || principal(payer_key) != body.terms.payer
+        {
             return Err(FundingRelayBodyErrorV2::Contract(ContractError::Identity));
         }
         // material_id covers both signatures and all terms, including the

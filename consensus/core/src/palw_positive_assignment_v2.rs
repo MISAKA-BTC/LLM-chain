@@ -130,12 +130,24 @@ impl AssignmentJobBindingV2 {
         bundle: &AssignmentAdmissionBundleV2,
         signatures: &[[u8; SIGNATURE_BYTES]; 3],
     ) -> Result<(), AssignmentBindingErrorV2> {
+        self.authenticated_open_keys(current_state, bundle, signatures).map(drop)
+    }
+
+    // Fixed-size live registry keys, returned in signed role order. A
+    // caller installing these roles must match the bundle and signatures too.
+    pub(crate) fn authenticated_open_keys(
+        &self,
+        current_state: &PalwChainStateV2,
+        bundle: &AssignmentAdmissionBundleV2,
+        signatures: &[[u8; SIGNATURE_BYTES]; 3],
+    ) -> Result<[[u8; PUBKEY_BYTES]; 3], AssignmentBindingErrorV2> {
         if bundle.terms != self.terms || bundle.job_context != d(self.job.context_hash()) {
             return Err(AssignmentBindingErrorV2::Bundle);
         }
         let roles = [AssignmentRoleV2::Poster, AssignmentRoleV2::Worker, AssignmentRoleV2::Prover];
         let bonds = [self.terms.poster, self.terms.worker, self.terms.prover];
-        for ((role, outpoint), signature) in roles.into_iter().zip(bonds).zip(signatures) {
+        let mut keys = [[0u8; PUBKEY_BYTES]; 3];
+        for (slot, ((role, outpoint), signature)) in keys.iter_mut().zip(roles.into_iter().zip(bonds).zip(signatures)) {
             let native_bond = bond(outpoint);
             // Checks operator/key integrity before using the current public key.
             let current = positive_registered_principal_v2(current_state, &native_bond)?;
@@ -147,7 +159,8 @@ impl AssignmentJobBindingV2 {
             let row = current_state.bond(&native_bond).ok_or(PositiveMetadataErrorV2::MissingBond)?;
             let key: &[u8; PUBKEY_BYTES] = row.pubkey.as_slice().try_into().map_err(|_| AssignmentBindingErrorV2::Key)?;
             bundle.authenticate_role(role, key, signature)?;
+            *slot = *key;
         }
-        Ok(())
+        Ok(keys)
     }
 }

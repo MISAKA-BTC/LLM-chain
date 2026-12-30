@@ -4981,7 +4981,11 @@ impl VirtualStateProcessor {
         {
             meter.reserve_native(tx).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
             let state = case_source_parent.map(|(_, state)| state);
-            self.reserve_assignment_auth_v2(&mut meter, state, tx, pov_daa_score, false)
+            // This disposable local meter tests the cheapest next position
+            // (selected parent). With registered inputs even that position
+            // must cover both ordinary and archived Full verification. Do
+            // not charge this trial to the block or assume a strict replay.
+            self.reserve_assignment_auth_v2(&mut meter, state, tx, pov_daa_score, Some(0))
                 .and_then(|()| self.reserve_manifest_auth_v3(&mut meter, state, tx, pov_daa_score, pov_daa_score))
                 .map_err(|why| match why {
                     LocalNativeCapacityUnavailable(detail) => TxRuleError::LocalNativeCapacityUnavailable(detail),

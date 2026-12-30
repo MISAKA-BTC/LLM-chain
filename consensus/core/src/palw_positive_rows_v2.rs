@@ -74,6 +74,15 @@ impl<'a> PositiveRowsV2<'a> {
         Ok(b)
     }
 
+    // Only for the native installation checkpoint, after admission
+    // authenticated the literal Result and consent. Unlike replay, even
+    // the live Case and funding cursor must be unchanged.
+    pub(crate) fn installed_bundle(&self, checked: &PositiveRowBundleV2) -> Result<PositiveRowBundleV2, PositiveRowErrorV2> {
+        let b = self.read_bundle(checked.index.claim)?;
+        b.check_install(checked)?;
+        Ok(b)
+    }
+
     fn read_bundle(&self, claim: ClaimId) -> Result<PositiveRowBundleV2, PositiveRowErrorV2> {
         let NativeRowBody::ClaimIndex(index) = self.required(NativeRowKey::ClaimIndex(claim))? else {
             return Err(PositiveRowErrorV2::WrongRowKind);
@@ -101,6 +110,13 @@ pub struct PositiveRowBundleV2 {
 }
 
 impl PositiveRowBundleV2 {
+    fn check_install(&self, checked: &Self) -> Result<(), PositiveRowErrorV2> {
+        if self.case != checked.case || self.funding != checked.funding {
+            return Err(PositiveRowErrorV2::InconsistentLinks);
+        }
+        self.check_original(checked)
+    }
+
     fn check_original(&self, selected: &Self) -> Result<(), PositiveRowErrorV2> {
         let f = &self.funding;
         let original = &selected.funding;

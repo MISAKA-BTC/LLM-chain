@@ -664,6 +664,35 @@ pub(crate) fn signed_bundle_with_refund(
 }
 
 #[test]
+fn bind_result_install_requires_the_exact_authenticated_rows_before_certification() {
+    let (index, result, case, funding, ..) = signed_bundle();
+    validate_bundle(&index, &result, &case, &funding).unwrap();
+    let signed = PositiveRowBundleV2 { index, result, case, funding };
+    let image = || PositiveRowBundleV2 { index, result: signed.result.clone(), case, funding: signed.funding.clone() };
+    image().check_install(&signed).unwrap();
+    for field in 0..11 {
+        let mut actual = image();
+        match field {
+            0 => actual.result.miner_key[0] ^= 1,
+            1 => actual.funding.payer_key[0] ^= 1,
+            2 => actual.result.miner_signature[0] ^= 1,
+            3 => actual.funding.payer_signature[0] ^= 1,
+            4 => actual.result.origin.accepted_daa ^= 1,
+            5 => actual.funding.funding_origin.accepted_daa ^= 1,
+            6 => actual.case.service.deadline ^= 1,
+            7 => actual.funding.fee.remaining ^= 1,
+            8 => actual.funding.current_outpoint = None,
+            9 => actual.index.claim.0.0[0] ^= 1,
+            _ => {
+                actual.case.last_event = origin_at(7);
+                actual.check_original(&signed).unwrap();
+            }
+        }
+        assert_eq!(actual.check_install(&signed), Err(PositiveRowErrorV2::InconsistentLinks));
+    }
+}
+
+#[test]
 fn case_prefix_compares_every_original_signature_and_clock_but_rechecks_live_rows() {
     let (index, result, case, funding, ..) = signed_bundle();
     validate_bundle(&index, &result, &case, &funding).unwrap();

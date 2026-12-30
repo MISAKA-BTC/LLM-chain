@@ -120,13 +120,13 @@ fn personal_r2_raw_preview_and_fold_observe_the_same_charge_and_require_both_sig
 
 #[test]
 fn poster_successor_binds_both_signatures_and_payer_to_one_payment_only() {
-    use crate::palw_positive_funding_relay_v2::PosterRelaySignaturesV2;
+    use crate::palw_positive_funding_relay_v2::LiveRelaySignaturesV2;
     arm_native_logical_limits_v1(Some(NativeSnapshotResourceLimitsV1 { memory_bytes: 64 << 20, database_bytes: 1 << 20 }));
     let PersonalRelay { mut next, auth, .. } = personal_relay_prefix();
     next.funding_purpose = RelayFundingPurposeV2::PosterA;
     let key = auth.payer_key;
     let body = signed_personal_body(next);
-    let owner = PosterRelaySignaturesV2::default();
+    let owner = LiveRelaySignaturesV2::default();
     let budget = 32_000;
     assert!(owner.verify(&body, &key, 1).is_err());
     owner.verify(&body, &key, budget).unwrap();
@@ -142,14 +142,42 @@ fn poster_successor_binds_both_signatures_and_payer_to_one_payment_only() {
             changed.relay_signature[0] ^= 1;
         }
         assert!(owner.verify(&changed, &key, budget).is_err());
-        assert!(PosterRelaySignaturesV2::default().verify(&changed, &key, budget).is_err());
+        assert!(LiveRelaySignaturesV2::default().verify(&changed, &key, budget).is_err());
     }
     // Another correctly signed body is only valid for a fresh job.
     next.expected_amount += 1;
     let replacement = signed_personal_body(next);
     assert!(owner.verify(&replacement, &key, budget).is_err());
-    PosterRelaySignaturesV2::default().verify(&replacement, &key, budget).unwrap();
+    LiveRelaySignaturesV2::default().verify(&replacement, &key, budget).unwrap();
     owner.verify(&body, &key, budget).unwrap();
+}
+
+#[test]
+fn bind_result_only_shares_the_exact_case_registration_within_one_action() {
+    use crate::palw_positive_funding_relay_v2::LiveRelaySignaturesV2;
+    use misaka_palw_positive_contract::identity::{FundingConsentId, FundingScopeId, ResultId};
+    arm_native_logical_limits_v1(Some(NativeSnapshotResourceLimitsV1 { memory_bytes: 64 << 20, database_bytes: 1 << 20 }));
+    let PersonalRelay { mut next, auth, .. } = personal_relay_prefix();
+    let key = auth.payer_key;
+    let owner = LiveRelaySignaturesV2::default();
+    let budget = 32_000;
+    assert!(owner.verify(&signed_personal_body(next), &key, budget).is_err());
+    next.funding_purpose = RelayFundingPurposeV2::CaseC;
+    next.target = RelayTargetV2::InitialCase {
+        result: ResultId(Digest([41; 64])),
+        funding_scope: FundingScopeId(Digest([42; 64])),
+        consent: FundingConsentId(Digest([43; 64])),
+    };
+    let body = signed_personal_body(next);
+    owner.verify(&body, &key, budget).unwrap();
+    owner.verify(&body, &key, budget).unwrap();
+    let mut altered = body.clone();
+    altered.relay_signature[1] ^= 1;
+    assert!(owner.verify(&altered, &key, budget).is_err());
+    next.expected_amount += 1;
+    let another = signed_personal_body(next);
+    assert!(owner.verify(&another, &key, budget).is_err());
+    LiveRelaySignaturesV2::default().verify(&another, &key, budget).unwrap();
 }
 
 #[test]
