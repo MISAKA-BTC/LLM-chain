@@ -2587,3 +2587,15 @@ kaspadの既定はevmを含み、標準DevnetはDAA 0で発効。非搭載ノー
 - R05・R17は再点検のみ。RELEASES、APPROVED、INDEPENDENTは空。完全な競合原本対以外の保全喪失・単独競合等は解除条件と適用規則が必要。`switching_requires_exact_pair_count_and_no_unresolved_cause`。R19独立監査、R63資源実測、R66性能は別判定。
 
 d65a6b9101からRust 12ファイル +282/−74、回帰新規3件。A・Cの個別の初回判定を通常精算の検査で置換。既存行、署名、UTXO、保存形式を維持。累積構文はLLMarket Rust 1020、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio専用枝867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージは競合なし。既存AGENTS.mdの変更を保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足で未送信。型検査・ビルド・実動は①。公開操作・実資金・配備・pushなし。
+
+<a id="handoff221"></a>
+## 第221回　A・Jの役務原本とGC2支払の受取先
+
+[99行](t13-implementation-finish92.md)のR01系9行・R06系5行に追補。実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R05・R17は[第220回](#handoff220)の判定を維持。①は[46行の対象回帰と期待値](t13-recovery-closure-drill.md#funds221)を参照。
+
+- 189c1ff2e7、760f1aeeb1。A口はcommit_authorized_assignment_spend_v2の既存ordinal走査でJを除いた既払額と今回の合計を検査する。選択時のcheck_selected_payment_tail、正逆CAS、check_archived_assignment_debit_v2と復元のvalidate_assignment_settlement_rowからcheck_fixed_serviceへ接続。初期workerの役務行・本人鍵由来の宛先・一回消費IDと実際の先行原本を照合。Aの受付はOpenの原資料、Jは当該交代の原資料。別取引の保持票を区別し、成功対価のBond受取先やCの応答とは分離した。全額消費後も元の口ごとに重複を検査する。
+- 新規回帰は `poster_service_replay_binds_the_original_admission_worker_destination_and_spend_order`、`poster_retention_replay_requires_the_selected_payload_in_a_separate_prior_transaction`、`poster_retention_replay_cannot_charge_a_secondary_open_or_join_admission`、`poster_writer_counts_only_its_own_earned_units_before_and_during_a_spend`、`poster_and_closed_join_cannot_charge_another_presentation_after_a_refund`。既存 `personal_service_replays_one_atomic_debit_with_the_selected_r2_and_literal_worker_output` でJも再確認する。
+- 18183cbec0。gc2_court_restore_selectedのCourtPaymentAuditV3が物理キーと元の受取先を保持し、加算・実払出しの逆順照合で別人の行を見逃さない。gc2_court_upload_charges_v3の差分検査は新規加算がない回も既得分を突合。新規 `a_changed_payload_cannot_hide_an_addition_or_drain_of_the_original_service_key`、拡張 `inconclusive_refunds_only_the_unused_judgment_after_a_paid_delivery_and_replays_the_drain`。
+- 継続事項。原本へのリンク検査だけでは課金権を発行できない。load_positive_assignment_carriage_v2は専用MetadataReceiptの搬送をUnavailableとする。署名済み目録から元の口、実測量・料金を復元する通常の受付と専用終端枠への接続は未完。Cの初回応答以外の受取権、供給者別の全期間履行と失権返金は推定しない。旧r1に新しい許可を追加していない。
+
+1e2a206f8fからRust 16ファイル +551/−101、回帰新規6件。担当者・登録口と一回消費の検査を共用。台帳・UTXO種別・DB・wire・署名形式の追加なし。構文確認はLLMarket Rust 1021、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージに競合なし。AGENTS.mdの既存変更を保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足のためプレビューのみ。①の型検査、ビルド、回帰実行・実動、R19独立監査、R63資源実測、R66性能とEVM非搭載での一巡は未判定。公開発効、署名、資金操作、配備、pushなし。
