@@ -91,7 +91,8 @@ impl CaseRelayPlan {
     pub fn payer_spend_hashes(&self) -> io::Result<[Hash64; 2]> {
         self.payer_fee_coin()?;
         let [debit, fee] = self.spend.inputs.as_slice() else { return Err(held()) };
-        if debit.previous_outpoint != self.candidate.debit
+        if self.spend.mass() != self.storage
+            || debit.previous_outpoint != self.candidate.debit
             || debit.previous_outpoint == fee.previous_outpoint
             || self.debit_entry.amount != self.candidate.input_amount
             || p2pkh_mldsa87_payload(&self.debit_entry.script_public_key) != Some(kaspa_hashes::blake2b_512_address_payload(&self.key))
@@ -102,18 +103,25 @@ impl CaseRelayPlan {
     }
 
     pub fn verify_payer_spend(&self, signed: &Transaction) -> io::Result<()> {
-        check_partial(&self.spend, signed, &self.key, self.payer_spend_hashes()?)
+        check_partial(&self.spend, signed, &self.key, self.payer_spend_hashes()?, self.storage)
     }
 }
 
-fn partial_hashes(spend: &Transaction, debit: &UtxoEntry, fee: &UtxoEntry) -> [Hash64; 2] {
+pub(super) fn partial_hashes(spend: &Transaction, debit: &UtxoEntry, fee: &UtxoEntry) -> [Hash64; 2] {
     let populated = PopulatedTransaction::new(spend, vec![debit.clone(), fee.clone()]);
     let cache = Mldsa87SigHashReusedValuesUnsync::new();
     [0, 1].map(|i| calc_mldsa87_signature_hash(&populated, i, SIG_HASH_ALL, &cache))
 }
 
-fn check_partial(spend: &Transaction, signed: &Transaction, key: &[u8; PUBKEY_BYTES], hashes: [Hash64; 2]) -> io::Result<()> {
-    if signed.inputs.len() != 2 || !signed.id_is_current() {
+pub(super) fn check_partial(
+    spend: &Transaction,
+    signed: &Transaction,
+    key: &[u8; PUBKEY_BYTES],
+    hashes: [Hash64; 2],
+    storage: u64,
+) -> io::Result<()> {
+    // The transaction ID and ALL digests do not pin this mutable field.
+    if spend.mass() != storage || signed.mass() != storage || signed.inputs.len() != 2 || !signed.id_is_current() {
         return Err(held());
     }
     let mut unsigned = signed.clone();
@@ -329,15 +337,20 @@ mod tests {
             input.signature_script = ScriptBuilder::new().add_data(&data).unwrap().add_data(key).unwrap().drain();
         }
         signed.finalize();
-        check_partial(&tx, &signed, key, hashes).unwrap();
+        let storage = tx.mass();
+        check_partial(&tx, &signed, key, hashes, storage).unwrap();
+        let (changed, submitted) = (tx.clone(), signed.clone());
+        changed.set_mass(storage + 1);
+        submitted.set_mass(storage + 1);
+        assert!(check_partial(&changed, &submitted, key, hashes, storage).is_err());
         assert_eq!(registration::all_unlock(&signed.inputs[0].signature_script).unwrap().0, key);
         assert!(registration::all_unlock(&signed.inputs[0].signature_script[1..]).is_err());
-        assert!(check_partial(&tx, &signed, key, partial_hashes(&tx, &fee, &debit)).is_err());
+        assert!(check_partial(&tx, &signed, key, partial_hashes(&tx, &fee, &debit), storage).is_err());
         for i in 0..2 {
             let mut wrong = signed.clone();
             wrong.inputs[i].signature_script[3 + SIGNATURE_BYTES] = 0x82;
             assert!(registration::all_unlock(&wrong.inputs[i].signature_script).is_err());
-            assert!(check_partial(&tx, &wrong, key, hashes).is_err());
+            assert!(check_partial(&tx, &wrong, key, hashes, storage).is_err());
         }
     }
 

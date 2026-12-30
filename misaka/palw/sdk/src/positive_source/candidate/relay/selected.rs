@@ -440,7 +440,7 @@ impl PaymentCandidate {
         let current = prior_spends.last().unwrap_or(&deposit);
         let coin = fee.resolve(client, params, report, self, current, &f.payer_key).await?;
         let external_fee = (coin.point, &coin.entry, coin.fee);
-        let plan = match window {
+        let mut plan = match window {
             Some(window) => self.prepare_case_relay(client, params, report, &archive, window, external_fee).await,
             None => {
                 let selected;
@@ -474,6 +474,7 @@ impl PaymentCandidate {
             }
         }?;
         coin.confirm(client, report, &plan.spend).await?;
+        plan.storage = plan.spend.mass();
         Ok(plan)
     }
 }

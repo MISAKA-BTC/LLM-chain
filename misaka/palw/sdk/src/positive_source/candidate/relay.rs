@@ -6,7 +6,10 @@ pub use poster::{AssignmentRefundDraft, AssignmentRefundFees, plan_assignment_re
 mod registration;
 pub use execution::{check_selected_case_payment, check_selected_scoped_case_payment};
 pub use misaka_palw_positive_contract::assignment::funding_relay::FUNDING_RELAY_REGISTER_CONTEXT_V2;
-pub use registration::CaseRelayRegistration;
+pub use registration::{
+    AssignmentRefundSpend, AssignmentRegistrationPlan, CaseRelayRegistration, SavedAssignmentRegistration,
+    plan_assignment_registration, resume_assignment_refund,
+};
 
 use super::*;
 use kaspa_consensus_core::{
@@ -87,6 +90,7 @@ fn check_registered_at(at: u64, now: u64, before: u64, funding_before: u64) -> i
 /// recreating both signing requests from the resulting op12 ID.
 pub struct CaseRelayPlan {
     spend: Transaction,
+    storage: u64,
     terms: FundingRelayTermsV2,
     quote: FundingRelayMoneyQuoteV2,
     key: [u8; PUBKEY_BYTES],
@@ -162,6 +166,26 @@ fn signature_template(t: &FundingRelayTermsV2, key: &[u8; PUBKEY_BYTES]) -> io::
     }
     FundingRelaySignatureTemplateV2::new(t.assignment, native_assignment_outpoint_v2(t.funding_outpoint), t.expected_amount, *key)
         .map_err(|_| held())
+}
+
+fn signed_registration_payload(
+    terms: FundingRelayTermsV2,
+    key: &[u8; PUBKEY_BYTES],
+    purpose_signature: [u8; SIGNATURE_BYTES],
+    relay_signature: [u8; SIGNATURE_BYTES],
+) -> io::Result<Vec<u8>> {
+    let body = FundingRelayRegistrationBodyV2 {
+        version: CONTRACT_VERSION,
+        revision: CONTRACT_REVISION,
+        operation: FUNDING_RELAY_OPERATION_V2,
+        terms,
+        purpose_signature,
+        relay_signature,
+    };
+    check_signatures(&body, key)?;
+    let mut payload = vec![1, 0, 176];
+    borsh::to_writer(&mut payload, &body)?;
+    Ok(payload)
 }
 
 fn check_signatures(body: &FundingRelayRegistrationBodyV2, key: &[u8; PUBKEY_BYTES]) -> io::Result<()> {
@@ -333,6 +357,7 @@ impl PaymentCandidate {
         let locked = current.outputs.get(self.debit.index as usize).ok_or_else(held)?;
         let debit_entry = UtxoEntry::new(locked.value, locked.script_public_key.clone(), created.accepted_daa, false);
         Ok(CaseRelayPlan {
+            storage: spend.mass(),
             spend,
             terms,
             quote,
@@ -369,18 +394,7 @@ impl CaseRelayPlan {
         purpose_signature: [u8; SIGNATURE_BYTES],
         relay_signature: [u8; SIGNATURE_BYTES],
     ) -> io::Result<Vec<u8>> {
-        let body = FundingRelayRegistrationBodyV2 {
-            version: CONTRACT_VERSION,
-            revision: CONTRACT_REVISION,
-            operation: FUNDING_RELAY_OPERATION_V2,
-            terms: self.terms,
-            purpose_signature,
-            relay_signature,
-        };
-        check_signatures(&body, &self.key)?;
-        let mut payload = vec![1, 0, 176];
-        borsh::to_writer(&mut payload, &body)?;
-        Ok(payload)
+        signed_registration_payload(self.terms, &self.key, purpose_signature, relay_signature)
     }
 
     /// Reopen the actual op14 on the refreshed selected branch. Call with

@@ -107,7 +107,8 @@ pub use assignment::{AssignmentRefundCoin, AssignmentStatusV2, committed_assignm
 
 mod candidate;
 pub use candidate::{
-    AssignmentRefundDraft, AssignmentRefundFees, CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration, CaseRelayWindow,
-    FUNDING_RELAY_REGISTER_CONTEXT_V2, PaymentCandidate, check_selected_case_payment, check_selected_scoped_case_payment,
-    plan_assignment_refund, selected_scoped_source_candidate, selected_source_candidate, selected_source_scope,
+    AssignmentRefundDraft, AssignmentRefundFees, AssignmentRefundSpend, AssignmentRegistrationPlan, CaseRelayArchive, CaseRelayPlan,
+    CaseRelayRegistration, CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2, PaymentCandidate, SavedAssignmentRegistration,
+    check_selected_case_payment, check_selected_scoped_case_payment, plan_assignment_refund, plan_assignment_registration,
+    resume_assignment_refund, selected_scoped_source_candidate, selected_source_candidate, selected_source_scope,
 };

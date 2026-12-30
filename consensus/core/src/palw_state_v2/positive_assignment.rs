@@ -1487,19 +1487,29 @@ pub(super) fn apply_raw_before_object_with_v3(
     }
     Ok(())
 }
-impl TransitionBuilder<'_> {
+impl PalwChainStateV2 {
     fn read_relay_occupancy_row_v2(
         &self,
         key: NativeRowKey,
         budget: &mut FundingRelayAuxScanBudgetV2,
     ) -> Result<Option<NativeRowBody>, PalwStateV2Error> {
-        let route = self.state.kernel_route.as_ref().ok_or_else(missing_assignment_history)?;
+        let route = self.kernel_route.as_ref().ok_or_else(missing_assignment_history)?;
         let key = (KERNEL_AUX_TABLE, key.encode());
         let value = route.aux.get(&key);
         budget.inspect(key.1.len(), value.map_or(0, Vec::len)).map_err(refusal)?;
         value
             .map(|bytes| NativeRowValue::decode(&key.1, bytes).map(|row| row.body).map_err(|_| missing_assignment_history()))
             .transpose()
+    }
+}
+
+impl TransitionBuilder<'_> {
+    fn read_relay_occupancy_row_v2(
+        &self,
+        key: NativeRowKey,
+        budget: &mut FundingRelayAuxScanBudgetV2,
+    ) -> Result<Option<NativeRowBody>, PalwStateV2Error> {
+        self.state.read_relay_occupancy_row_v2(key, budget)
     }
 
     /// An existing relay owns the whole outpoint across all purposes. An
@@ -1568,7 +1578,9 @@ impl TransitionBuilder<'_> {
             None => Ok(false),
         }
     }
+}
 
+impl PalwChainStateV2 {
     /// Count all retained rows. Only the pending slot can be released when
     /// the unused registration, custody and rollback intervals all expire.
     #[inline(never)]
@@ -1579,7 +1591,7 @@ impl TransitionBuilder<'_> {
         policy: &FundingRelayPolicyV2,
         budget: &mut FundingRelayAuxScanBudgetV2,
     ) -> Result<(), PalwStateV2Error> {
-        let route = self.state.kernel_route.as_ref().ok_or_else(missing_assignment_history)?;
+        let route = self.kernel_route.as_ref().ok_or_else(missing_assignment_history)?;
         let funding = terms.funding_outpoint;
         let purpose = terms.funding_purpose;
         let kind_range = |key: NativeRowKey| {
@@ -1682,7 +1694,9 @@ impl TransitionBuilder<'_> {
         }
         Ok(())
     }
+}
 
+impl TransitionBuilder<'_> {
     #[inline(never)]
     /// Recheck the same rooted registration at the current F checkpoint,
     /// after qualifying F's actual output and current native payer key.
@@ -2164,7 +2178,7 @@ impl TransitionBuilder<'_> {
                 return Err(refusal("initial relay cannot fund the full registration fee after mandatory burns"));
             }
 
-            self.check_initial_relay_slots_v2(ctx.daa_score, terms, policy, &mut budget)?;
+            self.state.check_initial_relay_slots_v2(ctx.daa_score, terms, policy, &mut budget)?;
             (registration, retained_payer_key)
         };
         let key: [u8; PUBKEY_BYTES] = if let Some(retained_key) = retained_payer_key {

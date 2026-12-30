@@ -159,6 +159,58 @@ pub struct UnusedAssignmentRefundQuoteV2 {
     pub receipt: misaka_palw_positive_contract::rows::AcceptedMaterial,
 }
 
+impl PalwChainStateV2 {
+    /// Preflight only. Use the same lookup budget and retained / pending
+    /// limits as a first poster continuation at this selected prefix.
+    /// The accepting writer rechecks occupancy and the actual admission.
+    pub fn check_poster_registration_room_v2(
+        &self,
+        daa: u64,
+        terms: &FundingRelayTermsV2,
+        fence: &crate::config::params::PositiveFundingRelayFenceV2,
+    ) -> Result<(), PalwStateV2Error> {
+        use RelayFundingPurposeV2::{CaseC, PosterA, ProverJoin};
+        fence.policy.check_terms(terms, daa).map_err(refusal)?;
+        let RelayTargetV2::Continuation { predecessor, .. } = terms.target else {
+            return Err(refusal("poster registration must extend an existing deposit"));
+        };
+        if terms.funding_purpose != PosterA {
+            return Err(refusal("not a poster registration"));
+        }
+        let mut budget = FundingRelayAuxScanBudgetV2::new(&fence.physical).map_err(refusal)?;
+        let funding = terms.funding_outpoint;
+        for purpose in [PosterA, CaseC, ProverJoin] {
+            for key in
+                [NativeRowKey::FundingRelayAuthorization { funding, purpose }, NativeRowKey::FundingRelayCustody { funding, purpose }]
+            {
+                if self.read_relay_occupancy_row_v2(key, &mut budget)?.is_some() {
+                    return Err(refusal("successor funding already reserved"));
+                }
+            }
+        }
+        // Include the original reads charged before the native slot scan.
+        let assignment = terms.assignment;
+        for key in [
+            NativeRowKey::Assignment(assignment),
+            NativeRowKey::AssignmentJournalFrame { assignment, ordinal: 0 },
+            NativeRowKey::AssignmentFunding(assignment),
+            NativeRowKey::FundingRelayAuthorization { funding: predecessor, purpose: PosterA },
+            NativeRowKey::FundingRelayCustody { funding: predecessor, purpose: PosterA },
+        ] {
+            if self.read_relay_occupancy_row_v2(key, &mut budget)?.is_none() {
+                return Err(missing_assignment_history());
+            }
+        }
+        self.check_initial_relay_slots_v2(daa, terms, &fence.policy, &mut budget)
+    }
+
+    /// Standalone op14 has no authorized escrow input. Check input zero
+    /// too, unlike the partial debit where it is the original locked coin.
+    pub fn check_assignment_registration_input_v2(&self, point: crate::tx::TransactionOutpoint) -> Result<(), PalwStateV2Error> {
+        self.require_free_assignment_points_v2(std::iter::once(point))
+    }
+}
+
 impl UnusedAssignmentRefundQuoteV2 {
     /// Cooperative return only. The accepted close is the sole receipt.
     /// This can never be the empty Full carrier signed by the relay.

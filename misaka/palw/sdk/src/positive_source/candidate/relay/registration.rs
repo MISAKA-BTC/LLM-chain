@@ -20,11 +20,14 @@ use kaspa_hashes::blake2b_512_address_payload;
 use kaspa_txscript::{MLDSA87_TX_CONTEXT, script_builder::ScriptBuilder, verify_mldsa87_with_context};
 
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "Case registration payload, transaction or signature mismatch")
+    io::Error::new(io::ErrorKind::InvalidData, "Relay registration payload, transaction or signature mismatch")
 }
 
 fn unavailable() -> io::Error {
-    io::Error::new(io::ErrorKind::WouldBlock, "Case registration needs a distinct live fee input, sufficient cap and relayable change")
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "Relay registration needs a distinct live fee input, sufficient cap and relayable change",
+    )
 }
 
 /// An unsigned carrier and its selected ordinary UTXO. The planned fee
@@ -172,6 +175,23 @@ impl Registration<'_> {
     }
 }
 
+fn placeholder_payload(terms: FundingRelayTermsV2, frame_bytes: u64) -> io::Result<Vec<u8>> {
+    let body = FundingRelayRegistrationBodyV2 {
+        version: CONTRACT_VERSION,
+        revision: CONTRACT_REVISION,
+        operation: FUNDING_RELAY_OPERATION_V2,
+        terms,
+        purpose_signature: [0; SIGNATURE_BYTES],
+        relay_signature: [0; SIGNATURE_BYTES],
+    };
+    let mut payload = vec![1, 0, 176];
+    borsh::to_writer(&mut payload, &body)?;
+    if payload.len() as u64 != frame_bytes.checked_add(3).ok_or_else(invalid)? {
+        return Err(invalid());
+    }
+    Ok(payload)
+}
+
 impl CaseRelayPlan {
     /// Price a separately funded op14 for these exact R2 signatures.
     /// Pass the original fee outpoint on resume. Never infer registration
@@ -202,26 +222,9 @@ impl CaseRelayPlan {
     ) -> io::Result<(TransactionOutpoint, u64)> {
         // The fixed-size quote was derived from these exact terms. Keep
         // the two large placeholder signatures out of the async frame.
-        let payload = self.placeholder_payload()?;
+        let payload = placeholder_payload(self.terms, self.quote.usage.frame_bytes)?;
         let plan = self.quote_selected(client, params, report, &payload, &self.key, cap, point).await?;
         Ok((plan.transaction().inputs[0].previous_outpoint, plan.gross_fee()))
-    }
-
-    fn placeholder_payload(&self) -> io::Result<Vec<u8>> {
-        let body = FundingRelayRegistrationBodyV2 {
-            version: CONTRACT_VERSION,
-            revision: CONTRACT_REVISION,
-            operation: FUNDING_RELAY_OPERATION_V2,
-            terms: self.terms,
-            purpose_signature: [0; SIGNATURE_BYTES],
-            relay_signature: [0; SIGNATURE_BYTES],
-        };
-        let mut payload = vec![1, 0, 176];
-        borsh::to_writer(&mut payload, &body)?;
-        if payload.len() as u64 != self.quote.usage.frame_bytes.checked_add(3).ok_or_else(invalid)? {
-            return Err(invalid());
-        }
-        Ok(payload)
     }
 
     async fn quote_selected(
@@ -314,6 +317,12 @@ impl CaseRelayPlan {
         check_signatures(&body, &self.key)
     }
 }
+
+mod assignment;
+pub use assignment::{
+    AssignmentRefundSpend, AssignmentRegistrationPlan, SavedAssignmentRegistration, plan_assignment_registration,
+    resume_assignment_refund,
+};
 
 #[cfg(test)]
 mod tests;

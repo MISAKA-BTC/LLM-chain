@@ -1636,7 +1636,6 @@ fn personal_rotation_limits_count_pending_by_prover_and_keep_expired_continuatio
     use misaka_palw_positive_contract::assignment::funding_relay_policy::{FundingRelayAuxScanBudgetV2, FundingRelayPolicyV2};
     let PersonalRelay { installed, next, r2, .. } = personal_relay_prefix();
     let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0).unwrap();
-    let extras = PalwTransitionExtrasV1::default();
     let fence = relay_probe::relay_fence(0);
     let delta = personal_registration_delta(next, r2);
     let live = apply_delta_v2(&installed, &delta, &params).unwrap();
@@ -1645,9 +1644,8 @@ fn personal_rotation_limits_count_pending_by_prover_and_keep_expired_continuatio
     let RelayTargetV2::Continuation { parent_spend, .. } = &mut candidate.target else { panic!() };
     *parent_spend = candidate.funding_outpoint.transaction;
     let room = |state: &PalwChainStateV2, terms: &FundingRelayTermsV2, daa, policy: FundingRelayPolicyV2| {
-        let builder = TransitionBuilder::new(state, &params, false, false, false, false, &extras);
         let mut budget = FundingRelayAuxScanBudgetV2::new(&fence.physical).unwrap();
-        builder.check_initial_relay_slots_v2(daa, terms, &policy, &mut budget)
+        state.check_initial_relay_slots_v2(daa, terms, &policy, &mut budget)
     };
     let personal = FundingRelayPolicyV2 { max_pending_per_prover: 1, ..fence.policy };
     let account = FundingRelayPolicyV2 { max_account_candidates: 1, ..fence.policy };

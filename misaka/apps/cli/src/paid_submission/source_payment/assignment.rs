@@ -4,6 +4,7 @@ use super::super::{CliResult, Ctx, Hash64, error, selected_carriage, wallet, wor
 use misaka_palw_sdk::{
     positive_source::{
         AssignmentRefundCoin, AssignmentRefundFees, AssignmentStatusV2, observed_assignment_refund_quote, plan_assignment_refund,
+        plan_assignment_registration,
     },
     resident_job::{checked_import, live_publication},
 };
@@ -25,6 +26,14 @@ pub(crate) struct Args {
     /// Separate maximum R2 metadata cost in sompi. Does not fund registration.
     #[arg(long, requires = "fee_txid", value_parser = clap::value_parser!(u64).range(1..))]
     max_metadata_fee_sompi: Option<u64>,
+    /// Also price the separately funded registration before either consent.
+    #[arg(long, requires_all = ["fee_txid", "registration_index", "max_registration_fee_sompi"])]
+    registration_txid: Option<Hash64>,
+    #[arg(long, requires = "registration_txid")]
+    registration_index: Option<u32>,
+    /// Gross cap including metadata. The carrier may not reuse either refund input.
+    #[arg(long, requires = "registration_txid", value_parser = clap::value_parser!(u64).range(1..))]
+    max_registration_fee_sompi: Option<u64>,
 }
 
 fn observation(coin: &AssignmentRefundCoin) -> (bool, serde_json::Value) {
@@ -65,7 +74,31 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
             spend_fee: args.fee_sompi.ok_or_else(|| error("missing spend fee"))?,
             metadata_cap: args.max_metadata_fee_sompi.ok_or_else(|| error("missing R2 metadata cap"))?,
         };
-        let d = Box::pin(plan_assignment_refund(client, params, &view, &header, args.assignment, &cut, fees)).await.map_err(error)?;
+        let (d, registration) = if let Some(id) = args.registration_txid {
+            let point = kaspa_consensus_core::tx::TransactionOutpoint::new(
+                id,
+                args.registration_index.ok_or_else(|| error("missing registration index"))?,
+            );
+            let cap = args.max_registration_fee_sompi.ok_or_else(|| error("missing gross registration cap"))?;
+            let (draft, plan) =
+                Box::pin(plan_assignment_registration(client, params, &view, &header, args.assignment, &cut, fees, point, cap))
+                    .await
+                    .map_err(error)?;
+            let gross = plan.gross_fee();
+            let total = gross.checked_add(fees.spend_fee).ok_or_else(|| error("combined fees overflow"))?;
+            (
+                draft,
+                Some(json!({
+                    "feeInput":point, "grossFeeSompi":gross.to_string(), "grossCapSompi":cap.to_string(),
+                    "changeSompi":plan.change().to_string(), "includesMetadata":true,
+                    "combinedFeesSompi": total.to_string()
+                })),
+            )
+        } else {
+            let draft =
+                Box::pin(plan_assignment_refund(client, params, &view, &header, args.assignment, &cut, fees)).await.map_err(error)?;
+            (draft, None)
+        };
         let t = &d.successor;
         let details = json!({
             "unsignedTransactionId": d.spend.id(),
@@ -76,6 +109,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
             "continuationIndex": t.funding_outpoint.index,
             "successorTerms": Hash64::from_bytes(t.id().0),
             "registrationAtCommittedParent": d.registration,
+            "registrationQuote": registration,
             "depositOutputChecked": true, "closeBodyChecked": true,
             "originalRegistrationBodyChecked": true,
             "successorRegistrationBodyChecked": d.registration.is_some(),
@@ -186,4 +220,24 @@ fn assignment_draft_requires_an_explicit_fee_coin_amount_and_metadata_cap_togeth
         zero[i] = "0";
         assert!(!parse(&zero));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn assignment_registration_quote_requires_the_refund_and_a_bounded_third_input() {
+    use clap::Parser;
+    let h = Hash64::from_u64_word(1).to_string();
+    let args = ["misaka", "palw", "assignment-refund-quote", "--assignment", &h];
+    let spend = ["--fee-txid", &h, "--fee-index", "0", "--fee-sompi", "1000000", "--max-metadata-fee-sompi", "50000"];
+    let mut registration = ["--registration-txid", &h, "--registration-index", "1", "--max-registration-fee-sompi", "200000"];
+    let parse = |flags: &[&str]| crate::Cli::try_parse_from(args.into_iter().chain(spend).chain(flags.iter().copied())).is_ok();
+    assert!(parse(&registration));
+    assert!(crate::Cli::try_parse_from(args.into_iter().chain(registration)).is_err());
+    for i in 0..3 {
+        let mut missing = registration.to_vec();
+        missing.drain(i * 2..i * 2 + 2);
+        assert!(!parse(&missing));
+    }
+    registration[5] = "0";
+    assert!(!parse(&registration));
 }

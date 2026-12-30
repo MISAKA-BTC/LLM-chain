@@ -145,6 +145,19 @@ pub async fn plan_assignment_refund(
     publication: &PositionPublication,
     fees: AssignmentRefundFees,
 ) -> io::Result<AssignmentRefundDraft> {
+    Ok(selected_refund(client, params, view, selected, assignment, publication, fees, None).await?.0)
+}
+
+pub(super) async fn selected_refund(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    view: &PalwStateCarriageVerifiedV1,
+    selected: &RpcHeader,
+    assignment: Hash64,
+    publication: &PositionPublication,
+    fees: AssignmentRefundFees,
+    saved: Option<&SavedAssignmentRegistration<'_>>,
+) -> io::Result<(AssignmentRefundDraft, [u8; PUBKEY_BYTES])> {
     let q = committed_assignment_refund_quote(params, view, selected, assignment)?;
     let expected = expected_refund_entry(view, assignment, &q)?;
     let VirtualCoins::Read { virtual_daa: now, entries } =
@@ -156,6 +169,7 @@ pub async fn plan_assignment_refund(
     if debit != &expected || now < selected.daa_score {
         return Err(unavailable());
     }
+    view.state.gc2_court_ordinary_input_v3(fees.point)?;
     let entries = [expected, fee.clone()];
     let spend = draft(params, now, &q, &entries, fees)?;
     let next = q.check_draft(&view.state, now, &spend, &entries, fees.spend_fee).map_err(|_| unavailable())?;
@@ -215,7 +229,7 @@ pub async fn plan_assignment_refund(
         read(NativeRowKey::FundingRelayAuthorization { funding: next, purpose })?,
         read(NativeRowKey::FundingRelayCustody { funding: next, purpose })?,
     ) {
-        (None, None) => {
+        (None, None) if saved.is_none() => {
             let fence = params.palw_positive_funding_relay_v2_at(now).ok_or_else(unavailable)?;
             let p = &fence.policy;
             // Keep the whole A reservation, but never allow a partial
@@ -233,6 +247,7 @@ pub async fn plan_assignment_refund(
             window.register_before_daa = window.register_before_daa.min(window.funding_admission_before_daa);
             let terms = successor_terms(params, &old, window, purpose, next, target, q.continued)?;
             check_case_relay_minimum_replay_v2(&terms, &fence.physical, open.header.payload_bytes).map_err(|_| unavailable())?;
+            view.state.check_poster_registration_room_v2(now, &terms, fence).map_err(|_| unavailable())?;
             let cost = fence.fees.registration_quote(p, &fence.physical, &terms, now).map_err(|_| unavailable())?;
             (terms, cost, None)
         }
@@ -254,6 +269,7 @@ pub async fn plan_assignment_refund(
             }
             reopen(client, params, publication, auth.origin, |tx| {
                 funding_relay_carrier_matches_v2(&custody.registration_body(&auth), &tx.payload)
+                    && saved.is_none_or(|s| s.check(params, &auth, &custody, tx, q.debit, fees.point).is_ok())
             })
             .await?;
             (t, auth.quote, Some(Hash64::from_bytes(auth.origin.carrier_transaction.0)))
@@ -266,7 +282,10 @@ pub async fn plan_assignment_refund(
         return Err(unavailable());
     }
     let [debit_entry, fee_entry] = entries;
-    Ok(AssignmentRefundDraft { quote: q, virtual_daa: now, debit_entry, fee_entry, spend, successor, metadata, registration })
+    Ok((
+        AssignmentRefundDraft { quote: q, virtual_daa: now, debit_entry, fee_entry, spend, successor, metadata, registration },
+        f.payer_key,
+    ))
 }
 
 #[cfg(test)]
