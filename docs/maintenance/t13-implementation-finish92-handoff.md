@@ -3360,3 +3360,17 @@ a937061b53からRust 23ファイル +935/−115、回帰7件追加。DB・wire�
 - fd9878321f。独立復旧の複数原本に共通する孤立ブロックで、受理時のV1・V2予約と払出時の実決済を照合。①は `overlapping_exports_replay_the_same_reservations_and_receipts_at_each_shared_block` を確認。
 
 ef1ffb3631からRust 20ファイル +811/−184、回帰7件追加。Studioは867deaeを維持。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・最終再提示、全口閉鎖、Full通常受付、SDKの同一ブロック内予約と中間支払直後の独立再現。R06系5件は全期間の個別履行・失権、保存外の取得、全額精算とIssuedSuccessの元coinbase・拘束・成熟の署名照合。R05系2件は独立配布・実承認と既払原本、審査済み読取器・再計算器、原因別解除。①は型検査・ビルド、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds273)、R19独立監査、R63資源実測、R66性能を担当。
+
+<a id="handoff274"></a>
+## 第274回　EVMを使わない市場の到達点と精算の残件
+
+M01〜M04、S12、C03、R27は静的確認済み。moe3_order.rs で本人の先頭入力をML-DSA-87で認証。新契約では自然受賞、経済成熟、責任解除と内部購入の成立後、position_fill.rs が元Jobの受取先の wallet_position へ直接加算する。売買に市場専用鍵、Falcon登録、EVM口座・Gas・ブリッジ、中間Transferは不要。[市場と起動の回帰](#handoff259)と[一巡・復元](t13-recovery-closure-drill.md#funds274)は実証待ち。EVM非搭載時は paid_native_pq.rs が要求する既存所有者の占有照会を満たせず、daemon.rs と consensus/mod.rs が該当する有償PQ構成を起動時に拒否する。従来の資産・契約・認可とD07を維持した。
+
+- ac51d072bf。Join直前のCaseとResultから過去の全試行記録の長さを算出し、通常の事前検査と履歴・差分の順逆再生で控除する。台帳の既払額は動かさない。終端はOpenの全目録で復元ごとに検査した見積を使用し、受理済みの交代分に限った枠での再計算2箇所を削除。①は `join_counts_all_prior_record_bodies_once_and_requires_the_bound_result`、`join_replay_uses_the_original_case_prefix_at_the_same_daa_as_a_prior_debit`、`terminal_reservation_requires_every_payment_even_when_the_live_set_is_smaller`、`actual_join_charges_leave_the_unfilled_signed_suffix_in_every_dimension` を確認。
+- f157c2852d。SDKでCの各支払直後の選択子から原資、R2、Case、受領票、一回消費を再照合。追加取得は最大で過去支払数から1を引いた回数。①は `immediate_case_head_can_advance_but_not_to_another_accepting_block`、`intermediate_child_reuse_requires_the_exact_accepting_block_and_both_scores`、`intermediate_batch_requires_the_same_paid_row_and_once_debit_at_both_checkpoints` を確認。
+- 9e64fe33ba。初回の直接納入の受付位置と主副支払を保管解放後も照合し、保存下限上は次の選択子の受理・UTXO差分を参照。①は `direct_deposit_reopens_the_outgoing_floor_edge_without_moving_the_deadline`、`unassigned_direct_opening_binds_both_debits_before_the_closed_case_without_supplier_credit` を確認。
+- 4e6f7463e9。独立復旧の旧固定点から搬出終端まで、予約・実払・訂正の同一ブロック内DAAと親順を照合。①は `replay_requires_one_daa_per_block_and_keeps_payment_clocks_ordered_across_empty_edges` を確認。
+
+f1224dfff4以降はRust 23ファイル +747/−97、回帰6件追加。DB、wire、署名形式の変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代目録の署名・再提示、全口閉鎖・Full通常受付と同一ブロック内のスポンサー予約順の独立再現が未完。R06系5件は期限後の差替位置、全期間の提供者別履行・失権、IssuedSuccessの原資と成熟、全額精算が残る。R05系2件は独立配布・実承認・支払原本、審査済み読取器と最終再計算器、未採択の原因別解除を保留。型検査・ビルド・実動、全46項目とTB1追加6群、R19独立監査・R63資源実測・R66性能は①の担当。
+
+構文確認はLLMarket Rust 1133、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studioは867deaeで変更なし。差分検査成功。統合先LLMarket 348a9547dc、Studio 44faee8への仮マージ競合なし。既存のAGENTS.md変更を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予算の予約不足でプレビューのみ。公開操作・実資金操作・配備・pushなし。
