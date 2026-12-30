@@ -112,7 +112,8 @@ impl ReserveOpening {
         let f = &self.freeze;
         let plan = SchedulePlan::read(native, policy, parent, f.generation, f.round)?
             .ok_or_else(|| invalid("reservation lacks approved SCHEDULE round"))?;
-        self.validate_plan(native, parent, blue, state, &plan)
+        self.validate_plan(native, parent, blue, state, &plan)?;
+        Ok(plan.assignment())
     }
 
     /// Local V1 fee selection. The committed control below always uses
@@ -130,23 +131,23 @@ impl ReserveOpening {
         &self, native: &dyn ConsensusApi, parent: Hash64, blue: u64, state: &PalwChainStateV2, plan: &SchedulePlan,
     ) -> io::Result<Option<Hash64>> {
         let before = crate::pq_accounts::auth_limits::ReadMark::current();
-        let assignment = self.validate_plan(native, parent, blue, state, plan)?;
+        let keys = self.validate_plan(native, parent, blue, state, plan)?;
         if let Some(start) = before {
             let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
             // The payer and all enrollment attempts remain on the opening.
             // The child needs a new scan only without the pinned source.
             let read = start.since()?;
             let repeated = (!plan.has_selected_enrollment_source(state, parent)?).then_some(read);
-            if !plan.first_child_may_fit(native, parent, point.blue_score, blue, repeated)? {
+            if !plan.first_child_may_fit(native, parent, point.blue_score, blue, repeated, &keys)? {
                 return Ok(None);
             }
         }
-        Ok(Some(assignment))
+        Ok(Some(plan.assignment()))
     }
 
     fn validate_plan(
         &self, native: &dyn ConsensusApi, parent: Hash64, blue: u64, state: &PalwChainStateV2, plan: &SchedulePlan,
-    ) -> io::Result<Hash64> {
+    ) -> io::Result<[libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey; 4]> {
         let f = &self.freeze;
         let timing = plan.timing();
         if state.last_point().is_none_or(|p| p.block != parent)
@@ -158,8 +159,7 @@ impl ReserveOpening {
             return Err(invalid("reservation differs from the approved plan or short-publication window"));
         }
         plan.check_anchor(native, state)?;
-        plan.roster_keys(state)?;
-        Ok(plan.assignment())
+        plan.roster_keys(state)
     }
 
     /// Read-only quote for a funded TX reservation. An ordinary wait, a

@@ -591,6 +591,46 @@ mod tests {
     }
 
     #[test]
+    fn legacy_mixed_sources_keep_the_full_selected_stream_before_execution() {
+        use crate::evm::{EvmExecutionPayload, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK};
+        use crate::pq_accounts::auth_limits::BLOCK_MAX;
+        let genesis = Hash64::from_u64_word(32);
+        let gas = F003_VERIFY_GAS - 1;
+        let pair = envelope(false, gas, 2656 + 4627 + 29792);
+        let ml = envelope(false, gas, 2656 + 4627);
+        let falcon = envelope(true, gas, 897 + 666);
+        // Each physical source fits independently. Replayed nonce copies
+        // still consume their entire reservation across source boundaries.
+        let mut selected = Block::default();
+        let mut replay = Block::default();
+        for (raw, groups, count) in [(&pair, 12, 3), (&ml, 1, 13), (&falcon, 6, 64), (&falcon, 1, 42)] {
+            let mut source = EvmExecutionPayload::default();
+            source.transactions = vec![raw.clone(); count];
+            assert!(source.payload_bytes().len() <= MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK);
+            for _ in 0..groups {
+                selected.reserve_evm_stream_at(source.transactions.iter().map(Vec::as_slice), genesis, 7, 10).unwrap();
+                for row in &source.transactions {
+                    replay.reserve_evm_at(row, genesis, 7, 10).unwrap();
+                }
+            }
+        }
+        let before = selected.used();
+        assert_eq!(before, replay.used());
+        assert_eq!(before.checks, BLOCK_MAX.checks - 1);
+        let too_wide = before.add_checked(Scheme::MlDsa87.cost()).unwrap();
+        assert!(too_wide.units <= BLOCK_MAX.units && too_wide.auth_bytes > BLOCK_MAX.auth_bytes);
+        assert!(selected.reserve_evm_at(&ml, genesis, 9, 10).is_err());
+        assert_eq!(selected.used(), before);
+        let tail = [falcon.as_slice(), pair.as_slice()];
+        assert_eq!(selected.reserve_evm_stream_at(tail.into_iter(), genesis, 9, 10).unwrap_err().0, 1);
+        assert_eq!(selected.used(), before);
+        assert_eq!(selected.reserve_evm_prefix_at(tail.into_iter(), genesis, 9, 10).unwrap_err().0, 1);
+        replay.reserve_evm_at(&falcon, genesis, 9, 10).unwrap();
+        assert_eq!(selected.used(), replay.used());
+        assert_eq!(selected.used().checks, BLOCK_MAX.checks);
+    }
+
+    #[test]
     fn skipped_legacy_tail_stays_held_without_reinterpreting_an_old_trace() {
         let genesis = Hash64::from_u64_word(31);
         let light = envelope(true, F003_VERIFY_GAS - 1, 897 + 666);

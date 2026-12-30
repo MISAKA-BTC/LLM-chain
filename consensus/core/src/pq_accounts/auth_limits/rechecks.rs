@@ -191,10 +191,10 @@ impl ReadMark {
 }
 
 impl ReadCost {
-    /// Only an independently repeated enrollment scan shares the child
-    /// operation with Ready. Never include the freeze transaction's payer.
-    pub(crate) fn schedule_ready_fits(repeated: Option<Self>, ready: u64) -> bool {
-        Scheme::MlDsa87.cost().times(ready)
+    /// Repeated enrollment, public VSS attempts and Ready share the child
+    /// operation. Never include the freeze transaction's payer.
+    pub(crate) fn schedule_cut_fits(repeated: Option<Self>, checks: u64) -> bool {
+        Scheme::MlDsa87.cost().times(checks)
             .and_then(|rows| repeated.map(|read| read.0).unwrap_or_default().add_checked(rows))
             .is_ok_and(|total| total.fits(TX_MAX))
     }

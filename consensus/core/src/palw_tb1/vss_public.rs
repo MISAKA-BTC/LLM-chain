@@ -210,14 +210,14 @@ impl PublicTranscript {
         self.apply_checked(phase, dealer, roster, frame, || true)
     }
 
-    fn apply_schedule(&mut self, phase: u8, dealer: usize, roster: Tb1Roster<'_>, frame: PublicFrame<'_>) -> Option<()> {
+    fn apply_schedule(
+        &mut self, phase: u8, dealer: usize, roster: Tb1Roster<'_>, frame: PublicFrame<'_>, permit: impl Fn() -> bool,
+    ) -> Option<()> {
         // A malformed or already accepted frame never reaches verification.
         // A failed signature or a refusal remains charged to the same
         // operation as enrollment and Ready even when a row is ignored.
         roster.holder_keys.get(frame.sender)?;
-        self.apply_checked(phase, dealer, PublicRoster::Bootstrap(roster), frame, || {
-            crate::pq_accounts::auth_limits::rechecks::signatures(1).is_ok()
-        })
+        self.apply_checked(phase, dealer, PublicRoster::Bootstrap(roster), frame, permit)
     }
 
     fn apply_checked(
@@ -405,6 +405,36 @@ pub(super) fn schedule_phase_transcripts(
     remaining: &mut usize,
     through: usize,
 ) -> io::Result<([PublicTranscript; 4], [Hash64; 4])> {
+    walk_schedule_phases(native, parent, roster, round, scores, max_span, remaining, through, charge_schedule_signature)
+}
+
+fn charge_schedule_signature() -> bool {
+    crate::pq_accounts::auth_limits::rechecks::signatures(1).is_ok()
+}
+
+/// A local fee preview has no child block to charge yet. Traverse exactly
+/// the selected public phases, but count attempts in the projected child
+/// operation, separate from the opening. Never return a reusable transcript.
+pub(crate) fn schedule_vss_may_fit(
+    native: &dyn ConsensusApi, parent: Hash64, roster: Tb1Roster<'_>, round: &[u8; 64], scores: [u64; 4],
+    max_span: u64, remaining: &mut usize, fits: impl Fn(u64) -> bool,
+) -> io::Result<bool> {
+    let attempts = std::cell::Cell::new(Some(0u64));
+    let permit = || {
+        let next = attempts.get().and_then(|n| n.checked_add(1)).filter(|&n| fits(n));
+        // A refused attempt cannot be mistaken for an ignored invalid
+        // signature. Later rows cannot restart this preview's allowance.
+        attempts.set(next);
+        next.is_some()
+    };
+    walk_schedule_phases(native, parent, roster, round, scores, max_span, remaining, 3, permit)?;
+    Ok(attempts.get().is_some_and(fits))
+}
+
+fn walk_schedule_phases(
+    native: &dyn ConsensusApi, parent: Hash64, roster: Tb1Roster<'_>, round: &[u8; 64], scores: [u64; 4],
+    max_span: u64, remaining: &mut usize, through: usize, permit: impl Fn() -> bool,
+) -> io::Result<([PublicTranscript; 4], [Hash64; 4])> {
     if roster.f != 1 || roster.coordinates.len() != 4 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected SCHEDULE VSS roster"));
     }
@@ -422,7 +452,7 @@ pub(super) fn schedule_phase_transcripts(
                     continue;
                 }
                 if let Some(frame) = decode_frame(public, &tx.payload, round, dealer, phase as u8, cuts[phase]) {
-                    let _ = transcript.apply_schedule(phase as u8, dealer, roster, frame);
+                    let _ = transcript.apply_schedule(phase as u8, dealer, roster, frame, &permit);
                     break;
                 }
             }
@@ -891,7 +921,7 @@ mod schedule_auth_tests {
             let mut raw = vss_broadcast_message(&round, 0, sender, cut, broadcast);
             raw.extend_from_slice(&[0; SIGNATURE_BYTES]);
             let frame = decode_frame(PublicRoster::Bootstrap(roster), &raw, &round, 0, phase, cut).unwrap();
-            let _ = transcript.apply_schedule(phase, 0, roster, frame);
+            let _ = transcript.apply_schedule(phase, 0, roster, frame, charge_schedule_signature);
         };
         let complaint = || VssBroadcast::Complaint { peer: 2, row_at_peer: coordinates[0], column_at_peer: coordinates[1] };
         let mut budget = Block::default();

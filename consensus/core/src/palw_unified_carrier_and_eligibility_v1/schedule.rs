@@ -277,16 +277,18 @@ fn visit_ready_rows(
 }
 
 impl SchedulePlan {
-    /// New funding only. Do not project uncommitted Ready rows, a successful
-    /// signature, or a VSS outcome. A missing history is a retry, not zero.
+    /// New funding only. Check selected VSS attempts and the minimum
+    /// remaining Ready work. Do not assume a future successful signature.
+    /// A missing history is a retry, not zero.
     pub(crate) fn first_child_may_fit(
         &self, native: &dyn crate::api::ConsensusApi, parent: Hash64, parent_blue: u64, blue: u64,
         repeated: Option<crate::pq_accounts::auth_limits::ReadCost>,
+        keys: &[libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey; 4],
     ) -> std::io::Result<bool> {
         use std::io::{Error, ErrorKind};
         let timing = self.timing();
         let limits = self.limits();
-        let fits = |rows| crate::pq_accounts::auth_limits::ReadCost::schedule_ready_fits(repeated, rows);
+        let fits = |checks| crate::pq_accounts::auth_limits::ReadCost::schedule_cut_fits(repeated, checks);
         if !fits(9) { return Ok(false); }
         let header = native.get_header(parent).map_err(Error::other)?;
         if header.hash != parent || header.blue_score != parent_blue || parent_blue >= blue {
@@ -308,7 +310,19 @@ impl SchedulePlan {
         missing.sort_unstable();
         let needed = missing[..3].iter().sum::<u64>();
         if blue > timing.ready_through && needed != 0 { return Ok(false); }
-        Ok(rows + needed <= u64::from(limits.max_ready) && fits(rows + needed))
+        let ready = rows + needed;
+        if ready > u64::from(limits.max_ready) || !fits(ready) { return Ok(false); }
+        // A freeze is at or after ready_through. All earlier VSS boundaries
+        // must already be covered by the parent. These are the live keys
+        // just authenticated during validation of this very opening.
+        if parent_blue < timing.ready_after { return Ok(false); }
+        let coordinates = crate::palw_tb1::bootstrap::Tb1BootstrapPlan::coordinates();
+        let roster = crate::palw_tb1::qualification::Tb1Roster { coordinates: &coordinates, holder_keys: keys, f: 1 };
+        crate::palw_tb1::vss_public::schedule_vss_may_fit(
+            native, parent, roster, &self.round().round_ref().as_bytes(),
+            [timing.exchange_through, timing.complaints_through, timing.reveals_through, timing.ready_after],
+            limits.max_span, &mut remaining, |attempts| fits(ready + attempts),
+        )
     }
 }
 
@@ -1061,22 +1075,40 @@ mod tests {
             pq_accounts::auth_limits::{Block as AuthBlock, ReadMark, Scheme, rechecks::signatures, with_source_preparation},
         };
         use std::{io, sync::Arc};
-        struct History(Vec<PayloadRow>);
+        use crate::{
+            palw_tb1::{bootstrap::Tb1BootstrapPlan, qualification::Tb1Roster, vss_public::{VssBroadcast, schedule_dealer_ends, vss_broadcast_message}},
+            trusted::ExternalGhostdagData,
+        };
+        use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+        struct History(Vec<PayloadRow>, Vec<PayloadRow>);
         impl ConsensusApi for History {
             fn get_header(&self, hash: Hash64) -> ConsensusResult<Arc<Header>> {
                 let mut header = (*Block::from(&PALW_T12_GENESIS).header).clone();
                 header.hash = hash;
-                header.blue_score = if hash == Hash64::from_u64_word(195) { 195 } else { 180 };
+                header.blue_score = [150, 160, 170, 180, 195].into_iter().find(|&b| hash == Hash64::from_u64_word(b)).unwrap();
                 Ok(Arc::new(header))
             }
-            fn get_selected_parent_hash(&self, _: Hash64) -> ConsensusResult<Hash64> { Ok(Hash64::from_u64_word(180)) }
-            fn palw_schedule_acceptance(&self, _: Hash64) -> io::Result<Option<ScheduleAcceptance>> {
-                Ok(Some(ScheduleAcceptance { entries: self.0.len() as u64, rows: self.0.clone() }))
+            fn get_selected_parent_hash(&self, hash: Hash64) -> ConsensusResult<Hash64> {
+                let score = self.get_header(hash)?.blue_score;
+                Ok(Hash64::from_u64_word(if score == 195 { 180 } else { score - 10 }))
+            }
+            fn get_ghostdag_data(&self, hash: Hash64) -> ConsensusResult<ExternalGhostdagData> {
+                let head = self.get_header(hash)?;
+                Ok(ExternalGhostdagData {
+                    blue_score: head.blue_score, blue_work: head.blue_work, selected_parent: self.get_selected_parent_hash(hash)?,
+                    mergeset_blues: Vec::new(), mergeset_reds: Vec::new(), blues_anticone_sizes: Default::default(),
+                })
+            }
+            fn palw_schedule_acceptance(&self, hash: Hash64) -> io::Result<Option<ScheduleAcceptance>> {
+                let rows = if hash == Hash64::from_u64_word(195) { self.0.clone() }
+                    else if hash == Hash64::from_u64_word(160) { self.1.clone() } else { Vec::new() };
+                Ok(Some(ScheduleAcceptance { entries: rows.len() as u64, rows }))
             }
         }
         let (_, plans) = SchedulePlan::two_publication_plans_for_tests();
         let h = Hash64::from_u64_word;
-        let mut history = History(Vec::new());
+        let mut history = History(Vec::new(), Vec::new());
+        let keys = std::array::from_fn(|_| MLDSA87VerificationKey::new([0; 2592]));
         let packet = |plan: &SchedulePlan, dealer, holder| encode_ready(&Tb1Ready {
             round_ref: &plan.round().round_ref().as_bytes(), dealer_slot: dealer, holder_slot: holder,
             position: 195, end: Tb1VssEnd { transcript_root: [3; 64], end_anchor: [4; 64] },
@@ -1096,12 +1128,36 @@ mod tests {
                 signatures(1).unwrap(); // opening payer belongs to the earlier operation
                 let mark = ReadMark::current().unwrap();
                 signatures(attempts).unwrap();
-                plans[index].first_child_may_fit(history, h(195), 195, blue, repeat.then_some(mark.since().unwrap()))
+                plans[index].first_child_may_fit(history, h(195), 195, blue, repeat.then_some(mark.since().unwrap()), &keys)
             }).unwrap().unwrap();
             assert_eq!(block.used(), Scheme::MlDsa87.cost().times(1 + attempts as u64).unwrap());
             result
         };
         let quote = |history: &History, index, blue, attempts| quote_with(history, index, blue, attempts, true);
+        let coordinates = Tb1BootstrapPlan::coordinates();
+        let mut bad = vss_broadcast_message(&plans[0].round().round_ref().as_bytes(), 0, 1, h(150),
+            VssBroadcast::Complaint { peer: 2, row_at_peer: coordinates[0], column_at_peer: coordinates[1] });
+        bad.extend_from_slice(&[0; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN]);
+        // Each failed complaint reaches verification again. It cannot spend
+        // the opening's payer budget or leak into the sibling round.
+        for count in 1..=3u32 {
+            history.1.push((h(9), count, h(600 + u64::from(count)), bad.clone()));
+            let offered = quote_with(&history, 0, 197, 8, false);
+            assert_eq!(offered, count <= 2);
+            assert!(quote(&history, 1, 197, 8));
+            let mut replay = AuthBlock::default();
+            let result = with_source_preparation(Some(&mut replay), || {
+                let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
+                let mut remaining = plans[0].limits().max_entries as usize;
+                let _ = schedule_dealer_ends(&history, h(195), roster, &plans[0].round().round_ref().as_bytes(),
+                    [150, 160, 170, 180], plans[0].limits().max_span, &mut remaining).unwrap();
+                let _ = signatures(16);
+            });
+            assert_eq!(result.is_ok(), offered);
+            let charged = if offered { u64::from(count) + 16 } else { 0 };
+            assert_eq!(replay.used(), Scheme::MlDsa87.cost().times(charged).unwrap());
+        }
+        history.1.clear();
         assert!(quote_with(&history, 0, 197, 8, false)); // retained enrollment leaves room for all 16
         assert_eq!((0..2).find(|&i| quote(&history, i, 197, 8)), Some(1));
         assert!(!quote(&history, 1, 197, 10));
