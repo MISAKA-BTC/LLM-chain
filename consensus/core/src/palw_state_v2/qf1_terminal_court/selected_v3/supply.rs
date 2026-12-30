@@ -531,6 +531,28 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_replacement_keeps_its_original_owner_and_request_payment_across_a_later_lock() {
+        let before = duty();
+        let mut later = before;
+        let carrier = h(12);
+        later.inconclusive = Some(at(14, 200));
+        assert!(direct::same_request(before, later, carrier));
+        assert!(direct::same_request(later, later, carrier));
+        assert!(!direct::same_request(later, before, carrier));
+        assert!(!direct::same_request(later, later, h(14)));
+        assert!(!direct::same_request(before, later, before.request.block));
+        let mut changed = later;
+        changed.owner.2 += 1;
+        assert!(!direct::same_request(before, changed, carrier));
+        changed = later;
+        changed.paid.1 = None;
+        assert!(!direct::same_request(before, changed, carrier));
+        changed = later;
+        changed.reply = Some((at(12, 190), (charge(76), None)));
+        assert!(!direct::same_request(before, changed, carrier));
+    }
+
+    #[test]
     fn a_late_direct_deposit_reopens_the_original_slot_and_spend_without_supplier_credit() {
         check_direct_deposit(true);
     }

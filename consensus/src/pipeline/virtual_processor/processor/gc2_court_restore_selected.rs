@@ -794,7 +794,12 @@ impl<'a> History<'a> {
     }
 
     fn walk(mut self, state: &super::NativeChainStateV1, settlement: Settlement<'_>) -> io::Result<CourtPaymentAuditV3> {
-        self.reopen_replacements(state)?;
+        if let Err(error) = self.reopen_replacements(state) {
+            if let Some(owner) = &self.publication_floor {
+                self.vp.check_palw_historical_state_v1(owner)?;
+            }
+            return Err(error);
+        }
         let mut cash = self.cash;
         let mut payments = self.payments.open(self.vp, state);
         let mut trail = self.materials;
@@ -1158,6 +1163,23 @@ impl<'a> History<'a> {
         }
     }
 
+    // Publications and direct replacements share one authenticated
+    // floor owner. The caller rechecks the historical generation before
+    // releasing any results.
+    fn court_floor_snapshot(&mut self) -> io::Result<&PalwHistoricalStateV1> {
+        let floor = self.selected.court_history_floor_v3();
+        if self.publication_floor.is_none() {
+            self.publication_floor = Some(self.vp.palw_historical_state_checked_v1(floor.0)?);
+        }
+        let owner = self.publication_floor.as_ref().ok_or_else(|| invalid("missing Court history floor owner"))?;
+        if owner.state().last_point().map(|p| (p.block, p.daa_score, p.blue_score)) != Some(floor)
+            || self.vp.gc2_palw_inner_root_checked_v1(floor.0)? != owner.inner_root()
+        {
+            return Err(invalid("Court snapshot differs from the retained floor"));
+        }
+        Ok(owner)
+    }
+
     fn published_by_floor(
         &mut self,
         tip: &PalwChainStateV2,
@@ -1170,18 +1192,9 @@ impl<'a> History<'a> {
     ) -> io::Result<Option<PinnedBook>> {
         let floor = self.selected.court_history_floor_v3();
         let vp = self.vp;
-        if self.publication_floor.is_none() {
-            self.publication_floor = Some(vp.palw_historical_state_checked_v1(floor.0)?);
-        }
-        let owner = self.publication_floor.as_ref().ok_or_else(|| invalid("missing Court history floor owner"))?;
+        let owner = self.court_floor_snapshot()?;
         let state = owner.state_owner();
-        let inner_root = owner.inner_root();
         let result = (|| {
-            if state.last_point().map(|p| (p.block, p.daa_score, p.blue_score)) != Some(floor)
-                || vp.gc2_palw_inner_root_checked_v1(floor.0)? != inner_root
-            {
-                return Err(invalid("Court publication snapshot differs from the retained floor"));
-            }
             let mut present = None;
             state.visit_gc2_court_funding_v3(row.claim, |old, prefix, terms| {
                 if terms != contract

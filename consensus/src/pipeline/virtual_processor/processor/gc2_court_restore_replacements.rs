@@ -8,6 +8,9 @@ use kaspa_consensus_core::{
 };
 use std::collections::BTreeMap;
 
+#[path = "gc2_court_restore_replacement_floor.rs"]
+mod boundary;
+
 type Key = (Hash64, Hash64);
 struct Candidate {
     case: PanelMaterialCase,
@@ -86,17 +89,14 @@ impl History<'_> {
         let Pending { mut slots, bounds } = std::mem::take(&mut self.replacements);
         let Some((first, last)) = bounds else { return Ok(()) };
         let floor = self.selected.court_history_floor_v3();
-        if floor.1 > last {
-            if slots.values().any(|entry| entry.retained) {
-                return Err(missing_history_v1("retained replacement predates the selected journal"));
-            }
-            return Ok(());
+        if first <= floor.1 {
+            self.boundary_replacements(state, &mut slots, floor)?;
         }
         // One paged walk shared by all interested coordinates. Only a
         // material payment not yet accounted for needs a delta lookup.
         let mut block = self.tip;
         let mut child: Option<(u64, u64)> = None;
-        while block != floor.0 {
+        while floor.1 <= last && block != floor.0 {
             let header = self.vp.headers_store.get_header(block).map_err(reader_store_io_error)?;
             check_history_header_v1(&header, block)?;
             let (daa, blue) = (header.daa_score, header.blue_score);

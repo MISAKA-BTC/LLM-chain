@@ -2,6 +2,7 @@
 //! deposit has a native case of its own. A later replacement preserves
 //! the earlier request instead and cannot be located from that case.
 use super::*;
+use crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
 use crate::palw_state_v2::qf1_terminal_court::{CLOCKS, key as native_key, local_evidence_contract};
 use crate::palw_tb1::panel_material::PublicOpening;
 use crate::palw_tb1::winner_clock::Deadlines;
@@ -135,5 +136,53 @@ impl State {
         include: impl Fn(Hash64, Hash64) -> bool,
     ) -> io::Result<Option<(Hash64, Hash64, &'a [u8])>> {
         replacement(self.kernel_route.as_ref().ok_or_else(invalid)?, &delta.entries, delta.point.block, include)
+    }
+}
+
+// The current duty may have reached its original inconclusive cut
+// since the pinned state. No other field can move with a deposit.
+pub(super) fn same_request(prior: Duty, later: Duty, block: Hash64) -> bool {
+    prior.reply.is_none()
+        && prior.request.block != block
+        && prior.inconclusive.is_none_or(|cut| cut.block != block && later.inconclusive == Some(cut))
+        && Duty { inconclusive: later.inconclusive, ..prior } == later
+}
+
+impl State {
+    /// Reopen a signed replacement at the retained boundary from the
+    /// already committed child, without manufacturing its incoming delta.
+    pub fn check_gc2_replacement_snapshot_v3(
+        &self,
+        current: &Self,
+        source: Moe2AwardReference,
+        actor: Hash64,
+        block: Hash64,
+    ) -> io::Result<()> {
+        let claim = source.claim;
+        let old = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        let tip = current.kernel_route.as_ref().ok_or_else(invalid)?;
+        let prior: Duty = get(old, index(claim, actor))?.ok_or_else(invalid)?;
+        let later: Duty = get(tip, index(claim, actor))?.ok_or_else(invalid)?;
+        let case = (TABLE, material_key(claim, actor));
+        let selected = self.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
+        let head = current.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
+        if (selected.original, selected.work, selected.reservation) != (head.original, head.work, head.reservation)
+            || selected.original.block == block
+            || !same_request(prior, later, block)
+            || prior.inconclusive != selected.locked
+            || self.qf1_material_request_at(claim, actor) != Some((prior.request.block, prior.request.daa))
+            || self.qf1_material_request_supplier(claim, actor) != Some(prior.owner)
+            || old.aux.get(&case) != tip.aux.get(&case)
+            || old.aux.contains_key(&(TABLE, public_key(OPENING_REPLY, actor)))
+            || prior.paid != charges(old, prior.request.block)?
+            || charges(old, block)? != charges(tip, block)?
+            || self.qf1_deadlines(claim).map(|c| c.hard_until) != current.qf1_deadlines(claim).map(|c| c.hard_until)
+            || self.qf1_winner_trace_descriptor(claim) != current.qf1_winner_trace_descriptor(claim)
+            || self.gc2_material_reference_v3(&selected)? != source
+            || current.gc2_material_reference_v3(&head)? != source
+        {
+            return Err(invalid());
+        }
+        Ok(())
     }
 }
