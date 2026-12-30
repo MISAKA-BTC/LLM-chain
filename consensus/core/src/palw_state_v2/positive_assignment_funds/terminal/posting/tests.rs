@@ -310,6 +310,16 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
     }
     let (party, recipient) = fixed_provider(&b.state.kernel_route_state_v1().unwrap().aux, id).unwrap();
     let mut units = Vec::new();
+    b.write_assignment_aux_v2(NativeRowBody::SourceUnion(misaka_palw_positive_contract::rows::SourceUnionRow {
+        case: case.case,
+        kind: SourceKind::Input,
+        source: Digest([33; 64]),
+        source_units: 3,
+        requested_units: 2,
+        completed_units: 2,
+        union: at(used.origin, 6),
+    }))
+    .unwrap();
     for (n, unit) in [(7, 2), (8, 1)] {
         let response = at(used.origin, n);
         let row = ServiceReceiptRow {

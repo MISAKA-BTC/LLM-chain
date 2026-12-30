@@ -2265,6 +2265,16 @@ fn replay_assigned_court_history_v2(
     backing: &NativeCommittedAssignedCaseV2,
     rooted: &PositiveRowBundleV2,
 ) -> Result<NativeAssignedCourtV2, PalwStateV2Error> {
+    replay_assigned_court_and_sources_v2(state, backing, rooted).map(|(machine, _)| machine)
+}
+
+// Return the totals established by the actual selected receipt check.
+// Do not store a second balance or infer deliveries from the current coin.
+fn replay_assigned_court_and_sources_v2(
+    state: &PalwChainStateV2,
+    backing: &NativeCommittedAssignedCaseV2,
+    rooted: &PositiveRowBundleV2,
+) -> Result<(NativeAssignedCourtV2, closing::SourceTotals), PalwStateV2Error> {
     use crate::palw_positive_court_v2::coordinator::native_body::{PositiveNativeOperationV2 as Op, decode_native_body_v2};
     // Every consumer uses the same complete sequence, including the first
     // BindResult, intermediate native carriers and their actual prefixes.
@@ -2474,11 +2484,11 @@ fn replay_assigned_court_history_v2(
         return Err(refuse("current Case coin differs from BindResult and accepted source spends"));
     }
     check_replayed_court_projection_v2(state, &rooted.case, &machine)?;
-    machine.check_selected_source_receipts_v2(state, backing.assignment(), rooted)?;
+    let totals = machine.check_selected_source_receipts_v2(state, backing.assignment(), rooted)?;
     // BindResult alone also requires the original admission reserve.
     machine.services.check_reserve(&material.native_preimages.case_fees, machine.fee_reserve)?;
     check_replayed_worker_receipt_v2(state, backing, rooted, machine.accepted_finish)?;
-    Ok(machine)
+    Ok((machine, totals))
 }
 
 /// Recheck a candidate spend against the selected-parent archive. The

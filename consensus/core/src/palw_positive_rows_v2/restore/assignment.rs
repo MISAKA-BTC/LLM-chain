@@ -420,13 +420,9 @@ impl Reader<'_> {
             return inconsistent();
         }
         same_block_event_order_v2(&assignment.origin, &row.origin, true)?;
-        self.assigned_source_payments(
-            row,
-            principal(&assignment.worker_key),
-            case.usage.fee,
-            case.service.deadline.min(assignment.source_consent.service_before_daa),
-            carriers,
-        )?;
+        let cutoff = case.service.deadline.min(assignment.source_consent.service_before_daa);
+        self.assigned_unions(row, case.last_event, cutoff, |_| Ok(()))?;
+        self.assigned_source_payments(row, principal(&assignment.worker_key), case.usage.fee, case.last_event, cutoff, carriers)?;
         let prefix = NativeRowKey::AssignmentJournalFrame { assignment: row.assignment, ordinal: 0 }.encode();
         let prefix = &prefix[..prefix.len() - 8];
         let mut matched = false;

@@ -20,7 +20,7 @@ use misaka_palw_positive_contract::{
     rows::*,
 };
 mod assignment;
-pub(crate) use assignment::source::visit_assigned_sources_v2;
+pub(crate) use assignment::source::{check_replayed_unions_v2, visit_assigned_sources_v2};
 mod funding_relay;
 pub(crate) use funding_relay::{check_replayed_case_funding_v2, check_replayed_custody_v2};
 use std::collections::{BTreeMap, BTreeSet};
@@ -170,14 +170,15 @@ impl Reader<'_> {
         // the actual accepted-history backend. Do not alias one to the other.
         Ok(())
     }
-    fn case_union_status(&mut self, case: &CaseRow) -> Result<(), PositiveRowErrorV2> {
-        let mut prefix =
-            NativeRowKey::SourceUnion { case: case.case, kind: SourceKind::ArtifactInventory, source: Digest([0; 64]) }.encode();
+    fn visit_case_unions(
+        &mut self,
+        case: CaseId,
+        mut visit: impl FnMut(SourceUnionRow) -> Result<(), PositiveRowErrorV2>,
+    ) -> Result<(), PositiveRowErrorV2> {
+        let mut prefix = NativeRowKey::SourceUnion { case, kind: SourceKind::ArtifactInventory, source: Digest([0; 64]) }.encode();
         // Kind and source follow the case. Both SourceKind variants are in this
         // one lexicographic prefix; no source-catalog membership is inferred.
         prefix.truncate(prefix.len() - 65);
-        let mut requested = false;
-        let mut complete = true;
         let aux = self.aux;
         for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
             if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
@@ -187,12 +188,21 @@ impl Reader<'_> {
             let NativeRowBody::SourceUnion(union) = self.decode(key, value)? else {
                 return Err(PositiveRowErrorV2::WrongRowKind);
             };
-            if union.case != case.case {
+            if union.case != case {
                 return inconsistent();
             }
+            visit(union)?;
+        }
+        Ok(())
+    }
+    fn case_union_status(&mut self, case: &CaseRow) -> Result<(), PositiveRowErrorV2> {
+        let mut requested = false;
+        let mut complete = true;
+        self.visit_case_unions(case.case, |union| {
             requested |= union.requested_units != 0;
             complete &= union.completed_units == union.requested_units;
-        }
+            Ok(())
+        })?;
         if match case.miner_data {
             MinerDataStatus::NotRequested => requested,
             MinerDataStatus::Pending => !requested || complete,

@@ -209,18 +209,25 @@ impl NativeAssignedCourtV2 {
         state: &PalwChainStateV2,
         a: &AssignmentRow,
         rooted: &PositiveRowBundleV2,
-    ) -> Result<(), PalwStateV2Error> {
-        use crate::palw_positive_rows_v2::{PositiveRowErrorV2, restore::visit_assigned_sources_v2};
+    ) -> Result<closing::SourceTotals, PalwStateV2Error> {
+        use crate::palw_positive_rows_v2::{
+            PositiveRowErrorV2,
+            restore::{check_replayed_unions_v2, visit_assigned_sources_v2},
+        };
         let NativeRowBody::AssignmentUse(u) = required(state, NativeRowKey::AssignmentUse(a.id()))? else {
             return Err(refuse("missing source Use"));
         };
         if u.case != rooted.case.case || u.result != rooted.case.result || u.origin != rooted.result.origin {
             return Err(refuse("source Use differs from selected Result"));
         }
-        use misaka_palw_positive_contract::messages::MinerDataStatus;
-        let status = self.source_ledger.as_ref().map_or(MinerDataStatus::NotRequested, |ledger| ledger.miner_data_status());
-        if status != rooted.case.miner_data {
-            return Err(refuse("selected Case differs from outstanding source duties"));
+        let ledger = self.source_ledger.as_ref();
+        if ledger.is_some_and(|l| {
+            l.result() != &rooted.result.result
+                || l.service() != &rooted.case.service
+                || l.usage().fee != rooted.case.usage.fee
+                || rooted.funding.consent.scope != funding_scope(l.result(), l.service(), &rooted.funding.basis)
+        }) {
+            return Err(refuse("different source totals or funding scope"));
         }
         let route = state.kernel_route_state_v1().ok_or_else(missing)?;
         let mut count = 0usize;
@@ -228,10 +235,19 @@ impl NativeAssignedCourtV2 {
         let mut earned = 0u64;
         let mut unpaid_units = 0u64;
         let cutoff = a.source_consent.service_before_daa.min(rooted.case.service.deadline);
+        let (requested, completed) = check_replayed_unions_v2(
+            &route.aux,
+            &u,
+            rooted.case.last_event,
+            cutoff,
+            ledger.map_or(0, NativeSourceLedgerV2::quoted_units_v2),
+            |kind, source| ledger?.source_union(kind, source),
+        )
+        .map_err(required_row_error)?;
         let wrong = PositiveRowErrorV2::InconsistentLinks;
         visit_assigned_sources_v2(&route.aux, &u, self.original_service.provider, |r, debit| {
             let accepted = self.source_responses.get(&r.response.digest).ok_or(wrong)?;
-            let ledger = self.source_ledger.as_ref().ok_or(wrong)?;
+            let ledger = ledger.ok_or(wrong)?;
             let original = ledger.receipt(r.kind, r.source, r.unit).ok_or(wrong)?;
             let price = ledger.unit_quote_v2(r.kind, r.source, r.unit).ok_or(wrong)?;
             accepted.charge(original, price).map_err(|_| wrong)?;
@@ -251,10 +267,7 @@ impl NativeAssignedCourtV2 {
             }
             Ok(())
         })
-        .map_err(|e| match e {
-            PositiveRowErrorV2::MissingRequiredRow => missing(),
-            _ => refuse(e),
-        })?;
+        .map_err(required_row_error)?;
         // Each selected receipt key maps to exactly one checked first
         // response. The native map cannot contain the same key twice.
         if count < self.source_responses.len() {
@@ -274,7 +287,16 @@ impl NativeAssignedCourtV2 {
         {
             return Err(refuse("selected Case source totals differ from replay"));
         }
-        Ok(())
+        let totals = closing::SourceTotals {
+            requested,
+            completed,
+            delivered: count as u64,
+            earned,
+            unfilled: requested.checked_sub(completed).ok_or_else(|| refuse("invalid source completion count"))?,
+            outstanding: pending,
+        };
+        totals.reconcile(rooted.case.miner_data, rooted.case.usage.fee, paid, remaining)?;
+        Ok(totals)
     }
 }
 

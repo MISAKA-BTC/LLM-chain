@@ -202,16 +202,16 @@ fn add(a: u64, b: u64) -> Result<u64, PalwStateV2Error> {
 }
 
 #[derive(Default)]
-struct SourceTotals {
-    requested: u64,
-    completed: u64,
-    delivered: u64,
-    earned: u64,
-    unfilled: u64,
-    outstanding: u64,
+pub(super) struct SourceTotals {
+    pub(super) requested: u64,
+    pub(super) completed: u64,
+    pub(super) delivered: u64,
+    pub(super) earned: u64,
+    pub(super) unfilled: u64,
+    pub(super) outstanding: u64,
 }
 impl SourceTotals {
-    fn reconcile(&self, status: MinerDataStatus, charged: u64, paid: u64, remaining: u64) -> Result<u64, PalwStateV2Error> {
+    pub(super) fn reconcile(&self, status: MinerDataStatus, charged: u64, paid: u64, remaining: u64) -> Result<u64, PalwStateV2Error> {
         let expected = if self.unfilled != 0 {
             MinerDataStatus::Pending
         } else if self.delivered != 0 {
@@ -233,59 +233,34 @@ impl SourceTotals {
     }
 }
 
-fn source_totals(
-    state: &PalwChainStateV2,
-    a: &AssignmentRow,
-    bundle: &PositiveRowBundleV2,
+// The receipt pass already bound each earned fee to its first delivery.
+// Before closing, reprice every remaining reservation at its original
+// canonical length. No unrequested catalog entry is an outstanding duty.
+fn check_unfilled_sources(
     machine: &NativeAssignedCourtV2,
-) -> Result<SourceTotals, PalwStateV2Error> {
-    let mut total = SourceTotals::default();
-    let Some(ledger) = &machine.source_ledger else { return Ok(total) };
-    let funding = &bundle.funding;
-    if ledger.result() != &bundle.result.result
-        || ledger.service() != &bundle.case.service
-        || ledger.usage().fee != bundle.case.usage.fee
-        || funding.consent.scope
-            != misaka_palw_positive_contract::funding::funding_scope(ledger.result(), ledger.service(), &funding.basis)
-    {
-        return Err(refuse("different source totals or funding scope"));
-    }
-    let provider = machine.original_service.provider;
-    let cutoff = a.source_consent.service_before_daa.min(bundle.case.service.deadline);
-    for union in ledger.retained_unions_v2() {
-        let key = NativeRowKey::SourceUnion { case: bundle.case.case, kind: union.kind, source: union.source };
-        if required(state, key)? != NativeRowBody::SourceUnion(union) || union.union.origin.accepted_daa >= cutoff {
-            return Err(refuse("selected source union or cutoff differs from accepted requests"));
+    fund: &misaka_palw_positive_contract::rows::FundingRow,
+    prices: &crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2,
+    totals: &SourceTotals,
+) -> Result<(), PalwStateV2Error> {
+    let mut units = 0;
+    let mut amount = 0;
+    if let Some(ledger) = &machine.source_ledger {
+        for duty in ledger.pending_units_v2() {
+            let bytes = machine.source.geometry.canonical_opening_bytes_v2(duty.kind, duty.unit).map_err(refuse)?;
+            if duty.fee.schedule != fund.basis.schedule
+                || duty.fee.funding_scope != fund.consent.scope
+                || duty.fee.amount != prices.source_unit_due(bytes).map_err(refuse)?
+            {
+                return Err(refuse("outstanding source unit differs from its original tariff"));
+            }
+            units = add(units, 1)?;
+            amount = add(amount, duty.fee.amount)?;
         }
-        total.requested = add(total.requested, union.requested_units)?;
-        total.completed = add(total.completed, union.completed_units)?;
     }
-    // Both enumerations are keyed by the union of canonical opening units,
-    // irrespective of request multiplicity, Panel replacements or P readers.
-    for receipt in ledger.retained_receipts_v2() {
-        let price = ledger.unit_quote_v2(receipt.kind, receipt.source, receipt.unit).ok_or_else(missing)?;
-        if price.schedule != funding.basis.schedule
-            || price.funding_scope != funding.consent.scope
-            || receipt.provider != provider
-            || receipt.response.origin.accepted_daa >= cutoff
-            || !precedes(receipt.duty.origin, receipt.response.origin)
-        {
-            return Err(refuse("first unit belongs to another Case, provider or deadline"));
-        }
-        total.delivered = add(total.delivered, 1)?;
-        total.earned = add(total.earned, price.amount)?;
-    }
-    for duty in ledger.pending_units_v2() {
-        if duty.fee.schedule != funding.basis.schedule || duty.fee.funding_scope != funding.consent.scope || duty.fee.amount == 0 {
-            return Err(refuse("missing original price for an unfilled unit"));
-        }
-        total.unfilled = add(total.unfilled, 1)?;
-        total.outstanding = add(total.outstanding, duty.fee.amount)?;
-    }
-    if total.outstanding != ledger.pending_fee_v2() {
+    if units != totals.unfilled || amount != totals.outstanding {
         return Err(refuse("unfilled units differ from the retained source reservations"));
     }
-    Ok(total)
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,7 +388,7 @@ fn replay_for_close(
     super::super::positive_assignment::check_poster_open_v2(state, backing.open_carriage(), &a, &rooted.funding)?;
     TransitionBuilder::assignment_role_accounts_v2_at(state, &a, policy.max_role_candidates, policy.max_prover_joins)?;
     reject_legacy_aliases(state, &a, &bundle.result.result)?;
-    let machine = replay_assigned_court_history_v2(state, backing, &bundle)?;
+    let (machine, totals) = replay_assigned_court_and_sources_v2(state, backing, &bundle)?;
     let replay = &machine.services;
     match bundle.case.status {
         ClaimStatus::ResultCommitted | ClaimStatus::Pending => return Ok(None),
@@ -441,11 +416,11 @@ fn replay_for_close(
         return Ok(None);
     }
     let worker = checked_worker(state, ctx, backing, &bundle, &machine, finish, Some(close))?;
-    let totals = source_totals(state, &a, &bundle, &machine)?;
     let fund = &bundle.funding;
     let unpaid = totals.reconcile(bundle.case.miner_data, bundle.case.usage.fee, fund.fee.paid, fund.fee.remaining)?;
     let prices = &m.native_preimages.case_fees;
     prices.validate().map_err(refuse)?;
+    check_unfilled_sources(&machine, fund, prices, &totals)?;
     if prices.id() != fund.basis.schedule
         || fund.liability != bundle.case.liability
         || fund.capital.remaining != fund.capital.initial
