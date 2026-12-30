@@ -4,27 +4,63 @@
 use super::super::super::palw_historical_state_v1::{missing_history_v1, walk_error};
 use super::{Hash64, NativeChainStateV1, VirtualStateProcessor, check_history_header_v1, invalid, reader_store_io_error};
 use crate::{model::stores::headers::HeaderStoreReader, processes::palw_state_walk::PalwStateWalkError};
-use kaspa_consensus_core::palw_state_v2::{CourtPaymentAuditV3, PalwDeltaEntryV2, PalwStateDeltaV2, PalwStateParamsV2};
+use kaspa_consensus_core::palw_state_v2::{
+    CourtPaymentAuditV3, CourtPointV3, PalwBlockContextV2, PalwDeltaEntryV2, PalwStateDeltaV2, PalwStateParamsV2,
+};
 use kaspa_database::prelude::StoreError;
 use std::io;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Anchor {
+    original: CourtPointV3,
+    blue: u64,
+}
+
+impl Anchor {
+    fn reached(self, parent: &PalwBlockContextV2, clock: impl FnOnce() -> io::Result<Option<u64>>) -> io::Result<bool> {
+        if !reaches((self.blue, self.original.block), parent.blue_score, parent.block)? {
+            return Ok(false);
+        }
+        let elapsed = clock()?.ok_or_else(|| missing_history_v1("missing Court payment boundary clock"))?;
+        if (parent.daa_score, elapsed) != (self.original.daa, self.original.ms) {
+            return Err(invalid("Court Original differs from committed payment boundary"));
+        }
+        Ok(true)
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Span(Option<(u64, Hash64)>);
+pub(super) struct Span {
+    first: Option<(u64, Hash64)>,
+    anchor: Option<Anchor>,
+}
 
 impl Span {
+    pub(super) fn anchor(&mut self, original: CourtPointV3, blue: u64) -> io::Result<bool> {
+        let proposed = Anchor { original, blue };
+        if let Some(known) = self.anchor {
+            if known != proposed {
+                return Err(invalid("conflicting Court payment boundary"));
+            }
+            return Ok(false);
+        }
+        self.anchor = Some(proposed);
+        Ok(true)
+    }
+
     pub(super) fn include(&mut self, blue: u64, block: Hash64) -> io::Result<()> {
-        match self.0 {
+        match self.first {
             Some((score, at)) if score == blue && at != block => {
                 return Err(invalid("two Court payment cuts on competing branches"));
             }
             Some((score, _)) if score <= blue => {}
-            _ => self.0 = Some((blue, block)),
+            _ => self.first = Some((blue, block)),
         }
         Ok(())
     }
 
     pub(super) fn open<'a>(self, vp: &'a VirtualStateProcessor, tip: &'a NativeChainStateV1) -> Cursor<'a> {
-        Cursor { vp, tip, first: self.0, current: None }
+        Cursor { vp, tip, first: self.first, anchor: self.anchor, current: None }
     }
 }
 
@@ -32,6 +68,7 @@ pub(super) struct Cursor<'a> {
     vp: &'a VirtualStateProcessor,
     tip: &'a NativeChainStateV1,
     first: Option<(u64, Hash64)>,
+    anchor: Option<Anchor>,
     current: Option<NativeChainStateV1>,
 }
 
@@ -67,7 +104,9 @@ fn rewind(
 
 impl Cursor<'_> {
     pub(super) fn revert(&mut self, child: Hash64, parent: Hash64, cash: &mut CourtPaymentAuditV3) -> io::Result<()> {
-        let Some(first) = self.first else { return Ok(()) };
+        if self.first.is_none() && self.anchor.is_none() {
+            return Ok(());
+        }
         let vp = self.vp;
         let params = vp.palw_state_params_v2.as_ref().ok_or_else(|| missing_history_v1("missing Court payment parameters"))?;
         let store = vp
@@ -90,8 +129,10 @@ impl Cursor<'_> {
         {
             return Err(invalid("Court payment journal differs from selected child"));
         }
-        let last = reaches(first, header.blue_score, child)?;
-        let payout = if delta.entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. })) {
+        let last = self.first.map(|first| reaches(first, header.blue_score, child)).transpose()?.unwrap_or(false);
+        let payout = if self.first.is_some()
+            && delta.entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. }))
+        {
             let body = vp.restored_body_v1(child)?;
             let coinbase = body
                 .transactions
@@ -103,22 +144,39 @@ impl Cursor<'_> {
         } else {
             None
         };
-        cash.check_cut_child(state)?;
+        if self.first.is_some() {
+            cash.check_cut_child(state)?;
+        }
         let prior =
             rewind(self.tip, self.current.take(), &delta, params, parent, header.palw_state_root, |s| vp.palw_committed_root_v1(s))?;
         vp.check_falcon_edge_v1(&prior, parent, &delta)?;
-        cash.rewind_reporters(self.tip, &delta, payout, params)?;
-        cash.rewind(&delta.point, &delta.entries, payout)?;
-        if last {
-            self.first = None;
-        } else {
+        if self.first.is_some() {
+            cash.rewind_reporters(self.tip, &delta, payout, params)?;
+            cash.rewind(&delta.point, &delta.entries, payout)?;
+            if last {
+                self.first = None;
+            }
+        }
+        // A released Original at the pinned floor has no incoming delta.
+        // Reopen its committed state via the final retained child instead.
+        if let Some(anchor) = self.anchor
+            && anchor.reached(prior.last_point().ok_or_else(|| invalid("missing Court payment parent"))?, || {
+                prior.selected_rate_clock_ms()
+            })?
+        {
+            if self.first.is_some() {
+                return Err(invalid("Court payment span crosses the pinned boundary"));
+            }
+            self.anchor = None;
+        }
+        if self.first.is_some() || self.anchor.is_some() {
             self.current = Some(prior);
         }
         Ok(())
     }
 
     pub(super) fn finish(self) -> io::Result<()> {
-        if self.first.is_some() {
+        if self.first.is_some() || self.anchor.is_some() {
             return Err(missing_history_v1("Court payment history ends before its earliest required cut"));
         }
         Ok(())
@@ -130,7 +188,7 @@ mod tests {
     use super::*;
     #[test]
     fn payment_rewind_keeps_tip_and_checks_each_intermediate_parent_commitment() {
-        use kaspa_consensus_core::palw_state_v2::{PalwBlockContextV2, PalwBlockWorkV3, PalwChainStateV2, apply_palw_transition_v3};
+        use kaspa_consensus_core::palw_state_v2::{PalwBlockWorkV3, PalwChainStateV2, apply_palw_transition_v3};
         let h = Hash64::from_u64_word;
         let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 800, 0).unwrap();
         let advance = |state: &PalwChainStateV2, n| {
@@ -151,6 +209,26 @@ mod tests {
         assert_eq!(tip.last_point(), c.last_point());
     }
     #[test]
+    fn payment_anchor_reopens_one_committed_parent_and_never_infers_a_missing_clock() {
+        let h = Hash64::from_u64_word;
+        let original = CourtPointV3 { block: h(8), daa: 30, ms: 600 };
+        let mut span = Span::default();
+        span.include(45, h(12)).unwrap();
+        assert!(span.anchor(original, 40).unwrap());
+        assert!(!span.anchor(original, 40).unwrap());
+        assert!(span.anchor(CourtPointV3 { ms: 599, ..original }, 40).is_err());
+        assert!(span.anchor(original, 41).is_err());
+        assert_eq!(span.first, Some((45, h(12))));
+        let anchor = span.anchor.unwrap();
+        let point = |id, daa_score, blue_score| PalwBlockContextV2 { block: h(id), daa_score, blue_score, subsidy: 0 };
+        assert!(!anchor.reached(&point(9, 30, 41), || panic!("not yet at boundary")).unwrap());
+        assert!(anchor.reached(&point(9, 30, 40), || Ok(Some(600))).is_err());
+        assert!(anchor.reached(&point(8, 31, 40), || Ok(Some(600))).is_err());
+        assert!(anchor.reached(&point(8, 30, 40), || Ok(Some(599))).is_err());
+        assert_eq!(anchor.reached(&point(8, 30, 40), || Ok(None)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(anchor.reached(&point(8, 30, 40), || Ok(Some(600))).unwrap());
+    }
+    #[test]
     fn retained_payment_span_keeps_the_earliest_filing_through_quiet_edges_and_slot_reuse() {
         let h = Hash64::from_u64_word;
         let mut span = Span::default();
@@ -158,7 +236,7 @@ mod tests {
             span.include(blue, h(blue)).unwrap();
         }
         assert!(span.include(26, h(999)).is_err());
-        let first = span.0.unwrap();
+        let first = span.first.unwrap();
         assert!(!reaches(first, 39, h(39)).unwrap());
         assert!(!reaches(first, 27, h(27)).unwrap());
         assert!(reaches(first, 26, h(26)).unwrap());
@@ -167,8 +245,8 @@ mod tests {
         assert!(reaches(first, 23, h(23)).is_err());
         // A missed publication can precede every retained deposit.
         span.include(21, h(21)).unwrap();
-        assert!(!reaches(span.0.unwrap(), 26, h(26)).unwrap());
-        assert!(reaches(span.0.unwrap(), 21, h(21)).unwrap());
-        assert!(reaches(span.0.unwrap(), 21, h(901)).is_err());
+        assert!(!reaches(span.first.unwrap(), 26, h(26)).unwrap());
+        assert!(reaches(span.first.unwrap(), 21, h(21)).unwrap());
+        assert!(reaches(span.first.unwrap(), 21, h(901)).is_err());
     }
 }

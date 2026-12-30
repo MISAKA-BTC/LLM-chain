@@ -67,6 +67,16 @@ impl<'a> History<'a> {
         self.floor.point
     }
 
+    // This is an endpoint for a payment rewind, never a carrier. Its
+    // clock must be checked against the committed state at the boundary.
+    pub(super) fn court_payment_floor_v3(&mut self, point: (BlockHash, u64, u64), clock: u64) -> io::Result<()> {
+        if point != self.floor.point { return Err(invalid("Court payment endpoint differs from pinned history")); }
+        let quota = reserve_native_requests_v1(4 * size_of::<Event>() as u64).map_err(|e| io::Error::new(ErrorKind::WouldBlock, e))?;
+        self.events.try_reserve(1).map_err(|e| io::Error::new(ErrorKind::OutOfMemory, e))?;
+        self.events.push((point.2, point.0, Some(CutClock::Schedule(clock)), quota));
+        Ok(())
+    }
+
     // Court supplies absolute schedule timestamps only for the monotonic
     // clock. Raw V1 observations need the immediate parent's timestamp.
     pub(super) fn court_event(

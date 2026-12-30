@@ -65,6 +65,17 @@ fn service_history_retained(
     Ok(score > floor.2)
 }
 
+// The boundary has a committed state, not a retained incoming edge.
+// Every decision or payment-bearing observation must still be above it.
+fn service_from_boundary(row: SelectedCourtV3, floor: (Hash64, u64, u64)) -> bool {
+    (row.original.block, row.original.daa) == (floor.0, floor.1)
+        && row.g14.is_some()
+        && [row.g14.map(|p| p.0), row.certificate.map(|p| p.0), row.adverse.map(|p| p.0), row.missed.map(|p| p.0), row.locked]
+            .into_iter()
+            .flatten()
+            .all(|at| at.block != floor.0)
+}
+
 struct FilingClock {
     row: SelectedCourtV3,
     origin: u64,
@@ -428,7 +439,8 @@ impl<'a> History<'a> {
         if self.subject.is_some() || row.claim != book.times.claim || book.entries.is_empty() {
             return Err(invalid("unexpected Court service history outside custody"));
         }
-        if !service_history_retained(row.original, self.selected.court_history_floor_v3(), || {
+        let floor = self.selected.court_history_floor_v3();
+        let origin = if service_history_retained(row.original, floor, || {
             let header = self.vp.headers_store.get_header(row.original.block).map_err(reader_store_io_error)?;
             check_history_header_v1(&header, row.original.block)?;
             if header.daa_score != row.original.daa {
@@ -436,11 +448,21 @@ impl<'a> History<'a> {
             }
             Ok(header.blue_score)
         })? {
-            // The signed book is retained, but there is no complete native
-            // payment span. Do not register a paid or zero prior.
+            self.position(row.original, row.original.daa, through)?
+        } else if service_from_boundary(row, floor) {
+            let policy = self.vp.exec_schedule_policy_at(floor.1).ok_or_else(|| invalid("missing Court boundary schedule"))?;
+            // A raw V1 timestamp would require a parent below the floor.
+            if !matches!(policy.rate_clock, Clock::SelectedPrefixMonotonicV2 { .. }) {
+                return Ok(());
+            }
+            if self.payments.anchor(row.original, floor.2)? {
+                self.selected.court_payment_floor_v3(floor, absolute(policy.rate_clock, row.original.ms)?)?;
+            }
+            floor.2
+        } else {
+            // No complete native payment span. Do not register a paid or zero prior.
             return Ok(());
-        }
-        let origin = self.position(row.original, row.original.daa, through)?;
+        };
         let clock = self.filing_clock(row, contract.limits, through, origin)?;
         let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
         self.filings(state, &clock, account.failure, book, records, contract)
@@ -566,6 +588,31 @@ mod tests {
         let sibling = service_history_retained(tied, floor, || Ok(90));
         assert_eq!(sibling.unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert!(service_history_retained(tied, floor, || Ok(91)).unwrap());
+    }
+
+    #[test]
+    fn post_custody_boundary_keeps_the_first_receipt_and_decisions_above_the_anchor() {
+        let h = Hash64::from_u64_word;
+        let floor = (h(50), 40, 90);
+        let original = CourtPointV3 { block: h(50), daa: 40, ms: 900 };
+        let later = CourtPointV3 { block: h(51), ..original };
+        let row = SelectedCourtV3 {
+            reservation: h(1),
+            claim: h(2),
+            original,
+            work: h(3),
+            g14: Some((later, h(4))),
+            certificate: None,
+            adverse: None,
+            missed: None,
+            locked: Some(later),
+        };
+        assert!(service_from_boundary(row, floor));
+        assert!(!service_from_boundary(SelectedCourtV3 { g14: None, ..row }, floor));
+        assert!(!service_from_boundary(SelectedCourtV3 { g14: Some((original, h(4))), ..row }, floor));
+        assert!(!service_from_boundary(SelectedCourtV3 { locked: Some(original), ..row }, floor));
+        assert!(!service_from_boundary(row, (h(49), 40, 90)));
+        assert!(!service_from_boundary(row, (h(50), 39, 90)));
     }
 
     #[test]
