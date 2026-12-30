@@ -4,6 +4,8 @@ MainnetのBFT決議はモデル追加と停止に限定します。[PALW自律�
 
 新規Genesis（2026-12-30 設計採択・未発効）　[初代4席の直接起動と連続Job](0006-threshold-randomness-and-custody.md#genesis-service)・[起動時間と交代周期](0014-exec-capacity-and-consensus-clock.md#genesis-service)・[連続Finalと二つの時計](0020-devnet-activation-and-document-governance.md#genesis-service)
 
+TB1専用搬送（2026-12-30 正式採択・未発効）　[初回の権限と予備担当](0006-threshold-randomness-and-custody.md#tb1-control-carriage)・[生成間隔と合意時計](0014-exec-capacity-and-consensus-clock.md#tb1-control-carriage)・[受入条件と発効判断](0020-devnet-activation-and-document-governance.md#tb1-control-carriage)
+
 TB1の委員交代（2026-12-30 設計採択・未発効）　[事前準備と予備順位](../rfc/0006-tb1-randomness-and-release.md#role-candidate-intent)・[前任の条件付き認証](../rfc/0006-tb1-randomness-and-release.md#conditional-handover)・[独立復旧](../rfc/0006-tb1-randomness-and-release.md#independent-recovery)・[判断理由](../adr/0006-threshold-randomness-and-custody.md#tb1-succession)・[受入条件](../rfc/0020-devnet-release-and-migration.md#tb1-succession)
 
 [総合入口](../README.md) · [番号順](INDEX.md) · [分野別](TOPICS.md) · [旧参照対応](MAPPING.md) · [RFC](../rfc/README.md)
