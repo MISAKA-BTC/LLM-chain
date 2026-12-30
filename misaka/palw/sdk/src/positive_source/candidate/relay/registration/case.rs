@@ -23,10 +23,25 @@ pub(super) fn spent_fee(
     metadata: u64,
     excluded: [TransactionOutpoint; 5],
 ) -> io::Result<Fees> {
+    spent_fee_by(params, at, tx, entries, metadata, excluded, None)
+}
+
+// C can be sponsored. The cooperative A return requires the original
+// payer on the registration input as well as on both partial inputs.
+pub(super) fn spent_fee_by(
+    params: &Params,
+    at: u64,
+    tx: &Transaction,
+    entries: &[UtxoEntry],
+    metadata: u64,
+    excluded: [TransactionOutpoint; 5],
+    payer: Option<&[u8; PUBKEY_BYTES]>,
+) -> io::Result<Fees> {
     let ([input], [entry]) = (tx.inputs.as_slice(), entries) else { return Err(held()) };
     let point = input.previous_outpoint;
     let (sponsor, _) = all_unlock(&input.signature_script)?;
-    if excluded.contains(&point)
+    if payer.is_some_and(|key| key != sponsor)
+        || excluded.contains(&point)
         || !ordinary(params, at, point, entry, blake2b_512_address_payload(sponsor))
         || !tx.payload.starts_with(&[1, 0, 176, 2, 0, 1, 0, FUNDING_RELAY_OPERATION_V2])
     {

@@ -41,7 +41,7 @@ pub(super) fn actual_fee(tx: &Transaction, entries: &[UtxoEntry]) -> io::Result<
         || entries.iter().any(|e| e.amount == 0)
         // A single registration input can pay the exact gross charge.
         // SavedAssignmentRegistration::check separately rebuilds the
-        // signed op14 and rejects any overpayment or missing change.
+        // signed op14, its actual fee partition and capped gross charge.
         || (tx.outputs.is_empty() && !(entries.len() == 1
             && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
             && tx.payload.starts_with(&[1, 0, 176, 2, 0, 1, 0, FUNDING_RELAY_OPERATION_V2])))
@@ -230,7 +230,7 @@ async fn selected(
         payment.accepted_daa,
         entries,
         fees,
-        poster::RegistrationSource::Historical(registration, &registered),
+        poster::RegistrationSource::Historical { origin: registration, registration: &registered, payment: &signed },
     ))
     .await?;
     let spend = restored_spend(&before, draft, payer, fees, saved)?;

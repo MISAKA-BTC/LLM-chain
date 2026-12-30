@@ -54,6 +54,7 @@ fn draft(
     q: &UnusedAssignmentRefundQuoteV2,
     entries: &[UtxoEntry; 2],
     fees: AssignmentRefundFees,
+    paid: Option<&Transaction>,
 ) -> io::Result<Transaction> {
     let [locked, fee] = entries;
     if now >= q.before_daa
@@ -72,8 +73,12 @@ fn draft(
         &q.partial_payload().map_err(|_| unavailable())?,
         (fees.point, fee, fees.spend_fee),
     )?;
-    let storage = selected::fee::partial_storage(params, &mut tx, [UtxoCell::from(locked), UtxoCell::from(fee)], fees.spend_fee)
-        .ok_or_else(unavailable)?;
+    let inputs = [UtxoCell::from(locked), UtxoCell::from(fee)];
+    let storage = match paid {
+        Some(signed) => selected::fee::paid_partial_storage(params, &tx, inputs, signed),
+        None => selected::fee::partial_storage(params, &mut tx, inputs, fees.spend_fee),
+    }
+    .ok_or_else(unavailable)?;
     tx.set_mass(storage);
     Ok(tx)
 }
@@ -199,11 +204,11 @@ pub(super) async fn selected_refund(
     rebuild(client, params, view, publication, q, now, [expected, fee.clone()], fees, RegistrationSource::Lookup(saved)).await
 }
 
-// Reuse only the Full registration carrier already verified in the same
-// historical receipt read. Local saved packets must still go through Lookup.
+// Only the historical reader can pass both Full carriers from the same
+// selected publication. Local packets must still go through Lookup.
 pub(super) enum RegistrationSource<'a> {
     Lookup(Option<&'a SavedAssignmentRegistration<'a>>),
-    Historical(AcceptedOrigin, &'a Transaction),
+    Historical { origin: AcceptedOrigin, registration: &'a Transaction, payment: &'a Transaction },
 }
 
 // The live planner and historical receipt reader supply different inputs.
@@ -220,7 +225,11 @@ pub(super) async fn rebuild(
     source: RegistrationSource<'_>,
 ) -> io::Result<(AssignmentRefundDraft, [u8; PUBKEY_BYTES])> {
     view.state.gc2_court_ordinary_input_v3(fees.point)?;
-    let spend = draft(params, now, &q, &entries, fees)?;
+    let payment = match &source {
+        RegistrationSource::Lookup(_) => None,
+        RegistrationSource::Historical { payment, .. } => Some(*payment),
+    };
+    let spend = draft(params, now, &q, &entries, fees, payment)?;
     let next = q.check_draft(&view.state, now, &spend, &entries, fees.spend_fee).map_err(|_| unavailable())?;
     let rows = PositiveRowsV2::new(&view.state);
     let rooted = rows.assignment(q.assignment).map_err(|_| unavailable())?;
@@ -321,8 +330,8 @@ pub(super) async fn rebuild(
                     })
                     .await?;
                 }
-                RegistrationSource::Historical(at, tx) => {
-                    if at != auth.origin || !matches_body(tx) {
+                RegistrationSource::Historical { origin, registration, .. } => {
+                    if origin != auth.origin || !matches_body(registration) {
                         return Err(unavailable());
                     }
                 }
@@ -347,6 +356,73 @@ pub(super) async fn rebuild(
 #[test]
 fn poster_draft_keeps_one_close_receipt_and_rebinds_the_successor_to_fee_change() {
     use kaspa_consensus_core::{config::params::SIMNET_PARAMS, palw_positive_relay_signature_v2::assignment_full_request_v2};
+    let (q, mut coins, fees) = poster_inputs();
+    let sender = q.recipient;
+    let debit = q.debit;
+    let coin = |amount| UtxoEntry::new(amount, p2pkh_mldsa87_spk(&sender.as_bytes()), 10, false);
+    let h = Hash64::from_u64_word;
+    let build = |now, coins, fees| draft(&SIMNET_PARAMS, now, &q, coins, fees, None);
+    let spend = build(30, &coins, fees).unwrap();
+    assert_eq!(spend.outputs.iter().map(|o| o.value).collect::<Vec<_>>(), [20_000_000, 70_000_000, 9_000_000]);
+    assert!(spend.inputs.iter().all(|input| input.signature_script.is_empty()));
+    assert!(assignment_full_request_v2(&spend).is_none());
+    assert_eq!(&spend.payload[72..77], &[0, 1, 0, 0, 0]);
+    assert_eq!(spend.payload[77..], borsh::to_vec(&q.receipt).unwrap());
+    let other = build(30, &coins, AssignmentRefundFees { spend_fee: 2_000_000, ..fees }).unwrap();
+    assert_ne!(point(&spend, 1), point(&other, 1));
+    assert!(build(40, &coins, fees).is_err());
+    assert!(build(30, &coins, AssignmentRefundFees { point: debit, ..fees }).is_err());
+    coins[1] = coin(fees.spend_fee + 1);
+    assert!(build(30, &coins, fees).is_err());
+    coins[1] = coin(fees.spend_fee);
+    assert_eq!(build(30, &coins, fees).unwrap().outputs.len(), 2);
+    coins[1].script_public_key = p2pkh_mldsa87_spk(&h(19).as_bytes());
+    assert!(build(30, &coins, fees).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn paid_poster_return_replays_both_inputs_without_requiring_a_fresh_relay_quote() {
+    use kaspa_consensus_core::{
+        config::params::SIMNET_PARAMS,
+        mass::{MLDSA87_P2PKH_UNLOCK_BYTES, calc_storage_mass},
+    };
+    let (q, coins, mut fees) = poster_inputs();
+    fees.spend_fee = 1;
+    let replay = |paid: Option<&Transaction>| draft(&SIMNET_PARAMS, 30, &q, &coins, fees, paid);
+    assert!(replay(None).is_err());
+    let mut signed = unsigned_partial(
+        (q.debit, coins[0].amount, &coins[0].script_public_key),
+        (q.recipient, q.returned, q.continued),
+        &q.partial_payload().unwrap(),
+        (fees.point, &coins[1], fees.spend_fee),
+    )
+    .unwrap();
+    // The stand-ins model mass only. payment_at must authenticate
+    // both ALL unlocks before returning a receipt.
+    for input in &mut signed.inputs {
+        input.signature_script.resize(MLDSA87_P2PKH_UNLOCK_BYTES, 1);
+    }
+    signed.finalize();
+    let storage = calc_storage_mass(
+        false,
+        coins.iter().map(UtxoCell::from),
+        signed.outputs.iter().map(Into::into),
+        SIMNET_PARAMS.storage_mass_parameter,
+    )
+    .unwrap();
+    signed.set_mass(storage);
+    assert_eq!(replay(Some(&signed)).unwrap().mass(), storage);
+    signed.set_mass(storage + 1);
+    assert!(replay(Some(&signed)).is_err());
+    signed.set_mass(storage);
+    signed.outputs[2].value -= 1;
+    signed.finalize();
+    assert!(replay(Some(&signed)).is_err());
+}
+
+#[cfg(test)]
+fn poster_inputs() -> (UnusedAssignmentRefundQuoteV2, [UtxoEntry; 2], AssignmentRefundFees) {
     use misaka_palw_positive_contract::{
         assignment::{AssignmentId, rows::AssignmentStatusV2},
         identity::Digest,
@@ -377,25 +453,9 @@ fn poster_draft_keeps_one_close_receipt_and_rebinds_the_successor_to_fee_change(
         receipt: AcceptedMaterial { origin: close, digest: Digest(h(17).as_bytes()) },
     };
     let coin = |amount| UtxoEntry::new(amount, p2pkh_mldsa87_spk(&sender.as_bytes()), 10, false);
-    let mut coins = [coin(90_000_000), coin(10_000_000)];
+    let coins = [coin(90_000_000), coin(10_000_000)];
     let fees = AssignmentRefundFees { point: TransactionOutpoint::new(h(18), 0), spend_fee: 1_000_000, metadata_cap: 10_000 };
-    let build = |now, coins, fees| draft(&SIMNET_PARAMS, now, &q, coins, fees);
-    let spend = build(30, &coins, fees).unwrap();
-    assert_eq!(spend.outputs.iter().map(|o| o.value).collect::<Vec<_>>(), [20_000_000, 70_000_000, 9_000_000]);
-    assert!(spend.inputs.iter().all(|input| input.signature_script.is_empty()));
-    assert!(assignment_full_request_v2(&spend).is_none());
-    assert_eq!(&spend.payload[72..77], &[0, 1, 0, 0, 0]);
-    assert_eq!(spend.payload[77..], borsh::to_vec(&q.receipt).unwrap());
-    let other = build(30, &coins, AssignmentRefundFees { spend_fee: 2_000_000, ..fees }).unwrap();
-    assert_ne!(point(&spend, 1), point(&other, 1));
-    assert!(build(40, &coins, fees).is_err());
-    assert!(build(30, &coins, AssignmentRefundFees { point: debit, ..fees }).is_err());
-    coins[1] = coin(fees.spend_fee + 1);
-    assert!(build(30, &coins, fees).is_err());
-    coins[1] = coin(fees.spend_fee);
-    assert_eq!(build(30, &coins, fees).unwrap().outputs.len(), 2);
-    coins[1].script_public_key = p2pkh_mldsa87_spk(&h(19).as_bytes());
-    assert!(build(30, &coins, fees).is_err());
+    (q, coins, fees)
 }
 
 #[cfg(test)]

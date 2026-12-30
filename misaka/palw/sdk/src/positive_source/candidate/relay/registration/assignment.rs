@@ -138,22 +138,29 @@ impl SavedAssignmentRegistration<'_> {
         let [input] = accepted.inputs.as_slice() else { return Err(invalid()) };
         let terms = auth.terms;
         let next = native_assignment_outpoint_v2(terms.funding_outpoint);
-        if self.gross_cap > MAX_SOMPI || input.previous_outpoint.transaction_id == next.transaction_id {
+        if self.gross_cap > MAX_SOMPI
+            || input.previous_outpoint.transaction_id == next.transaction_id
+            || params.max_tx_inputs == 0
+            || UNLOCK > params.max_signature_script_len
+            || accepted.outputs.len() > params.max_tx_outputs
+            || accepted.outputs.iter().any(|out| out.script_public_key.script().len() > params.max_script_public_key_len)
+            || MassCalculator::new_with_consensus_params(params).calc_non_contextual_masses(accepted).max().max(accepted.mass())
+                > params.max_block_mass.min(PALW_MIRRORED_STANDARD_TX_MASS)
+        {
             return Err(invalid());
         }
-        let carrier = Registration {
+        // Reconstruct the paid carrier from its literal change and fee
+        // partition. The live quote only prices a new registration.
+        let fees = case::spent_fee_by(
             params,
-            now: auth.origin.accepted_daa,
-            excluded: exclusions(debit, fee, next, native_assignment_outpoint_v2(terms.payer_bond)),
-            key: &auth.payer_key,
-            payload: &accepted.payload,
-            metadata: auth.quote.fee,
-            cap: self.gross_cap,
-        }
-        .quote(input.previous_outpoint, self.entry)
-        .ok_or_else(unavailable)?;
-        execution::check_saved_carrier(self.signed, accepted, carrier.fees, self.gross_cap)?;
-        carrier.verify_signed(accepted)?;
+            auth.origin.accepted_daa,
+            accepted,
+            std::slice::from_ref(self.entry),
+            auth.quote.fee,
+            exclusions(debit, fee, next, native_assignment_outpoint_v2(terms.payer_bond)),
+            Some(&auth.payer_key),
+        )?;
+        execution::check_saved_carrier(self.signed, accepted, fees, self.gross_cap)?;
         let (expected, pending) = Authorization::registration_rows(
             &custody.registration_body(auth),
             auth.payer_key,
@@ -161,7 +168,7 @@ impl SavedAssignmentRegistration<'_> {
             auth.policy,
             auth.fees,
             auth.physical,
-            carrier.fees,
+            fees,
         )
         .map_err(|_| invalid())?;
         if &expected != auth || &pending != custody {
@@ -353,6 +360,17 @@ mod relay_probe;
 #[cfg(test)]
 #[test]
 fn poster_registration_prices_three_distinct_coins_and_resumes_only_the_literal_paid_carrier() {
+    poster_carrier(0);
+}
+
+#[cfg(test)]
+#[test]
+fn poster_registration_replays_signed_extra_tip_only_within_the_saved_cap() {
+    poster_carrier(1);
+}
+
+#[cfg(test)]
+fn poster_carrier(extra: u64) {
     use kaspa_consensus_core::config::params::SIMNET_PARAMS;
     use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
     use misaka_palw_positive_contract::{
@@ -424,7 +442,19 @@ fn poster_registration_prices_three_distinct_coins_and_resumes_only_the_literal_
     let consent = sign(&keys.signing_key, p.as_byte_slice(), FUNDING_RELAY_REGISTER_CONTEXT_V2, [7; 32]).unwrap();
     let relay = sign(&keys.signing_key, r.as_byte_slice(), MLDSA87_TX_CONTEXT, [8; 32]).unwrap();
     assert!(plan().into_registration(*relay.as_ref(), *consent.as_ref()).is_err());
-    let carrier = priced.into_registration(*consent.as_ref(), *relay.as_ref()).unwrap();
+    let mut carrier = priced.into_registration(*consent.as_ref(), *relay.as_ref()).unwrap();
+    let gross = gross + extra;
+    if extra != 0 {
+        carrier.tx.outputs[0].value -= extra;
+        carrier.tx.finalize();
+        carrier.storage = MassCalculator::new_with_consensus_params(&params)
+            .calc_contextual_masses(&PopulatedTransaction::new(&carrier.tx, vec![coin.clone()]))
+            .unwrap()
+            .storage_mass;
+        carrier.tx.set_mass(carrier.storage);
+        carrier.fees = Fees::new(gross, 0, gross, gross).unwrap().plan_registration_charge(quote.fee).unwrap();
+        assert_ne!(request.quote(point, &coin).unwrap().gross_fee(), gross);
+    }
     let outer = sign(&keys.signing_key, carrier.signing_hash().as_byte_slice(), MLDSA87_TX_CONTEXT, [9; 32]).unwrap();
     let mut sig = outer.as_ref().to_vec();
     sig.push(SIG_HASH_ALL.to_u8());
@@ -446,6 +476,9 @@ fn poster_registration_prices_three_distinct_coins_and_resumes_only_the_literal_
     let saved = SavedAssignmentRegistration { signed: &signed, entry: &coin, gross_cap: gross };
     saved.check(&params, &auth, &custody, &signed, debit, fee).unwrap();
     assert!(saved.check(&params, &auth, &custody, &signed, debit, point).is_err());
+    let mut other_payer = auth.clone();
+    other_payer.payer_key[0] ^= 1;
+    assert!(saved.check(&params, &other_payer, &custody, &signed, debit, fee).is_err());
     let low = SavedAssignmentRegistration { gross_cap: gross - 1, ..saved };
     assert!(low.check(&params, &auth, &custody, &signed, debit, fee).is_err());
     let mut other = coin.clone();

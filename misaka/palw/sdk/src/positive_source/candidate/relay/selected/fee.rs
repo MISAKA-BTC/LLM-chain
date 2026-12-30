@@ -118,18 +118,11 @@ pub(in crate::positive_source::candidate::relay) fn partial_storage(
     inputs: [UtxoCell; 2],
     fee: u64,
 ) -> Option<u64> {
-    if tx.inputs.len() != 2 || tx.inputs.iter().any(|input| !input.signature_script.is_empty()) {
+    if !partial_shape(params, tx) {
         return None;
     }
     // The standard ML-DSA-87 ALL shape has two PUSHDATA2 prefixes and
     // one sighash byte. Only lengths are used, never a signature.
-    if tx.inputs.len() > params.max_tx_inputs
-        || tx.outputs.len() > params.max_tx_outputs
-        || UNLOCK > params.max_signature_script_len
-        || tx.outputs.iter().any(|o| o.script_public_key.script().len() > params.max_script_public_key_len)
-    {
-        return None;
-    }
     for i in &mut tx.inputs {
         i.signature_script.resize(UNLOCK, 0);
     }
@@ -137,13 +130,43 @@ pub(in crate::positive_source::candidate::relay) fn partial_storage(
     for i in &mut tx.inputs {
         i.signature_script.clear();
     }
-    let storage = calc_storage_mass(false, inputs.into_iter(), tx.outputs.iter().map(Into::into), params.storage_mass_parameter)?;
-    if mass.max().max(storage) > params.max_block_mass.min(PALW_MIRRORED_STANDARD_TX_MASS)
-        || !relayable(mass.compute_mass, fee, &tx.outputs)
+    let storage = checked_storage(params, tx, inputs, mass.max())?;
+    relayable(mass.compute_mass, fee, &tx.outputs).then_some(storage)
+}
+
+// A historical receipt already carries the signed op12. The two ALL
+// unlocks and exact transaction are verified by payment_at. Never turn
+// this result into a fresh quote or apply today's relay fee to a receipt.
+pub(in crate::positive_source::candidate::relay) fn paid_partial_storage(
+    params: &Params,
+    tx: &Transaction,
+    inputs: [UtxoCell; 2],
+    signed: &Transaction,
+) -> Option<u64> {
+    if !partial_shape(params, tx)
+        || signed.inputs.len() != 2
+        || signed.inputs.iter().any(|input| input.signature_script.len() != UNLOCK)
+        || !signed.id_is_current()
+        || signed.id() != tx.id()
     {
         return None;
     }
-    Some(storage)
+    let mass = MassCalculator::new_with_consensus_params(params).calc_non_contextual_masses(signed);
+    checked_storage(params, tx, inputs, mass.max()).filter(|&storage| signed.mass() == storage)
+}
+
+fn partial_shape(params: &Params, tx: &Transaction) -> bool {
+    tx.inputs.len() == 2
+        && tx.inputs.iter().all(|input| input.signature_script.is_empty())
+        && tx.inputs.len() <= params.max_tx_inputs
+        && tx.outputs.len() <= params.max_tx_outputs
+        && UNLOCK <= params.max_signature_script_len
+        && tx.outputs.iter().all(|o| o.script_public_key.script().len() <= params.max_script_public_key_len)
+}
+
+fn checked_storage(params: &Params, tx: &Transaction, inputs: [UtxoCell; 2], mass: u64) -> Option<u64> {
+    let storage = calc_storage_mass(false, inputs.into_iter(), tx.outputs.iter().map(Into::into), params.storage_mass_parameter)?;
+    (mass.max(storage) <= params.max_block_mass.min(PALW_MIRRORED_STANDARD_TX_MASS)).then_some(storage)
 }
 
 // Use the same economic test as the production relay for ordinary
