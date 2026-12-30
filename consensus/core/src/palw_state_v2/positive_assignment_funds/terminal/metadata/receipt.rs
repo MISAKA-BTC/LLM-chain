@@ -35,13 +35,25 @@ impl Metadata<'_> {
         assignment: AssignmentId,
         window: Window,
         purpose: AssignmentMetadataPurposeV2,
-        work: u64,
+        checks: AssignmentWorkQuantitiesV2,
+        schedule: &AssignmentWorkScheduleV2,
     ) -> Option<AssignmentMetadataReceiptV2> {
         let (admission, retention) = self.priced(window)?;
         let (bytes, fee) = match purpose {
             AssignmentMetadataPurposeV2::Admission => (self.bytes, admission.amount),
             AssignmentMetadataPurposeV2::FixedMetadataRetention => (self.retained_bytes, retention),
         };
+        // The native owner opens and authenticates all canonical bytes.
+        // Use the same minimum as court_body_work, plus the actual signatures.
+        if checks.signatures == 0
+            || (purpose == AssignmentMetadataPurposeV2::Admission && checks.signatures != self.signatures)
+            || checks.codec_steps < bytes
+            || checks.hash_bytes < bytes
+            || checks.controls == 0
+        {
+            return None;
+        }
+        let work = schedule.charge(checks).ok()?;
         let receipt = AssignmentMetadataReceiptV2 {
             version: misaka_palw_positive_contract::CONTRACT_VERSION,
             revision: misaka_palw_positive_contract::CONTRACT_REVISION,
@@ -67,7 +79,9 @@ pub(super) fn check(
     entry: &Original<'_>,
     unit: &Unit,
     window: Window,
-) -> Option<()> {
+    schedule: &AssignmentWorkScheduleV2,
+    remaining_work: u64,
+) -> Option<u64> {
     let m = &entry.measured;
     if frame.header.kind != AssignmentJournalEventKindV2::MetadataReceipt
         || frame.header.origin != frame.payload.origin
@@ -79,7 +93,7 @@ pub(super) fn check(
     {
         return None;
     }
-    let (purpose, work) = match unit.purpose {
+    let (purpose, checks) = match unit.purpose {
         0 => {
             let recorded = entry.admission_receipt?;
             let at = recorded.accepted.origin;
@@ -94,7 +108,7 @@ pub(super) fn check(
             {
                 return None;
             }
-            (AssignmentMetadataPurposeV2::Admission, recorded.work)
+            (AssignmentMetadataPurposeV2::Admission, recorded.checks)
         }
         1 => {
             let confirmation = entry.confirmation.as_ref()?;
@@ -109,11 +123,15 @@ pub(super) fn check(
             {
                 return None;
             }
-            (AssignmentMetadataPurposeV2::FixedMetadataRetention, confirmation.work)
+            (AssignmentMetadataPurposeV2::FixedMetadataRetention, confirmation.checks)
         }
         _ => return None,
     };
-    (m.receipt_data(frame.header.assignment, window, purpose, work)? == *receipt).then_some(())
+    let measured = m.receipt_data(frame.header.assignment, window, purpose, checks, schedule)?;
+    if measured != *receipt {
+        return None;
+    }
+    remaining_work.checked_sub(measured.work)
 }
 
 // The selected row binds the envelope and the real pre-event head,
@@ -143,7 +161,31 @@ pub(super) fn retained(
 }
 
 #[cfg(test)]
+pub(super) fn checks(bytes: u64) -> AssignmentWorkQuantitiesV2 {
+    AssignmentWorkQuantitiesV2 {
+        codec_steps: bytes,
+        hash_bytes: bytes,
+        signatures: 1,
+        elements: 0,
+        terms: 0,
+        io_bytes: 0,
+        controls: 1,
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    const RATES: AssignmentWorkScheduleV2 = AssignmentWorkScheduleV2 {
+        version: 2,
+        revision: 1,
+        per_codec_step: 1,
+        per_hash_byte: 1,
+        per_signature: 1,
+        per_element: 1,
+        per_term: 1,
+        per_io_byte: 1,
+        per_control: 1,
+    };
     use super::*;
     use crate::palw_positive_assignment_funds_v2::tentative_tests::fixture;
     use misaka_palw_positive_contract::{
@@ -185,27 +227,37 @@ mod tests {
             final_check: ServiceEnd::Pending,
             check_position: 0,
         };
-        let data = |m: &Metadata<'_>, work| m.receipt_data(f.assignment, w, Admission, work);
-        let admission = data(&m, 11).unwrap();
+        let data = |m: &Metadata<'_>, controls| {
+            let q = AssignmentWorkQuantitiesV2 { controls, ..checks(2) };
+            m.receipt_data(f.assignment, w, Admission, q, &RATES)
+        };
+        let admission = data(&m, 6).unwrap();
         assert_eq!((admission.bytes, admission.fee, admission.work), (2, 48, 11));
-        assert_eq!(data(&m, 12), Some(AssignmentMetadataReceiptV2 { work: 12, ..admission }));
-        let retained = m.receipt_data(f.assignment, w, FixedMetadataRetention, 7).unwrap();
+        assert_eq!(data(&m, 7), Some(AssignmentMetadataReceiptV2 { work: 12, ..admission }));
+        for partial in [
+            AssignmentWorkQuantitiesV2 { hash_bytes: 1, codec_steps: 3, ..checks(2) },
+            AssignmentWorkQuantitiesV2 { codec_steps: 1, hash_bytes: 3, ..checks(2) },
+            AssignmentWorkQuantitiesV2 { signatures: 2, ..checks(2) },
+        ] {
+            assert!(m.receipt_data(f.assignment, w, Admission, partial, &RATES).is_none());
+        }
+        let retained = m.receipt_data(f.assignment, w, FixedMetadataRetention, checks(1), &RATES).unwrap();
         assert_eq!((retained.bytes, retained.fee), (1, 60));
         // A priced payload alone cannot satisfy the presentation.
         assert!(m.earned(w).is_none());
         m.final_check = ServiceEnd::Unavailable;
-        assert_eq!(data(&m, 11), Some(admission));
+        assert_eq!(data(&m, 6), Some(admission));
         assert!(m.earned(w).is_none());
         for bad in [0, u64::MAX] {
             assert!(data(&m, bad).is_none());
-            assert!(data(&Metadata { replay: bad, ..m }, 11).is_none());
-            assert!(data(&Metadata { writes: bad, ..m }, 11).is_none());
-            assert!(data(&Metadata { signatures: bad, ..m }, 11).is_none());
+            assert!(data(&Metadata { replay: bad, ..m }, 6).is_none());
+            assert!(data(&Metadata { writes: bad, ..m }, 6).is_none());
+            assert!(data(&Metadata { signatures: bad, ..m }, 6).is_none());
         }
-        assert!(data(&Metadata { fee_limit: 107, ..m }, 11).is_none());
-        assert!(data(&Metadata { signed_tariff: Digest([3; 64]), ..m }, 11).is_none());
+        assert!(data(&Metadata { fee_limit: 107, ..m }, 6).is_none());
+        assert!(data(&Metadata { signed_tariff: Digest([3; 64]), ..m }, 6).is_none());
         m.original.transaction.0[0] ^= 1;
-        assert!(data(&m, 11).is_none());
+        assert!(data(&m, 6).is_none());
     }
 
     #[test]
@@ -311,7 +363,7 @@ mod tests {
                 first: anchor,
                 parts: std::slice::from_ref(&part),
                 max_parts: 1,
-                work: 4,
+                checks: checks(1),
             }),
         };
         let (admission, supplied) = entry.measured.earned(w).unwrap();
@@ -320,12 +372,13 @@ mod tests {
             purpose: AssignmentMetadataPurposeV2::Admission,
             fee: admission.amount,
             bytes: 2,
-            work: 1,
+            work: 6,
             ..receipt
         };
         let registered = AcceptedOrigin { event_ordinal: 1, ..f.funding_origin };
         let boundary = AssignmentControlBoundaryV2 { origin: registered, ..boundary };
-        let generated = entry.measured.receipt_data(f.assignment, w, AssignmentMetadataPurposeV2::Admission, 1).unwrap();
+        let generated =
+            entry.measured.receipt_data(f.assignment, w, AssignmentMetadataPurposeV2::Admission, checks(2), &RATES).unwrap();
         let envelope =
             encode_assignment_control_v2(&boundary.canonical_bytes().unwrap(), &borsh::to_vec(&generated).unwrap(), 4096).unwrap();
         let event = assignment_frame_v2(
@@ -340,24 +393,33 @@ mod tests {
         .unwrap();
         let raw = encode_assignment_journal_record_v2(event.header, &envelope, 4096).unwrap();
         assert_eq!(selected(&event, &raw, envelope.len() as u64), Some((boundary, registration)));
-        assert!(check(&event, &registration, &entry, &admission, w).is_none());
-        let paid_once = AdmissionReceipt { position: 1, accepted: event.payload, work: 1 };
+        assert!(check(&event, &registration, &entry, &admission, w, &RATES, 10).is_none());
+        let paid_once = AdmissionReceipt { position: 1, accepted: event.payload, checks: checks(2) };
         entry.admission_receipt = Some(paid_once);
-        check(&event, &registration, &entry, &admission, w).unwrap();
+        let left = check(&event, &registration, &entry, &admission, w, &RATES, 10).unwrap();
+        assert_eq!(left, 4);
+        let repriced = AssignmentWorkScheduleV2 { per_signature: 2, ..RATES };
+        assert!(check(&event, &registration, &entry, &admission, w, &repriced, 10).is_none());
+        // A different number of signatures cannot hide behind an equal work sum.
+        entry.admission_receipt =
+            Some(AdmissionReceipt { checks: AssignmentWorkQuantitiesV2 { signatures: 0, controls: 2, ..checks(2) }, ..paid_once });
+        assert!(check(&event, &registration, &entry, &admission, w, &RATES, 10).is_none());
+        entry.admission_receipt = Some(paid_once);
         // Substituting both the invoice and the payment by the same amount
         // cannot override a single measured byte of the accepted contract.
         let altered = AssignmentMetadataReceiptV2 { fee: registration.fee + 1, ..registration };
         let forged = Unit { amount: altered.fee, ..admission };
-        assert!(check(&event, &altered, &entry, &forged, w).is_none());
+        assert!(check(&event, &altered, &entry, &forged, w, &RATES, 10).is_none());
         let other_id = Unit { id: Digest([1; 64]), ..admission };
-        assert!(check(&event, &registration, &entry, &other_id, w).is_none());
+        assert!(check(&event, &registration, &entry, &other_id, w, &RATES, 10).is_none());
         let mut other = event;
         other.payload.origin.carrier_transaction.0[0] ^= 1;
         other.header.origin = other.payload.origin;
         entry.admission_receipt = Some(AdmissionReceipt { accepted: other.payload, ..paid_once });
-        assert!(check(&other, &registration, &entry, &admission, w).is_none());
+        assert!(check(&other, &registration, &entry, &admission, w, &RATES, 10).is_none());
         entry.admission_receipt = Some(paid_once);
-        check(&frame, &receipt, &entry, &checked, w).unwrap();
+        assert_eq!(check(&frame, &receipt, &entry, &checked, w, &RATES, left), Some(0));
+        assert!(check(&frame, &receipt, &entry, &checked, w, &RATES, left - 1).is_none());
         for wrong in [
             AssignmentMetadataReceiptV2 { bytes: 2, ..receipt },
             AssignmentMetadataReceiptV2 { work: 5, ..receipt },
@@ -365,16 +427,16 @@ mod tests {
             AssignmentMetadataReceiptV2 { purpose: AssignmentMetadataPurposeV2::Admission, ..receipt },
             AssignmentMetadataReceiptV2 { schedule: Digest([7; 64]), ..receipt },
         ] {
-            assert!(check(&frame, &wrong, &entry, &checked, w).is_none());
+            assert!(check(&frame, &wrong, &entry, &checked, w, &RATES, 10).is_none());
         }
         let mut shifted = checked;
         shifted.position += 1;
-        assert!(check(&frame, &receipt, &entry, &shifted, w).is_none());
+        assert!(check(&frame, &receipt, &entry, &shifted, w, &RATES, 10).is_none());
         shifted = checked;
         shifted.account.index += 1;
-        assert!(check(&frame, &receipt, &entry, &shifted, w).is_none());
+        assert!(check(&frame, &receipt, &entry, &shifted, w, &RATES, 10).is_none());
         entry.measured.final_check = ServiceEnd::NotProvided(frame.payload);
-        assert!(check(&frame, &receipt, &entry, &checked, w).is_none());
+        assert!(check(&frame, &receipt, &entry, &checked, w, &RATES, 10).is_none());
 
         let mut close = frame.payload;
         close.origin.accepting_block.0[0] ^= 2;

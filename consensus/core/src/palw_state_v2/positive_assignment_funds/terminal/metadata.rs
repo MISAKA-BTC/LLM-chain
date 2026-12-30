@@ -4,6 +4,7 @@
 use super::super::successor::{Addition, Earlier};
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{AssignmentPhysicalProfileV2, AssignmentPhysicalUsageV2};
+use crate::palw_positive_assignment_resources_v2::{AssignmentWorkQuantitiesV2, AssignmentWorkScheduleV2};
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 use std::collections::BTreeSet;
 mod receipt;
@@ -16,7 +17,7 @@ pub(in super::super) struct Confirmation<'a> {
     pub max_parts: u32,
     // Mandatory work reconstructed by the native presentation owner.
     // It is checked against the writer receipt, never used as a price.
-    pub work: u64,
+    pub checks: AssignmentWorkQuantitiesV2,
 }
 
 // A separately recorded admission receipt is evidence of the existing
@@ -25,7 +26,7 @@ pub(in super::super) struct Confirmation<'a> {
 pub(in super::super) struct AdmissionReceipt {
     pub position: u64,
     pub accepted: AcceptedMaterial,
-    pub work: u64,
+    pub checks: AssignmentWorkQuantitiesV2,
 }
 
 pub(in super::super) struct Original<'a> {
@@ -144,6 +145,10 @@ impl Originals<'_> {
             return None;
         };
         let selected = selection::Selection::read(history, head, window)?;
+        let schedule = &history.open.native_preimages.source_policy.work;
+        // A and all J receipts share the original replay ceiling. A
+        // reservation alone never certifies any completed checks.
+        let (_, mut remaining_work) = history.open.terminal_image_caps()?;
         let mut positions = Vec::new();
         let confirmations = self.entries.iter().filter(|e| e.confirmation.is_some()).count();
         let admissions = self.entries.iter().filter(|e| e.admission_receipt.is_some()).count();
@@ -216,7 +221,7 @@ impl Originals<'_> {
                     if position != ordinal {
                         return None;
                     }
-                    receipt::check(&frame, &receipt, entry, service, window)?;
+                    remaining_work = receipt::check(&frame, &receipt, entry, service, window, schedule, remaining_work)?;
                     if service.purpose == 1 {
                         selected.check(entry, Some((frame.payload, ordinal)))?;
                     }
@@ -276,8 +281,7 @@ impl Originals<'_> {
                 (ServiceEnd::Supplied(proof), Some(c)) => {
                     // A and all accepted J share one Open clock and the
                     // same first selected position crossing its threshold.
-                    if c.work == 0
-                        || c.work == u64::MAX
+                    if c.checks.signatures == 0
                         || check_anchor.replace((c.before, c.first)).is_some_and(|anchor| anchor != (c.before, c.first))
                     {
                         return None;
@@ -460,7 +464,13 @@ mod tests {
             items: &[b"x"],
             manifest: part.manifest,
             split: &[b"x"],
-            confirmation: Some(Confirmation { before: row.reservation.origin, first: anchor, parts: &parts, max_parts: 1, work: 3 }),
+            confirmation: Some(Confirmation {
+                before: row.reservation.origin,
+                first: anchor,
+                parts: &parts,
+                max_parts: 1,
+                checks: receipt::checks(1),
+            }),
         };
         let check = |account: &Account<'_>, entry: &Original<'_>| {
             Originals { entries: std::slice::from_ref(entry), catalogues: &[], limits: Addition::default() }.reconcile(
