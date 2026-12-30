@@ -3283,3 +3283,18 @@ bcc0192bc2からRust 25ファイル、追加1,320行・削除242行。回帰9件
 5b58e77511からRust 22ファイル、追加1,356行・削除76行。回帰13件追加。DB・wire・署名形式は変更なし。Studio 867deaeは維持。合成APIはプレビュー8件のハッシュを確認。残5.092032米ドルで共通予約額5.25米ドルに届かず未送信。採用なし。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は§11の新規交代目録・署名領域と搬送・最終再提示、全口閉鎖とFull通常受付が未完。旧r1への権限追加なし。R06系5件は提供者別の全期間履行・失権・全額精算と外部IssuedSuccessの元UTXO・成熟が残る。R05系2件は実配布・独立承認・支払原本、審査済み読取器・再計算器と原因別解除が残る。[EVM非搭載での有償PQ起動](#handoff266)は未達。①は型検査・ビルド、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds267)、R19独立監査、R63資源実測、R66性能を担当。
+
+<a id="handoff268"></a>
+## 第268回　EVMを使わない経路の到達点、A・Jの返金期限、保管と独立復旧
+
+市場利用者の経路はM01〜M04・S12・C03・R27の7件を静的確認済み。moe3_order.rs の accepted_for_market が先頭入力をML-DSA-87で認証し、新契約の position_fill.rs が登録済み受取先の wallet_position へ直接付与。市場用の別鍵・Falcon登録・EVM口座・Gas・ブリッジ・中間Transferは不要。通常の本人入力、手数料、nonce、成熟・責任解除と旧契約は維持。
+
+EVMを組み込まない有償ノードは起動未達。paid_native_pq.rs の paid_pq_first_daa はEVM占有照会用の発効予定を要求し、kaspad/src/daemon.rs は非搭載時に同予定を拒否。consensus/src/consensus/mod.rs も有償Falcon・native PQ登録を拒否する。照会不能を空きとみなさない。EVM資産・履歴・D07を維持。[市場・起動回帰](#handoff259)を併用する。
+
+- 3d9a91d609・a3655d31d2。運用者限定op227の positive-assignment-open-v2 を追加。支払事前検査の原本読取と既存のページ検査を共用。未払Cの有無を問わず、選択親・取込世代・仮想状態の世代・Assignment・先頭frameを固定。SDKは全長と元op8を照合し、CLIのA返金準備・再開・支払確認およびJのFull観測で原期限を確認する。初回の非対応・原本なしに限り従来経路を残す。原期限未取得は未確認、途中欠落・不一致は保留。支払権限追加なし。①は `selected_open_pages_bind_frame_parent_clock_and_both_generations_before_appending`、`selected_open_hold_never_returns_bytes_or_restarts_a_partial_read`、`only_the_original_open_view_dispatch_error_signals_an_old_reader`、`assignment_open_requires_the_complete_original_op8_when_obtained`、`optional_assignment_open_does_not_mix_a_partial_page_with_another_source`、`assignment_open_total_tracks_exactly_the_committed_frame_extent` を確認。
+- 9792337f1b。GC2の返金・資料解放前、巻戻しの親子で元Publish、保管料率・提供者、供給開始位置を突合する。①は `original_supply_start_and_provider_lease_gate_both_refund_and_material_unlock` と拡張した `open_storage_rewind_preserves_both_signed_statements_even_for_a_zero_share` を確認。
+- 21338a1ab2。独立復旧で旧点の予約と既払を引継ぎ、各辺での新規予約・実履行から修正起点と末尾を再構成する。支払入力の二重使用を拒否。①は `recompute_carries_prior_payments_once_and_replays_each_later_settlement_before_the_release_function` を確認。
+
+6c10c5283eからRust 20ファイル、追加950行・削除72行。回帰8件追加。既存のop227に読取ビューを追加。合意wire・署名形式・DB変更なし。Studio 867deae維持。合成APIは8件のプレビューを照合。残5.092032米ドルが共通予約額5.25米ドルに届かず未送信。採用なし。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は新規交代目録・署名と搬送・最終再提示、全口閉鎖・Full通常受付が未完。R06系5件は提供者別の全期間履行・失権と全額精算、外部IssuedSuccessの元UTXOと成熟が残る。R05系2件は独立承認・配布原本、審査済みの読取器と最終関数、原因別解除が残る。①は型検査・ビルド、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds268)、R19独立監査、R63資源実測、R66性能を担当。
