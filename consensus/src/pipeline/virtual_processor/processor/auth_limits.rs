@@ -64,6 +64,28 @@ fn unavailable() -> RuleError {
     ))
 }
 
+#[cfg(any(feature = "evm", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum EvmPipelineStep {
+    Inert,
+    Queue,
+    Inline,
+}
+
+/// The speculative IBD executor uses a default context. Discarding its
+/// result after signature execution is too late. Reserve the accepting
+/// body and all delayed groups on the selected walk before executing.
+#[cfg(any(feature = "evm", test))]
+pub(super) fn evm_pipeline_step(validator: &TransactionValidator, evm_from: u64, daa: u64) -> EvmPipelineStep {
+    if evm_from == u64::MAX || daa < evm_from {
+        EvmPipelineStep::Inert
+    } else if validator.source_auth_meter(daa).is_some() {
+        EvmPipelineStep::Inline
+    } else {
+        EvmPipelineStep::Queue
+    }
+}
+
 /// A missing committed body cannot be interpreted as an overfull
 /// candidate. With the selected parent alone there is nothing to trim.
 pub(super) fn retry_single_parent(why: RuleError, parents: usize) -> Result<(), RuleError> {
@@ -1212,6 +1234,34 @@ mod tests {
         assert_eq!(meter.used().checks, 0);
         reserve_member(&mut meter, &body, &EvmExecutionPayload::default(), false, source_context()).unwrap();
         assert_eq!(meter.used().checks, 1);
+    }
+
+    #[test]
+    fn ibd_speculation_stops_before_the_first_combined_reservation() {
+        use EvmPipelineStep::{Inert, Inline, Queue};
+        let validator = || TransactionValidator::new_for_tests(10, 15, 65536, 300, 150, 100, 32, Default::default());
+        let legacy = validator();
+        let metered = validator().with_auth_limits(Some(100));
+        assert_eq!(evm_pipeline_step(&legacy, 91, 100), Queue);
+        assert_eq!(evm_pipeline_step(&metered, u64::MAX, u64::MAX), Inert);
+        let clocks = [90, 91, 92, 93, 94, 95, 96, 97, 99, 100, 102];
+        assert_eq!(clocks.map(|daa| evm_pipeline_step(&metered, 91, daa)),
+            [Inert, Queue, Queue, Queue, Queue, Queue, Queue, Queue, Queue, Inline, Inline]);
+        // A child crossing the cut still pays for both earlier sources.
+        // Repeat after a branch change with a fresh accepting allowance.
+        let genesis = source_context().0;
+        let rows = EvmExecutionPayload { transactions: vec![falcon(); 256], ..Default::default() };
+        let coinbase = Transaction::new(0, vec![], vec![], 0, kaspa_consensus_core::subnets::SUBNETWORK_ID_COINBASE, 0, vec![]);
+        for daa in [100, 102, 100] {
+            let mut block = metered.source_auth_meter(daa).unwrap();
+            for original in [99, 97] {
+                reserve_member(&mut block, std::slice::from_ref(&coinbase), &rows, false, (genesis, original, daa)).unwrap();
+            }
+            assert_eq!(block.used().checks, 512);
+            assert!(reserve_member(&mut block, &[replies(1)], &Default::default(), false, (genesis, 99, daa)).is_err());
+            assert_eq!(block.used().checks, 512);
+        }
+        assert_eq!(evm_pipeline_step(&metered, 91, 99), Queue);
     }
 
     #[test]

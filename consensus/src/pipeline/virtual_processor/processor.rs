@@ -3597,6 +3597,7 @@ impl VirtualStateProcessor {
     #[cfg(feature = "evm")]
     fn maybe_spawn_evm_pipeline(&self, split_point: BlockHash, to: BlockHash) -> Option<crate::processes::evm::EvmPipeline> {
         use crate::processes::evm::{EvmPipeline, EvmPipelineItem};
+        use auth_limits::EvmPipelineStep;
         const MIN_PIPELINE_RUN: usize = 8;
         if self.evm_activation_daa_score == u64::MAX {
             return None;
@@ -3620,8 +3621,13 @@ impl VirtualStateProcessor {
             if statuses.get(current).unwrap() == StatusDisqualifiedFromChain {
                 continue;
             }
-            if self.headers_store.get_daa_score(current).unwrap() < self.evm_activation_daa_score {
-                continue; // pre-activation block: the step is inert for it
+            let daa = self.headers_store.get_daa_score(current).unwrap();
+            match auth_limits::evm_pipeline_step(&self.transaction_validator, self.evm_activation_daa_score, daa) {
+                EvmPipelineStep::Inert => continue,
+                EvmPipelineStep::Queue => {}
+                // Retain only the unmetered prefix. The worker chains from
+                // the preceding item and cannot skip a pending parent.
+                EvmPipelineStep::Inline => break,
             }
             let chain_from_prev = prev_pending == Some(selected_parent);
             pending.push(EvmPipelineItem { block: current, selected_parent, chain_from_prev });
