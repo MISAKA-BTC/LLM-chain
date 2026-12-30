@@ -21,7 +21,7 @@ pub(in super::super) fn check(state: &State, entries: &[Entry], point: &Point) -
     // Several positions of one panel can be paid by the same sweep.
     // Reopen its evidence once, even when other claims are interleaved.
     let mut claims = BTreeMap::new();
-    walk(entries, point, |id| {
+    let selected = |id: Hash64| -> io::Result<Option<(RecoveryReceipt, Option<PalwBondKeyV2>)>> {
         let Some(consumed) = state.consumed_offence(&id) else { return Ok(None) };
         if let std::collections::btree_map::Entry::Vacant(slot) = claims.entry(consumed.claim_id) {
             let Some(row) = read::<Selected>(route, CLAIM, consumed.claim_id)? else { return Ok(None) };
@@ -47,7 +47,8 @@ pub(in super::super) fn check(state: &State, entries: &[Entry], point: &Point) -
         let award = native_reporter_binding_id_v1(id);
         let reporter = state.bond_budget().and_then(|b| b.reporter_income.get(&award)).and_then(|b| b.recipient);
         Ok(Some((receipt, reporter)))
-    })
+    };
+    walk(entries, point, selected, |id, index| payment::history::grant::selected(state, id, point, entries, index))
 }
 
 enum Step<'a> {
@@ -85,9 +86,11 @@ fn walk(
     entries: &[Entry],
     point: &Point,
     mut selected: impl FnMut(Hash64) -> io::Result<Option<(RecoveryReceipt, Option<PalwBondKeyV2>)>>,
+    mut check_grant: impl FnMut(Hash64, usize) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut active: Option<Run> = None;
-    for (id, event) in entries.iter().filter_map(step) {
+    for (i, entry) in entries.iter().enumerate() {
+        let Some((id, event)) = step(entry) else { continue };
         if active.as_ref().is_none_or(|r| r.id != id) {
             let Some((receipt, reporter)) = selected(id)? else { continue };
             if active.is_some() || receipt.finder_reserve == 0 || receipt.remaining_reserve() != Some(0) {
@@ -120,6 +123,7 @@ fn walk(
                 {
                     return Err(invalid());
                 }
+                check_grant(id, i)?;
                 run.noted = true;
             }
             Step::Close(old, new) => {
@@ -187,7 +191,7 @@ mod tests {
     fn check_run(entries: &[Entry], r: RecoveryReceipt, daa_score: u64) -> io::Result<()> {
         let block = if daa_score == 44 { r.decision } else { h(30) };
         let point = Point { block, daa_score, blue_score: 3, subsidy: 0 };
-        walk(entries, &point, |id| Ok((id == h(6)).then_some((r, r.finder_output.map(|_| winner().reporter)))))
+        walk(entries, &point, |id| Ok((id == h(6)).then_some((r, r.finder_output.map(|_| winner().reporter)))), |_, _| Ok(()))
     }
 
     #[test]

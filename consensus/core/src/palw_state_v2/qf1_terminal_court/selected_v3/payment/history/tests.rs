@@ -14,26 +14,63 @@ fn at(n: u64, daa_score: u64) -> Point {
 
 #[test]
 fn expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase() {
-    check_finder_income(false);
+    check_finder_income(None);
 }
 
 #[test]
 fn rooted_finder_payment_keeps_its_claim_and_material_hold_through_actual_drain_and_expiry() {
-    check_finder_income(true);
+    check_finder_income(Some(18));
 }
 
-fn check_finder_income(material: bool) {
+#[test]
+fn pre_fence_award_keeps_unknown_material_origin_for_later_tranches_and_drains() {
+    check_finder_income(Some(19));
+}
+
+fn check_selected_grant(book: &PalwBondBudgetStateV1, once: &Marker, entries: &[Entry]) {
+    use crate::{
+        palw_kernel_route_v1::palw_kernel_route_policy_v1,
+        palw_offence_v1::{PalwConsumedOffenceV1, PalwOffenceKindV1},
+    };
+    let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+    route.aux.insert((ONCE, once.obligation.id_v1().to_vec()), borsh::to_vec(once).unwrap());
+    let mut state = State::genesis();
+    state.kernel_route = Some(route);
+    state.bond_budget = Some(book.clone());
+    state.consumed_offences.insert(
+        h(7),
+        PalwConsumedOffenceV1 {
+            kind: PalwOffenceKindV1::ExecutorRefuted,
+            accused: TransactionOutpoint::new(h(12), 0),
+            amount: 100,
+            collected: 100,
+            accepted_daa: 17,
+            execution_root: h(15),
+            claim_id: h(99),
+        },
+    );
+    let index = entries.len() - 1;
+    grant::selected(&state, h(7), &at(30, 18), entries, index).unwrap();
+    assert!(grant::selected(&state, h(7), &at(30, 19), entries, index).is_err());
+    assert!(grant::selected(&state, h(7), &at(30, 18), &entries[1..], index - 1).is_err());
+    state.consumed_offences.get_mut(&h(7)).unwrap().accepted_daa = 16;
+    assert!(grant::selected(&state, h(7), &at(30, 18), entries, index).is_err());
+}
+
+fn check_finder_income(material_from: Option<u64>) {
+    let material = material_from.is_some();
+    let rooted = material_from == Some(18);
     let policy = PalwBondBudgetPolicyV1::unapproved_probe_v1();
     let params = Params::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0)
         .unwrap()
         .with_bond_budget(Some(PalwBondBudgetMirrorV1 { from_daa: 10, policy: policy.clone(), allocation: None }))
         .with_reporter_income_from(Some(10))
-        .with_material_income_from(material.then_some(18))
+        .with_material_income_from(material_from)
         .with_settlement_once_from(Some(18));
     let mut book = PalwBondBudgetStateV1::new(10, &policy);
     let mut writes = vec![];
     book.activate_reporter_income_v2(&mut writes);
-    if material {
+    if rooted {
         book.activate_material_income_v3(&mut writes);
     }
     let award = native_reporter_binding_id_v1(h(7));
@@ -47,8 +84,8 @@ fn check_finder_income(material: bool) {
             recipient: Some(bond),
             payload: credit.payload,
             maximum: 40,
-            accepted_daa: 10,
-            awarded_daa: Some(18),
+            accepted_daa: 17,
+            awarded_daa: None,
             queue: None,
             paid_daa: None,
             historical_boundary: None,
@@ -56,11 +93,53 @@ fn check_finder_income(material: bool) {
         &mut writes,
     )
     .unwrap();
+    // The winner is bound at the decision. The later reveal updates
+    // that exact binding between the debt and the vesting note.
+    writes.clear();
+    let once = Marker {
+        version: PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
+        obligation: Obligation::of(Leg::ReporterAward, h(7).as_bytes()),
+        consumer: Consumer::ReporterReveal,
+        amount: 40,
+        debit: Debit::Held { amount: 40 },
+        settled_daa: 18,
+    };
+    let mut start = vec![Entry::KernelRouteRow {
+        table: ONCE,
+        key: once.obligation.id_v1().to_vec(),
+        old: None,
+        new: Some(borsh::to_vec(&once).unwrap()),
+    }];
     book.stage_reporter_income_v1(award, bond, 18, 40, &mut writes).unwrap();
-    if material {
+    book.mark_reporter_awarded_v1(award, 18, &mut writes).unwrap();
+    if rooted {
         book.bind_material_income_v1(h(99), award, &mut writes).unwrap();
     }
-    let start: Vec<Entry> = writes.drain(..).map(Entry::from).collect();
+    start.extend(writes.drain(..).map(Entry::from));
+    start.push(Entry::VestingNote(crate::palw_vesting_v1::PalwVestingNoteV1::ReporterAwarded {
+        offence_id: h(7),
+        reporter: bond,
+        payload: credit.payload,
+        sompi: 40,
+    }));
+    check_selected_grant(&book, &once, &start);
+    if material && !rooted {
+        // The first v3 tick imports only the remaining pre-fence cash.
+        use crate::palw_bond_budget_v1::{PalwMaterialIncomeV1, material_pending_id_v1};
+        book.activate_material_income_v3(&mut writes);
+        book.put_material_income_v1(
+            material_pending_id_v1(award),
+            Some(PalwMaterialIncomeV1 {
+                root: None,
+                amount: 40,
+                accepted_daa: 18,
+                payment: PalwMaterialPaymentV1::Pending { income: award },
+            }),
+            &mut writes,
+        )
+        .unwrap();
+        writes.clear();
+    }
     assert_eq!(book.redeem_reporter_income_v1(&policy, 100, &award, 19, income, 15, &mut writes).unwrap(), 15);
     let mut open: Vec<Entry> = writes.drain(..).map(Entry::from).collect();
     let m = Marker {
@@ -88,14 +167,15 @@ fn check_finder_income(material: bool) {
     let decision = Observed { block: h(25), daa: 17, ms: 5 };
     let setup = || {
         let mut trace = Trace::default();
-        trace.register(h(99), award, credit.payload, book.claims[&award], decision).unwrap();
+        trace.register(h(99), h(7), credit.payload, book.claims[&award], decision).unwrap();
         trace.observed =
             Some(CourtReporterV3 { basis: h(71), funded: 40, redeemed: 15, paid: 0, queued: 0, tranches: 0, history: h(71) });
         trace
     };
     let finish = |mut trace: Trace, tip: &State, creation: &[Entry], settings: &Params| -> io::Result<CourtReporterV3> {
         trace.rewind(tip, &at(40, 19), creation, None, settings)?;
-        trace.rewind(tip, &at(30, 18), &start, None, settings)?;
+        let from = usize::from(!settings.settlement_once_active_at(18));
+        trace.rewind(tip, &at(30, 18), &start[from..], None, settings)?;
         assert!(trace.finish().is_err());
         trace.rewind(tip, &at(25, 17), &[], None, settings)?;
         trace.finish()?.ok_or_else(invalid)
@@ -156,12 +236,49 @@ fn check_finder_income(material: bool) {
         let pending_key = crate::palw_bond_budget_v1::material_pending_id_v1(award);
         missing.bond_budget.as_mut().unwrap().material_income.remove(&pending_key);
         assert!(finish(setup(), &missing, &open, &params).is_err());
-        let mut wrong = setup();
-        wrong.awards.get_mut(&award).unwrap().0.claim = h(98);
-        assert!(finish(wrong, &queued, &open, &params).is_err());
+        if rooted {
+            let mut wrong = setup();
+            wrong.awards.get_mut(&award).unwrap().0.claim = h(98);
+            assert!(finish(wrong, &queued, &open, &params).is_err());
+        } else {
+            // A known claim at the tip cannot retrospectively name the
+            // imported hold, even if it names the correct ruling.
+            let mut relabeled = queued.clone();
+            let book = relabeled.bond_budget.as_mut().unwrap();
+            book.material_income.get_mut(&pending_key).unwrap().root = Some(h(99));
+            assert!(finish(setup(), &relabeled, &open, &params).is_err());
+        }
         let mut no_grant = setup();
         no_grant.rewind(&queued, &at(40, 19), &open, None, &params).unwrap();
         assert!(no_grant.rewind(&queued, &at(30, 18), &start[..start.len() - 1], None, &params).is_err());
+    }
+    for i in 0..start.len() {
+        let mut incomplete = start.clone();
+        incomplete.remove(i);
+        let mut trace = setup();
+        trace.rewind(&queued, &at(40, 19), &open, None, &params).unwrap();
+        assert!(
+            trace
+                .rewind(&queued, &at(30, 18), &incomplete, None, &params)
+                .and_then(|()| trace.rewind(&queued, &at(25, 17), &[], None, &params))
+                .is_err(),
+            "missing award write {i}"
+        );
+    }
+    let mut swapped = start.clone();
+    let Entry::BondBudgetRow { old: Some(old), .. } = &mut swapped[2] else { unreachable!() };
+    let mut previous = borsh::from_slice::<crate::palw_bond_budget_v1::PalwReporterIncomeBindingV1>(old).unwrap();
+    previous.payload = h(88);
+    *old = borsh::to_vec(&previous).unwrap();
+    let mut changed = setup();
+    changed.rewind(&queued, &at(40, 19), &open, None, &params).unwrap();
+    assert!(changed.rewind(&queued, &at(30, 18), &swapped, None, &params).is_err());
+    if rooted {
+        let mut duplicate = start.clone();
+        duplicate.push(start[3].clone());
+        let mut changed = setup();
+        changed.rewind(&queued, &at(40, 19), &open, None, &params).unwrap();
+        assert!(changed.rewind(&queued, &at(30, 18), &duplicate, None, &params).is_err());
     }
     let pending = finish(setup(), &queued, &open, &params).unwrap();
     assert_eq!((pending.tranches, pending.paid, pending.queued), (1, 0, 15));

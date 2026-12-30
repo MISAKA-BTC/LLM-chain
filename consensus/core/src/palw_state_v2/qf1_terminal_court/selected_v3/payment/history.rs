@@ -9,6 +9,7 @@ use crate::{
     palw_state_v2::{PalwBondKeyV2 as Bond, PalwPayoutV2 as Payout, PalwStateParamsV2 as Params},
 };
 
+pub(in super::super) mod grant;
 mod material;
 mod one_shot;
 mod window;
@@ -27,6 +28,7 @@ fn add<K: Ord, T>(map: &mut BTreeMap<K, Held<T>>, key: K, value: T) -> io::Resul
 }
 
 struct Award {
+    offence: Hash64,
     claim: Hash64,
     payee: Hash64,
     next: Option<Debt>,
@@ -52,7 +54,7 @@ pub(in super::super) struct Trace {
 }
 
 impl Trace {
-    fn register(&mut self, claim: Hash64, key: Hash64, payee: Hash64, debt: Debt, decision: Observed) -> io::Result<()> {
+    fn register(&mut self, claim: Hash64, offence: Hash64, payee: Hash64, debt: Debt, decision: Observed) -> io::Result<()> {
         if !self.bonds.contains_key(&debt.bond) {
             add(&mut self.bonds, debt.bond, ())?;
         }
@@ -60,7 +62,7 @@ impl Trace {
             add(&mut self.payees, payee, ())?;
         }
         self.expect_issue(decision)?;
-        add(&mut self.awards, key, Award { claim, payee, next: Some(debt), decision })
+        add(&mut self.awards, native_reporter_binding_id_v1(offence), Award { offence, claim, payee, next: Some(debt), decision })
     }
 
     fn expect_issue(&mut self, decision: Observed) -> io::Result<()> {
@@ -90,13 +92,13 @@ impl Trace {
         }
         add(&mut self.rulings, claim, Some(ruling))?;
         let observed = basis::basis(state, claim, |item, funded| {
-            let Some((key, debt)) = funded else {
+            let Some((_, debt)) = funded else {
                 return self.register_single(state, item, decision);
             };
             if debt.accepted_daa < decision.daa {
                 return Err(invalid());
             }
-            self.register(claim, key, item.beneficiary.ok_or_else(invalid)?, debt, decision)?;
+            self.register(claim, item.offence, item.beneficiary.ok_or_else(invalid)?, debt, decision)?;
             Ok(())
         })?;
         // Extend the undo walk even when there is no funded award.
@@ -186,10 +188,21 @@ impl Trace {
                 if next.consumed != Vector::ZERO || now != next.accepted_daa || !params.reporter_income_active_at(a.decision.daa) {
                     return Err(invalid());
                 }
-                if rooted {
-                    material::grant(run, a.claim, key, next)?;
-                    let debt = *tip.bond_budget().and_then(|book| book.claims.get(&key)).ok_or_else(invalid)?;
-                    material::current(tip, a.claim, key, debt)?;
+                let root = rooted.then_some(a.claim);
+                grant::check(
+                    &entries[..stop],
+                    i,
+                    a.offence,
+                    a.payee,
+                    a.decision.daa,
+                    next,
+                    root,
+                    params.settlement_once_active_at(now),
+                )?;
+                let book = tip.bond_budget().ok_or_else(invalid)?;
+                if book.header.version >= PALW_BOND_BUDGET_STATE_VERSION_V3 || rooted {
+                    let debt = *book.claims.get(&key).ok_or_else(invalid)?;
+                    material::current(tip, root, key, debt)?;
                 }
                 let decision = a.decision;
                 self.issued(decision)?;
@@ -224,14 +237,17 @@ impl Trace {
             // An absent cache entry must reopen through its actual expiry
             // delta. A sufficiently late tip alone never substitutes for it.
             let expired = self.expired.remove(&income).map(|v| v.0);
-            if rooted {
+            // A pre-fence debt is imported without a material subject.
+            // Transfers after activation still carry the full hold through
+            // the actual drain and expiry, preserving that unknown origin.
+            if params.material_income_active_at(now) {
                 let stage = match (retired, expired) {
                     (None, None) => material::Stage::Queued,
                     (Some((_, _, Some(r), _)), None) => material::Stage::Paid(r),
                     (Some((_, _, Some(r), _)), Some((_, _, material::Expiry::One(end)))) if r == end => material::Stage::Expired(r),
                     _ => return Err(invalid()),
                 };
-                tranche.check_material(run, a.claim, next, tip, now, stage)?;
+                tranche.check_material(run, rooted.then_some(a.claim), next, tip, now, stage)?;
             }
             match (payment, live.copied(), expired.map(|r| r.1)) {
                 (Some((_, paid)), Some(r), None) | (Some((_, paid)), None, Some(r)) if r == paid => {}

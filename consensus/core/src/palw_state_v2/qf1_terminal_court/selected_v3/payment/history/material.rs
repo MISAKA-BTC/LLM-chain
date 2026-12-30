@@ -8,14 +8,9 @@ use crate::palw_bond_budget_v1::{
     material_pending_id_v1,
 };
 
-fn pending(claim: Hash64, award: Hash64, debt: Debt) -> io::Result<Option<Hold>> {
+fn pending(root: Option<Hash64>, award: Hash64, debt: Debt) -> io::Result<Option<Hold>> {
     let amount = debt.reserved.reward_sompi.checked_sub(debt.consumed.reward_sompi).ok_or_else(invalid)?;
-    Ok((amount > 0).then_some(Hold {
-        root: Some(claim),
-        accepted_daa: debt.accepted_daa,
-        amount,
-        payment: Payment::Pending { income: award },
-    }))
+    Ok((amount > 0).then_some(Hold { root, accepted_daa: debt.accepted_daa, amount, payment: Payment::Pending { income: award } }))
 }
 
 fn write(entry: Option<&Entry>, id: Hash64, before: Option<Hold>, after: Option<Hold>) -> io::Result<()> {
@@ -30,21 +25,21 @@ fn write(entry: Option<&Entry>, id: Hash64, before: Option<Hold>, after: Option<
 }
 
 pub(super) fn grant(run: &[Entry], claim: Hash64, award: Hash64, debt: Debt) -> io::Result<()> {
-    // The winner binding can be updated between staging the debt and
-    // binding its materials. Only the original pending id can suffice.
     let id = material_pending_id_v1(award);
-    let mut writes =
-        run.iter().filter(|e| matches!(e, Entry::BondBudgetRow { table: MATERIAL, key, .. } if key.as_slice() == id.as_byte_slice()));
-    write(writes.next(), id, None, pending(claim, award, debt)?)?;
-    if writes.next().is_some() {
+    write(run.first(), id, None, pending(Some(claim), award, debt)?)?;
+    if run
+        .iter()
+        .skip(1)
+        .any(|e| matches!(e, Entry::BondBudgetRow { table: MATERIAL, key, .. } if key.as_slice() == id.as_byte_slice()))
+    {
         return Err(invalid());
     }
     Ok(())
 }
 
-pub(super) fn current(tip: &State, claim: Hash64, award: Hash64, debt: Debt) -> io::Result<()> {
+pub(super) fn current(tip: &State, root: Option<Hash64>, award: Hash64, debt: Debt) -> io::Result<()> {
     let book = tip.bond_budget().ok_or_else(invalid)?;
-    if book.material_income.get(&material_pending_id_v1(award)).copied() != pending(claim, award, debt)? {
+    if book.material_income.get(&material_pending_id_v1(award)).copied() != pending(root, award, debt)? {
         return Err(invalid());
     }
     Ok(())
@@ -97,7 +92,7 @@ impl Tranche {
     pub(super) fn check_material(
         &self,
         run: &[Entry],
-        claim: Hash64,
+        root: Option<Hash64>,
         next: Debt,
         tip: &State,
         now: u64,
@@ -105,11 +100,11 @@ impl Tranche {
     ) -> io::Result<()> {
         let mut previous = next;
         previous.consumed.reward_sompi = self.offset;
-        let before = pending(claim, self.award, previous)?;
-        let after = pending(claim, self.award, next)?;
+        let before = pending(root, self.award, previous)?;
+        let after = pending(root, self.award, next)?;
         let id = material_queue_receipt_id_v1(self.award, self.income, now);
         let row = Hold {
-            root: Some(claim),
+            root,
             amount: self.credit.amount,
             accepted_daa: next.accepted_daa,
             payment: Payment::Queued { income: Some(self.income), queue: None, queued_daa: now, paid_daa: None, release_daa: None },
