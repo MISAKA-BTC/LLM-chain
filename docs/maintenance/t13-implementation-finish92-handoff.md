@@ -2417,3 +2417,24 @@ T13のcheck_baseはEVM未発効を要求し、APPROVEDはNone。標準Devnetで�
 ### 検査・統合
 
 `d6e5ab1125` からRust 14ファイル +914/−95、回帰9件追加。既存journal、登録原本、既払照合、実予約を再利用。新規台帳、署名形式、DB・wireの変更なし。累積構文確認はLLMarket Rust 923、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。差分検査とLLMarket `6172117cb8`、Studio `44faee8` への仮マージは競合なし。Studio専用枝は `0a3d95b` のまま。AGENTS.mdの既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予約予算不足でプレビューのみ。①が型検査、ビルド、回帰・実動、R19独立監査、R63資源実測、R66性能を別判定。EVM不要の市場一巡、初代直接起動と同一任期の後続Jobは未実証。公開操作、実資金操作、配備、pushなし。
+
+<a id="handoff213"></a>
+## 第213回　EVMなしの適用範囲と精算の復元
+
+実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。①の[全46行とTB1追加6群](t13-recovery-closure-drill.md#funds213)は未実行。
+
+### 市場とチェーンの区別
+
+M01〜04・S12・C03・R27の7行は静的確認。moe3_orderのaccepted_for_marketは先頭入力のML-DSA-87と入金を確認。新契約のposition_fillのresolve_at_fillは元Jobの受付契約と受取先を照合し、成熟・必要な責任解除・内部購入後にwallet_positionへ直接付与。旧Bond残高を維持。中間Transfer、追加鍵、Falcon登録、EVM接続、Gas、ブリッジは通常売買に不要。既存回帰 `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas` と `wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart` を継続。
+
+kaspad/Cargo.tomlは既定でevmを含む。config/params.rsの標準DevnetはDAA 0発効で、kaspad/src/daemon.rsは発効済み・予定ありの網で非搭載版の起動を拒否する。config/params/t13.rsは基底でEVM未発効を要求する。組立後にはpq_fence/mainnet.rsの初回設定も適用するため、基底だけで最終状態を判定しない。T13公開Genesisと初回Falcon設定は未承認。隔離向けNativePqV1には発効下限があり、EVMの無期限停止値を設定しただけでは有効な有限期限にならない。既存の発効条件、D07の独立認可は維持。非搭載版での全工程、自然受賞から売却代金再利用と両IBDは未実証。
+
+### 実装と未解決条件
+
+- R01系9件。 `67cf8bbd5f` で担当交代時の継続を保ち、次回開始に限り旧Coverageが開始間の別取引で不成功だったことを復元。 `da7e884819` で未応答・重複分の最新資料要求も応答・支払と突合する。回帰 `assigned_retries_require_a_failed_attempt_between_distinct_start_carriers`、`pending_union_keeps_its_own_request_position_without_receipts`。新版交代の署名・wire、役務別の受取原本、J実支出と全額精算は未完。Cの部分支出用検査は役務受領書を要求し、元本返還だけの終端更新も拒否する。終端専用の配分と全差分の照合が必要。旧版で受取人を推定しない。
+- R06系5件。 `e2f9c39f21` でGC2の案件保管後も選択と再編で元留保、後日の削除、立証者報奨と失効を実回収原本に突合。回帰 `deferred_finder_requires_the_original_sweep_and_winning_bond_on_undo_and_redo`、`priority_award_and_no_winner_burn_cannot_replace_each_others_receipts`。提供者別の全期間履行・失権、外部原資と回収lotの認証は未完。
+- R05・R17。 `8adf76cce2` で修正前の予約を読んだ検証済み状態からPALW内部ルートを取得。選択点変更時に破棄し、原本欠落はexternalPaymentsAtStoppedOriginで停止。回帰 `signed_predecessor_payouts_require_the_inner_root_from_the_replayed_reservations`、`prior_payment_roots_are_returned_only_after_the_final_publication_check`、`published_payout_origins_cannot_be_replaced_or_inherited_by_another_processor`。独立承認・既払原本・検査器・原因別解除と全writer復帰が残る。
+
+### 検査と分担
+
+`a511bed7a7` からRust 15ファイル +550/−67、新規回帰7件。DB・wire・署名形式や台帳の追加なし。累積構文確認はLLMarket Rust 924、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。差分検査と統合先LLMarket `6172117cb8`、Studio `44faee8` への仮マージは競合なし。Studioは `0a3d95b` のまま。AGENTS.mdの既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビューのみ。型検査、ビルド、回帰実行、実動、R19独立監査、R63資源実測、R66性能は①が担当。公開操作・送金・配備・pushなし。
