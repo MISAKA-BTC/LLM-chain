@@ -129,32 +129,52 @@ impl State {
             return Ok(());
         }
         for (claim, raw) in rows(route, RESPONSE) {
-            let prefix = public_key(MATERIAL_FUNDED_BLOCK, claim);
-            let mut signer = None;
-            for ((_, k), _) in
-                route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix))
-            {
-                let actor = Hash64::from_bytes(k[prefix.len()..].try_into().map_err(|_| invalid())?);
-                let (payer, grant) = match signer {
-                    Some(verified) => verified,
-                    None => {
-                        let (_, key, _, grant): Frozen = borsh::from_slice(raw)?;
-                        let owner = kaspa_hashes::blake2b_512_address_payload(&key);
-                        signer = Some((owner, grant));
-                        (owner, grant)
-                    }
-                };
-                let duty: Duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
-                let Some((block, daa, Some((points, gross)))) =
-                    read_turn(route, claim, actor, duty.request, duty.deadline, duty.reply.map(|v| v.0), grant)?
-                else {
-                    return Err(invalid());
-                };
-                visit(block, daa, payer, points, gross)?;
-            }
+            visit_claim(route, claim, raw, &mut visit)?;
         }
         Ok(())
     }
+
+    /// A payment query only opens its own response registration and
+    /// observations. Do not enumerate registrations for unrelated Claims.
+    pub fn visit_gc2_claim_funded_turns_v3(
+        &self,
+        claim: Hash64,
+        mut visit: impl FnMut(Hash64, u64, Hash64, [TransactionOutpoint; 2], [u64; 2]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        let raw = route.aux.get(&(TABLE, key(RESPONSE, claim))).ok_or_else(invalid)?;
+        visit_claim(route, claim, raw, &mut visit)
+    }
+}
+
+fn visit_claim(
+    route: &Route,
+    claim: Hash64,
+    raw: &[u8],
+    visit: &mut impl FnMut(Hash64, u64, Hash64, [TransactionOutpoint; 2], [u64; 2]) -> io::Result<()>,
+) -> io::Result<()> {
+    let prefix = public_key(MATERIAL_FUNDED_BLOCK, claim);
+    let mut signer = None;
+    for ((_, k), _) in route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)) {
+        let actor = Hash64::from_bytes(k[prefix.len()..].try_into().map_err(|_| invalid())?);
+        let (payer, grant) = match signer {
+            Some(verified) => verified,
+            None => {
+                let (_, key, _, grant): Frozen = borsh::from_slice(raw)?;
+                let owner = kaspa_hashes::blake2b_512_address_payload(&key);
+                signer = Some((owner, grant));
+                (owner, grant)
+            }
+        };
+        let duty: Duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
+        let Some((block, daa, Some((points, gross)))) =
+            read_turn(route, claim, actor, duty.request, duty.deadline, duty.reply.map(|v| v.0), grant)?
+        else {
+            return Err(invalid());
+        };
+        visit(block, daa, payer, points, gross)?;
+    }
+    Ok(())
 }
 
 // A quiet turn cannot rotate response change or consume the allowance.

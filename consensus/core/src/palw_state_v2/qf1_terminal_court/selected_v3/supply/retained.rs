@@ -140,12 +140,20 @@ impl State {
     /// The full attempt and original slot remain in the authenticated
     /// source after the body is released. Never consult the current slot.
     pub fn gc2_post_custody_reference_v3(&self, row: &Selected) -> io::Result<Moe2AwardReference> {
+        if self.qf1_material_required_at_tip(row.claim)? {
+            return Err(invalid());
+        }
+        self.gc2_material_reference_v3(row)
+    }
+
+    /// The same Original identifies a signed material debit before or
+    /// after custody. This does not authorize releasing its source.
+    pub fn gc2_material_reference_v3(&self, row: &Selected) -> io::Result<Moe2AwardReference> {
         let source = self.gc2_original_source(row.claim)?.ok_or_else(invalid)?;
         if source.subject.original_id != row.claim
             || source.original_block != row.original.block
             || source.subject.work_key != row.work
             || source.reservation != row.reservation
-            || self.qf1_material_required_at_tip(row.claim)?
         {
             return Err(invalid());
         }

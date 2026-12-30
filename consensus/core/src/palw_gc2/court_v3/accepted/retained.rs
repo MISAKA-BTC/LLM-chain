@@ -199,16 +199,25 @@ impl Carrier {
 
 impl MaterialCharge {
     pub fn check_signed_debit(&self, tx: &Transaction, id: Hash64) -> io::Result<()> {
+        crate::palw_tb1::panel_material::MaterialPayment { transaction: id, input: self.input, payer: self.payer, fee: self.amount }
+            .check_gc2_signed_debit(tx)
+    }
+}
+
+impl crate::palw_tb1::panel_material::MaterialPayment {
+    /// Reopen the native debit from its original receipt without
+    /// manufacturing a service coordinate or a new charge.
+    pub fn check_gc2_signed_debit(&self, tx: &Transaction) -> io::Result<()> {
         let ([input], [change]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else {
             return Err(invalid());
         };
-        if !tx.id_is_current() || tx.id() != id || input.previous_outpoint != self.input || self.amount == 0 {
+        if !tx.id_is_current() || tx.id() != self.transaction || input.previous_outpoint != self.input || self.fee == 0 {
             return Err(invalid());
         }
         // Reopen the signed amount even after the funding coin has been spent.
         // ML-DSA commits to the script, input amount, outputs and payload. The
         // creation DAA and coinbase flag are outside this signature projection.
-        let amount = change.value.checked_add(self.amount).ok_or_else(invalid)?;
+        let amount = change.value.checked_add(self.fee).ok_or_else(invalid)?;
         crate::pq_accounts::auth_limits::rechecks::signatures(1)?;
         let source =
             Qf1FilingSource::from_transaction(tx, |_| Some(UtxoEntry::new(amount, change.script_public_key.clone(), 0, false)));

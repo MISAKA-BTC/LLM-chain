@@ -12,6 +12,9 @@ use kaspa_consensus_core::{
 use kaspa_database::prelude::StoreError;
 use std::collections::BTreeMap;
 
+#[path = "gc2_court_restore_related.rs"]
+mod related;
+
 pub(super) fn leg(txs: &[Transaction], tx: &Transaction, id: Hash64, charge: &MaterialCharge) -> io::Result<Leg> {
     let index = txs.iter().position(|item| std::ptr::eq(item, tx)).ok_or_else(|| invalid("material receipt points outside body"))?;
     Leg::read(index, tx, MaterialPayment { transaction: id, input: charge.input, payer: charge.payer, fee: charge.amount })
@@ -172,9 +175,14 @@ impl Archive {
 pub(super) struct Trail {
     turns: BTreeMap<Hash64, Slot>,
     pub(super) archived: Archive,
+    related: Option<related::Sources>,
 }
 
 impl Trail {
+    pub(super) fn scope(&mut self, claim: Hash64) {
+        self.related = Some(related::Sources::new(claim));
+    }
+
     pub(super) fn remember(&mut self, block: Hash64, daa: u64, main: Leg, reference: Option<Leg>) -> io::Result<()> {
         let turn = Turn::new(daa, main, reference)?;
         if self.turns.contains_key(&block) {
@@ -276,7 +284,14 @@ impl Trail {
     // the producer only after the complete spending edge authenticated.
     fn require_changes(&mut self, turn: Turn) -> io::Result<()> {
         for (i, debit) in std::iter::once(turn.main).chain(turn.reference).enumerate() {
-            let Some(Prior::Retained(block)) = turn.prior[i] else { continue };
+            let Some(Prior::Retained(block)) = turn.prior[i] else {
+                if turn.prior[i].is_none()
+                    && let Some(origins) = &mut self.related
+                {
+                    origins.remember(debit, turn.spent[i])?;
+                }
+                continue;
+            };
             let (prior, _) = self.turns.get_mut(&block).ok_or_else(|| invalid("material change source is not earlier"))?;
             let (index, producer) = prior.leg(debit.input.transaction_id).ok_or_else(|| invalid("material change source differs"))?;
             if !producer.funds(debit) || !matches!(prior.change[index], Change::Unclaimed) {
@@ -299,8 +314,22 @@ impl Trail {
         Ok(())
     }
 
-    pub(super) fn edge(&mut self, vp: &VirtualStateProcessor, child: Hash64, parent: Hash64) -> io::Result<()> {
-        let Some((turn, _lease)) = self.turns.remove(&parent) else { return Ok(()) };
+    pub(super) fn edge(
+        &mut self,
+        vp: &VirtualStateProcessor,
+        state: &super::PalwChainStateV2,
+        child: Hash64,
+        parent: Hash64,
+    ) -> io::Result<()> {
+        let (turn, _lease, related) = if let Some((turn, lease)) = self.turns.remove(&parent) {
+            (turn, lease, false)
+        } else if let Some(sources) = &mut self.related
+            && let Some(turn) = sources.open(vp, state, parent)?
+        {
+            (turn, None, true)
+        } else {
+            return Ok(());
+        };
         let link = vp.with_accepted_link_inner_v1(child, |link, accepted| {
             if link.parent() != parent || link.block() != child || parent == child {
                 return Err(invalid("wrong material settlement edge"));
@@ -311,7 +340,9 @@ impl Trail {
         let daa = vp.headers_store.get_daa_score(child).map_err(reader_store_io_error)?;
         let checked =
             vp.reopen_debits_v3(link, daa, None, turn, |t, removed, point, coin| t.observe(daa, removed, point, coin), Turn::finish)?;
-        self.require_changes(checked)
+        // An external producer is an input witness only. Never follow
+        // its inputs recursively or credit its costs to the subject.
+        if related { Ok(()) } else { self.require_changes(checked) }
     }
 
     pub(super) fn finish(self) -> io::Result<()> {
@@ -448,6 +479,50 @@ mod tests {
             [paid(1, change, 9, h(5)), paid(1, change, 8, h(6)), paid(1, TransactionOutpoint::new(change.transaction_id, 1), 8, h(5))]
         {
             assert!(linked(bad).and_then(|mut trail| trail.unspent_tip(h(8))).is_err());
+        }
+    }
+
+    #[test]
+    fn single_claim_reverse_walk_binds_external_reference_change_to_its_selected_creation() {
+        let (a, b) = (fixture(2), fixture(4));
+        let point = TransactionOutpoint::new(b.id, 0);
+        let value = |daa| UtxoEntry::new(11, p2pkh_mldsa87_spk(&h(5).as_bytes()), daa, false);
+        let open = || {
+            let mut trail = Trail::default();
+            trail.scope(h(61));
+            let mut later = Turn::new(12, paid(1, point, 8, h(5)), None).unwrap();
+            later.observe(13, true, point, value(12)).unwrap();
+            trail.require_changes(later.finish().unwrap()).unwrap();
+            let sources = trail.related.as_mut().unwrap();
+            let mut prior = Turn::new(11, a, Some(b)).unwrap();
+            sources.attach(&mut prior).unwrap();
+            assert!(matches!(prior.change, [Change::Unclaimed, Change::Required(Some(12))]));
+            prior.observe(12, true, a.input, coin(10)).unwrap();
+            prior.observe(12, true, b.input, coin(10)).unwrap();
+            prior
+        };
+        assert!(open().finish().is_err());
+        assert!(open().observe(11, false, point, value(11)).is_err());
+        let mut exact = open();
+        exact.observe(12, false, point, value(12)).unwrap();
+        exact.finish().unwrap();
+    }
+
+    #[test]
+    fn single_claim_joins_only_spent_change_and_rejects_conflicting_external_receipts() {
+        let producer = fixture(2);
+        let input = TransactionOutpoint::new(producer.id, 0);
+        let mut sources = related::Sources::new(h(61));
+        let mut prior = Turn::new(10, producer, None).unwrap();
+        sources.remember(paid(3, input, 8, h(5)), None).unwrap();
+        sources.remember(paid(3, TransactionOutpoint::new(producer.id, 3), 8, h(5)), Some(12)).unwrap();
+        sources.attach(&mut prior).unwrap();
+        assert!(matches!(prior.change[0], Change::Unclaimed));
+        for debit in [paid(3, input, 8, h(6)), paid(3, input, 7, h(5))] {
+            let mut sources = related::Sources::new(h(61));
+            sources.remember(debit, Some(12)).unwrap();
+            assert!(sources.remember(debit, Some(12)).is_err());
+            assert!(sources.attach(&mut prior).is_err());
         }
     }
 

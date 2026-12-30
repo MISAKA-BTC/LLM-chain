@@ -513,6 +513,12 @@ fn supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_
             found.push((block, daa, payer, points, gross));
             Ok(())
         })?;
+        let mut scoped = Vec::new();
+        state.visit_gc2_claim_funded_turns_v3(claim, |block, daa, payer, points, gross| {
+            scoped.push((block, daa, payer, points, gross));
+            Ok(())
+        })?;
+        assert_eq!(scoped, found);
         Ok::<_, io::Error>(found)
     };
     let check = |r: &Route, at| observations::check(r, claim, grant, &account, h(2), Some(at));
@@ -541,6 +547,22 @@ fn supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_
     append(&mut r, &mut edge, MATERIAL_FUNDED_BLOCK, borsh::to_vec(&(now.block, 8u64, 5u64)).unwrap());
     let payer = kaspa_hashes::blake2b_512_address_payload(&origin.1);
     assert_eq!(funded_turns(&r).unwrap(), [(now.block, now.daa, payer, grant.inputs, [8, 5])]);
+    // The scoped lookup may never decode another registration, even
+    // when that Claim has its own funded observation prefix.
+    let mut unrelated = r.clone();
+    unrelated.aux.insert((TABLE, key(RESPONSE, h(99))), vec![0]);
+    unrelated.aux.insert((TABLE, public_key(MATERIAL_FUNDED_BLOCK, h(99))), vec![0]);
+    let mut single = State::genesis();
+    single.kernel_route = Some(unrelated);
+    let mut seen = 0;
+    single
+        .visit_gc2_claim_funded_turns_v3(claim, |_, _, _, _, _| {
+            seen += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(seen, 1);
+    assert!(single.visit_gc2_funded_turns_v3(|_, _, _, _, _| Ok(())).is_err());
     edge.entries.push(due);
     check_edge(&r, &edge).unwrap();
     for i in 0..4 {

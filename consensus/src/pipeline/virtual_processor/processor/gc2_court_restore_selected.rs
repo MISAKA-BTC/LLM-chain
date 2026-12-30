@@ -672,18 +672,26 @@ fn retained_material_fees(
     Ok(())
 }
 
-fn material_transactions(
-    expected: Moe2AwardReference,
-    transactions: &[Transaction],
-    response: bool,
-) -> io::Result<(&Transaction, &Transaction)> {
+fn material_pair(transactions: &[Transaction]) -> io::Result<(Moe2AwardReference, &Transaction, &Transaction)> {
     let mut records = transactions.iter().filter(|tx| {
         tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
             && [REQUEST_TAG, PUBLIC_END_REQUEST_TAG, REPLY_TAG].iter().any(|tag| tx.payload.starts_with(tag.as_slice()))
     });
     let main = records.next().ok_or_else(|| invalid("missing Court material transaction"))?;
     let (source, reference) = Moe2AwardSource::from_transactions_with_carrier(transactions.iter()).map_err(|e| invalid(e.reason()))?;
-    if records.next().is_some() || main.payload.starts_with(REPLY_TAG) != response || source.reference != expected {
+    if records.next().is_some() {
+        return Err(invalid("multiple Court material transactions"));
+    }
+    Ok((source.reference, main, reference))
+}
+
+fn material_transactions(
+    expected: Moe2AwardReference,
+    transactions: &[Transaction],
+    response: bool,
+) -> io::Result<(&Transaction, &Transaction)> {
+    let (source, main, reference) = material_pair(transactions)?;
+    if main.payload.starts_with(REPLY_TAG) != response || source != expected {
         return Err(invalid("Court material request or response differs from claim"));
     }
     Ok((main, reference))
@@ -742,6 +750,7 @@ impl<'a> History<'a> {
         let mut audit = Self::new(vp, state)?;
         audit.cash = CourtPaymentAuditV3::for_claim(claim);
         audit.subject = Some(claim);
+        audit.materials.scope(claim);
         Ok(audit)
     }
 
@@ -780,24 +789,24 @@ impl<'a> History<'a> {
         // The same supplier can reuse the change of a different Claim.
         // Join only after all live and released books have registered.
         trail.connect(self.selected.court_history_floor_v3().1, |observe| {
-            // A single-Claim query does not open other Claims' journals.
-            if self.subject.is_some() {
-                return Ok(());
-            }
-            state.visit_gc2_funded_turns_v3(|block, daa, payer, points, gross| {
+            let visit = |block, daa, payer, points, gross| {
                 if self.vp.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
                 observe(block, daa, payer, points, gross)
-            })
+            };
+            match self.subject {
+                Some(claim) => state.visit_gc2_claim_funded_turns_v3(claim, visit),
+                None => state.visit_gc2_funded_turns_v3(visit),
+            }
         })?;
         if let Some(child) = carriage {
-            trail.edge(self.vp, child, self.tip)?;
+            trail.edge(self.vp, state, child, self.tip)?;
         } else {
             trail.unspent_tip(self.tip)?;
         }
         let result = self.selected.finish_with_edges(self.tip, self.clock, |child, parent| {
-            trail.edge(self.vp, child, parent)?;
+            trail.edge(self.vp, state, child, parent)?;
             payments.revert(child, parent, &mut cash)
         });
         if let Some(owner) = &self.publication_floor {
