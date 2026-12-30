@@ -251,13 +251,14 @@ impl<'a> Settlements<'a> {
             })
         };
         let introduced = self.between_reviews(|point| point.rows.iter().map(|row| row.block))?;
-        let mut groups = BTreeMap::new();
+        let mut groups = BTreeMap::<_, Requests<'b>>::new();
         let mut reservations = BTreeSet::new();
         for row in retained() {
             if let Some(point) = self.snapshots.get(&row.block) {
                 check_reservation(point.block, point.daa, point.payout(row.request.id()?)?, row)?;
             } else if introduced.contains(&row.block) {
-                groups.entry(row.block).or_insert_with(Requests::new);
+                wanted.remove(&row.block);
+                groups.entry(row.block).or_default();
             } else {
                 reservations.insert(row.block);
             }
@@ -270,7 +271,7 @@ impl<'a> Settlements<'a> {
             {
                 for block in [receipt.prefix.block, receipt.block] {
                     if wanted.remove(&block) {
-                        groups.entry(block).or_insert_with(Requests::new);
+                        groups.entry(block).or_default();
                     }
                 }
             }
@@ -282,15 +283,8 @@ impl<'a> Settlements<'a> {
             for edge in *path {
                 let reservation = reservations.remove(&edge.block);
                 if wanted.remove(&edge.block) || reservation {
-                    groups.insert(edge.block, Requests::new());
+                    groups.entry(edge.block).or_default();
                 }
-            }
-        }
-        // A matching request alone cannot extend the replay window
-        // backwards past the first approved point.
-        for row in retained() {
-            if let Some(group) = groups.get_mut(&row.block) {
-                group.insert(row.request.id()?, OpeningRow::Reservation(row));
             }
         }
         // An obligation still pending at the last shared point can
@@ -298,7 +292,7 @@ impl<'a> Settlements<'a> {
         // block even if it is not an edge of any reviewed generation.
         for &(_, event) in &self.later {
             if wanted.remove(&event) {
-                groups.insert(event, Requests::new());
+                groups.entry(event).or_default();
             }
         }
         // A reaccepted reservation follows the common cut. Its signature
@@ -308,16 +302,12 @@ impl<'a> Settlements<'a> {
             // Reviewed endpoints were checked during collection. For
             // intermediate reservations, also reopen unpaid requests.
             if !self.snapshots.contains_key(&lock.block) {
-                groups.entry(lock.block).or_default().insert(id, OpeningRow::Reservation(lock));
+                wanted.remove(&lock.block);
+                groups.entry(lock.block).or_default();
             }
             let Some((receipt, _)) = self.receipts.get(&id) else { continue };
             if wanted.remove(&receipt.prefix.block) {
-                groups.insert(receipt.prefix.block, Requests::new());
-            }
-            for block in [receipt.prefix.block, receipt.block] {
-                if let Some(group) = groups.get_mut(&block) {
-                    group.insert(id, OpeningRow::Settlement(lock, receipt));
-                }
+                groups.entry(receipt.prefix.block).or_default();
             }
         }
         // A signature can predate the retained history. For an unknown
@@ -341,7 +331,7 @@ impl<'a> Settlements<'a> {
                         && checked.insert((through, signed))
                         && (through == signed || ancestor(through, signed)?)
                     {
-                        groups.insert(signed, Requests::new());
+                        groups.entry(signed).or_default();
                         wanted.remove(&signed);
                     }
                 }
@@ -350,8 +340,16 @@ impl<'a> Settlements<'a> {
         if groups.is_empty() {
             return Ok(groups);
         }
-        for row in retained() {
+        // Discover every selected point before attaching any rows. In
+        // particular, an acceptance between two reviews can also sign or
+        // settle a different request. Later discoveries must not clear
+        // the first reservation. A matching ID alone never extends the
+        // read window backwards past the first protected point.
+        for row in retained().chain(self.reaccepted.values()) {
             let id = row.request.id()?;
+            if let Some(group) = groups.get_mut(&row.block) {
+                group.insert(id, OpeningRow::Reservation(row));
+            }
             if let Some((receipt, _)) = self.receipts.get(&id) {
                 for block in [receipt.prefix.block, receipt.block] {
                     if let Some(group) = groups.get_mut(&block) {
@@ -811,6 +809,58 @@ mod tests {
             let points = ledger.plan(&origins, |_, _| panic!()).unwrap();
             for block in [later.prefix.block, later.block] {
                 assert!(points[&block].contains_key(&request));
+            }
+        }
+    }
+
+    #[test]
+    fn pending_reservations_between_reviews_survive_a_shared_signature_or_payment_opening() {
+        let h = Hash64::from_u64_word;
+        let (lock, receipt) = payout_fixture();
+        let paid = v2::LockRow { paid: Some(receipt), ..lock };
+        let new = |nonce, block, daa| v2::LockRow {
+            request: v2::Request { nonce, source: h(50 + nonce), ..lock.request },
+            source_tx: h(60 + nonce),
+            intent_tx: h(70 + nonce),
+            fee_tx: h(80 + nonce),
+            block,
+            daa,
+            ..lock
+        };
+        let signed = new(2, receipt.prefix.block, lock.daa + 1);
+        let accepted = new(3, receipt.block, receipt.daa);
+        let mut rows = [paid, signed, accepted];
+        rows.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+        let first = Snapshot { block: h(90), daa: lock.daa, locks: &[], rows: &[lock] };
+        let last = Snapshot { block: h(91), daa: receipt.daa + 1, locks: &[], rows: &rows };
+        let id = lock.request.id().unwrap();
+        for order in [[first, last], [last, first]] {
+            let mut ledger = Settlements::default();
+            let origins = order.map(|point| {
+                let prefix = v2::Prefix { block: point.block, root: h(100 + point.daa) };
+                let reviewed = ReviewedPoints { roots: ReviewedRoots { anchor: prefix, export: prefix }, snapshots: [point; 3] };
+                ledger.bind_replay(reviewed, prefix.root, &[]).unwrap();
+                Inherited::Selected(External { locks: &[], payouts: point.rows }, point.block)
+            });
+            for origin in &origins {
+                origin
+                    .inspect(|_| panic!(), |key| Ok(rows.iter().copied().find(|row| row.request.id().unwrap() == key)), &mut ledger)
+                    .unwrap();
+            }
+            // Both original blocks are already required by their new
+            // reservations. No extra route lookup or duplicate read.
+            let plan = ledger.plan(&origins, |_, _| panic!()).unwrap();
+            assert_eq!(plan.len(), 2);
+            for (pending, original, root) in [(signed, lock, receipt.prefix.root), (accepted, paid, h(92))] {
+                let group = &plan[&pending.block];
+                assert_eq!(group.len(), 2);
+                let inspect = |a, b| {
+                    check_opening(pending.block, group, pending.block, root, pending.daa, |key| Ok(if key == id { a } else { b }))
+                };
+                inspect(Some(original), Some(pending)).unwrap();
+                assert!(inspect(None, Some(pending)).is_err());
+                assert!(inspect(Some(original), None).is_err());
+                assert!(inspect(Some(original), Some(v2::LockRow { fee: pending.fee + 1, ..pending })).is_err());
             }
         }
     }
