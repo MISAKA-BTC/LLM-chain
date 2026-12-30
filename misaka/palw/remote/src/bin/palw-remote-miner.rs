@@ -44,6 +44,7 @@ use kaspa_consensus_core::network::NetworkId;
 use kaspa_consensus_core::palw_attempt_v2::{
     PALW_ATTEMPT_V2_MLDSA87_CONTEXT, PalwAttemptExecutionV1, PalwAttemptUnsignedV2, palw_network_domain_v2_for,
 };
+use kaspa_consensus_core::pq_accounts::trust_anchor;
 use kaspa_consensus_core::tx::TransactionOutpoint;
 use kaspa_hashes::Hash64;
 use kaspa_pq_validator_core::{ValidatorKey, load_validator_seed};
@@ -84,11 +85,34 @@ struct WrpcNode<'a> {
     endpoint: String,
     p2p_id: String,
     network: String,
+    network_domain: Hash64,
     runtime: &'a tokio::runtime::Runtime,
     client: KaspaRpcClient,
     pay_address: kaspa_addresses::Address,
     class_id: String,
     bond: TransactionOutpoint,
+}
+
+// A pending request may have already delivered the original block. Never
+// treat loss of local custody after the first poll as a peer rejection.
+async fn guarded_block_send<P, T>(
+    request: impl std::future::Future<Output = T>,
+    mut acquire: impl FnMut() -> std::io::Result<Option<P>>,
+) -> Result<T, Reply> {
+    use std::task::Poll;
+    let mut request = std::pin::pin!(request);
+    let mut started = false;
+    std::future::poll_fn(|cx| {
+        let _lease = match acquire() {
+            Ok(Some(lease)) => lease,
+            _ if started => return Poll::Ready(Err(Reply::Unreachable("issuer stopped; reconcile the original block".into()))),
+            Err(e) => return Poll::Ready(Err(Reply::Held(e.to_string()))),
+            Ok(None) => return Poll::Ready(Err(Reply::Held("issuer binding lost".into()))),
+        };
+        started = true;
+        request.as_mut().poll(cx).map(Ok)
+    })
+    .await
 }
 
 // A retired claim can still have a vesting row. Missing rows from a
@@ -267,19 +291,26 @@ impl RemoteNode for WrpcNode<'_> {
     fn submit_block(&self, block: &Block) -> Reply {
         let hash = block.header.hash;
         let raw = kaspa_rpc_core::RpcRawBlock::from(block);
-        let lease = match kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit() {
-            Ok(lease) => lease,
-            Err(e) => return Reply::Refused(e.to_string()),
+        let Ok(destination) = self.network.parse::<NetworkId>() else {
+            return Reply::Held("unknown block destination".into());
         };
-        let submit = self.client.submit_block(raw, false);
-        let reply = if lease.is_some() {
-            // Do not indefinitely delay draining an in-flight submission
-            // on a stalled reader. A timeout never asserts rejection.
-            let Ok(result) = self.runtime.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(10), submit).await })
-            else { return Reply::Unreachable("issuer submission status unknown".into()) };
-            result
-        } else { self.runtime.block_on(submit) };
-        drop(lease);
+        let acquire = || trust_anchor::dispatch_permit(self.network_domain, destination);
+        let guarded = match acquire() {
+            Ok(lease) => lease.is_some(),
+            Err(e) => return Reply::Held(e.to_string()),
+        };
+        let submit = async { self.client.submit_block(raw, false).await };
+        let reply = if guarded {
+            match self.runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(10), guarded_block_send(submit, acquire)).await
+            }) {
+                Ok(Ok(result)) => result,
+                Ok(Err(held)) => return held,
+                Err(_) => return Reply::Unreachable("issuer submission status unknown".into()),
+            }
+        } else {
+            self.runtime.block_on(submit)
+        };
         match reply {
             Ok(r) if r.report.is_success() => Reply::Accepted(hash),
             Ok(r) => Reply::Refused(format!("{:?}", r.report)),
@@ -483,6 +514,7 @@ impl AttemptExecutor for CommandExecutor {
 /// The bond key with the node producer's equivocation journal: one challenge, one attempt id. Signing a DIFFERENT attempt at a position already
 /// signed is refused before the key is touched.
 struct JournaledSigner {
+    network_domain: Hash64,
     key: ValidatorKey,
     journal: RefCell<kaspa_pq_validator_core::PalwAttemptJournalStore>,
 }
@@ -492,14 +524,22 @@ impl AttemptSigner for JournaledSigner {
         self.key.public_key().to_vec()
     }
     fn sign_attempt_id(&self, attempt_id: &Hash64) -> Result<Vec<u8>, String> {
-        let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit().map_err(|e| e.to_string())?;
+        let _permit = trust_anchor::signing_permit_for_domain(self.network_domain).map_err(|e| e.to_string())?;
         Ok(self.key.sign_with_context(attempt_id.as_byte_slice(), PALW_ATTEMPT_V2_MLDSA87_CONTEXT).to_vec())
     }
     fn sign_attempt(&self, attempt: &PalwAttemptUnsignedV2, attempt_id: &Hash64) -> Result<Vec<u8>, String> {
+        if attempt.network_domain != self.network_domain {
+            return Err("different attempt signing domain".into());
+        }
         if kaspa_consensus_core::palw_attempt_v2::attempt_id_v2(attempt) != *attempt_id {
             return Err("attempt id does not match the signed fields".into());
         }
-        sign_recorded_attempt(&mut self.journal.borrow_mut(), attempt.challenge, *attempt_id, || self.sign_attempt_id(attempt_id))
+        let signature = sign_recorded_attempt(&mut self.journal.borrow_mut(), attempt.challenge, *attempt_id, || {
+            self.sign_attempt_id(attempt_id)
+        })?;
+        // The journal sync may span a stop. Keep the attempt consumed.
+        let _permit = trust_anchor::signing_permit_for_domain(self.network_domain).map_err(|e| e.to_string())?;
+        Ok(signature)
     }
 }
 
@@ -839,12 +879,14 @@ fn main() {
             Err(e) => eprintln!("[palw-remote-miner] {e} — not counted"),
         }
     }
+    let network_domain = palw_network_domain_v2_for(args.network.as_bytes(), Some(params.genesis.hash));
     let nodes: Vec<WrpcNode<'_>> = clients
         .into_iter()
         .map(|(endpoint, p2p_id, client)| WrpcNode {
             endpoint,
             p2p_id,
             network: args.network.clone(),
+            network_domain,
             runtime: &runtime,
             client,
             pay_address: pay_address.clone(),
@@ -930,22 +972,21 @@ fn main() {
     let journal =
         kaspa_pq_validator_core::PalwAttemptJournalStore::load_or_empty(args.state_dir.join("attempt-journal.json"), key.validator_id)
             .unwrap_or_else(|e| die(e));
-    let signer = JournaledSigner { key, journal: RefCell::new(journal) };
+    let signer = JournaledSigner { network_domain, key, journal: RefCell::new(journal) };
     // RFC-0008 PAV3: the provider exchange (session open / manifest fetch+verify / signature exchange). The seal is made with the same
     // bond key as the attempt signature (a second handle on the same seed; the journal guards the attempt signature, not the seal).
-    let network_domain_for_exchange = palw_network_domain_v2_for(args.network.as_bytes(), Some(params.genesis.hash));
     let mut native_exchange = (!native_endpoints.is_empty()).then(|| {
         use misaka_palw_remote::native_custody_exchange_v3::{ProviderExchangeV3, TcpProviderLinkV3};
         let seal_key = ValidatorKey::from_seed(load_validator_seed(&args.key_file).unwrap_or_else(|e| die(e)));
         ProviderExchangeV3::new(
-            network_domain_for_exchange,
+            network_domain,
             kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(args.bond),
             pubkey.clone(),
             native_endpoints.clone(),
             args.native_max_body,
             Box::new(TcpProviderLinkV3 { max_response: args.native_max_body, timeout: std::time::Duration::from_secs(600) }),
             Box::new(move |message: &[u8], context: &[u8]| {
-                let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit().map_err(|e| e.to_string())?;
+                let _permit = trust_anchor::signing_permit_for_domain(network_domain).map_err(|e| e.to_string())?;
                 Ok(seal_key.sign_with_context(message, context).to_vec())
             }),
             Box::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)),
@@ -976,7 +1017,6 @@ fn main() {
     }
     let mut executor = CommandExecutor { program: args.executor.clone(), args: args.executor_args.clone() };
 
-    let network_domain = palw_network_domain_v2_for(args.network.as_bytes(), Some(params.genesis.hash));
     let cfg = MinerConfig {
         quorum: QuorumPolicy::new(args.checkpoint.clone()),
         template: TemplatePolicy {
@@ -1277,6 +1317,31 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopped_block_dispatch_distinguishes_a_local_hold_from_an_unknown_delivery() {
+        use std::future::{Future, poll_fn};
+        use std::task::{Context, Poll, Waker};
+        let mut cx = Context::from_waker(Waker::noop());
+        let refused = guarded_block_send(async { panic!("held request entered transport") }, || {
+            Err::<Option<()>, _>(std::io::Error::other("held"))
+        });
+        assert!(matches!(std::pin::pin!(refused).as_mut().poll(&mut cx), Poll::Ready(Err(Reply::Held(_)))));
+        let mut first = Some(());
+        let mut polls = 0;
+        {
+            let request = poll_fn(|_| {
+                polls += 1;
+                Poll::<()>::Pending
+            });
+            let mut send = std::pin::pin!(guarded_block_send(request, || Ok(first.take())));
+            assert!(send.as_mut().poll(&mut cx).is_pending());
+            assert!(matches!(send.as_mut().poll(&mut cx), Poll::Ready(Err(Reply::Unreachable(_)))));
+        }
+        assert_eq!(polls, 1);
+        let live = guarded_block_send(async { 7 }, || Ok(Some(())));
+        assert!(matches!(std::pin::pin!(live).as_mut().poll(&mut cx), Poll::Ready(Ok(7))));
+    }
 
     #[test]
     fn producer_authorization_is_for_the_same_candidate_as_the_template() {

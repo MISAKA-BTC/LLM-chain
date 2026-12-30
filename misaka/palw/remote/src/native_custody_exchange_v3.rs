@@ -168,6 +168,45 @@ pub trait ProviderLinkV3 {
     ) -> Result<ProviderTransportResponseV1, String>;
 }
 
+// On a guarded network, every nonblocking write must still have the
+// original domain's permission. No guard survives a socket wait or is
+// carried into response processing. Reuse the ordinary frame encoder.
+struct ProviderWriter<'a, W, F> {
+    stream: &'a mut W,
+    acquire: F,
+    timeout: std::time::Duration,
+}
+
+impl<P, W: Write, F: FnMut() -> std::io::Result<Option<P>>> Write for ProviderWriter<'_, W, F> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        use std::io::{Error, ErrorKind};
+        let start = std::time::Instant::now();
+        loop {
+            let result = {
+                // Interrupted from the issuer is terminal. Only socket
+                // interruptions may retry the original unsent bytes.
+                let _guard = (self.acquire)().map_err(Error::other)?.ok_or_else(|| Error::other("missing provider writer"))?;
+                if start.elapsed() >= self.timeout {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                self.stream.write(bytes)
+            };
+            match result {
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    let left = self.timeout.checked_sub(start.elapsed()).ok_or(ErrorKind::TimedOut)?;
+                    std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
+                }
+                other => return other,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 /// [`ProviderLinkV3`] over the provider service's framed socket: one request per connection.
 pub struct TcpProviderLinkV3 {
     pub max_response: u64,
@@ -193,7 +232,16 @@ impl ProviderLinkV3 for TcpProviderLinkV3 {
         let mut stream = std::net::TcpStream::connect_timeout(&addr, self.timeout).map_err(|e| format!("{}: {e}", provider.url))?;
         stream.set_read_timeout(Some(self.timeout)).map_err(|e| e.to_string())?;
         stream.set_write_timeout(Some(self.timeout)).map_err(|e| e.to_string())?;
-        write_native_frame_v3(&mut stream, &borsh::to_vec(request).map_err(|e| e.to_string())?)?;
+        let bytes = borsh::to_vec(request).map_err(|e| e.to_string())?;
+        let acquire = || kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for_domain(request.header.domain);
+        let guarded = acquire().map_err(|e| e.to_string())?.is_some();
+        if guarded {
+            stream.set_nonblocking(true).map_err(|e| e.to_string())?;
+            write_native_frame_v3(&mut ProviderWriter { stream: &mut stream, acquire, timeout: self.timeout }, &bytes)?;
+            stream.set_nonblocking(false).map_err(|e| e.to_string())?;
+        } else {
+            write_native_frame_v3(&mut stream, &bytes)?;
+        }
         let frame = read_native_frame_v3(&mut stream, self.max_response)?;
         borsh::from_slice(&frame).map_err(|e| format!("{}: undecodable response: {e}", provider.url))
     }
@@ -488,6 +536,29 @@ mod tests {
     use kaspa_consensus_core::palw_attempt_v2::PalwAttemptEnvelopeV2;
     use kaspa_consensus_core::tx::TransactionOutpoint;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn stopped_provider_dispatch_never_continues_an_incomplete_signed_frame() {
+        let body = b"signed request";
+        let mut original = Vec::new();
+        write_native_frame_v3(&mut original, body).unwrap();
+        let mut sent = Vec::new();
+        let timeout = std::time::Duration::from_secs(1);
+        for allow in [0, 1, 2] {
+            sent.clear();
+            let mut attempts = 0;
+            let mut writer = ProviderWriter {
+                stream: &mut sent,
+                timeout,
+                acquire: || {
+                    attempts += 1;
+                    if attempts <= allow { Ok(Some(())) } else { Err(std::io::ErrorKind::Interrupted.into()) }
+                },
+            };
+            assert_eq!(write_native_frame_v3(&mut writer, body).is_ok(), allow == 2);
+            assert_eq!(sent, original[..[0, 8, original.len()][allow]]);
+        }
+    }
 
     type Kp = libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair;
 
