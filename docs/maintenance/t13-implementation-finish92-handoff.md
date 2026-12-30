@@ -3386,3 +3386,17 @@ f1224dfff4以降はRust 23ファイル +747/−97、回帰6件追加。DB、wire
 58aebd1762以降のRust 32ファイル +1,011/−154、回帰8件追加。永続形式、署名形式、wireの変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件には交代目録署名と再提示、全口閉鎖とFull通常受付、同一受付で新設する全種類の仮拘束のSDK独立再現が残る。R06系5件は保存下限以前の差替原本、全期間の提供者別履行と失権、IssuedSuccessの実原資・成熟と全額精算。R05系2件は独立配布・原本と承認、独立記録の符号化と既払commitment形式、審査済み読取器・最終再計算器と原因別解除。集計値に承認権限はない。市場と有償PQの起動制約は[前回](#handoff274)を維持。
 
 構文検査はLLMarket Rust 1135、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio 867deaeは変更なし。差分検査と統合先LLMarket 348a9547dc、Studio 44faee8への仮マージ成功。AGENTS.mdの既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予算予約不足で未送信。①は型検査・ビルド・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds275)、R19独立監査・R63資源実測・R66性能を担当。公開署名・実資金操作・配備・pushなし。
+
+<a id="handoff276"></a>
+## 第276回　native市場の範囲、票と原資の精算、復元
+
+M01〜M04・S12・C03・R27は静的確認済み。moe3_order.rs の authenticated_first_payer_key と position_fill.rs の wallet_position を再確認。ML-DSA-87で売買し、新契約の成熟・責任解除・内部購入後のPOSITIONを元の受取先へ直接加算する。利用者にEVM・Gas・ブリッジは不要。ノードのEVM非搭載は別条件で、consensus/mod.rs は占有照会を要する有償Falcon・native PQ登録を拒否する。起動制約とD07を維持した。売買一巡と両IBDは実証待ち。
+
+- 6b8921454c。通常候補、受付、履歴と復元の投票順を共通化。支払時点の投票を元の抽選・Finishと照合し、後日の責任解除は独立に扱う。①は `worker_payment_requires_a_separate_carrier_after_the_physical_vote`、`p_terminal_case_requires_its_exact_result_scope_and_liability`、`terminal_assigned_case_withdraws_exact_p_and_rolls_back_together` を確認。
+- a95dc1b440・3667fbe4b1。既存の目的別拘束検査をSDKでも使用。先行出力を手数料に使う場合、直後の選択子が確約した受付後のA・C・Jとescrow後継を確認。①は `same_block_lock_check_skips_only_the_op12_debit_and_keeps_registration_input_zero` を確認。
+- 1b3731874a。保存下限の差替は元要求と支払・署名済み資料を次の選択子の受理・実UTXOに接続。宣言親だけで下限に入る実支払を推定しない。①は `a_pinned_replacement_keeps_its_original_owner_and_request_payment_across_a_later_lock`、`tied_replacement_parent_cannot_borrow_the_pinned_outgoing_debit` を確認。
+- 3b3db18b64。MXLOCK01の未払件数と留保を旧起点・訂正点・搬出点でV2と分けて再照合。①は `a_v2_payment_does_not_release_an_equal_inherited_v1_hold` を確認。
+
+343035c894以降、Rust 17ファイル +594/−114、回帰5件追加。DB・署名・wire形式は維持。[99項目](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代目録署名と再提示、全口閉鎖・Full通常受付、SDKの受付内中間状態再現が未完。R06系5件はさらに古い差替位置、全期間の提供者別履行・失権、IssuedSuccessの実原資と成熟、全額精算が残る。R05系2件は独立配布と実承認、記録と既払ダイジェストの形式、審査済み読取器・最終再計算器と原因別解除を保留。
+
+構文検査はLLMarket Rust 1136、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio 867deae変更なし。差分検査と統合先LLMarket 348a9547dc、Studio 44faee8への仮マージ成功。既存AGENTS.md変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予算の予約不足で未送信。①は型検査・ビルド・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds276)、R19独立監査・R63資源実測・R66性能を担当。公開操作・実資金操作・配備・pushなし。
