@@ -104,6 +104,24 @@ impl PalwSettlementObligationV1 {
         );
         Self::with_party(leg, subject, party.0.0, returned)
     }
+
+    /// Resolve a return against the four cursors *before* this spend.
+    /// Several legs share one payment output, never a cursor advanced by
+    /// another row from the same transaction.
+    pub(crate) fn assignment_return_source_v2(
+        assignment: AssignmentId,
+        original: NativeOutpoint,
+        party: PrincipalId,
+        leg: AssignmentSettlementLegV2,
+        before: [u64; 4],
+        once: Digest,
+    ) -> Option<u8> {
+        use AssignmentSettlementLegV2::{CapitalReturn, Refund};
+        (0..4u8).find(|&source| {
+            leg == (if source == 2 { CapitalReturn } else { Refund })
+                && Self::assignment_return_v2(assignment, original, source, party, before[source as usize]).id_v1() == once.0
+        })
+    }
 }
 
 pub(super) fn settlement_prefix(id: AssignmentId) -> Vec<u8> {

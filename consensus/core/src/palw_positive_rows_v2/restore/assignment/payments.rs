@@ -13,6 +13,7 @@ struct Line {
     at: AcceptedOrigin,
     input: NativeOutpoint,
     leg: Leg,
+    once: Digest,
     amount: u64,
 }
 
@@ -42,7 +43,7 @@ impl Ledger {
     }
 
     pub(super) fn push(&mut self, s: &AssignmentSettlementRow) {
-        self.0.push(Line { owner: s.funding, at: s.origin, input: s.debit, leg: s.leg, amount: s.amount });
+        self.0.push(Line { owner: s.funding, at: s.origin, input: s.debit, leg: s.leg, once: s.once.digest, amount: s.amount });
     }
 
     fn order(&mut self, frames: u64) -> Result<(), PositiveRowErrorV2> {
@@ -78,6 +79,39 @@ impl Ledger {
         Ok(())
     }
 
+    // One pass over a single original source in selected order. The
+    // independent row validator checks global (leg, party) ordinals,
+    // including other J accounts with the same payer. Do not rescan
+    // that entire payer's history once for every funded join.
+    fn returns(
+        lines: &[Line],
+        assignment: AssignmentId,
+        original: NativeOutpoint,
+        payer: PrincipalId,
+        expected: [u64; 4],
+    ) -> Result<(), PositiveRowErrorV2> {
+        let mut returned = [0u64; 4];
+        for event in lines.chunk_by(|a, b| a.at == b.at) {
+            let before = returned;
+            for line in event {
+                if !matches!(line.leg, Leg::Refund | Leg::CapitalReturn) {
+                    continue;
+                }
+                let source =
+                    PalwSettlementObligationV1::assignment_return_source_v2(assignment, original, payer, line.leg, before, line.once)
+                        .ok_or(PositiveRowErrorV2::InconsistentLinks)? as usize;
+                if returned[source] != before[source] {
+                    return inconsistent();
+                }
+                add(&mut returned[source], line.amount)?;
+            }
+        }
+        if returned != expected {
+            return inconsistent();
+        }
+        Ok(())
+    }
+
     pub(super) fn reconcile(
         mut self,
         reader: &mut Reader<'_>,
@@ -99,6 +133,13 @@ impl Ledger {
                         remaining: poster.remaining()?,
                         last: poster.last_settlement.map(|m| m.origin),
                     };
+                    Self::returns(
+                        lines,
+                        poster.assignment,
+                        poster.original_outpoint,
+                        poster.authorization.payer,
+                        [poster.worker, poster.fee, poster.capital, poster.surplus].map(|leg| leg.refunded),
+                    )?;
                     poster_totals = account.check(lines, |output, previous, event, left| {
                         retained_rotation(reader, poster.assignment, output, previous, event, left, RelayFundingPurposeV2::PosterA)
                     })?;
@@ -254,6 +295,13 @@ fn check_join(
         remaining: row.remaining()?,
         last: row.last_settlement.map(|m| m.origin),
     };
+    Ledger::returns(
+        lines,
+        assignment,
+        row.original_outpoint,
+        row.consent.payer,
+        [0, row.fee.refunded, row.capital.refunded, row.surplus.refunded],
+    )?;
     let totals = account.check(lines, |_, _, _, _| Ok(false))?;
     totals.check_legs(&[row.fee, row.capital, row.surplus], 0, row.fee.paid)
 }
@@ -270,7 +318,7 @@ mod tests {
         NativeOutpoint { transaction: at(n).carrier_transaction, index }
     }
     fn line(n: u8, input: NativeOutpoint, leg: Leg, amount: u64) -> Line {
-        Line { owner: Owner::Poster, at: at(n), input, leg, amount }
+        Line { owner: Owner::Poster, at: at(n), input, leg, once: Digest([0; 64]), amount }
     }
     fn history() -> (Account, Vec<Line>) {
         // Original 50. A service and two returns leave 38 at position 2.
@@ -414,5 +462,120 @@ mod tests {
         assert!(rejected(Line { amount: 13, ..first }, last));
         assert!(rejected(Line { amount: 9, ..first }, last));
         assert!(rejected(Line { amount: 7, ..first }, last));
+    }
+
+    #[test]
+    fn one_join_debit_cannot_advance_a_refund_cursor_twice_before_the_next_input() {
+        use crate::palw_positive_rows_v2::tests::d;
+        let id = AssignmentId(d(1));
+        let payer = PrincipalId(d(2));
+        let funded = coin(1, 0);
+        let owner = Owner::Prover(coin(9, 1));
+        let tranche = |at, input, source, prior, amount| {
+            let once = PalwSettlementObligationV1::assignment_return_v2(id, funded, source, payer, prior);
+            let leg = if source == 2 { Leg::CapitalReturn } else { Leg::Refund };
+            Line { owner, once: Digest(once.id_v1()), ..line(at, input, leg, amount) }
+        };
+        let first = tranche(2, funded, 1, 0, 4);
+        let capital = tranche(2, funded, 2, 0, 3);
+        let next = tranche(3, coin(2, 1), 1, 4, 5);
+        let check = |lines, frames| -> Result<(), PositiveRowErrorV2> {
+            let mut ledger = Ledger(lines);
+            ledger.order(frames)?;
+            Ledger::returns(&ledger.0, id, funded, payer, [0, 9, 3, 0])
+        };
+        check(vec![next, capital, first], 2).unwrap();
+        // Same totals, distinct IDs, but the second fee uses a cursor
+        // which cannot exist until the first transaction is committed.
+        let chained = tranche(2, funded, 1, 4, 5);
+        assert!(check(vec![first, capital, chained], 1).is_err());
+        assert!(check(vec![chained, capital, first], 1).is_err());
+        assert!(check(vec![first, capital, tranche(3, coin(2, 1), 1, 0, 5)], 2).is_err());
+        assert!(check(vec![first, capital, Line { leg: Leg::CapitalReturn, ..next }], 2).is_err());
+    }
+
+    #[test]
+    fn assignment_return_walk_separates_original_legs_and_rejects_overlap_or_missing_ordinals() {
+        use crate::palw_positive_rows_v2::tests::{d, material};
+        let id = AssignmentId(d(1));
+        let payer = PrincipalId(d(2));
+        let original = NativeOutpoint { transaction: NativeHash64([3; 64]), index: 2 };
+        let other = NativeOutpoint { index: 3, ..original };
+        let poster = AssignmentSettlementFundingV2::Poster;
+        let prover = AssignmentSettlementFundingV2::Prover(other);
+        let check = |aux: &PositiveAuxRowsV2, account, input, expected| -> Result<(), PositiveRowErrorV2> {
+            let mut reader = Reader { aux, report: PositiveRestoreReportV2::default() };
+            let mut ledger = Ledger::reserve(&mut reader, &[])?;
+            for ((_, key), raw) in aux {
+                let NativeRowBody::AssignmentSettlement(row) = reader.decode(key, raw)? else { unreachable!() };
+                reader.check_payment_predecessor(&row)?;
+                ledger.push(&row);
+            }
+            ledger.order(aux.len() as u64)?;
+            let lines = ledger.0.chunk_by(|a, b| a.owner == b.owner).find(|g| g[0].owner == account).unwrap();
+            Ledger::returns(lines, id, input, payer, expected)
+        };
+        let add_return = |aux: &mut PositiveAuxRowsV2, funding, ordinal, source, prior, amount| {
+            let original_coin = if funding == poster { original } else { other };
+            let tx = if source == 2 { 500u32 } else { u32::try_from(ordinal).unwrap() + 1 };
+            let mut carrier = [0; 64];
+            carrier[..4].copy_from_slice(&tx.to_le_bytes());
+            let at =
+                AcceptedOrigin { carrier_transaction: NativeHash64(carrier), accepted_tx_ordinal: tx, event_ordinal: 0, ..origin() };
+            let debit = if tx <= 2 {
+                original_coin
+            } else {
+                let previous = if tx == 500 {
+                    257
+                } else if tx == 3 {
+                    1
+                } else {
+                    tx - 1
+                };
+                let mut input = [0; 64];
+                input[..4].copy_from_slice(&previous.to_le_bytes());
+                NativeOutpoint { transaction: NativeHash64(input), index: 1 }
+            };
+            let leg = if source == 2 { AssignmentSettlementLegV2::CapitalReturn } else { AssignmentSettlementLegV2::Refund };
+            let marker = PalwSettlementObligationV1::assignment_return_v2(id, original_coin, source, payer, prior);
+            let row = NativeRowValue::new(NativeRowBody::AssignmentSettlement(AssignmentSettlementRow {
+                assignment: id,
+                funding,
+                leg,
+                party: payer,
+                ordinal,
+                debit,
+                recipient: d(4),
+                amount,
+                receipt: material(),
+                once: AcceptedMaterial { origin: at, digest: Digest(marker.id_v1()) },
+                origin: at,
+            }))
+            .unwrap();
+            aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
+        };
+        let mut aux = PositiveAuxRowsV2::new();
+        add_return(&mut aux, poster, 0, 0, 0, 4);
+        add_return(&mut aux, prover, 1, 1, 0, 7);
+        add_return(&mut aux, poster, 2, 3, 0, 3);
+        add_return(&mut aux, poster, 0, 2, 0, 2);
+        // Both rows fit the final amount and the aggregate matches. The
+        // second tranche nevertheless overlaps the first by one sompi.
+        add_return(&mut aux, poster, 3, 0, 3, 5);
+        assert!(check(&aux, poster, original, [9, 0, 2, 3]).is_err());
+        add_return(&mut aux, poster, 3, 0, 4, 5);
+        check(&aux, poster, original, [9, 0, 2, 3]).unwrap();
+        check(&aux, prover, other, [0, 7, 0, 0]).unwrap();
+        assert!(check(&aux, poster, original, [9, 3, 2, 0]).is_err());
+        assert!(check(&aux, prover, original, [0, 7, 0, 0]).is_err());
+        // Numeric order differs from physical order at ordinal 256.
+        for n in 4..=256 {
+            add_return(&mut aux, poster, n, 0, n + 5, 1);
+        }
+        check(&aux, poster, original, [262, 0, 2, 3]).unwrap();
+        let gap =
+            NativeRowKey::AssignmentSettlement { assignment: id, leg: AssignmentSettlementLegV2::Refund, party: payer, ordinal: 1 };
+        aux.remove(&(KERNEL_AUX_TABLE, gap.encode()));
+        assert!(check(&aux, poster, original, [262, 0, 2, 3]).is_err());
     }
 }

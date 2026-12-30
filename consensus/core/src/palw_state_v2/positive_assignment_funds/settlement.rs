@@ -483,19 +483,15 @@ impl Paid {
                 if row.party != old.authorization.payer || row.recipient != old.authorization.refund_payload {
                     return Err(mismatch());
                 }
-                let leg = (0u8..4)
-                    .find(|&leg| {
-                        let prior = [old.worker, old.fee, old.capital, old.surplus][leg as usize].refunded;
-                        m.obligation
-                            == PalwSettlementObligationV1::assignment_return_v2(
-                                old.assignment,
-                                old.original_outpoint,
-                                leg,
-                                row.party,
-                                prior,
-                            )
-                    })
-                    .ok_or_else(mismatch)?;
+                let leg = PalwSettlementObligationV1::assignment_return_source_v2(
+                    old.assignment,
+                    old.original_outpoint,
+                    row.party,
+                    row.leg,
+                    [old.worker, old.fee, old.capital, old.surplus].map(|l| l.refunded),
+                    row.once.digest,
+                )
+                .ok_or_else(mismatch)?;
                 if self.refunds[leg as usize] != 0 {
                     return Err(mismatch());
                 }
