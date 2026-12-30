@@ -34,7 +34,7 @@ fn get(aux: &PositiveAuxRowsV2, key: NativeRowKey) -> io::Result<NativeRowBody> 
 fn write_owner(
     store: &DbPalwStateV2Store,
     aux: &PositiveAuxRowsV2,
-    tip: Option<&PalwBlockContextV2>,
+    carriage: &PalwStateCarriageV2,
     a: &AssignmentRow,
     out: &mut dyn Write,
 ) -> io::Result<()> {
@@ -126,12 +126,22 @@ fn write_owner(
             }
             if let Some(pin) = case_pin(a, |key| get(aux, key))? {
                 let heap = room(Some(m.positive_policy.max_case_heap_bytes))?;
-                check_case(store, aux, m, pin, tip, heap, work, |_, record| {
-                    let raw = record.raw_bytes();
-                    let n = u32::try_from(raw.len()).map_err(|_| invalid("snapshot Case size"))?;
-                    out.write_all(&n.to_le_bytes())?;
-                    out.write_all(raw)
-                })?;
+                check_case(
+                    store,
+                    aux,
+                    &original,
+                    &|k| carriage.bonds.get(k),
+                    pin,
+                    carriage.last_point.as_ref(),
+                    heap,
+                    work,
+                    |_, record| {
+                        let raw = record.raw_bytes();
+                        let n = u32::try_from(raw.len()).map_err(|_| invalid("snapshot Case size"))?;
+                        out.write_all(&n.to_le_bytes())?;
+                        out.write_all(raw)
+                    },
+                )?;
             }
             Ok(())
         })
@@ -294,7 +304,7 @@ impl VirtualStateProcessor {
             if self.is_consensus_exiting.load(Ordering::Acquire) {
                 return Err(ErrorKind::Interrupted.into());
             }
-            write_owner(&store, &route.aux, carriage.last_point.as_ref(), a, out)
+            write_owner(&store, &route.aux, carriage, a, out)
         })
     }
 

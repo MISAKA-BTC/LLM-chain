@@ -5,6 +5,7 @@ mod carrier;
 mod duty;
 mod packets;
 mod relay;
+mod request;
 mod usage;
 mod witness;
 use super::*;
@@ -106,6 +107,7 @@ pub struct RetainedCaseFundingV2<'a> {
     expected: Balance,
     responses: Vec<Response>,
     duties: Vec<Duty>,
+    authority: request::Authority<'a>,
     openings: witness::Openings,
     usage: usage::Usage,
     packets: packets::Packets,
@@ -128,15 +130,18 @@ fn row(aux: &PositiveAuxRowsV2, key: NativeRowKey) -> io::Result<NativeRowBody> 
 }
 
 impl<'a> RetainedCaseFundingV2<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         aux: &'a PositiveAuxRowsV2,
-        original: &'a AssignmentAdmissionMaterialV2,
+        view: &'a crate::palw_positive_assignment_material_v2::AssignmentAdmissionMaterialViewV2<'_>,
+        lookup: &'a dyn Fn(&PalwBondKeyV2) -> Option<&'a PalwBondStateV2>,
         tip: &'a PalwBlockContextV2,
         case: CaseId,
         requests: usize,
         heap: u64,
         work: u64,
     ) -> io::Result<Self> {
+        let original = &view.material;
         let id = original.assignment;
         let NativeRowBody::AssignmentUse(binding) = row(aux, NativeRowKey::AssignmentUse(id))? else { return Err(different()) };
         if binding.case != case || binding.assignment != id {
@@ -177,7 +182,8 @@ impl<'a> RetainedCaseFundingV2<'a> {
         .map_err(|_| different())?;
         let attempts = c.usage.witness_attempts;
         // BindResult installs P even before the first witness or source.
-        let result_room = (2 * size_of::<NativeRowValue>() + size_of::<packets::Packets>() + 65) as u64;
+        let result_room =
+            (2 * size_of::<NativeRowValue>() + size_of::<packets::Packets>() + size_of::<request::Authority<'_>>() + 65) as u64;
         let bytes = (n as u64)
             .checked_mul(size_of::<Response>() as u64)
             .and_then(|x| x.checked_add(result_room))
@@ -223,7 +229,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
         // shared ML-DSA leaf owns scratch, one physical vote at a time.
         let scan = policy.work.court_body_work(raw.len() as u64).map_err(|_| unavailable())?;
         let work = (work - charge).checked_sub(scan).ok_or_else(unavailable)?;
-        let (projection, votes) = retained_positive_projection_v2(&key.1, raw, tip).map_err(|_| different())?;
+        let (projection, votes, drawn) = retained_positive_projection_v2(&key.1, raw, tip).map_err(|_| different())?;
         check_assigned_certification_links_v2(&projection.fixed, &r, &c, &a, &original.certification_policy)
             .map_err(|_| different())?;
         let count = u64::from(projection.tally.physical_votes);
@@ -265,6 +271,17 @@ impl<'a> RetainedCaseFundingV2<'a> {
             },
             responses,
             duties,
+            authority: request::Authority {
+                lookup,
+                initial: a.bundle.terms.prover,
+                before: a.prover_consent.build_before_daa,
+                roster: view.open.preimage(
+                    misaka_palw_positive_contract::assignment::open_material::AssignmentOpenPreimageKindV2::ReservationCustody,
+                ),
+                drawn,
+                draw: projection.draw,
+                decided: projection.fixed.outcome.map(|(_, at)| at),
+            },
             openings: witness::Openings::new(attempts),
             usage: usage::Usage::new(&c.usage, c.service.budget.transmitted_bytes)?,
             packets: packets::Packets::new(deadline),

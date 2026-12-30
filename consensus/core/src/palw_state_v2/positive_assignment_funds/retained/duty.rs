@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     palw_positive_rows_v2::restore::check_replayed_unions_v2,
     palw_positive_source_geometry_v2::{PositiveSourceGeometryErrorV2, StoredUnitV2, TirSourceCatalogV2},
-    palw_positive_source_v2::history::{request_body_data, response_body_data},
+    palw_positive_source_v2::history::{response_body_data, signed_request_body_data},
 };
 use misaka_palw_positive_contract::{
     identity::RequestId,
@@ -112,7 +112,7 @@ impl RetainedCaseFundingV2<'_> {
             return Err(different());
         }
         if kind == 3 {
-            let request = request_body_data(body).map_err(|_| different())?;
+            let (request, requester, signature) = signed_request_body_data(body).map_err(|_| different())?;
             let root = match request.kind {
                 SourceKind::ArtifactInventory => m.registered.artifact,
                 SourceKind::Input => Digest(m.job.prompt_token_ids_hash.as_bytes()),
@@ -126,6 +126,8 @@ impl RetainedCaseFundingV2<'_> {
             {
                 return Err(different());
             }
+            let key = self.request_key(event.origin, requester)?;
+            request::authenticate(&request, self.units(request.kind)?, requester, &key, signature)?;
             self.duties.push(Duty { at: event, request, completed: 0 });
             return Ok(());
         }
@@ -189,6 +191,7 @@ impl RetainedCaseFundingV2<'_> {
 mod tests {
     use super::super::tests::{event, receipt};
     use super::*;
+    use crate::palw_positive_source_v2::history::request_body_data;
 
     fn order(at: u8, first: u64, end: u64, completed: u64) -> Duty {
         let r = receipt(9, None);
@@ -246,6 +249,32 @@ mod tests {
         assert!(fold(&mut [order(1, 1, 4, 4)], 9).is_err());
         assert!(fold(&mut [order(1, 6, 10, 0)], 9).is_err());
         assert!(fold(&mut [], 9).unwrap().is_none());
+    }
+
+    #[test]
+    fn retained_request_checks_the_literal_principal_range_and_signature() {
+        use libcrux_ml_dsa::ml_dsa_87::portable;
+        use misaka_palw_positive_contract::identity::{REQUEST_SIGN_CONTEXT, principal};
+        let pair = portable::generate_key_pair([9; 32]);
+        let key = pair.verification_key.as_ref();
+        let who = principal(key);
+        let r = order(1, 0, 4, 0).request;
+        let sig = portable::sign(&pair.signing_key, &r.signing_id(who).0, REQUEST_SIGN_CONTEXT, [27; 32]).unwrap();
+        let mut body = vec![2, 0, 1, 0, 3];
+        body.extend(borsh::to_vec(&r).unwrap());
+        body.extend(borsh::to_vec(&who).unwrap());
+        body.extend_from_slice(sig.as_ref());
+        let check = |body: &[u8]| {
+            let (request, requester, signature) = signed_request_body_data(body).unwrap();
+            request::authenticate(&request, 8, requester, key, signature)
+        };
+        check(&body).unwrap();
+        let principal_offset = 5 + borsh::to_vec(&r).unwrap().len();
+        for index in [principal_offset - 8, principal_offset, body.len() - 1] {
+            body[index] ^= 1;
+            assert!(check(&body).is_err());
+            body[index] ^= 1;
+        }
     }
 
     #[test]

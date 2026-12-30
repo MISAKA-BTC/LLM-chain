@@ -247,7 +247,10 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
             signed.authenticate_votes(r).unwrap();
             let read = |row: &PositiveCertificationRowV2| {
                 let bytes = borsh::to_vec(row).unwrap();
-                let (projection, votes) = retained_positive_projection_v2(&key.1, &bytes, &tip)?;
+                let (projection, votes, drawn) = retained_positive_projection_v2(&key.1, &bytes, &tip)?;
+                let positions = &row.draw.as_ref().unwrap().positions;
+                assert_eq!(drawn.len(), 64 * positions.len());
+                assert!(drawn.chunks_exact(64).zip(positions).all(|(raw, id)| raw == id.0));
                 projection.authenticate_retained_votes(votes, r)?;
                 Ok::<_, ContractError>(projection)
             };

@@ -119,16 +119,18 @@ fn case_bytes(work: u64, cap: u64, events: u64) -> io::Result<u64> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn check_case(
+fn check_case<'b>(
     store: &impl CaseJournalSourceV2<Error = StoreError>,
-    aux: &kaspa_consensus_core::palw_positive_rows_v2::restore::PositiveAuxRowsV2,
-    m: &AssignmentAdmissionMaterialV2,
+    aux: &'b kaspa_consensus_core::palw_positive_rows_v2::restore::PositiveAuxRowsV2,
+    view: &'b AssignmentAdmissionMaterialViewV2<'_>,
+    lookup: &'b dyn Fn(&PalwBondKeyV2) -> Option<&'b PalwBondStateV2>,
     pin: CaseJournalPinV2,
-    tip: Option<&PalwBlockContextV2>,
+    tip: Option<&'b PalwBlockContextV2>,
     heap: u64,
     work: u64,
     mut visit: impl FnMut(Digest, CaseJournalRecordView<'_>) -> io::Result<()>,
 ) -> io::Result<()> {
+    let m = &view.material;
     let mut limits = case_journal_limits_v2(m).map_err(fault)?;
     let n = pin.head.sequence;
     if n == 0 || n > limits.max_events {
@@ -153,7 +155,8 @@ fn check_case(
     let remaining = budget - used * CASE_WORK_PER_BYTE;
     let mut payments = kaspa_consensus_core::palw_state_v2::RetainedCaseFundingV2::open(
         aux,
-        m,
+        view,
+        lookup,
         tip.ok_or_else(|| invalid("missing selected Case point"))?,
         pin.case,
         requests,
@@ -255,7 +258,7 @@ fn check_journals(
             if let Some(pin) = pin {
                 let (heap, work) = case_budget(report.hash_work)?;
                 let records = snapshot::receive_case(reader, m, pin, work)?;
-                check_case(&records, aux, m, pin, state.last_point(), heap, work, |key, r| {
+                check_case(&records, aux, &view, &|k| state.bond(k), pin, state.last_point(), heap, work, |key, r| {
                     batch.case(key, r.raw_bytes()).map_err(reader_store_io_error)
                 })?;
             }
@@ -265,7 +268,7 @@ fn check_journals(
                 .map_err(reader_store_io_error)?;
             if let Some(pin) = pin {
                 let (heap, work) = case_budget(report.hash_work)?;
-                check_case(store, aux, m, pin, state.last_point(), heap, work, |_, _| Ok(()))?;
+                check_case(store, aux, &view, &|k| state.bond(k), pin, state.last_point(), heap, work, |_, _| Ok(()))?;
             }
         }
         Ok(())

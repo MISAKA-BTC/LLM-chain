@@ -783,7 +783,7 @@ impl NativeAssignedCourtAdvanceV2 {
     }
 }
 
-fn assigned_prover_rows_v2(
+pub(super) fn assigned_prover_rows_v2(
     aux: &std::collections::BTreeMap<(u8, Vec<u8>), Vec<u8>>,
     prefix: Vec<u8>,
 ) -> impl Iterator<Item = (&[u8], &[u8])> {

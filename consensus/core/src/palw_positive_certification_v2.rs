@@ -589,7 +589,7 @@ pub(crate) fn checked_positive_projection_v2(
     raw: &[u8],
     wanted: Option<Digest>,
 ) -> Result<CheckedPositiveProjection, ContractError> {
-    project_positive_row(key, raw, wanted, None, None).map(|(row, _)| row)
+    project_positive_row(key, raw, wanted, None, None).map(|(row, ..)| row)
 }
 
 /// A later liability release may be visible in the restored image.
@@ -599,7 +599,7 @@ pub(crate) fn worker_projection_at_debit_v2(
     raw: &[u8],
     debit: AcceptedOrigin,
 ) -> Result<CheckedPositiveProjection, ContractError> {
-    project_positive_row(key, raw, None, Some(debit), None).map(|(row, _)| row)
+    project_positive_row(key, raw, None, Some(debit), None).map(|(row, ..)| row)
 }
 
 impl PositiveCertificationDrawOriginV2 {
@@ -615,7 +615,7 @@ fn project_positive_row<'a>(
     wanted: Option<Digest>,
     debit: Option<AcceptedOrigin>,
     retained: Option<PositiveCertificationDrawOriginV2>,
-) -> Result<(CheckedPositiveProjection, &'a [u8]), ContractError> {
+) -> Result<(CheckedPositiveProjection, &'a [u8], &'a [u8]), ContractError> {
     use ContractError as E;
     if key.len() != 65 || key[0] != b'P' || raw.len() > MAX_POSITIVE_CERTIFICATION_ROW_BYTES_V2 {
         return Err(E::Budget);
@@ -626,6 +626,7 @@ fn project_positive_row<'a>(
     }
     let mut positions = [Digest([0; 64]); MAX_POSITIVE_DRAW_POSITIONS_V2 as usize];
     let mut n = 0;
+    let mut drawn: &[u8] = &[];
     let draw = match u8::deserialize(&mut raw).map_err(|_| E::NonCanonical)? {
         0 => None,
         1 => {
@@ -637,6 +638,8 @@ fn project_positive_row<'a>(
             if n > usize::from(fixed.header.policy.m) {
                 return Err(E::Budget);
             }
+            // Borrow the same fixed-width Digest sequence for op3 membership.
+            drawn = raw.get(..n * 64).ok_or(E::NonCanonical)?;
             for id in positions.get_mut(..n).ok_or(E::Budget)? {
                 *id = Digest::deserialize(&mut raw).map_err(|_| E::NonCanonical)?;
             }
@@ -664,7 +667,7 @@ fn project_positive_row<'a>(
     if !raw.is_empty() {
         return Err(E::NonCanonical);
     }
-    Ok((CheckedPositiveProjection { fixed, draw, tally }, vote_bytes))
+    Ok((CheckedPositiveProjection { fixed, draw, tally }, vote_bytes, drawn))
 }
 fn check_retained_vote_position(
     prior: AcceptedOrigin,
@@ -693,13 +696,13 @@ pub(crate) fn retained_positive_projection_v2<'a>(
     key: &[u8],
     raw: &'a [u8],
     selected: &crate::palw_state_v2::PalwBlockContextV2,
-) -> Result<(CheckedPositiveProjection, &'a [u8]), ContractError> {
+) -> Result<(CheckedPositiveProjection, &'a [u8], &'a [u8]), ContractError> {
     let tip = PositiveCertificationDrawOriginV2 {
         block: NativeHash64(selected.block.as_bytes()),
         daa: selected.daa_score,
         blue_score: selected.blue_score,
     };
-    let (row, votes) = project_positive_row(key, raw, None, None, Some(tip))?;
+    let (row, votes, drawn) = project_positive_row(key, raw, None, None, Some(tip))?;
     let visible = |p: PositiveCertificationDrawOriginV2| p.visible_at_v2(tip.block, tip.daa, tip.blue_score);
     if !row.within_point(tip.daa, tip.blue_score)
         || row.draw.as_ref().is_some_and(|d| !visible(d.origin))
@@ -707,7 +710,7 @@ pub(crate) fn retained_positive_projection_v2<'a>(
     {
         return Err(ContractError::Identity);
     }
-    Ok((row, votes))
+    Ok((row, votes, drawn))
 }
 
 impl CheckedPositiveProjection {
