@@ -2080,8 +2080,17 @@ mod gc_duty_tests {
             let other = short.state.bmr1_lot(seat, 2).unwrap();
             let debit = short.state.bond(&seat).unwrap().collateral - 201;
             short.slash_bond(seat, debit.into()).unwrap();
+            // The conviction consumes one pending legacy ruling. A bare
+            // refuted flag is not a reversible Court transition.
+            let ruling = crate::palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling {
+                original: claim, case: at(11).block, verdict: h(124).as_bytes(), deadline: final_daa, refuted: true,
+            };
+            let verdict_key = [vec![b'V'], ruling.verdict.to_vec()].concat();
+            short.write_kernel_row(court_table, verdict_key.clone(), Some(borsh::to_vec(&ruling).unwrap())).unwrap();
+            short.write_kernel_row(court_table, court_key(b'O'), Some(borsh::to_vec(&(1u32, false)).unwrap())).unwrap();
             let before = short.state.clone();
             let first_entry = short.entries.len();
+            short.write_kernel_row(court_table, verdict_key, None).unwrap();
             short.write_kernel_row(court_table, court_key(b'O'), Some(borsh::to_vec(&(0u32, true)).unwrap())).unwrap();
             sweep_security_certification_v1(&mut short, &at(23)).unwrap();
             assert_eq!(short.state.bond(&seat).unwrap().collateral, 200);
@@ -2089,6 +2098,9 @@ mod gc_duty_tests {
             assert_eq!(short.state.bmr1_lot(seat, 1).unwrap().remaining, 0);
             assert_eq!(short.state.bmr1_source(seat).unwrap().reserved, 200);
             let delta = PalwStateDeltaV2 { point: at(23), entries: short.entries[first_entry..].to_vec() };
+            let missing_ruling = PalwStateDeltaV2 { point: at(23), entries: delta.entries[1..].to_vec() };
+            assert!(revert_delta_v2(&short.state, &missing_ruling, &params).is_err());
+            assert!(apply_delta_v2(&before, &missing_ruling, &params).is_err());
             assert_eq!(revert_delta_v2(&short.state, &delta, &params).unwrap().state_root(), before.state_root());
             assert_eq!(apply_delta_v2(&before, &delta, &params).unwrap().state_root(), short.state.state_root());
             sweep_security_certification_v1(&mut short, &at(24)).unwrap();
