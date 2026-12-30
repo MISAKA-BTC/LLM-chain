@@ -352,13 +352,17 @@ impl CheckedCut<'_> {
     }
 
     pub(crate) fn confirm(&self) -> io::Result<()> {
+        self.confirm_with_custody(Guard::confirm_switch_custody)
+    }
+
+    fn confirm_with_custody(&self, inspect: fn(&Guard) -> io::Result<()>) -> io::Result<()> {
         let selection = self.confirm_selection();
         if self.selected.is_some()
             && let Some(owner) = trust::guard(self.params)?
         {
             // A stale cut must not mask simultaneous loss of a payment
             // original. This can run under the factory management lock.
-            owner.recheck_live_custody()?;
+            inspect(owner)?;
         }
         selection
     }
@@ -387,7 +391,9 @@ impl CheckedCut<'_> {
     }
 
     pub(crate) fn publish(&self) -> io::Result<()> {
-        self.confirm()?;
+        // Let seal_publication persist a detected cold-owner loss. A
+        // pre-commit check here would return before it can save the stop.
+        self.confirm_with_custody(Guard::recheck_live_custody)?;
         // Publication already owns the companion gate and brackets this
         // callback with the same on-disk checks under the marker lock.
         trust::published(self.params, || {

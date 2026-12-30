@@ -24,7 +24,7 @@ fn physical(_: &Path) -> io::Result<Physical> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-fn pending(root: &Path, m: ManifestV1) -> io::Result<PathBuf> {
+pub(super) fn pending(root: &Path, m: ManifestV1) -> io::Result<PathBuf> {
     Ok(root.join(format!("pending-issuer-{}", m.digest()?)))
 }
 
@@ -162,8 +162,8 @@ impl Archive {
         self.published_owner(&staged)?;
         let file = File::open(&staged)?;
         file.try_lock().map_err(io::Error::from)?;
-        trust::mounted::same(&file, &staged)?;
-        if read(&staged)? != target || target.transition(Some(&read(path)?))? != Decision::Update {
+        staging::confirm_pending(&file, &staged, target)?;
+        if target.transition(Some(&read(path)?))? != Decision::Update {
             return Err(invalid("successor issuer changed during publication"));
         }
         self.published_owner(&staged)?;
@@ -377,6 +377,16 @@ mod tests {
             assert!(retained.verify_chain(&live, &published, &request).is_err());
             assert!(retained.install_successor(&owner, candidate).is_err());
             fs::rename(&displaced, &staged).unwrap();
+            let prepared = retained.current.get().unwrap();
+            staging::confirm_pending(prepared, &staged, candidate).unwrap();
+            fs::hard_link(&staged, &displaced).unwrap();
+            assert!(staging::confirm_pending(prepared, &staged, candidate).is_err());
+            assert!(retained.install_successor(&owner, candidate).is_err());
+            fs::remove_file(&displaced).unwrap();
+            fs::write(&staged, borsh::to_vec(&corrected).unwrap()).unwrap();
+            assert!(staging::confirm_pending(prepared, &staged, candidate).is_err());
+            fs::write(&staged, borsh::to_vec(&candidate).unwrap()).unwrap();
+            staging::confirm_pending(prepared, &staged, candidate).unwrap();
             drop(retained.install_successor(&owner, candidate).unwrap());
             retained.verify_chain(&live, &published, &request).unwrap();
             for key in [HANDOFF, CONTINUITY, VERIFIED] {

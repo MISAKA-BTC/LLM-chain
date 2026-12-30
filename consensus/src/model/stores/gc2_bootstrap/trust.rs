@@ -781,6 +781,29 @@ pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) ->
         && custody_entry(props)?.1 == g.evidence.as_os_str().as_encoded_bytes())
 }
 
+fn management_guard(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<Option<&'static Guard>> {
+    let retained = props.keys().any(|k| k.starts_with(b"gc2/t13/trust/"));
+    if retained && !props.contains_key(HEAD) {
+        return Err(unavailable("bootstrap inventory lost its protected head"));
+    }
+    let Some(guard) = guard(params)? else {
+        if retained {
+            return Err(unavailable("restore the original pinned release"));
+        }
+        return Ok(None);
+    };
+    Ok(Some(guard))
+}
+
+// A restart can finish an interrupted retirement without opening a
+// CheckedCut. The factory already bound the active DB and held_reader
+// verified any archived handoff. Bind the ordinary row too, even if this
+// is the unchanged head whose physical check normally waits for stage().
+pub(crate) fn confirm_retirement(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<()> {
+    let Some(owner) = management_guard(params, props)? else { return Ok(()) };
+    owner.confirm_retiring_issuer(props)
+}
+
 /// The command-line check lacks access to the management DB. Only allow
 /// proceeding to the factory's physical-owner check, never to an import.
 pub(super) fn held_at_startup(params: &Params) -> io::Result<bool> {
@@ -795,16 +818,7 @@ pub(crate) fn stage(
     reopening: bool,
     mut ancestry: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
 ) -> io::Result<()> {
-    let retained = props.keys().any(|k| k.starts_with(b"gc2/t13/trust/"));
-    if retained && !props.contains_key(HEAD) {
-        return Err(unavailable("bootstrap inventory lost its protected head"));
-    }
-    let Some(guard) = guard(params)? else {
-        if retained {
-            return Err(unavailable("restore the original pinned release"));
-        }
-        return Ok(());
-    };
+    let Some(guard) = management_guard(params, props)? else { return Ok(()) };
     if guard.pending_handoff(props)? {
         // Only reopen the unchanged VERIFIED reader to repeat native
         // review. Never promote a replacement or issue a marker here.
@@ -988,6 +1002,16 @@ mod tests {
             published: AtomicBool::new(false),
         writers: RwLock::new(()),
         }
+    }
+
+    #[test]
+    fn interrupted_retirement_cannot_forget_a_missing_pinned_release() {
+        let mut props = HashMap::new();
+        confirm_retirement(&MAINNET_PARAMS, &props).unwrap();
+        props.insert(CUSTODY.to_vec(), vec![1]);
+        assert!(confirm_retirement(&MAINNET_PARAMS, &props).is_err());
+        props.insert(HEAD.to_vec(), vec![1]);
+        assert!(confirm_retirement(&MAINNET_PARAMS, &props).is_err());
     }
 
     #[test]

@@ -5,7 +5,7 @@ use super::*;
 use std::fs::File;
 
 const PREFIX: &[u8] = b"gc2/t13/trust/issuer-identity/v1/";
-const STAGING: &str = "issuer-v1.staging";
+pub(super) const STAGING: &str = "issuer-v1.staging";
 type Physical = (u64, u64);
 type Binding = (Hash64, [Physical; 3], Option<Physical>);
 
@@ -361,6 +361,46 @@ mod tests {
         assert!(!wrong.recorded_directory(&props, head).unwrap());
         assert!(wrong.verify_local_issuer(&props, head).is_err());
         assert_eq!(fs::read_dir(&active).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn switch_and_interrupted_retirement_require_the_same_prepared_issuer_until_publication() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let active = dir.path().join("active");
+        let (prior, mut props) = first(&active);
+        let guard = next(&active, prior);
+        assert!(guard.healthy(true).unwrap());
+        guard.confirm_switch_custody().unwrap();
+        guard.stage_local_issuer(&mut props, Decision::Update).unwrap();
+        let raw = borsh::to_vec(&guard.manifest).unwrap();
+        props.insert(trust::key(guard.manifest.generation), raw.clone());
+        props.insert(HEAD.to_vec(), raw.clone());
+        let staged = active.join(STAGING);
+        let saved = dir.path().join("saved");
+        guard.confirm_switch_custody().unwrap();
+        fs::rename(&staged, &saved).unwrap();
+        assert!(guard.confirm_switch_custody().is_err());
+        fs::write(&staged, &raw).unwrap();
+        assert!(guard.confirm_switch_custody().is_err());
+        let copied = next(&active, prior);
+        assert!(copied.healthy(true).unwrap());
+        assert!(copied.confirm_retiring_issuer(&props).is_err());
+        assert!(copied.permit().is_err());
+        fs::rename(&saved, &staged).unwrap();
+        let reopened = next(&active, prior);
+        assert!(reopened.healthy(true).unwrap());
+        reopened.confirm_retiring_issuer(&props).unwrap();
+        assert!(reopened.permit().is_err());
+        fs::rename(active.join(HEALTHY), &saved).unwrap();
+        assert!(reopened.confirm_retiring_issuer(&props).is_err());
+        fs::rename(&saved, active.join(HEALTHY)).unwrap();
+        reopened.confirm_retiring_issuer(&props).unwrap();
+        reopened.publish_writer(|| Err(io::ErrorKind::StorageFull.into())).unwrap_err();
+        assert!(!staged.exists());
+        assert!(reopened.permit().is_err());
+        reopened.confirm_switch_custody().unwrap();
+        reopened.publish_writer(|| Ok(())).unwrap();
+        drop(reopened.permit().unwrap());
     }
 
     #[test]

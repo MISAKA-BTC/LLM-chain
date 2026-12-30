@@ -537,6 +537,7 @@ impl Factory {
             publication.check_view(profile, &state).map_err(availability::completed)?;
             generation.check_destination(&self.db_root_dir)?;
             freshness::ready(params, true)?;
+            trust::confirm_retirement(params, &meta.props)?;
             retire_copy(&self.db_root_dir, &current, &retired, &meta)?;
             drop(current);
             store.finish_generation_removal(key, meta).map_err(availability::completed)?;
