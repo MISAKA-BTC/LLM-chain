@@ -198,7 +198,12 @@ impl VirtualStateProcessor {
             Kind::Award => qf1_work_carrier::resolve_moe3_award_work(&chain, state, source, &close, &original, wire),
         };
         match result {
-            Ok(work) => Ok(stage == Kind::Award || Qf1TerminalUpdate::fow1_final_marker(state, parent, daa, &work, cut).is_some()),
+            Ok(work) if stage == Kind::Award => {
+                // An unspent source can still be too young for an immediate
+                // market export. Omit the whole group, preserving its fees.
+                Ok(work.certification_subject().moe3_export_ready(state, params, daa).unwrap_or(false))
+            }
+            Ok(work) => Ok(Qf1TerminalUpdate::fow1_final_marker(state, parent, daa, &work, cut).is_some()),
             Err(NativeDecodeErrorV1::Resource(why)) => Err(RuleError::LocalNativeCapacityUnavailable(why)),
             Err(NativeDecodeErrorV1::Decode(_)) => Ok(false),
         }

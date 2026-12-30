@@ -138,3 +138,9 @@ tb1_paid_limits.SessionClock は長期会期の運転開始から43,200秒を経
 - 自然抽選に当たった原資ブロック Blue 581（algo 6）の選択後、TB1QFW01・MOE3PAY1・MOE2REF2 を含む子が全8台で FOW1 export awaits settled-anchor maturity により失格。30秒後に監督が停止。原因は即時支払いに必要な確定アンカー成熟前の原資要求。受賞受理、拘束・決済、再投資、後続Jobは未確認。原期限と要求枠を延長せず閉会した。
 - チェックアウト外の `../evidence/t12-devnet-succession/g1-07/` に原台帳 verification.json、receipts、latency.json、EXEC-readback.json、Final-readback.json、observations.json、result.json、closed.json を保存。起動前の183ファイルのハッシュ一致。driver終了1、読取終了0、ノード8台終了0、worker5件終了0・2件SIGTERM、停止処理の問題なし。46行は部分10、失敗1、前提不足5、未実施30。TB1は部分1、未実施5。加速診断のため無人合格加算0。
 - 次の固定版で通常のCLI要求枠消費前とテンプレート収録前に、受付時契約と選択親の成熟条件を照合する。初代単発の即時払いに必要な深度を人為的に作らない。次Jobは通常配賦・選択枝の引継ぎ・先行Finalを検査する。収録・復元後の受賞、成熟・決済は別途実測を要する。
+
+### 原資要求から受賞取引までの修正候補
+
+- 対象は RFC-0015 §11 の受付時契約の区別と旧即時払い。自己のFinal時のアンカー数を起点にし、選択状態から復元した同一Workの支払時計を確認する。公開発効や既存の合意判定を変更しない。
+- `paid_submission/selected_award.rs` の原資要求・テンプレート確認から `paid_hex64.rs` の作成、`paid_submission.rs` の送信・保存済み取引再提示、`template/work_packet.rs` の収録候補選別まで、同一の支払条件を照合する。未成熟時は要求枠と手数料入力を保ち、再編時は新しい選択状態と照合する。拘束型・minimalの経路は元の条件を保つ。
+- 試験は `g14_final_tests.rs` のFinalごとの深度、境界、巻戻し、`selected_award.rs` の未成熟時の未消費、`paid_hex64.rs` の開示内容と署名操作の分離、従来の受賞一括選別、後続Jobと4台の選択履歴を対象とする。ビルド前の計画。対象回帰成功と無人実動成功は個別に記録する。

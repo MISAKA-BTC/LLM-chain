@@ -4573,8 +4573,11 @@ async fn submit_connected(
         let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
             node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),
         );
-        resolve_moe3_award_work(&chain.as_bytes(), &view.state, job, &close, &original, disclosure)
+        let work = resolve_moe3_award_work(&chain.as_bytes(), &view.state, job, &close, &original, disclosure)
             .map_err(|why| error(format!("MOE3 disclosure differs from the accepted work: {why:?}")))?;
+        if !work.certification_subject().moe3_export_ready(&view.state, &node.params, award_daa).map_err(error)? {
+            return Err(CliError::new(exit::NOT_READY, "MOE3 export awaits reward and settled-anchor maturity"));
+        }
         if worker_sink(&node).await? != stage.pinned_block {
             return Err(error("MOE3 subsidy source is no longer the selected tip"));
         }

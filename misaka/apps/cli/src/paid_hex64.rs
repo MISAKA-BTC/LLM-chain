@@ -139,27 +139,35 @@ impl JobOpening {
     }
 
     pub fn from_files(job: &Path, tokenizer: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::open_files(job, tokenizer).map(|(opening, _)| opening)
+    }
+
+    fn open_files(job: &Path, tokenizer: &Path) -> Result<(Self, Vec<u32>), Box<dyn std::error::Error>> {
         let job = read(job, 32 << 10)?;
         let tokenizer = read(tokenizer, 32 << 20)?;
         let ids = misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer)?
             .encode_without_specials(std::str::from_utf8(&job)?)?;
-        Ok(Self {
+        Ok((Self {
             token_root: prompt_token_ids_root_v1(&ids)?,
             source: Some(Hash64::from_bytes(*blake2b_simd::blake2b(&job).as_array())),
             tokenizer: Some(palw_tokenizer_raw_commitment_v1(&tokenizer)),
-        })
+        }, ids))
     }
 }
 
 impl Request {
     fn job_opening(&self) -> Result<JobOpening, Box<dyn std::error::Error>> {
+        self.open_tokens().map(|(opening, _)| opening)
+    }
+
+    fn open_tokens(&self) -> Result<(JobOpening, Vec<u32>), Box<dyn std::error::Error>> {
         if let Operation::Final { job_token_ids: Some(ids), .. } | Operation::Award { job_token_ids: Some(ids), .. } = &self.operation {
             if self.job.is_some() || self.tokenizer.is_some() {
                 return Err("choose the prior job token opening or the original job and tokenizer".into());
             }
-            return Ok(JobOpening { token_root: prompt_token_ids_root_v1(ids)?, source: None, tokenizer: None });
+            return Ok((JobOpening { token_root: prompt_token_ids_root_v1(ids)?, source: None, tokenizer: None }, ids.clone()));
         }
-        JobOpening::from_files(self.job.as_deref().ok_or("missing signed job source")?,
+        JobOpening::open_files(self.job.as_deref().ok_or("missing signed job source")?,
             self.tokenizer.as_deref().ok_or("missing registered tokenizer")?)
     }
 
@@ -1225,9 +1233,18 @@ impl std::fmt::Display for ProducerSyncPending {
 }
 impl std::error::Error for ProducerSyncPending {}
 
+#[derive(Debug)]
+struct AwardExportPending;
+impl std::fmt::Display for AwardExportPending {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("MOE3 export awaits reward and settled-anchor maturity")
+    }
+}
+impl std::error::Error for AwardExportPending {}
+
 impl SourceAuthority {
     pub fn temporarily_unavailable(e: &(dyn std::error::Error + 'static)) -> bool {
-        e.is::<ProducerSyncPending>() || e.downcast_ref::<kaspa_rpc_core::error::RpcError>()
+        e.is::<ProducerSyncPending>() || e.is::<AwardExportPending>() || e.downcast_ref::<kaspa_rpc_core::error::RpcError>()
             .is_some_and(kaspa_wrpc_client::error::rpc_error_is_transient_transport)
     }
 
@@ -1327,6 +1344,14 @@ impl AssignmentClaimAuthorization {
         let mut points: Vec<_> = spent.into_iter().collect();
         points.sort_by_key(|p| (p.transaction_id, p.index));
         Ok(points)
+    }
+
+    /// Reconstruct the same opening used for signing without acquiring a fee
+    /// input, opening a signer or reserving a producer request.
+    pub fn award_disclosure(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        if !self.award { return Err("expected an award authorization".into()); }
+        let (_, ids) = serde_json::from_slice::<Request>(&self.bytes)?.open_tokens()?;
+        Ok(ids.into_iter().flat_map(u32::to_le_bytes).collect())
     }
 
     pub fn retained_court_handoff(&self, claim: Hash64, original: Hash64, duty: &[u8; 64])
@@ -1960,7 +1985,11 @@ async fn prepare_with_tip(
         let mut disclosure = TAG.to_vec();
         for token in &ids { disclosure.extend_from_slice(&token.to_le_bytes()); }
         let work = resolve_moe3_award_work(&chain, state, job, &close, &original, &disclosure[TAG.len()..])
-            .map_err(|why| format!("invalid HEX64 award: {why:?}"))?.key();
+            .map_err(|why| format!("invalid HEX64 award: {why:?}"))?;
+        if !work.certification_subject().moe3_export_ready(state, params, award_daa)? {
+            return Err(AwardExportPending.into());
+        }
+        let work = work.key();
         let producer_peer = source_authority.as_ref().and_then(|a| a.expected_producer_peer.as_deref());
         if let Some(peer) = producer_peer {
             let (client, _) = online.ok_or("pinned award requires an online producer")?;
@@ -3001,6 +3030,26 @@ pub fn hex(bytes: &[u8]) -> String {
 mod miner_funding_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn award_clock_uses_the_original_opening_before_any_signing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("award.json");
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&[1; 64]);
+        let fee = |i| json!({"point":TransactionOutpoint::new(Hash64::from_u64_word(i), 0),
+            "output":{"value":100, "scriptPublicKey":script}, "accepting_daa":1,
+            "payer_seed":dir.path().join("absent"), "fee_cap":3});
+        let mut request = json!({"slot":0, "operation":{"stage":"award", "job_token_ids":[1, 513],
+            "fees":[fee(1), fee(2), fee(3)]}});
+        std::fs::write(&file, request.to_string()).unwrap();
+        let authorization = AssignmentClaimAuthorization::load(&file).unwrap();
+        assert_eq!(authorization.award_disclosure().unwrap(), [1, 0, 0, 0, 1, 2, 0, 0]);
+        request["job"] = json!("conflicting-job");
+        std::fs::write(&file, request.to_string()).unwrap();
+        assert!(AssignmentClaimAuthorization::load(&file).unwrap().award_disclosure().is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(SourceAuthority::temporarily_unavailable(&AwardExportPending));
+    }
 
     #[test]
     fn public_request_uses_distinct_fee_inputs_and_native_opening_coordinates() {

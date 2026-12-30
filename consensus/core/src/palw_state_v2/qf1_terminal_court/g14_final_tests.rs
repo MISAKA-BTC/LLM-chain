@@ -266,6 +266,43 @@ fn public_g14_final_without_a_committee_obeys_the_original_court_and_funding_bou
 }
 
 #[test]
+fn immediate_moe3_export_follows_this_final_across_depth_boundaries_and_rollback() {
+    use crate::config::params::{ForkActivation, palw_t12_shipped_params};
+    use crate::palw_mode_v2::PalwConsensusMode;
+    let (params, extras, mut ready, subject) = fixture(u64::MAX);
+    let mut network = palw_t12_shipped_params();
+    let PalwConsensusMode::ConsensusV2(bundle) = &mut network.palw_consensus_mode else { panic!() };
+    bundle.state = params.clone();
+    let floor = 12 + params.window_court();
+    network.palw_audit_2026_09_23 = Some(ForkActivation::new(floor + 1));
+    network.palw_settled_anchor_depth = Some(2);
+
+    // The selected Final already sees more than two anchors. None of
+    // those count towards its own maturity.
+    ready.settled_attempt_finals = 7;
+    ready.recent_anchor_daas = vec![8, 9, 10];
+    let mut b = TransitionBuilder::new(&ready, &params, false, false, false, false, &extras);
+    close(&mut b, subject, 12).unwrap();
+    let mut state = b.state.clone();
+    let check = |clock: &PalwChainStateV2, daa| subject.moe3_export_ready(clock, &network, daa);
+    assert!(check(&ready, floor).is_err());
+    assert_eq!(check(&state, floor - 1), Ok(false));
+    assert_eq!(check(&state, floor), Ok(true));
+    assert_eq!(check(&state, floor + 1), Ok(false));
+    state.settled_attempt_finals += 1;
+    state.recent_anchor_daas.push(floor + 1);
+    assert_eq!(check(&state, floor + 1), Ok(false));
+    let prior = state.clone();
+    state.settled_attempt_finals += 1;
+    state.recent_anchor_daas.push(floor + 2);
+    assert_eq!(check(&state, floor + 2), Ok(true));
+    assert_eq!(check(&prior, floor + 2), Ok(false));
+    assert_eq!(check(&state, floor + 2 + 2 * params.window_court()), Ok(false));
+    state.settled_attempt_finals = 6;
+    assert_eq!(check(&state, floor + 2), Err("FOW1 Final exceeds the current settled-anchor count"));
+}
+
+#[test]
 fn first_exec_debit_survives_g14_replay_and_cannot_refund_ordinary_allocation() {
     use super::super::private_moe2_settlement::same_exec_reservation;
     use crate::palw_bond_budget_v1::{PalwAllocationWeightV1, PalwModelBudgetRowV1};

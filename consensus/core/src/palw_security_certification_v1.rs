@@ -413,19 +413,26 @@ impl Fow1CertifiedPaymentV1 {
         window: u64,
         raw_depth: Option<u64>,
     ) -> Result<(), &'static str> {
-        let Some(depth) = raw_depth else { return Ok(()) };
+        if self.anchor_mature(state, now, window, raw_depth)? {
+            Ok(())
+        } else {
+            Err("FOW1 export awaits settled-anchor maturity")
+        }
+    }
+
+    fn anchor_mature(
+        &self, state: &PalwChainStateV2, now: u64, window: u64, raw_depth: Option<u64>,
+    ) -> Result<bool, &'static str> {
+        let Some(depth) = raw_depth else { return Ok(true) };
         let baseline = self.settled_at_final.ok_or("FOW1 Final has no retained settled-anchor count")?;
         let settled = state.settled_attempt_finals();
         if settled < baseline {
             return Err("FOW1 Final exceeds the current settled-anchor count");
         }
         let escaped = state.palw_escaped_second_clock_depth_v1(Some(depth), now, window);
-        if escaped.is_none() || crate::palw_vesting_v1::palw_vesting_lock_is_live_v1(
+        Ok(escaped.is_some() && !crate::palw_vesting_v1::palw_vesting_lock_is_live_v1(
             self.bonded_final_daa.unwrap_or(self.evidence_expiry), baseline, now, settled, escaped, window,
-        ) {
-            return Err("FOW1 export awaits settled-anchor maturity");
-        }
-        Ok(())
+        ))
     }
 
     pub(crate) fn exports_vested_value(
@@ -440,19 +447,35 @@ impl Fow1CertifiedPaymentV1 {
         release: &crate::palw_model_market_v1::moe2::settlement::Moe2WorkerRelease,
         market_export: bool,
     ) -> Result<(), &'static str> {
+        self.check_export_window(now, release.liability_until, release.reward > 0, self.exports_vested_value(release, market_export))
+    }
+
+    fn check_export_window(
+        &self, now: u64, liability_until: u64, positive_reward: bool, exports_value: bool,
+    ) -> Result<(), &'static str> {
         if self.bonded_final_daa.is_some_and(|final_daa| now < final_daa) {
             return Err("FOW1 payment precedes its bonded Final");
         }
-        if release.liability_until < self.minimum_liability_until() {
+        if liability_until < self.minimum_liability_until() {
             return Err("FOW1 release shortens the Final evidence window");
         }
-        if release.reward > 0 && self.reward_held_until.is_some_and(|until| now <= until) {
+        if positive_reward && self.reward_held_until.is_some_and(|until| now <= until) {
             return Err("FOW1 certified reward is still held");
         }
-        if self.bonded_final_daa.is_none() && self.exports_vested_value(release, market_export) && now <= release.liability_until {
+        if self.bonded_final_daa.is_none() && exports_value && now <= liability_until {
             return Err("FOW1 export before the end of claim liability");
         }
         Ok(())
+    }
+}
+
+impl PalwChainStateV2 {
+    /// The award fold binds vesting to the accepted contract. A minimal
+    /// offer without review terms does not grant an issuance exception.
+    pub fn moe3_requires_immediate_export(&self, claim: Hash64) -> Result<bool, &'static str> {
+        let review = self.minimal_review_original_offer(claim).map_err(|_| "invalid minimal award contract")?
+            .is_some_and(|row| row.offer.review.is_some());
+        Ok(!review && !self.qf1_has_deferred_award(claim))
     }
 }
 
@@ -531,6 +554,28 @@ impl Fow1CertificationSubjectV1 {
         now: u64,
     ) -> Option<crate::palw_state_v2::PalwBondKeyV2> {
         self.certified_payment(state, params, now).map(|payment| payment.miner)
+    }
+
+    /// Check the clocks for a positive immediate MOE3 export before spending
+    /// a source grant or including the paid group. Reopen this Work's own
+    /// Final baseline on every selected branch. Deferred custody and minimal
+    /// issuance have separate eligibility checks in moe3_funding_status.
+    /// The award fold still validates both the parent and the current state.
+    pub fn moe3_export_ready(
+        &self, state: &PalwChainStateV2, params: &crate::config::params::Params, daa: u64,
+    ) -> Result<bool, &'static str> {
+        if !state.moe3_requires_immediate_export(self.source.claim)? {
+            return Ok(true);
+        }
+        let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+            return Err("missing MOE3 state parameters");
+        };
+        let payment = self.certified_payment(state, &bundle.state, daa).ok_or("missing MOE3 certified payment")?;
+        if payment.check_export_window(daa, payment.minimum_liability_until(), true, true).is_err() {
+            return Ok(false);
+        }
+        let depth = if params.palw_audit_2026_09_23_active_at(daa) { params.palw_settled_anchor_depth } else { None };
+        payment.anchor_mature(state, daa, bundle.state.window_court(), depth)
     }
 
     pub fn certified_payment(
