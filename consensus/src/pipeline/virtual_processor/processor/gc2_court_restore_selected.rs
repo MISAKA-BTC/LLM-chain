@@ -65,10 +65,11 @@ fn service_history_retained(
     Ok(score > floor.2)
 }
 
-// The boundary has a committed state, not a retained incoming edge.
-// Every decision or payment-bearing observation must still be above it.
-fn service_from_boundary(row: SelectedCourtV3, floor: (Hash64, u64, u64)) -> bool {
-    (row.original.block, row.original.daa) == (floor.0, floor.1)
+// A signed publication can follow the committed floor. An unpublished
+// claim needs the incoming Original edge even when G14 was approved.
+fn service_from_boundary(row: SelectedCourtV3, floor: (Hash64, u64, u64), published: bool) -> bool {
+    published
+        && (row.original.block, row.original.daa) == (floor.0, floor.1)
         && row.g14.is_some()
         && [row.g14.map(|p| p.0), row.certificate.map(|p| p.0), row.adverse.map(|p| p.0), row.missed.map(|p| p.0), row.locked]
             .into_iter()
@@ -82,6 +83,11 @@ struct FilingClock {
     approval: Option<u64>,
     certified: Option<u64>,
     through: u64,
+}
+
+pub(super) enum Released<'a> {
+    Published(&'a Book, &'a [Carrier], &'a Contract),
+    Unpublished(Limits),
 }
 
 // Reopen the same selected request and answer (or first unresolved
@@ -384,13 +390,16 @@ impl<'a> History<'a> {
             self.filings(state, &clock, account.failure, book, records, contract)
         })?;
         if !published && let Some(fixed) = account.failure {
-            // No publication means no First is possible. Rewind through
-            // Original on the same authenticated payment cursor, even
-            // when no claim in this batch has a pending queue entry.
-            self.cash.include_unpublished(state, row, fixed)?;
-            self.payments.include(origin, row.original.block)?;
+            self.unpublished(state, &clock, fixed)?;
         }
         Ok(())
+    }
+
+    fn unpublished(&mut self, state: &PalwChainStateV2, clock: &FilingClock, fixed: FailureRecord) -> io::Result<()> {
+        // Only the incoming Original delta proves that this Claim started
+        // without a journal. Rewind even if the payout queue is empty.
+        self.cash.include_unpublished(state, clock.row, fixed)?;
+        self.payments.include(clock.origin, clock.row.original.block)
     }
 
     // Selected G14 fees and funded reporter awards outlive the payload
@@ -495,16 +504,17 @@ impl<'a> History<'a> {
         &mut self,
         state: &PalwChainStateV2,
         row: SelectedCourtV3,
-        book: &Book,
-        records: &[Carrier],
-        contract: &Contract,
+        history: Released<'_>,
         through: u64,
     ) -> io::Result<()> {
-        // A signed Publish is required even if no First consumed a deposit.
-        // Reconcile the material turns and failure cuts in either case.
-        if self.subject.is_some() || row.claim != book.times.claim || records.is_empty() {
+        if self.subject.is_some() {
             return Err(invalid("unexpected Court service history outside custody"));
         }
+        let limits = match &history {
+            Released::Published(book, records, contract) if row.claim == book.times.claim && !records.is_empty() => contract.limits,
+            Released::Unpublished(limits) if row.missed.is_some() && row.locked.is_some() => *limits,
+            _ => return Err(invalid("missing Court publication or selected failure")),
+        };
         let floor = self.selected.court_history_floor_v3();
         let origin = if service_history_retained(row.original, floor, || {
             let header = self.vp.headers_store.get_header(row.original.block).map_err(reader_store_io_error)?;
@@ -515,7 +525,7 @@ impl<'a> History<'a> {
             Ok(header.blue_score)
         })? {
             self.position(row.original, row.original.daa, through)?
-        } else if service_from_boundary(row, floor) {
+        } else if service_from_boundary(row, floor, matches!(&history, Released::Published(..))) {
             let policy = self.vp.exec_schedule_policy_at(floor.1).ok_or_else(|| invalid("missing Court boundary schedule"))?;
             // A raw V1 timestamp would require a parent below the floor.
             if !matches!(policy.rate_clock, Clock::SelectedPrefixMonotonicV2 { .. }) {
@@ -529,14 +539,20 @@ impl<'a> History<'a> {
             // No complete native payment span. Do not register a paid or zero prior.
             return Ok(());
         };
-        let clock = self.filing_clock(row, contract.limits, through, origin)?;
+        let clock = self.filing_clock(row, limits, through, origin)?;
         let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
         let reference = state.gc2_post_custody_reference_v3(&row)?;
         let chain = self.vp.palw_network_domain_v2().as_bytes();
         self.reconcile_payments(state, &clock, reference, &account, |_, at, body, packet| {
             account.check_post_custody_turn_v3(state, &row, at, chain, body, packet)
         })?;
-        self.filings(state, &clock, account.failure, book, records, contract)
+        match history {
+            Released::Published(book, records, contract) => self.filings(state, &clock, account.failure, book, records, contract),
+            Released::Unpublished(_) => {
+                let fixed = account.failure.ok_or_else(|| invalid("released Court lacks its original failure cut"))?;
+                self.unpublished(state, &clock, fixed)
+            }
+        }
     }
 
     fn filings(
@@ -678,12 +694,14 @@ mod tests {
             missed: None,
             locked: Some(later),
         };
-        assert!(service_from_boundary(row, floor));
-        assert!(!service_from_boundary(SelectedCourtV3 { g14: None, ..row }, floor));
-        assert!(!service_from_boundary(SelectedCourtV3 { g14: Some((original, h(4))), ..row }, floor));
-        assert!(!service_from_boundary(SelectedCourtV3 { locked: Some(original), ..row }, floor));
-        assert!(!service_from_boundary(row, (h(49), 40, 90)));
-        assert!(!service_from_boundary(row, (h(50), 39, 90)));
+        assert!(service_from_boundary(row, floor, true));
+        assert!(!service_from_boundary(SelectedCourtV3 { g14: None, ..row }, floor, true));
+        assert!(!service_from_boundary(SelectedCourtV3 { g14: Some((original, h(4))), ..row }, floor, true));
+        assert!(!service_from_boundary(SelectedCourtV3 { locked: Some(original), ..row }, floor, true));
+        assert!(!service_from_boundary(row, (h(49), 40, 90), true));
+        assert!(!service_from_boundary(row, (h(50), 39, 90), true));
+        let missed = SelectedCourtV3 { missed: Some((later, kaspa_consensus_core::palw_gc2::court_v3::Failure::NotCertified)), ..row };
+        assert!(!service_from_boundary(missed, floor, false));
     }
 
     #[test]

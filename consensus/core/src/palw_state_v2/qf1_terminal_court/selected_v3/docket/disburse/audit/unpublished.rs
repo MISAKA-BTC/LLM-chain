@@ -8,6 +8,61 @@ use crate::palw_native_resource_v1::btree_node_envelope_bytes_v1;
 // Claim, including an earlier entry of the same delta, is inconsistent.
 pub(super) type Claims = BTreeMap<Hash64, Option<Selected>>;
 
+// Match the native Original page size. Charge skipped Claims against the
+// same page budget so a long stretch of published rows cannot starve exit.
+fn page(
+    route: &Route,
+    after: Option<Hash64>,
+    mut retained: impl FnMut(Hash64) -> io::Result<bool>,
+    mut visit: impl FnMut(Selected) -> io::Result<()>,
+) -> io::Result<Option<Hash64>> {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    let prefix = [court::TAG.as_slice(), &[CLAIM]].concat();
+    let low = after.map_or_else(|| Included((TABLE, prefix.clone())), |id| Excluded((TABLE, key(CLAIM, id))));
+    let mut rows = route.aux.range((low, Unbounded)).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)).peekable();
+    let mut last = None;
+    for ((_, k), raw) in rows.by_ref().take(64) {
+        let claim = Hash64::from_bytes(k[prefix.len()..].try_into().map_err(|_| invalid())?);
+        last = Some(claim);
+        // A Publish with no First still belongs to the signed docket walk.
+        if route.aux.contains_key(&(TABLE, key(DOCKET, claim))) || retained(claim)? {
+            continue;
+        }
+        let row: Selected = borsh::from_slice(raw)?;
+        if row.claim != claim {
+            return Err(invalid());
+        }
+        if row.locked.is_some() {
+            // The absence of a journal alone never establishes failure.
+            row.missed.ok_or_else(invalid)?;
+            visit(row)?;
+        }
+    }
+    Ok(if rows.peek().is_some() { last } else { None })
+}
+
+impl State {
+    /// Discover closed, released Claims outside both the custody page and
+    /// the docket index. A candidate still needs its selected incoming
+    /// Original edge and every subsequent native payment edge.
+    pub fn visit_gc2_post_custody_unpublished_v3(
+        &self,
+        after: Option<Hash64>,
+        mut visit: impl FnMut(Selected, court::Limits) -> io::Result<()>,
+    ) -> io::Result<Option<Hash64>> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
+        page(
+            route,
+            after,
+            |claim| self.qf1_material_required_at_tip(claim),
+            |row| {
+                let selection = self.court_selection_with_commitment(row.claim)?.ok_or_else(invalid)?;
+                visit(selection.row, selection.contract.limits)
+            },
+        )
+    }
+}
+
 impl CourtPaymentAuditV3 {
     pub fn include_unpublished(&mut self, state: &State, row: Selected, fixed: court::FailureRecord) -> io::Result<()> {
         let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
@@ -81,6 +136,55 @@ pub(super) fn cross(claims: &mut Claims, claim: Hash64, point: &Point, old: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn released_unpublished_walk_pages_past_dockets_and_retries_the_same_selected_miss() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        let h = Hash64::from_u64_word;
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(101), h(102)), None, Default::default());
+        let at = |n| Observed { block: h(n), daa: n, ms: n * 100 };
+        let closed = |id| Selected {
+            claim: h(id),
+            reservation: h(id + 100),
+            work: h(id + 200),
+            original: at(110),
+            g14: None,
+            certificate: None,
+            adverse: None,
+            missed: Some((at(111), Failure::NotCertified)),
+            locked: Some(at(112)),
+        };
+        // An entire page owned by the docket reader, including Publish
+        // without First. Never decode it as an unpublished Claim.
+        for i in 1..=64 {
+            route.aux.insert((TABLE, key(CLAIM, h(i))), borsh::to_vec(&closed(i)).unwrap());
+            route.aux.insert((TABLE, key(DOCKET, h(i))), vec![]);
+        }
+        let pending = Selected { locked: None, ..closed(66) };
+        for row in [closed(65), pending, closed(67)] {
+            route.aux.insert((TABLE, key(CLAIM, row.claim)), borsh::to_vec(&row).unwrap());
+        }
+        let next = page(&route, None, |_| panic!("published"), |_| panic!("duplicate")).unwrap();
+        assert_eq!(next, Some(h(64)));
+        let retained = |claim| Ok(claim == h(65));
+        let missing = page(&route, next, retained, |_| Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::WouldBlock);
+        let mut seen = vec![];
+        assert_eq!(
+            page(&route, next, retained, |row| {
+                seen.push(row);
+                Ok(())
+            })
+            .unwrap(),
+            None
+        );
+        assert_eq!(seen, [closed(67)]);
+        // Neither a missing signed Publish nor a sibling Claim proves a miss.
+        for wrong in [Selected { missed: None, ..closed(67) }, closed(68)] {
+            route.aux.insert((TABLE, key(CLAIM, h(67))), borsh::to_vec(&wrong).unwrap());
+            assert!(page(&route, next, retained, |_| panic!("unbound release")).is_err());
+        }
+    }
 
     #[test]
     fn unpublished_failure_requires_the_selected_miss_and_original_before_closing_the_payment_walk() {

@@ -297,16 +297,35 @@ impl VirtualStateProcessor {
                 // The custody page intentionally omits released Originals.
                 // Retired provider accounts still share the same payout keys
                 // and must join this walk before the first drain is read.
-                state.visit_gc2_post_custody_holds_v3(|row, book, records, contract| {
+                let mut released = |row, history: selected::Released<'_>| {
                     if self.is_consensus_exiting.load(Ordering::Acquire) {
                         return Err(io::ErrorKind::Interrupted.into());
                     }
                     if selected_history.is_none() {
                         selected_history = Some(selected::History::new(self, state)?);
                     }
-                    selected_history.as_mut().ok_or_else(|| invalid("missing Court payment cursor"))?
-                        .post_custody(state, row, book, records, contract, tip.daa_score)
+                    let cursor = selected_history.as_mut().ok_or_else(|| invalid("missing Court payment cursor"))?;
+                    cursor.post_custody(state, row, history, tip.daa_score)
+                };
+                state.visit_gc2_post_custody_holds_v3(|row, book, records, contract| {
+                    released(row, selected::Released::Published(book, records, contract))
                 })?;
+                // No Publish means no docket row. Reopen the selected miss
+                // and any material payments on the very same reverse walk.
+                let mut after = None;
+                loop {
+                    if self.is_consensus_exiting.load(Ordering::Acquire) {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    let next = state.visit_gc2_post_custody_unpublished_v3(after, |row, limits| {
+                        released(row, selected::Released::Unpublished(limits))
+                    })?;
+                    let Some(next) = next else { break };
+                    if after.is_some_and(|old| old >= next) {
+                        return Err(invalid("released Court claim cursor did not advance"));
+                    }
+                    after = Some(next);
+                }
                 if let Some(history) = selected_history { history.finish(state)?; }
                 return Ok(observed);
             };
