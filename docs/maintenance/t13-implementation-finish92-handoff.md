@@ -1879,3 +1879,29 @@ T13新規Genesis、仕様枝 `6261f0c428`。LLMarket `e6a0b3198a` からコー�
 ### 統合
 
 LLMarket Rust 17ファイル +1263/−139。Studio変更なし。Jの先行拘束検査とCの消込確認を共用し、UTXO種別、署名、DB、wire、残高台帳の追加なし。統合先LLMarket `e18e8117c3`、Studio `44faee8`、復旧枝 `84193b6da2` と仕様枝を含めた仮マージは競合なし。累積構文確認はLLMarket Rust 895（関数内断片1件を含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合版と同じ作業中のAGENTS.mdは対象外。[合成API](t13-recovery-closure-api.md)は予算予約不足で送信・採用・課金なし。型検査、ビルド、試験実行、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、実資金操作、配備、pushなし。
+
+<a id="handoff194"></a>
+## 第194回　J口の支払履歴と継続候補、提供者の原署名、復帰後の支払確認
+
+T13新規Genesis、仕様枝 `6261f0c428`。LLMarket `f390b4c62d` からコード `cb4ae0f1c6`、Studio `0a3d95b`。実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。新規回帰9件と[同一会期の全46項目](t13-recovery-closure-drill.md#funds194)は未実行。
+
+### R01・02・20〜25・30
+
+- `1b8a37b939 e6eafb2923`。復元時の未使用J候補を、通常登録の差分適用・巻戻しと同じ check_personal_registration で検査する。支払後に残る別候補は当初の契約、受取人、登録位置、当初の資本、残存する先行Rを照合し、現在の残高と区別する。回収済みの先行原本の代用にはしない。A・C・Jの既存の支払順再生では、消費済みの中間出力を含め正確に同じ継続出力の候補が未結合なら拒否する。旧契約のRなし、過去の回収済みR、別出力の競合案と区別する。
+- `pending_join_snapshot_reopens_the_signed_predecessor_and_preserves_competing_outputs`、`retired_join_competitor_uses_the_original_capital_after_another_partial_debit`、`an_exact_paid_output_cannot_be_pending_even_after_another_rotation`。既存の `retained_case_predecessor_rejects_another_contract_later_origin_or_refilled_coin` は先行と登録の取引IDを分け、同じIDを用いた拒否例を追加。
+- `cb4ae0f1c6`。閉鎖前の prior_payments で、全口共通の支払順からJごとの受付・固定保管の最大2件を取り出す。実際のSettlementと支出前の役務、拘束、未払、受領票、出力と外部手数料を確認し、登録済みR2の結合と次の支払前の状態を照合する。元の資本を維持し、終了時に既払分を引く。元額20から2を支払った後は、本人へ18を返す場合と後発の保管料1と返金17に分ける場合を確認する。回帰 `two_join_units_follow_global_service_ordinals_without_reset_or_wrap`、`retired_join_partial_preserves_capital_and_returns_only_the_unpaid_cursor`。
+- この照合で支払権は発生しない。RFC-0010 §11の新規Open・交代で署名する目録と直前役務・次ordinalの原本、専用の履行・閉鎖記録から通常のJ部分支出と全額精算を行う経路は未完。r1の空欄は流用しない。既存の手順・原期限・保留条件を継続する。
+
+### R09・10・13・14・26
+
+`feffb2ebcf`。Journal::finish と復元監査から、G14供給開始と経済公表で同一の提供者・Lease・供給開始点と両署名を照合。SDKの pageSources は両位置と収録元、取引ID、署名者位置を返す。現行のPublish・First・Nextから交代と全期間の履行や失権を推定しない。元の留保が続き、個別支払・返還は未完。回帰 `writer_reopens_the_same_signed_provider_at_supply_start_and_economic_publication`、`supplier_locations_keep_acceptance_and_contributor_distinct_at_a_tied_clock`、既存 `storage_reopen_requires_the_original_publication_and_held_first_after_release`、`writer_checks_the_signed_storage_split_before_posting_an_abandonment_refund`。
+
+### R05・17
+
+`c9add75a2a`。gc2_checkpoint_ready_v1 から check_published_prefix まで、復帰後も選択が動くたびに承認済みの支払履歴と選択中の未決を再確認。署名者の停止解除を自動化しない。別プロセスの発行許可との連動、全同期での再照合と独立した承認原本が残る。回帰 `recovered_writers_recheck_paid_points_and_only_still_selected_locks_after_reorg`、`a_changed_writer_cut_rechecks_pending_payouts_on_both_sides_of_a_fork`。
+
+### Walletと引継ぎ
+
+同じアドレスからの直接売却は既存実装を維持。maturity_candidate と maturity の check_capacity、install_market と永久LP再生の resolve_at_fill は元の受付版、Ticket、Final、登録受取先を使う。①は `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell`、Studioのposition-observation.test.tsを含め、自然受賞から内部購入、売却、払出しまでの実証を区別する。
+
+LLMarket Rust 18ファイル +1,145/−83。Studio変更なし。先行拘束、実出力、支払順の既存検査を共用。新しい資産台帳・署名形式・DB・wireなし。LLMarket統合先 `e18e8117c3`、Studio `44faee8`、復旧枝 `84193b6da2` と仕様枝を含む仮マージは競合なし。累積構文はLLMarket Rust 897（関数内断片1件を含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先と同じ作業中のAGENTS.mdは保全。[合成API](t13-recovery-closure-api.md)は予算予約不足で全8件未送信・採用なし。型検査、ビルド、実動、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、実資金操作、配備、pushなし。
