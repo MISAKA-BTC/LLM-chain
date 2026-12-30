@@ -220,21 +220,22 @@ pub(super) fn visit_holds<'a>(
     let mut remaining = 0u64;
     court::accepted::StorageOriginals::visit_assignments(book, records, at, |row| {
         let source = row.entry.start.source;
-        let balance = balances.get(&source).ok_or_else(invalid)?;
         if selected != Some(source) {
+            let balance = balances.get(&source).ok_or_else(invalid)?;
+            // visit_assignments emits positive rows only. Compare the
+            // entire roster once, including providers rounded to zero.
             if remaining != 0
+                || row.entry.supply_fault.is_some()
                 || balance.deposit()? != row.balance
                 || balance.refund != Some((row.entry.start.refund, row.release.fees.refund))
                 || balance.judgment != row.release.adjudicator.map(|to| (to, row.release.fees.adjudication))
                 || balance.delivery != row.release.delivery
+                || balance.storage != row.release.fees.storage
             {
                 return Err(invalid());
             }
             selected = Some(source);
             remaining = row.balance.held;
-        }
-        if balance.storage.get(&row.provider.recipient) != Some(&row.amount) {
-            return Err(invalid());
         }
         remaining = remaining.checked_sub(row.amount).ok_or_else(invalid)?;
         visit(row)

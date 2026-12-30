@@ -359,7 +359,21 @@ pub(super) fn pending(route: &Route, claim: Hash64) -> io::Result<bool> {
     if j.book.times.claim != claim || j.book.entries.len() < j.book.releases.len() {
         return Err(invalid());
     }
-    Ok(j.book.entries.len() != j.book.releases.len())
+    if j.book.entries.len() != j.book.releases.len() {
+        return Ok(true);
+    }
+    // A freed slot is not sufficient for the material owner to unlock.
+    // The same edge must have moved every old generation's balance into
+    // the signed refund, service credits and separate custody reserves.
+    // Read the selected docket alone: the early sweep may see a newer
+    // response than the mirrored supplier state.
+    if j.balances.len() != j.book.entries.len() || j.book.spent.len() != j.book.entries.len() {
+        return Err(invalid());
+    }
+    disburse::visit_holds(&j.book, &j.accepted, &j.balances, None, |_| Ok(()))?;
+    // Correctly segregated reserves survive material release. They are
+    // neither provider performance nor grounds for a second payer refund.
+    Ok(false)
 }
 
 /// Each original acceptance consumes an ingress unit even after the

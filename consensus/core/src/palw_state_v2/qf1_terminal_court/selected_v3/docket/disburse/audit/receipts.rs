@@ -387,6 +387,54 @@ mod tests {
         assert!(selected.check_price(&grant, &start).is_err());
     }
 
+    #[test]
+    fn material_unlock_requires_the_selected_provider_handoff_and_keeps_the_reserve() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        use crate::palw_state_v2::qf1_terminal_court::selected_v3::{release_hold, split_pending};
+        let h = Hash64::from_u64_word;
+        let (book, part, records) = reserved_filing();
+        let claim = book.times.claim;
+        let source = book.entries[&part.case].start.source;
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let mut held = |j: &Journal| {
+            let raw = borsh::to_vec(&borsh::to_vec(j).unwrap()).unwrap();
+            route.aux.insert((TABLE, key(DOCKET, claim)), raw);
+            release_hold(split_pending(&route, claim)).unwrap()
+        };
+        let open = journal(&book, &money::derive(&book).unwrap(), &records);
+        assert!(held(&open));
+        let mut closed = open.clone();
+        let ms = part.accepted.ms + 1;
+        assert!(ms < book.times.limits.lock_ms);
+        closed.finish(Observed { block: h(130), daa: 4, ms }).unwrap();
+        assert_eq!(closed.balances[&source].retained().unwrap(), 5);
+        assert!(!held(&closed));
+        // All of these variants have the same number of release receipts.
+        let mut missing = closed.clone();
+        missing.balances.remove(&source);
+        assert!(held(&missing));
+        let mut redirected = closed.clone();
+        redirected.balances.get_mut(&source).unwrap().refund.as_mut().unwrap().0 = h(131);
+        assert!(held(&redirected));
+        let mut switched = closed.clone();
+        let shares = &mut switched.balances.get_mut(&source).unwrap().storage;
+        let providers = &book.entries[&part.case].start.quote.providers;
+        *shares.get_mut(&providers[0].recipient).unwrap() -= 1;
+        *shares.get_mut(&providers[1].recipient).unwrap() += 1;
+        assert_eq!(switched.balances[&source].deposit().unwrap(), closed.balances[&source].deposit().unwrap());
+        assert!(held(&switched));
+        let mut incomplete = closed.clone();
+        assert_eq!(incomplete.balances.get_mut(&source).unwrap().storage.remove(&providers[2].recipient), Some(0));
+        assert!(held(&incomplete));
+        let mut detached = closed.clone();
+        detached.accepted.remove(0);
+        assert!(held(&detached));
+        // Restore, undo, then reselect the very same handoff.
+        assert!(!held(&closed));
+        assert!(held(&open));
+        assert!(!held(&closed));
+    }
+
     fn continuation(first: &Carrier, part: &Part) -> Carrier {
         let h = Hash64::from_u64_word;
         let mut next = first.clone();
