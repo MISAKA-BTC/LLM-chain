@@ -711,7 +711,11 @@ pub fn current_anchor(params: &Params) -> io::Result<Option<ManifestV1>> {
 }
 
 // Only the native reader which completed startup may publish an issuer.
-fn published(params: &Params, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+fn published(
+    params: &Params,
+    confirm: impl FnOnce() -> io::Result<()>,
+    observe: impl FnOnce(&Guard) -> io::Result<()>,
+) -> io::Result<()> {
     if let Some(guard) = guard(params)? {
         if !guard.is_held() {
             guard.seal_publication()?;
@@ -723,6 +727,7 @@ fn published(params: &Params, confirm: impl FnOnce() -> io::Result<()>) -> io::R
         // Active readers are published under the issuer marker lock.
         if guard.is_held() && !guard.published.load(Ordering::Acquire) {
             guard.prepare_stopped_reader();
+            observe(guard)?;
             guard.published.store(true, Ordering::Release);
         }
     }

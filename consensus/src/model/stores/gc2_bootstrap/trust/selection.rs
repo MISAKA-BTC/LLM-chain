@@ -16,7 +16,9 @@ use std::sync::{Arc, OnceLock, Weak};
 // never the DB or the worker itself. Both must come from the same cut.
 struct Installed<T> {
     processor: Weak<T>,
-    payments: Arc<review::VerifiedPayments>,
+    // A stopped reader observes subsequent canonical faults without
+    // publishing even an empty payment history to any writer.
+    payments: Option<Arc<review::VerifiedPayments>>,
 }
 
 pub(super) struct Owner<T>(OnceLock<Installed<T>>);
@@ -35,11 +37,19 @@ impl<T> std::fmt::Debug for Owner<T> {
 
 impl<T> Owner<T> {
     pub(super) fn bind(&self, active: &Arc<T>, payments: &Arc<review::VerifiedPayments>) -> io::Result<()> {
-        let installed = self.0.get_or_init(|| Installed { processor: Arc::downgrade(active), payments: payments.clone() });
+        self.install(active, Some(payments))
+    }
+
+    pub(super) fn bind_stopped(&self, active: &Arc<T>) -> io::Result<()> {
+        self.install(active, None)
+    }
+
+    fn install(&self, active: &Arc<T>, payments: Option<&Arc<review::VerifiedPayments>>) -> io::Result<()> {
+        let installed = self.0.get_or_init(|| Installed { processor: Arc::downgrade(active), payments: payments.cloned() });
         if !std::ptr::eq(installed.processor.as_ptr(), Arc::as_ptr(active)) {
             return Err(invalid("a different processor cannot inherit a published issuer"));
         }
-        if &installed.payments != payments {
+        if installed.payments.as_ref() != payments {
             return Err(invalid("published issuer cannot replace verified payout origins"));
         }
         Ok(())
@@ -53,7 +63,7 @@ impl<T> Owner<T> {
         self.0
             .get()
             .filter(|owner| owner.processor.strong_count() != 0)
-            .map(|owner| owner.payments.as_ref())
+            .and_then(|owner| owner.payments.as_deref())
             .ok_or_else(|| unavailable("missing selected writer payment history"))
     }
 
@@ -144,6 +154,27 @@ fn an_unpublished_or_staging_processor_cannot_withdraw_the_checked_owner() {
     drop(active);
     assert!(!binding.owns(&staged));
     assert!(binding.bind(&staged, &Arc::default()).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn a_stopped_processor_can_only_observe_its_own_selection_without_payment_authority() {
+    let binding = Owner::<u64>::default();
+    let active = Arc::new(7u64);
+    let staged = Arc::new(7u64);
+    binding.bind_stopped(&active).unwrap();
+    binding.bind_stopped(&active.clone()).unwrap();
+    assert!(binding.owns(&active));
+    assert!(!binding.owns(&staged));
+    assert!(binding.bind_stopped(&staged).is_err());
+    assert!(binding.payments().is_err());
+    assert!(binding.bind(&active, &Arc::default()).is_err());
+    assert!(binding.payments().is_err());
+
+    let incumbent = Owner::<u64>::default();
+    incumbent.bind(&active, &Arc::default()).unwrap();
+    assert!(incumbent.bind_stopped(&active).is_err());
+    assert!(incumbent.payments().is_ok());
 }
 
 #[cfg(test)]

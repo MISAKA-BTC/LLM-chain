@@ -3,7 +3,7 @@
 //! the consensus fault on another selection.
 #[cfg(test)]
 use super::super::Hash64;
-use super::super::{Inventory, ManifestV1};
+use super::super::{Inventory, ManifestV1, Ordering, review::Progress};
 use super::{File, Guard, compare, invalid, io, mounted, regular};
 use kaspa_consensus_core::palw_state_v2::Gc2FaultReceipt;
 
@@ -28,6 +28,26 @@ pub(in super::super) fn check_fault(pin: ManifestV1, name: &str, bytes: &[u8]) -
 }
 
 impl Guard {
+    // Recheck the physical publication after the factory revalidated
+    // the DB owner. An old read cannot complete a different intent or
+    // convert a changed selected cut into an additional custody loss.
+    pub(in super::super) fn reacquire_selected_fault(
+        &self,
+        receipt: Gc2FaultReceipt,
+        confirm: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        if !self.custody_stopped() || self.corrected.is_some() || self.published.load(Ordering::Acquire) {
+            return Err(invalid("fault reacquisition needs the unpublished stopped predecessor"));
+        }
+        confirm()?;
+        self.record_selected_fault(receipt).inspect_err(|_| {
+            self.reviewing(Progress::IncompleteOriginal);
+            self.custody_loss.store(true, Ordering::Release);
+        })?;
+        self.reviewing(Progress::ConsensusFault);
+        Ok(())
+    }
+
     // The virtual commit has already withdrawn both issuers. This save
     // must not wait for signing or history locks. A failed exclusive review
     // fence leaves the existing custody-loss latch set by the caller.
@@ -142,5 +162,52 @@ fn selected_fault_retains_each_original_through_a_conflict_and_a_later_fault_fre
     );
     for fault in [first, second] {
         assert_eq!(fs::read(evidence(fault)).unwrap(), borsh::to_vec(&(old, fault)).unwrap());
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn stopped_reopen_reacquires_only_the_selected_fault_matching_the_original_intent() {
+    use super::super::{fs, tests::local};
+    use super::Pending;
+    for partial in [false, true] {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let active = dir.path().canonicalize().unwrap();
+        let old = local(&active);
+        let pin = old.manifest;
+        old.seal(true).unwrap();
+        old.publish_companion().unwrap();
+        let rejected = ManifestV1 { expires_ms: pin.expires_ms + 1, ..pin };
+        old.stop_conflict(pin, rejected).unwrap();
+        let receipt = fault_fixture(pin, 81);
+        let name = format!("{FAULT}{}", receipt.accepting_block());
+        let bytes = borsh::to_vec(&(pin, receipt)).unwrap();
+        let pending = Pending::new(&active, &name, &[&bytes]).unwrap();
+        drop(pending.begin(&old, false).unwrap());
+        if partial {
+            fs::write(&pending.data, &bytes[..17]).unwrap();
+        }
+        drop(old);
+
+        let reopened = local(&active);
+        reopened.held.store(true, Ordering::Release);
+        reopened.prepare_stopped_reader();
+        assert!(reopened.reacquire_selected_fault(receipt, || Err(io::ErrorKind::WouldBlock.into())).is_err());
+        assert!(!reopened.custody_loss.load(Ordering::Acquire));
+        assert!(!pending.original.exists());
+        assert_eq!(pending.data.exists(), partial);
+        if partial {
+            assert_eq!(fs::read(&pending.data).unwrap(), &bytes[..17]);
+        }
+        assert_eq!(fs::read(&pending.intent).unwrap(), pending.digest);
+        reopened.reacquire_selected_fault(receipt, || Ok(())).unwrap();
+        assert_eq!(fs::read(&pending.original).unwrap(), bytes);
+        assert!(!pending.intent.exists() && !pending.data.exists());
+        assert!(active.join(format!("conflicting-manifest-{}", rejected.digest().unwrap())).exists());
+        assert!(!active.join("lost-custody-v1").exists());
+        assert!(reopened.is_held());
+        assert!(reopened.permit().is_err());
+        reopened.published.store(true, Ordering::Release);
+        assert!(reopened.reacquire_selected_fault(receipt, || panic!()).is_err());
     }
 }

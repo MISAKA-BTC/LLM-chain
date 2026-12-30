@@ -6,6 +6,7 @@ use super::*;
 use crate::model::stores::gc2_bootstrap::trust::CUSTODY;
 use crate::model::stores::gc2_bootstrap::trust::{self, Gc2Profile, HEAD, HEALTHY, Input, OBSERVED};
 use crate::model::stores::gc2_ledger::Gc2VirtualSidecarV2;
+use kaspa_consensus_core::palw_state_v2::Gc2FaultReceipt;
 use std::{collections::HashMap, io::Write, sync::Arc};
 
 mod history;
@@ -349,6 +350,36 @@ impl WriterCut {
     }
 }
 
+// An interrupted stop may have only its intent or a staging prefix.
+// Reacquire the original from the already installed native state, never
+// from a candidate or a peer. This observation grants no writer cut.
+fn stopped_fault(
+    old: &Guard,
+    params: &Params,
+    native: &crate::consensus::Consensus,
+) -> io::Result<Option<(WriterCut, Gc2FaultReceipt)>> {
+    let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
+    if profile.public_activation_id().is_some() || profile.id() != old.manifest.roots.policy {
+        return Err(invalid("stopped reader profile changed"));
+    }
+    let publication = observe_publication(native, |_| Ok(()))?;
+    let installed = native.virtual_processor.gc2_recovery_publication_v3(publication.tip, publication.generation, None)?;
+    let cut = WriterCut { publication, installed, recovered: old.archived.is_some() };
+    let mut seen = None;
+    native.palw_tb1_read_schedule_state(publication.tip, publication.tip, &mut |state| {
+        if seen.is_some() {
+            return Err(invalid("multiple stopped reader histories"));
+        }
+        cut.check_state(state.last_point().map(|p| p.block), palw_committed_state_root_v2(state, params))?;
+        state.check_gc2_configured_state(params).map_err(invalid)?;
+        seen = Some(state.gc2_consensus_fault_receipt(profile.id())?);
+        Ok(())
+    })?;
+    let Some(fault) = seen.ok_or_else(|| invalid("missing stopped reader history"))? else { return Ok(None) };
+    writer_prefix(old.manifest, installed.into(), |a, b| native.virtual_processor.gc2_recovery_ancestor_v3(a, b))?;
+    Ok(Some((cut, fault)))
+}
+
 // Never cache this across factory opens. A retry of a management write
 // must still refer to the very same native reader and selected history.
 #[must_use]
@@ -356,6 +387,7 @@ pub(crate) struct CheckedCut<'a> {
     params: &'a Params,
     native: &'a crate::consensus::Consensus,
     selected: Option<WriterCut>,
+    observed: Option<(WriterCut, Gc2FaultReceipt)>,
     payments: Arc<VerifiedPayments>,
 }
 
@@ -397,8 +429,12 @@ impl CheckedCut<'_> {
         if cut.recovered {
             return confirm_installation(self.native, cut.publication, cut.installed);
         }
-        // An ordinary reader has no authority to invoke the cold recovery
-        // verifier. Re-read its physical publication before issuing a lease.
+        self.confirm_installed(cut)
+    }
+
+    // Both an ordinary writer and a stopped observer must still own
+    // the same selected row, import epoch and physical installation.
+    fn confirm_installed(&self, cut: WriterCut) -> io::Result<()> {
         let publication = cut.publication;
         self.native.virtual_processor.gc2_recovery_publication_v3(publication.tip, publication.generation, Some(cut.installed))?;
         confirm_publication(publication, observe_publication(self.native, |_| Ok(()))?)
@@ -410,13 +446,30 @@ impl CheckedCut<'_> {
         self.confirm_with_custody(Guard::recheck_live_custody)?;
         // Publication already owns the companion gate and brackets this
         // callback with the same on-disk checks under the marker lock.
-        trust::published(self.params, || {
-            self.confirm_selection()?;
-            if let Some(owner) = trust::guard(self.params)? {
-                owner.selection.bind(&self.native.virtual_processor, &self.payments)?;
-            }
-            Ok(())
-        })
+        trust::published(
+            self.params,
+            || {
+                self.confirm_selection()?;
+                if let Some(owner) = trust::guard(self.params)? {
+                    owner.selection.bind(&self.native.virtual_processor, &self.payments)?;
+                }
+                Ok(())
+            },
+            |owner| {
+                // Keep the stopped reader able to observe subsequent commits
+                // without ever entering the selected writer or payment path.
+                if owner.corrected.is_some() || !owner.custody_stopped() {
+                    return Ok(());
+                }
+                owner.selection.bind_stopped(&self.native.virtual_processor)?;
+                if let Some((cut, receipt)) = self.observed
+                    && let Err(error) = owner.reacquire_selected_fault(receipt, || self.confirm_installed(cut))
+                {
+                    kaspa_core::warn!("[gc2-bootstrap] stopped reader fault original pending: {error}");
+                }
+                Ok(())
+            },
+        )
     }
 }
 
@@ -425,10 +478,17 @@ pub(crate) fn check_recovered_cut<'a>(
     native: &'a crate::consensus::Consensus,
     progress: &mut crate::model::stores::gc2_bootstrap::recovery::progress::Recorder<'_>,
 ) -> io::Result<CheckedCut<'a>> {
-    let mut checked = CheckedCut { params, native, selected: None, payments: Default::default() };
+    let mut checked = CheckedCut { params, native, selected: None, observed: None, payments: Default::default() };
     let Some(old) = trust::guard(params)? else { return Ok(checked) };
     if old.is_held() {
-        // Only the already stopped reader may open without a writer view.
+        // Keep diagnostics accessible if history has not been restored.
+        // Never attribute a corrected candidate's receipts to the old DB.
+        if old.custody_stopped() && old.corrected.is_none() && !old.published.load(std::sync::atomic::Ordering::Acquire) {
+            match stopped_fault(old, params, native) {
+                Ok(observed) => checked.observed = observed,
+                Err(error) => kaspa_core::warn!("[gc2-bootstrap] awaiting selected fault history: {error}"),
+            }
+        }
         return Ok(checked);
     }
     // Pin both representations once. A resource wait may replay a read,
