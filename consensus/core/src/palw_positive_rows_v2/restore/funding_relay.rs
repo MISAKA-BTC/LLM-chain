@@ -7,6 +7,64 @@ use crate::palw_positive_assignment_funds_v2::{
     relay_origin_precedes_v2, relay_registered_before_funding_v2,
 };
 use misaka_palw_positive_contract::assignment::{funding_relay::*, funding_relay_rows::*};
+// The registration writer installs authorization, then pending custody.
+// On both replay edges the first row is present at the second row's CAS.
+// Subsequent funding may only add the binding to that exact pending pair.
+#[inline(never)]
+pub(crate) fn check_replayed_custody_v2(
+    aux: &PositiveAuxRowsV2,
+    key: &[u8],
+    old: Option<&[u8]>,
+    new: &[u8],
+) -> Result<(), PositiveRowErrorV2> {
+    let mut reader = Reader { aux, report: PositiveRestoreReportV2::default() };
+    let NativeRowBody::FundingRelayCustody(mut custody) = reader.decode(key, new)? else {
+        return Err(PositiveRowErrorV2::WrongRowKind);
+    };
+    let NativeRowBody::FundingRelayAuthorization(auth) =
+        reader.required(NativeRowKey::FundingRelayAuthorization { funding: custody.funding_outpoint, purpose: custody.purpose })?
+    else {
+        return Err(PositiveRowErrorV2::WrongRowKind);
+    };
+    if let Some(previous) = old {
+        custody.check_pair(&auth)?;
+        let Some(binding) = custody.binding.take() else { return inconsistent() };
+        if !relay_registered_before_funding_v2(auth.origin, binding.origin)
+            || !crate::palw_positive_funding_relay_v2::canonical_equal(
+                &NativeRowValue::new(NativeRowBody::FundingRelayCustody(custody))?,
+                previous,
+            )
+        {
+            return inconsistent();
+        }
+        // In both directions Open's account is already installed. At
+        // BindResult only Use and Result precede custody. Case and its
+        // funding are the next two writes, checked in the forward span.
+        match auth.terms.target {
+            RelayTargetV2::InitialAssignment { .. } => reader.validate_initial_assignment_relay_binding(&auth, binding)?,
+            RelayTargetV2::InitialCase { result, .. } => {
+                let NativeRowBody::AssignmentUse(used) = reader.required(NativeRowKey::AssignmentUse(auth.terms.assignment))? else {
+                    return inconsistent();
+                };
+                let accepted = reader.result(result)?;
+                if used.origin != binding.origin
+                    || accepted.origin != binding.origin
+                    || used.result != result
+                    || used.case != accepted.result.case_id()
+                {
+                    return inconsistent();
+                }
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
+    if custody.binding.is_some() {
+        return inconsistent();
+    }
+    reader.registered_pair(&auth, &custody)
+}
+
 impl Reader<'_> {
     fn no_other_relay_purpose(&mut self, funding: NativeOutpoint, purpose: RelayFundingPurposeV2) -> Result<(), PositiveRowErrorV2> {
         for other in [RelayFundingPurposeV2::PosterA, RelayFundingPurposeV2::CaseC, RelayFundingPurposeV2::ProverJoin] {
@@ -35,7 +93,14 @@ impl Reader<'_> {
         else {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
-        crate::palw_positive_funding_relay_v2::verify_restored_funding_relay_v2(row, &custody)?;
+        self.registered_pair(row, &custody)
+    }
+    fn registered_pair(
+        &mut self,
+        row: &FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
+    ) -> Result<(), PositiveRowErrorV2> {
+        crate::palw_positive_funding_relay_v2::verify_restored_funding_relay_v2(row, custody)?;
         if matches!(row.terms.target, RelayTargetV2::Continuation { .. }) {
             crate::palw_positive_assignment_funds_v2::check_rotation_carriers_v2(&row.terms, row.origin)?;
         }

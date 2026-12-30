@@ -22,6 +22,7 @@ use misaka_palw_positive_contract::{
 mod assignment;
 pub(crate) use assignment::source::visit_assigned_sources_v2;
 mod funding_relay;
+pub(crate) use funding_relay::check_replayed_custody_v2;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Included, Unbounded};
 

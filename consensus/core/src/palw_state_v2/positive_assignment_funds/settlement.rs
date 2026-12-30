@@ -169,6 +169,12 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
         return Ok(());
     }
     match (key_kind(key)?, old) {
+        (NativeRowKey::FundingRelayCustody { .. }, _) => {
+            return crate::palw_positive_rows_v2::restore::check_replayed_custody_v2(aux, key, old, new.ok_or_else(mismatch)?)
+                .map_err(|_| {
+                    PalwStateV2Error::DeltaMismatch("funding relay registration or binding disagrees with selected custody")
+                });
+        }
         (NativeRowKey::Funding(_), Some(before)) => {
             return crate::palw_state_v2::positive_assignment_case::source::payments::cursor::replay(aux, key, before, new);
         }
@@ -630,6 +636,78 @@ pub(in crate::palw_state_v2) fn check_prefix(
     crate::palw_state_v2::positive_assignment_case::source::payments::check_prefix(parent, point, entries)
 }
 
+// A binding cannot stand alone at the end of an executed prefix. For
+// an initial C the actual coin and Case follow the binding, in contrast
+// to A where the account is already present at the custody CAS.
+#[inline(never)]
+fn binding_span(
+    point: PalwBlockContextV2,
+    key: &[u8],
+    new: &[u8],
+    suffix: &[PalwDeltaEntryV2],
+    poster_payment: bool,
+) -> Result<(), PalwStateV2Error> {
+    use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::{CaseC, PosterA, ProverJoin};
+    let NativeRowBody::FundingRelayCustody(c) = native(key, new)? else { return Err(mismatch()) };
+    let b = c.binding.ok_or_else(mismatch)?;
+    if b.origin.accepting_block.0 != point.block.as_bytes()
+        || b.origin.accepted_daa != point.daa_score
+        || b.origin.accepted_blue_score != point.blue_score
+        || b.origin.event_ordinal != 0
+    {
+        return Err(mismatch());
+    }
+    let fresh = |i: usize| {
+        let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: None, new: Some(value) }) = suffix.get(i)
+        else {
+            return Err(mismatch());
+        };
+        native(key, value)
+    };
+    match (c.purpose, b.predecessor) {
+        (PosterA, None) => {
+            let NativeRowBody::AssignmentJournalFrame(frame) = fresh(0)? else { return Err(mismatch()) };
+            let NativeRowBody::AssignmentJournalHead(head) = fresh(1)? else { return Err(mismatch()) };
+            if frame.header.kind != AssignmentJournalEventKindV2::Open
+                || frame.header.origin != b.origin
+                || frame.append_to(None, head.retention_until_daa).map_err(|_| mismatch())? != head
+            {
+                return Err(mismatch());
+            }
+        }
+        (CaseC, None) => {
+            let NativeRowBody::Case(case) = fresh(0)? else { return Err(mismatch()) };
+            let NativeRowBody::Funding(f) = fresh(1)? else { return Err(mismatch()) };
+            if case.last_event != b.origin
+                || case.reservation != b.reservation
+                || case.case != f.consent.case
+                || f.funding_origin != b.origin
+                || f.original_outpoint != b.original_funding
+                || f.current_outpoint != Some(c.funding_outpoint)
+                || f.last_settlement.is_some()
+                || f.consent.id().0 != b.original_contract
+            {
+                return Err(mismatch());
+            }
+        }
+        (PosterA | CaseC, Some(_)) => {
+            let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(_), new: Some(_) }) = suffix.first()
+            else {
+                return Err(mismatch());
+            };
+            match (c.purpose, key_kind(key)?) {
+                (PosterA, NativeRowKey::AssignmentFunding(_)) if poster_payment => {}
+                (CaseC, NativeRowKey::Funding(_)) => {}
+                _ => return Err(mismatch()),
+            }
+        }
+        // A J binding needs its own authenticated Join; neither an Open
+        // nor a Case payment may be interpreted as one.
+        (ProverJoin, _) => return Err(mismatch()),
+    }
+    Ok(())
+}
+
 fn visit_entries(
     point: PalwBlockContextV2,
     entries: &[PalwDeltaEntryV2],
@@ -639,6 +717,7 @@ fn visit_entries(
     let mut pending = None;
     // Both accounts use the same op12. A transaction cannot consume
     // two accounts, even when they have independent journal heads.
+    let mut registration = None;
     let mut prior_ordinal = None;
     let mut observe = |origin: AcceptedOrigin| {
         if origin.event_ordinal != 0
@@ -662,31 +741,30 @@ fn visit_entries(
             continue;
         }
         match key_kind(key)? {
+            // The raw owner writes exactly two adjacent rows for each
+            // registration. Never expose half a pair at a prefix boundary.
+            NativeRowKey::FundingRelayAuthorization { funding, purpose } => {
+                let (None, Some(bytes)) = (old, new) else { return Err(mismatch()) };
+                let NativeRowBody::FundingRelayAuthorization(auth) = native(key, bytes)? else { return Err(mismatch()) };
+                observe(auth.origin)?;
+                if registration.replace((i.checked_add(1).ok_or_else(mismatch)?, funding, purpose)).is_some() {
+                    return Err(mismatch());
+                }
+            }
+            NativeRowKey::FundingRelayCustody { funding, purpose } if old.is_none() => {
+                if new.is_none() || registration.take() != Some((i, funding, purpose)) {
+                    return Err(mismatch());
+                }
+            }
+            NativeRowKey::FundingRelayCustody { .. } if new.is_none() => return Err(mismatch()),
             NativeRowKey::AssignmentSettlement { .. } => {
                 if old.is_some() || new.is_none() || pending.is_some() {
                     return Err(mismatch());
                 }
                 start.get_or_insert(i);
             }
-            NativeRowKey::FundingRelayCustody {
-                purpose: misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA,
-                ..
-            } if old.is_some() && new.is_some() => {
-                // Initial binding follows the Open. A successor instead
-                // ends the op12 rows immediately before the funding write.
-                let NativeRowBody::FundingRelayCustody(c) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
-                    return Err(mismatch());
-                };
-                if c.binding.is_some_and(|b| b.predecessor.is_some()) {
-                    let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key: next, old: Some(_), new: Some(_) }) =
-                        entries.get(i + 1)
-                    else {
-                        return Err(mismatch());
-                    };
-                    if start.is_none() || !matches!(key_kind(next)?, NativeRowKey::AssignmentFunding(_)) {
-                        return Err(mismatch());
-                    }
-                }
+            NativeRowKey::FundingRelayCustody { .. } => {
+                binding_span(point, key, new.as_deref().ok_or_else(mismatch)?, &entries[i + 1..], start.is_some())?;
             }
             NativeRowKey::Funding(_) if old.is_some() => {
                 let NativeRowBody::Funding(after) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
@@ -791,7 +869,7 @@ fn visit_entries(
             _ => {}
         }
     }
-    if start.is_some() || pending.is_some() {
+    if registration.is_some() || start.is_some() || pending.is_some() {
         return Err(mismatch());
     }
     Ok(())

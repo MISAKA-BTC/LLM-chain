@@ -321,3 +321,90 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     orphan.entries.truncate(1);
     assert!(check_delta(&orphan).is_err());
 }
+
+// The forward adjacency check is independent of the signature and
+// account checks at the real CAS. Exercise both literal writer orders.
+#[test]
+fn initial_relay_cannot_outlive_a_cut_through_open_or_bind_result() {
+    use misaka_palw_positive_contract::assignment::{
+        funding_relay::RelayFundingPurposeV2::{CaseC, PosterA},
+        funding_relay_rows::{FundingRelayBindingV2, FundingRelayCustodyRowV2},
+    };
+    let check = |purpose, funding, contract, reservation: AcceptedMaterial, suffix: [PalwDeltaEntryV2; 2]| {
+        let at = reservation.origin;
+        let earlier = AcceptedOrigin {
+            accepting_block: NativeHash64([75; 64]),
+            carrier_transaction: NativeHash64([76; 64]),
+            accepted_blue_score: at.accepted_blue_score - 1,
+            ..at
+        };
+        let material = AcceptedMaterial { origin: earlier, digest: Digest([55; 64]) };
+        let pending = FundingRelayCustodyRowV2 {
+            funding_outpoint: funding,
+            purpose,
+            terms: Digest([45; 64]),
+            relay_signature: [4; misaka_palw_positive_contract::identity::SIGNATURE_BYTES],
+            material,
+            reservation: material,
+            retention_until_daa: 500,
+            binding: None,
+        };
+        let mut bound = pending.clone();
+        bound.binding = Some(FundingRelayBindingV2 {
+            origin: at,
+            original_funding: funding,
+            predecessor: None,
+            original_contract: contract,
+            reservation,
+        });
+        let entry = write(Some(NativeRowBody::FundingRelayCustody(pending)), NativeRowBody::FundingRelayCustody(bound));
+        let point = PalwBlockContextV2 {
+            block: Hash64::from_bytes(at.accepting_block.0),
+            daa_score: at.accepted_daa,
+            blue_score: at.accepted_blue_score,
+            subsidy: 0,
+        };
+        let mut delta = PalwStateDeltaV2 { point, entries: vec![entry] };
+        assert!(check_delta(&delta).is_err());
+        delta.entries.push(suffix[0].clone());
+        assert!(check_delta(&delta).is_err());
+        delta.entries.push(suffix[1].clone());
+        check_delta(&delta).unwrap();
+        delta.entries.swap(1, 2);
+        assert!(check_delta(&delta).is_err());
+        delta.entries.swap(1, 2);
+        delta.point.block = Hash64::from_u64_word(222);
+        assert!(check_delta(&delta).is_err());
+    };
+    let (a, f, ..) = journal_fixture();
+    use misaka_palw_positive_contract::assignment::open_material::{AssignmentOpenLimitsV2, encode_assignment_open_v2};
+    let payload =
+        encode_assignment_open_v2(&[1; 17], &[2, 0, 1, 0, 8, 7], [&[7; 32], &[8; 15]], AssignmentOpenLimitsV2::within_payload(1024))
+            .unwrap();
+    let frame = assignment_frame_v2(a.id(), 0, Digest([0; 64]), AssignmentJournalEventKindV2::Open, a.origin, &payload, 1024).unwrap();
+    let head = frame.append_to(None, a.bundle.terms.reserve_until_daa).unwrap();
+    check(
+        PosterA,
+        f.original_outpoint,
+        a.bundle.id(),
+        a.reservation,
+        [write(None, NativeRowBody::AssignmentJournalFrame(frame)), write(None, NativeRowBody::AssignmentJournalHead(head))],
+    );
+    let (_, _, mut case, mut funds, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+    funds.funding_origin.event_ordinal = 0;
+    funds.last_settlement = None;
+    case.reservation.origin = funds.funding_origin;
+    case.last_event = funds.funding_origin;
+    case.status = misaka_palw_positive_contract::messages::ClaimStatus::ResultCommitted;
+    case.miner_data = misaka_palw_positive_contract::messages::MinerDataStatus::NotRequested;
+    case.witness_status = misaka_palw_positive_contract::messages::WitnessStatus::Building;
+    case.positive_witness = None;
+    case.usage = Default::default();
+    check(
+        CaseC,
+        funds.original_outpoint,
+        funds.consent.id().0,
+        case.reservation,
+        [write(None, NativeRowBody::Case(case)), write(None, NativeRowBody::Funding(funds))],
+    );
+}

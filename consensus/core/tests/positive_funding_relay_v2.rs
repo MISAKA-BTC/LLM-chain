@@ -2,6 +2,7 @@
 //! acceptance, metadata burn, custody, a future output or payment entitlement.
 use kaspa_consensus_core::{
     Hash64,
+    palw_kernel_route_v1::{PalwKernelRouteStateV1 as Route, palw_kernel_route_policy_v1},
     palw_native_resource_v1::{NativeSnapshotResourceLimitsV1, arm_native_logical_limits_v1},
     palw_positive_funding_relay_v2::*,
     palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2,
@@ -233,13 +234,7 @@ fn structural_restore_requires_complete_same_material_and_one_purpose_per_outpoi
     );
 }
 
-#[test]
-fn served_relay_rechecks_both_signatures_even_when_all_material_links_and_roots_agree() {
-    use kaspa_consensus_core::{
-        palw_kernel_route_v1::{PalwKernelRouteStateV1 as Route, palw_kernel_route_policy_v1},
-        palw_positive_rows_v2::PositiveRowErrorV2,
-    };
-    let (body, payer) = fixture();
+fn relay_route(body: &FundingRelayRegistrationBodyV2, payer: [u8; PUBKEY_BYTES]) -> (Route, AcceptedOrigin) {
     let origin = AcceptedOrigin {
         accepting_block: NativeHash64([55; 64]),
         carrier_block: NativeHash64([56; 64]),
@@ -249,29 +244,35 @@ fn served_relay_rechecks_both_signatures_even_when_all_material_links_and_roots_
         accepted_daa: 50,
         accepted_blue_score: 50,
     };
-    let build = |body: &FundingRelayRegistrationBodyV2| {
-        let (fees, physical, policy) = metadata_preimages();
-        let fee = fees.registration_quote(&policy, &physical, &body.terms, origin.accepted_daa).unwrap().fee;
-        let (auth, custody) = FundingRelayAuthorizationRowV2::registration_rows(
-            body,
-            payer,
-            origin,
-            policy,
-            fees,
-            physical,
-            FundingRelayCarrierFeesV2::new(fee, 0, fee, 0).unwrap(),
-        )
-        .unwrap();
-        // Recreate every dependent digest, reservation and metadata charge.
-        custody.check_pair(&auth).unwrap();
-        let mut route =
-            Route::new(palw_kernel_route_policy_v1(Hash64::from_u64_word(61), Hash64::from_u64_word(62)), None, Default::default());
-        for value in [NativeRowBody::FundingRelayAuthorization(auth), NativeRowBody::FundingRelayCustody(custody)] {
-            let row = NativeRowValue::new(value).unwrap();
-            route.aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
-        }
-        route
-    };
+
+    let (fees, physical, policy) = metadata_preimages();
+    let fee = fees.registration_quote(&policy, &physical, &body.terms, origin.accepted_daa).unwrap().fee;
+    let (auth, custody) = FundingRelayAuthorizationRowV2::registration_rows(
+        body,
+        payer,
+        origin,
+        policy,
+        fees,
+        physical,
+        FundingRelayCarrierFeesV2::new(fee, 0, fee, 0).unwrap(),
+    )
+    .unwrap();
+    // Recreate every dependent digest, reservation and metadata charge.
+    custody.check_pair(&auth).unwrap();
+    let mut route =
+        Route::new(palw_kernel_route_policy_v1(Hash64::from_u64_word(61), Hash64::from_u64_word(62)), None, Default::default());
+    for value in [NativeRowBody::FundingRelayAuthorization(auth), NativeRowBody::FundingRelayCustody(custody)] {
+        let row = NativeRowValue::new(value).unwrap();
+        route.aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
+    }
+    (route, origin)
+}
+
+#[test]
+fn served_relay_rechecks_both_signatures_even_when_all_material_links_and_roots_agree() {
+    use kaspa_consensus_core::palw_positive_rows_v2::PositiveRowErrorV2;
+    let (body, payer) = fixture();
+    let build = |body: &FundingRelayRegistrationBodyV2| relay_route(body, payer).0;
     let serve = |route: &Route| {
         Route::from_served_rows_v1(
             &borsh::to_vec(&route.header).unwrap(),
@@ -315,6 +316,61 @@ fn served_relay_rechecks_both_signatures_even_when_all_material_links_and_roots_
     }
     // A failed page cannot poison a retry with the original selected pair.
     assert_eq!(serve(&route).unwrap().aux, recovered.aux);
+}
+
+#[test]
+fn relay_delta_restores_the_same_pair_and_never_installs_an_orphan_or_resigned_image() {
+    use kaspa_consensus_core::palw_state_v2::{
+        PalwBlockContextV2, PalwChainStateV2, PalwDeltaEntryV2 as Entry, PalwStateCarriageV2 as Carriage, PalwStateDeltaV2 as Delta,
+        PalwStateParamsV2, apply_delta_v2, revert_delta_v2,
+    };
+    let (mut body, payer) = fixture();
+    let (mut route, origin) = relay_route(&body, payer);
+    let point = PalwBlockContextV2 {
+        block: Hash64::from_bytes(origin.accepting_block.0),
+        daa_score: origin.accepted_daa,
+        blue_score: origin.accepted_blue_score,
+        subsidy: 0,
+    };
+    let delta = |route: &Route| {
+        let mut entries: Vec<_> = route
+            .aux
+            .iter()
+            .map(|((t, k), v)| Entry::KernelRouteRow { table: *t, key: k.clone(), old: None, new: Some(v.clone()) })
+            .collect();
+        assert_eq!(entries.len(), 2);
+        entries.push(Entry::LastPoint { old: None, new: Some(point) });
+        Delta { point, entries }
+    };
+    let accepted = delta(&route);
+    let selected = route.aux_root();
+    route.aux.clear();
+    let params = PalwStateParamsV2::new(500, 1, 1, 1, 1, 1, Hash64::from_u64_word(5), 2, 1000, 1, 1, 1).unwrap();
+    let mut base = Carriage::from_state(&PalwChainStateV2::genesis());
+    base.kernel_route = Some(route);
+    let parent = base.into_state(&params, None).unwrap();
+    let child = apply_delta_v2(&parent, &accepted, &params).unwrap();
+    assert_eq!(child.kernel_route_state_v1().unwrap().aux_root(), selected);
+    let restarted = Carriage::from_state(&child).into_state(&params, Some(child.state_root())).unwrap();
+    let undone = revert_delta_v2(&restarted, &accepted, &params).unwrap();
+    assert_eq!(undone.state_root(), parent.state_root());
+    assert_eq!(apply_delta_v2(&undone, &accepted, &params).unwrap().state_root(), child.state_root());
+    for index in 0..2 {
+        let mut truncated = accepted.clone();
+        truncated.entries.remove(index);
+        assert!(apply_delta_v2(&parent, &truncated, &params).is_err());
+        assert!(revert_delta_v2(&child, &truncated, &params).is_err());
+    }
+    let mut reordered = accepted.clone();
+    reordered.entries.swap(0, 1);
+    assert!(apply_delta_v2(&parent, &reordered, &params).is_err());
+    let mut displaced = accepted.clone();
+    displaced.point.blue_score += 1;
+    assert!(apply_delta_v2(&parent, &displaced, &params).is_err());
+    body.relay_signature[0] ^= 1;
+    let (other, _) = relay_route(&body, payer);
+    assert!(apply_delta_v2(&parent, &delta(&other), &params).is_err());
+    assert_eq!(restarted.state_root(), child.state_root());
 }
 
 fn metadata_preimages() -> (FundingRelayFeeScheduleV2, FundingRelayPhysicalProfileV2, FundingRelayPolicyV2) {
