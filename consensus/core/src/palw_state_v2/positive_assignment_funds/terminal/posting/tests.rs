@@ -155,6 +155,29 @@ fn check_poster_archive(
     let live = record::Posted::from_live_prefix(slot.clone(), boundary, root, start).unwrap();
     let cold = record::Posted::from_checkpoint(slot.clone(), boundary, interval.end as u64).unwrap();
     let forward = record::Posted::from_accepted(slot.clone(), account, &carrier, &delta).unwrap();
+    // The same native prefix must seed a private writer for both sorts of
+    // recovery. It may not inherit the tip or copy unrelated block entries.
+    let params = params();
+    let rules =
+        PalwOrderedReplayRulesV1 { unavailable_abstains: true, capability_bound: true, uncertified_weightless: true, da_court: true };
+    let extras = PalwTransitionExtrasV1::default();
+    let heap = crate::palw_native_resource_v1::native_delta_replay_requests_v1(prefix, &delta).unwrap().checked_mul(2).unwrap();
+    let expected = &entries[interval.clone()];
+    for original in [&forward, &cold] {
+        let spend = record::Spend { carrier: &carrier, delta: &delta, original };
+        assert!(archive::replay_builder(&spend, &params, rules, &extras, heap - 1).is_err());
+        let mut replay = archive::replay_builder(&spend, &params, rules, &extras, heap).unwrap();
+        assert_eq!(&replay.state, prefix);
+        assert!(replay.entries.is_empty());
+        let changes = account.changes(&replay.state, slot).unwrap();
+        changes.write_verified(&mut replay, slot, expected, |s| s != prefix).unwrap();
+        assert_eq!(replay.entries.as_slice(), expected);
+        assert_eq!(carrier.prefix_state().unwrap(), prefix);
+        assert!(changes.write_verified(&mut replay, slot, expected, |_| true).is_err());
+        changes.undo(&mut replay, slot, expected).unwrap();
+        assert_eq!(&replay.state, prefix);
+        assert_eq!(carrier.prefix_state().unwrap(), prefix);
+    }
     assert_eq!(borsh::to_vec(&live).unwrap(), borsh::to_vec(&cold).unwrap());
     assert_eq!(borsh::to_vec(&cold).unwrap(), borsh::to_vec(&forward).unwrap());
     assert!(record::Posted::from_live_prefix(slot.clone(), boundary, root, start + 1).is_none());

@@ -145,7 +145,7 @@ enum NativeArchiveBoundaryV2<'a> {
     Case(AssignmentCaseBoundaryV2, CaseJournalRecordView<'a>),
     // A sealed request may retain the very same delta used by this loader.
     // No journal opcode or empty receipt dispatches to this branch.
-    Full(AssignmentControlBoundaryV2, &'a mut Option<NativeStateDeltaV1>, Option<NativeAssignmentIbdPrefixV2<'a>>),
+    Full(AssignmentControlBoundaryV2, &'a mut Option<NativeStateDeltaV1>, Option<NativeAssignmentIbdPrefixV2<'a>>, u64),
     Tfp1Original(Tfp1OriginalHistoryBoundaryV1),
 }
 impl NativeArchiveBoundaryV2<'_> {
@@ -457,6 +457,19 @@ fn charge_terminal_projection_v2(limits: &mut TerminalLimits, held: u64, scan: u
     charge_archive_work_v2(&mut limits.work, scan)?;
     limits.heap = heap;
     Ok(())
+}
+
+// Cold reopen locates each debit once. Replay and Detach then each
+// locate it for this and every later slot. Each location costs three
+// scans. Charge both writer directions before taking ownership.
+fn terminal_debit_passes_v2(index: usize, count: usize) -> Result<u64, NativeAssignmentArchiveErrorV2> {
+    count
+        .checked_sub(index)
+        .filter(|n| *n != 0)
+        .and_then(|n| u64::try_from(n).ok())
+        .and_then(|n| n.checked_mul(2 * 3))
+        .and_then(|n| n.checked_add(3 + 2 * ARCHIVE_WORK_PER_DELTA_BYTE_V2))
+        .ok_or(NativeAssignmentArchiveErrorV2::Unavailable("full debit replay work exceeds archive bound"))
 }
 
 // Keep the original forward replay charge when reusing the accepting
@@ -1656,7 +1669,12 @@ impl VirtualStateProcessor {
             let accepted = self.load_positive_accepted_carriage_v2(
                 parent,
                 state,
-                NativeArchiveBoundaryV2::Full(boundary, &mut original, ibd.map(|p| p[i].prefix(boundary)).transpose()?),
+                NativeArchiveBoundaryV2::Full(
+                    boundary,
+                    &mut original,
+                    ibd.map(|p| p[i].prefix(boundary)).transpose()?,
+                    terminal_debit_passes_v2(i, count)?,
+                ),
                 heap,
                 work,
             )?;
@@ -1668,9 +1686,16 @@ impl VirtualStateProcessor {
         // Failed reconciliation drops all staged leases. The already
         // performed archive work is still charged.
         let left = remaining_heap.checked_sub(available_heap - heap).ok_or(E::Unavailable("full archive lease accounting"))?;
+        let params = self.palw_state_params_v2.as_ref().ok_or(E::Unavailable("native state parameters"))?;
+        let rules_at = |daa| kaspa_consensus_core::palw_state_v2::PalwOrderedReplayRulesV1 {
+            unavailable_abstains: self.palw_unavailable_abstains_at(daa),
+            capability_bound: self.palw_capability_bound_at(daa),
+            uncertified_weightless: self.palw_uncertified_weightless_at(daa),
+            da_court: self.palw_da_court_at(daa),
+        };
         let pending = history
-            .install_native_originals_v2(parent, state, records, lease)
-            .ok_or(E::Invalid("full debit differs from the selected closure"))?;
+            .install_native_originals_v2(parent, state, records, lease, params, rules_at, heap)
+            .map_err(|e| debit_fault_v2(e, "full debit differs from the selected closure or rollback"))?;
         *remaining_heap = left;
         Ok(pending)
     }
@@ -1759,7 +1784,7 @@ impl VirtualStateProcessor {
         let replay_heap =
             maximum_heap.checked_sub(retained_heap).ok_or(E::Unavailable("retained original inputs exhaust the archive heap cap"))?;
         let forward = match &boundary {
-            NativeArchiveBoundaryV2::Full(_, _, prefix) => *prefix,
+            NativeArchiveBoundaryV2::Full(_, _, prefix, _) => *prefix,
             _ => None,
         };
         let mut restored = None;
@@ -1858,7 +1883,7 @@ impl VirtualStateProcessor {
                 b.check_archived_case_debit_v2((&prefix, current_state), &delta, *record, tx, &populated.entries)
                     .map_err(|e| debit_fault_v2(e, "retained Case debit differs from original Full carrier"))?;
             }
-            NativeArchiveBoundaryV2::Full(..) => charge_debit(3)?,
+            NativeArchiveBoundaryV2::Full(_, _, _, passes) => charge_debit(*passes)?,
             _ => {}
         }
         // Assignment/Case callers only need the executed prefix. TFO3 also
@@ -1890,7 +1915,7 @@ impl VirtualStateProcessor {
             NativeAssignedCaseBackingErrorV2::NativeResource(r) => E::Resource(r),
             _ => E::Invalid("actual prefix owner mismatch"),
         })?;
-        if let NativeArchiveBoundaryV2::Full(_, slot, _) = boundary {
+        if let NativeArchiveBoundaryV2::Full(_, slot, ..) = boundary {
             if slot.is_some() {
                 return Err(E::Invalid("original full debit already occupied"));
             }
@@ -2702,6 +2727,22 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod archive_fault_tests {
     use super::*;
+
+    #[test]
+    fn terminal_replay_charges_earlier_debits_again_before_installing_later_slots() {
+        let last = terminal_debit_passes_v2(1, 2).unwrap();
+        let first = terminal_debit_passes_v2(0, 2).unwrap();
+        assert_eq!(last, terminal_debit_passes_v2(0, 1).unwrap());
+        assert_eq!(first, last + 6);
+        assert!(terminal_debit_passes_v2(2, 2).is_err());
+        assert!(terminal_debit_passes_v2(0, 0).is_err());
+        #[cfg(target_pointer_width = "64")]
+        assert!(terminal_debit_passes_v2(0, usize::MAX).is_err());
+        let mut budget = 10 * (first + last) - 1;
+        charge_archive_work_v2(&mut budget, 10 * first).unwrap();
+        assert!(charge_archive_work_v2(&mut budget, 10 * last).is_err());
+        assert_eq!(budget, 10 * last - 1);
+    }
 
     #[test]
     fn terminal_projection_and_replay_never_refill_a_smaller_caller_budget() {

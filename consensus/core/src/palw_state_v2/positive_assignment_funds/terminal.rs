@@ -848,13 +848,6 @@ impl History<'_> {
         let replay = self.reconcile(selected, source, Request::Restore)?;
         (&replay.closure == closure).then_some(record::Recovered { closure: replay.closure, spends, pending: replay.pending })
     }
-
-    // Verify completed slots independently of any new transaction. In
-    // particular, the last debit must still be checked on restore and undo.
-    fn restore_prefix(&self, selected: &PalwChainStateV2, saved: &record::Recovered<'_>, paid: usize) -> Option<usize> {
-        let replay = self.reconcile(selected, record::Source::Cached(saved.spends.get(..paid)?), Request::Restore)?;
-        (replay.closure == saved.closure && replay.pending == saved.pending_after(paid)?).then_some(replay.pending)
-    }
 }
 
 // The versioned writer, rollback and forward replay consume a retained
@@ -897,24 +890,26 @@ impl NativeAssignmentFullHistoryV2<'_> {
         Ok(posted)
     }
 
-    /// Reapply exactly the next full slot to the restored pre-event
-    /// builder. Both its literal delta and the independently reopened
-    /// selected history must agree before publishing any index or row.
-    pub(super) fn redo_payment(
+    /// Replay in a private builder seeded from the executed prefix. Its
+    /// entries start at the authenticated event boundary, never at block
+    /// zero. Borrow the accepting delta instead of copying its whole prefix.
+    fn redo_payment(
         &self,
         builder: &mut TransitionBuilder<'_>,
-        selected: &PalwChainStateV2,
+        saved: &record::Recovered<'_>,
+        index: usize,
     ) -> Result<(), PalwStateV2Error> {
         let missing = || refused("terminal redo differs from the retained payment or selected prefix");
-        let (history, saved) = self.retained(selected).ok_or_else(missing)?;
-        let root = builder.native_reservation.state_root_v2(&builder.state).map_err(PalwStateV2Error::NativeResource)?;
-        let index =
-            record::next_debit(saved.spends.iter().map(|s| &s.original.boundary), root, builder.entries.len()).ok_or_else(missing)?;
+        let history = &self.history;
         let next = saved.spends.get(index).ok_or_else(missing)?;
         let paid = index.checked_add(1).ok_or_else(missing)?;
         let pending = saved.pending_after(paid).ok_or_else(missing)?;
         let before = next.carrier.prefix_state().map_err(|_| missing())?;
-        if root != before.state_root() {
+        if !builder.entries.is_empty()
+            || &builder.state != before
+            || record::next_debit(saved.spends.iter().map(|s| &s.original.boundary), before.state_root(), next.original.interval.start)
+                != Some(index)
+        {
             return Err(missing());
         }
         let checked = history
@@ -923,26 +918,28 @@ impl NativeAssignmentFullHistoryV2<'_> {
         let (slot, changes) = checked.payment.ok_or_else(missing)?;
         let range = changes.locate(&slot, next.delta).ok_or_else(missing)?;
         next.check(&slot, &range).ok_or_else(missing)?;
-        if checked.closure != saved.closure
-            || checked.pending.checked_sub(1) != Some(pending)
-            || builder.entries.as_slice() != next.delta.entries.get(..range.start).ok_or_else(missing)?
-        {
+        if checked.closure != saved.closure || checked.pending.checked_sub(1) != Some(pending) || range != next.original.interval {
             return Err(missing());
         }
         let entries = next.delta.entries.get(range).ok_or_else(missing)?;
-        changes.write_verified(builder, &slot, entries, |state| history.restore_prefix(state, &saved, paid) == Some(pending))
+        // Detach independently reopens the complete paid image, including
+        // this last payment, before its first inverse write. Do not run the
+        // same closure and signature checks twice on that identical image.
+        changes.write_verified(builder, &slot, entries, |state| state != before)?;
+        self.undo_payment(builder, saved, index)
     }
 
     /// Remove only the final full-spend slot. Recover the forward
     /// interval from the original native block. Earlier slots must
     /// remain valid on the recovered prefix.
-    pub(super) fn undo_payment(
+    fn undo_payment(
         &self,
         builder: &mut TransitionBuilder<'_>,
-        selected: &PalwChainStateV2,
+        saved: &record::Recovered<'_>,
+        expected_index: usize,
     ) -> Result<(), PalwStateV2Error> {
         let missing = || refused("terminal undo does not recover the selected predecessor");
-        let (history, saved) = self.retained(selected).ok_or_else(missing)?;
+        let history = &self.history;
         let replay = history.reconcile(&builder.state, record::Source::Cached(&saved.spends), Request::Detach).ok_or_else(missing)?;
         let paid = saved.closure.capacity().checked_sub(replay.pending).ok_or_else(missing)?;
         if replay.closure != saved.closure || saved.pending_after(paid) != Some(replay.pending) {
@@ -955,12 +952,17 @@ impl NativeAssignmentFullHistoryV2<'_> {
         // interval and pre-event root against the same retained carrier.
         // Changes::undo checks the inverse against each forward entry.
         let entries = last.delta.entries.get(last.original.interval.clone()).ok_or_else(missing)?;
-        let expected = Hash64::from_bytes(last.original.boundary.pre_event_root.0);
+        if index != expected_index || builder.entries.as_slice() != entries {
+            return Err(missing());
+        }
+        let expected = last.carrier.prefix_state().map_err(|_| missing())?;
         let pending = replay.pending.checked_add(1).ok_or_else(missing)?;
         let checkpoint = builder.try_checkpoint()?;
         let result = (|| {
             changes.undo(builder, &slot, entries)?;
-            if builder.state.state_root() != expected || history.restore_prefix(&builder.state, &saved, index) != Some(pending) {
+            // Replay already validated this entire predecessor, including
+            // earlier slots. Compare the state and its indexes, not only a root.
+            if &builder.state != expected || saved.pending_after(index) != Some(pending) {
                 return Err(missing());
             }
             Ok(())
@@ -1220,7 +1222,15 @@ impl History<'_> {
             template.verify(&signature).ok()?;
         }
         let frozen = batch::Frozen { payments, issued, ordinals, worker: provider };
-        let closure = record::Closure::capture(row.admission_material, rooted.journal, case_record, window, &accounts, &frozen)?;
+        let closure = record::Closure::capture(
+            row.admission_material,
+            rooted.journal,
+            case_record,
+            window,
+            &accounts,
+            &frozen,
+            &self.phase.fixed,
+        )?;
         closure.check_terminal_plan(&plan)?;
         inspect(closed, &completed, candidate, frozen, closure)
     }

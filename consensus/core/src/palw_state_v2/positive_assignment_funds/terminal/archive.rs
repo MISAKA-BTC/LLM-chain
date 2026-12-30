@@ -268,19 +268,35 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
 
     /// Installation is all-or-nothing. Even a fully paid inventory must
     /// still recover its last payment and the exact selected prefix.
+    #[allow(clippy::too_many_arguments)]
     pub fn install_native_originals_v2(
         &mut self,
         parent: BlockHash,
         selected: &PalwChainStateV2,
         records: Vec<(NativeAcceptedCaseCarriageV2, NativeStateDeltaV1)>,
         index: NativeDemandLeaseV1,
-    ) -> Option<usize> {
+        params: &PalwStateParamsV2,
+        rules_at: impl Fn(u64) -> PalwOrderedReplayRulesV1,
+        heap: u64,
+    ) -> Result<usize, PalwStateV2Error> {
+        let missing = || refused("terminal originals differ from the selected closure");
         if self.loaded.is_some() || !self.selected(parent, selected) {
-            return None;
+            return Err(missing());
         }
-        let pending = self.reopen(selected, &records)?.pending;
+        let saved = self.reopen(selected, &records).ok_or_else(missing)?;
+        // Use the exact pre-event image for each transaction. In particular,
+        // a later payment may follow unrelated writes in the same block.
+        // Drop the trial owner on every exit, including a late undo failure.
+        let extras = PalwTransitionExtrasV1::default();
+        for (i, spend) in saved.spends.iter().enumerate() {
+            let rules = rules_at(spend.delta.point.daa_score);
+            let mut builder = replay_builder(spend, params, rules, &extras, heap)?;
+            self.redo_payment(&mut builder, &saved, i)?;
+        }
+        let pending = saved.pending;
+        drop(saved);
         self.loaded = Some(Originals { records, _index: index });
-        Some(pending)
+        Ok(pending)
     }
 
     pub(super) fn retained(&self, selected: &PalwChainStateV2) -> Option<(&History<'_>, record::Recovered<'_>)> {
@@ -289,4 +305,40 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
         }
         Some((&self.history, self.reopen(selected, &self.loaded.as_ref()?.records)?))
     }
+}
+
+// The first state and both writer checkpoints can coexist with the
+// retained prefixes. The original native replay quote covers two state
+// generations and the complete delta. Keep two such quotes for both
+// directions, reusing the scratch allowance only after dropping a slot.
+pub(super) fn replay_builder<'a>(
+    spend: &record::Spend<'_>,
+    params: &'a PalwStateParamsV2,
+    rules: PalwOrderedReplayRulesV1,
+    extras: &'a PalwTransitionExtrasV1,
+    heap: u64,
+) -> Result<TransitionBuilder<'a>, PalwStateV2Error> {
+    use crate::palw_native_resource_v1::{NativeTransitionReservationV1, native_delta_replay_requests_v1};
+    let prefix = spend.carrier.prefix_state().map_err(refused)?;
+    let quote = native_delta_replay_requests_v1(prefix, spend.delta).map_err(PalwStateV2Error::NativeResource)?;
+    if quote == 0 || quote > heap / 2 {
+        return Err(PalwStateV2Error::NativeResource(
+            crate::palw_native_resource_v1::NativeCoverageV1::unsupported::<PalwChainStateV2>(
+                "full debit replay",
+                "terminal redo and undo exceed the remaining archive heap",
+            ),
+        ));
+    }
+    let (copy, owner) =
+        NativeTransitionReservationV1::copy_parent_with_pending_owner_v1(prefix).map_err(PalwStateV2Error::NativeResource)?;
+    Ok(TransitionBuilder::from_native_parts_v1(
+        copy,
+        owner,
+        params,
+        rules.unavailable_abstains,
+        rules.capability_bound,
+        rules.uncertified_weightless,
+        rules.da_court,
+        extras,
+    ))
 }
