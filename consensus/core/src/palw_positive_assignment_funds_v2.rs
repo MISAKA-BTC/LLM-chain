@@ -362,6 +362,7 @@ pub(crate) fn check_join_owner_v2(
         || !assignment_tx_precedes_v2(assignment.origin, role.origin)
         || join.case.is_some_and(|(case, result)| assignment.status != (AssignmentStatusV2::Consumed { case, result }))
         || join.max_attempts > assignment.prover_consent.max_attempts.min(assignment.source_consent.budget.witness_attempts)
+        || funds.liability_floor != funds.capital.remaining
         || funds.consent != *join
         || funds.payer_key != role.key
         || funds.payer_signature != role.signature
@@ -532,6 +533,12 @@ impl SelectedFundingV2 {
         through: Through,
     ) -> Result<NativeRowBody, AssignmentFundsErrorV2> {
         let row = NativeRowValue::decode(key, bytes)?;
+        if through != Through::Case
+            && let NativeRowBody::AssignmentFunding(funds) = &row.body
+            && !poster_floors_match_v2(funds)
+        {
+            return Err(AssignmentFundsErrorV2::Conservation);
+        }
         // A current coin still belongs to its original op13, including
         // after retirement. Never relabel a detached account by whatever
         // bond happens to be active at the tip. Native admission and
@@ -1079,6 +1086,13 @@ pub fn poster_funding_coin_matches_v2(row: &AssignmentFundingRow, current: Trans
             )
         })
 }
+// Open reserves both legs in full. Each debit can lower either floor
+// only by the amount actually removed from that leg. Shape validation
+// supplies the converse bound. Earned fees have their own receipt history.
+pub(crate) fn poster_floors_match_v2(funds: &AssignmentFundingRow) -> bool {
+    funds.worker_reserve == funds.worker.remaining && funds.liability_floor == funds.capital.remaining
+}
+
 pub(crate) fn point(point: TransactionOutpoint) -> NativeOutpoint {
     NativeOutpoint { transaction: NativeHash64(point.transaction_id.as_bytes()), index: point.index }
 }

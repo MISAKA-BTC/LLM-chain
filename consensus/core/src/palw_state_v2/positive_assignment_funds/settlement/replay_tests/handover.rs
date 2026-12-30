@@ -191,6 +191,40 @@ fn edit(rows: &mut PositiveAuxRowsV2, key: NativeRowKey, change: impl FnOnce(&mu
 }
 
 #[test]
+fn restore_and_selected_locks_reject_lower_floors_without_a_corresponding_debit() {
+    use crate::palw_positive_assignment_funds_v2::SelectedFundingV2;
+    let (mut rows, a, prior, head) = open();
+    for entry in handover(&a, &prior, head, 31) {
+        let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new: Some(after) } = entry else { panic!() };
+        assert_eq!(rows.insert((table, key), after), old);
+    }
+    validate_positive_aux_restore_v2(&rows).unwrap();
+    let mut state = parent(rows.clone());
+    SelectedFundingV2::read(&state).unwrap();
+    let poster = NativeRowKey::AssignmentFunding(a.id());
+    let prover = NativeOutpoint { transaction: NativeHash64([81; 64]), index: 1 };
+    let join = NativeRowKey::AssignmentProverFunding { assignment: a.id(), prover };
+    for (key, worker) in [(poster, true), (poster, false), (join, false)] {
+        let mut changed = rows.clone();
+        edit(&mut changed, key, |row| match row {
+            Body::AssignmentFunding(f) if worker => f.worker_reserve -= 1,
+            Body::AssignmentFunding(f) => f.liability_floor -= 1,
+            Body::AssignmentProverFunding(f) => f.liability_floor -= 1,
+            _ => panic!(),
+        });
+        assert!(validate_positive_aux_restore_v2(&changed).is_err());
+        state.kernel_route.as_mut().unwrap().aux = changed;
+        assert!(SelectedFundingV2::read(&state).is_err());
+        if key == poster {
+            assert!(PositiveRowsV2::new(&state).assignment(a.id()).is_err());
+        }
+    }
+    state.kernel_route.as_mut().unwrap().aux = rows;
+    SelectedFundingV2::read(&state).unwrap();
+    PositiveRowsV2::new(&state).assignment(a.id()).unwrap();
+}
+
+#[test]
 fn restore_authenticates_each_role_once_and_checks_both_funding_copies() {
     let (mut rows, a, prior, head) = open();
     let check = |rows: &PositiveAuxRowsV2| validate_positive_aux_restore_v2(rows).map(|r| r.signature_checks);

@@ -234,6 +234,7 @@ impl PositiveRowsV2<'_> {
         assignment.validate_shape()?;
         funding.validate_shape()?;
         if funding.authorization != assignment.bundle.funding
+            || !crate::palw_positive_assignment_funds_v2::poster_floors_match_v2(&funding)
             || funding.funding_origin != assignment.origin
             || journal.retention_until_daa < assignment.bundle.terms.reserve_until_daa
         {

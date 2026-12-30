@@ -527,6 +527,7 @@ impl Reader<'_> {
     pub(super) fn validate_assignment_funding_row(&mut self, row: &AssignmentFundingRow) -> Result<(), PositiveRowErrorV2> {
         let a = self.assignment(row.assignment)?;
         if row.authorization != a.bundle.funding
+            || !crate::palw_positive_assignment_funds_v2::poster_floors_match_v2(row)
             || row.funding_origin != a.origin
             || row.worker.initial != a.bundle.terms.worker_reward
             || row.reservation != a.reservation
