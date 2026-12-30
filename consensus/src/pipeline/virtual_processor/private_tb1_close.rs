@@ -51,7 +51,7 @@ pub(super) struct SelectedReleaseBatch {
     batch_daa: u64,
 }
 
-struct CloseHistory<'a>(&'a VirtualStateProcessor, Option<&'a PalwChainStateV2>);
+pub(super) struct CloseHistory<'a>(pub(super) &'a VirtualStateProcessor, pub(super) Option<&'a PalwChainStateV2>);
 
 fn history_store_error(block: Hash64, error: kaspa_database::prelude::StoreError, missing: ConsensusError) -> ConsensusError {
     match error {

@@ -18,6 +18,8 @@ use crate::{
 use sha3::{Digest, Sha3_512};
 use std::{collections::HashSet, io};
 
+pub mod budget;
+pub mod duty;
 mod history;
 pub use history::selected_parent;
 
@@ -56,7 +58,7 @@ fn invoice(
     daa: u64,
     maturity: u64,
     mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
-) -> io::Result<Hash64> {
+) -> io::Result<Vec<(Hash64, u64)>> {
     let mut used = HashSet::new();
     let mut fees = Vec::new();
     for tx in txs {
@@ -84,7 +86,7 @@ fn invoice(
     if fees.is_empty() {
         return Err(invalid());
     }
-    digest(b"MISAKA/TB1/carriage/fees/v1", &fees)
+    Ok(fees)
 }
 
 /// Selected contract terms from native owners, never deserialized from a packet.
@@ -101,6 +103,8 @@ pub struct Scope<'a> {
 /// hash includes timestamp, state, GC2 order and the full transaction root.
 pub struct Candidate {
     statement: Statement,
+    authority: Authority,
+    charge: budget::Charge,
     position: Hash64,
     rules: Rules,
     transactions: Vec<Hash64>,
@@ -137,7 +141,9 @@ pub fn projected_control(
         || header.palw_state_root != root
         || transactions.len() < 2
         || !transactions[0].is_coinbase()
-        || !transactions[0].outputs.is_empty()
+        // The ordinary coinbase verifier still renders inherited payouts.
+        // A control block has zero own subsidy and cannot append a payout.
+        || !transactions[0].id_is_current()
         || crate::merkle::calc_hash_merkle_root(transactions.iter()) != header.hash_merkle_root
     {
         return Err(invalid());
@@ -152,7 +158,6 @@ pub fn projected_control(
 pub fn prepare(
     params: &Params,
     state: &PalwChainStateV2,
-    scope: &Scope<'_>,
     history: &dyn crate::api::ConsensusApi,
     header: &Header,
     transactions: &[Transaction],
@@ -161,13 +166,13 @@ pub fn prepare(
     carriage_genesis::check(params)?;
     let rules = params.palw_tb1_carriage.ok_or_else(invalid)?;
     let config = Config::selected(params)?;
+    let duty = duty::derive(params, state, history, header, transactions, &mut lookup)?;
+    let scope = duty.scope();
     let parent = scope.parent;
     let point = state.last_point().ok_or_else(invalid)?;
     let network = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-    let (stage, row) = projected_control(params, state, header, transactions)?;
-    if *parent != selected_parent(params, state, history)?
-        || stage != scope.stage
-        || header.palw_state_root != parent.state_root
+    let row = &duty.original;
+    if header.palw_state_root != parent.state_root
         || (point.block, point.daa_score) != (parent.block, parent.daa)
         || scope.stage.carriage_stage() != scope.authority.kind
         || parent.network != network
@@ -181,98 +186,49 @@ pub fn prepare(
         return Err(invalid());
     }
     let txs = &transactions[1..];
-    check_duty(params, state, scope, header.timestamp, &mut lookup)?;
+    let fees = invoice(txs, header.daa_score, params.coinbase_spend_maturity(), &mut lookup)?;
+    let charge = budget::check(params, state, &scope, header, txs, row, &fees, history, &mut lookup)?;
     let template = template(header);
     let original = Original {
         purpose: row.carriage_purpose(),
         round: row.round,
         id: digest(b"MISAKA/TB1/carriage/candidate/v1", &(row.id, row.transaction, template))?,
-        fees: invoice(txs, header.daa_score, params.coinbase_spend_maturity(), lookup)?,
+        fees: digest(b"MISAKA/TB1/carriage/fees/v1", &(fees, charge))?,
         reservation: scope.reservation,
         deadline_ms: scope.deadline_ms,
         deadline_daa: scope.deadline_daa,
     };
     let statement = carriage::prepare(&rules, parent, scope.authority, &original, header.timestamp)?;
-    Ok(Candidate { statement, position: row.id, rules, template, transactions: txs.iter().map(Transaction::id).collect() })
-}
-
-/// Check against the selected roster. A packet cannot name four new keys,
-/// extend a mandate or reallocate a stopped signer's turn.
-fn check_duty(
-    params: &Params,
-    state: &PalwChainStateV2,
-    scope: &Scope<'_>,
-    stamp: u64,
-    mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
-) -> io::Result<()> {
-    use crate::palw_fast_final600::ConsensusTimeMs;
-    use crate::palw_state_v2::{palw_bond_may_take_work_v2, palw_operator_id_v2};
-    let config = Config::selected(params)?;
-    let auth = scope.authority;
-    let rules = params.palw_tb1_carriage.ok_or_else(invalid)?;
-    let mut mask = 0u8;
-    let mut calendar_end =
-        rules.origin_ms.checked_add(rules.slot_limit.checked_mul(rules.interval_ms).ok_or_else(invalid)?).ok_or_else(invalid)?;
-    let (authority, term, until) = match scope.stage {
-        payload::Stage::Genesis | payload::Stage::FirstLease { .. } => {
-            let seats = config.resolve(params)?;
-            for (i, seat) in seats.iter().enumerate() {
-                if palw_operator_id_v2(&auth.keys[i]) != seat.operator {
-                    return Err(invalid());
-                }
-                let bond = state.bond(&seat.bond).ok_or_else(invalid)?;
-                if bond.operator_id == seat.operator
-                    && palw_bond_may_take_work_v2(bond, config.exposure_sompi)
-                    && lookup(&seat.bond.0).is_some_and(|entry| entry.amount >= bond.collateral)
-                {
-                    mask |= 1 << i;
-                }
-            }
-            let assignment = config.selected_assignment(params, scope.parent.network, &seats)?;
-            if scope.stage == payload::Stage::Genesis {
-                if auth.first_slot != 0 {
-                    return Err(invalid());
-                }
-                (config.id(), assignment, config.start_until_exclusive)
-            } else {
-                let start = state.tb1_common_direct_start()?.ok_or_else(invalid)?;
-                if start.assignment != assignment || scope.reservation != start.reservations {
-                    return Err(invalid());
-                }
-                (start.authority, assignment, start.service_until_exclusive)
-            }
-        }
-        payload::Stage::Cycle { lease, .. } => {
-            let row = state.fast_cycle_lease(lease)?.ok_or_else(invalid)?;
-            if row.closed() || scope.reservation != row.lease.capacity_reservation {
-                return Err(invalid());
-            }
-            for (i, (owner, _)) in row.seats.iter().enumerate() {
-                if palw_operator_id_v2(&auth.keys[i]) != *owner {
-                    return Err(invalid());
-                }
-                if state.fast_cycle_service_backed(lease, i, ConsensusTimeMs(stamp), |p| lookup(p).map(|u| u.amount))? {
-                    mask |= 1 << i;
-                }
-            }
-            calendar_end = calendar_end.min(row.lease.coverage_until_ms);
-            (lease, row.lease.role_assignment, row.lease.original_service_until_exclusive_daa)
-        }
-        // A successor needs its own selected mandate, never a copy of the
-        // initial four public keys. No recovery grant is inferred here.
-        _ => return Err(invalid()),
-    };
-    if auth.active_mask != mask
-        || (auth.id, auth.term) != (authority, term)
-        || scope.deadline_ms > calendar_end
-        || scope.deadline_daa > until
-    {
-        return Err(invalid());
-    }
-    Ok(())
+    Ok(Candidate {
+        statement,
+        position: row.id,
+        authority: duty.authority,
+        charge,
+        rules,
+        template,
+        transactions: txs.iter().map(Transaction::id).collect(),
+    })
 }
 
 impl Candidate {
+    /// A peer cannot replace the original body, the time, or the parent
+    /// after the local full template projection produced this candidate.
+    pub fn matches_unsigned(&self, header: &Header, transactions: &[Transaction]) -> bool {
+        header.palw_commitment.is_empty()
+            && header.hash == crate::hashing::header::hash(header)
+            && template(header) == self.template
+            && transactions.first().is_some_and(Transaction::is_coinbase)
+            && transactions.iter().all(Transaction::id_is_current)
+            && transactions[1..].iter().map(Transaction::id).eq(self.transactions.iter().copied())
+            && crate::merkle::calc_hash_merkle_root(transactions.iter()) == header.hash_merkle_root
+    }
+
+    pub fn authority(&self) -> &Authority {
+        &self.authority
+    }
+    pub fn charge(&self) -> &budget::Charge {
+        &self.charge
+    }
     pub fn statement(&self) -> &Statement {
         &self.statement
     }
@@ -300,6 +256,35 @@ impl Candidate {
         decode(&signed.palw_commitment)?;
         signed.try_finalize().map_err(|_| invalid())?;
         Ok(signed)
+    }
+
+    /// Full bodies only. This permits entry into ordinary validation, never
+    /// selection or consumption without the actual GC2 fold.
+    pub fn verify_ingress(&self, params: &Params, header: &Header) -> io::Result<()> {
+        if template(header) != self.template || params.palw_tb1_carriage != Some(self.rules) {
+            return Err(invalid());
+        }
+        let profile = params.isolated_gc2_profile_at(header.daa_score).ok_or_else(invalid)?;
+        PinnedGc2Header::read(profile, header, header.hash).map_err(|_| invalid())?;
+        self.authenticate(&self.authority, &decode(&header.palw_commitment)?)?;
+        Ok(())
+    }
+
+    /// Use only the native accepted-link reader, including after restart.
+    pub fn restore(&self, params: &Params, header: &Header, link: Gc2AcceptedLink) -> io::Result<Pending> {
+        let profile = params.isolated_gc2_profile_at(header.daa_score).ok_or_else(invalid)?;
+        if template(header) != self.template
+            || params.palw_tb1_carriage != Some(self.rules)
+            || link.block() != header.hash
+            || link.parent() != self.statement.parent.block
+            || link.profile() != profile.id()
+            || link.parent_palw_commitment() != self.statement.parent.state_root
+        {
+            return Err(invalid());
+        }
+        PinnedGc2Header::read(profile, header, header.hash).map_err(|_| invalid())?;
+        let verified = self.authenticate(&self.authority, &decode(&header.palw_commitment)?)?;
+        Ok(Pending { verified, link, position: self.position, transactions: self.transactions.clone() })
     }
 
     /// The receiver rebuilds Candidate from its own selected state before
@@ -340,24 +325,47 @@ impl Pending {
         let profile = params.isolated_gc2_profile_at(child.daa_score).ok_or_else(invalid)?;
         let link =
             PinnedGc2Header::read(profile, child, child.hash).and_then(|h| h.bind_accepted_fold(fold)).map_err(|_| invalid())?;
+        self.accepted_link(child, link, fold.acceptance)
+    }
+
+    pub fn accepted_link(
+        &self,
+        child: &Header,
+        link: Gc2AcceptedLink,
+        acceptance: &[crate::acceptance_data::MergesetBlockAcceptanceData],
+    ) -> io::Result<&Verified> {
         if link.profile() != self.link.profile()
+            || link.block() != child.hash
+            || crate::hashing::header::hash(child) != child.hash
             || link.parent() != self.link.block()
             || child.daa_score >= self.verified.statement().original.deadline_daa
         {
             return Err(invalid());
         }
-        let mut matches = fold.acceptance.iter().filter(|a| a.block_hash == self.link.block());
-        let row = matches.next().ok_or_else(invalid)?;
-        if matches.next().is_some()
-            || !self.transactions.iter().enumerate().all(|(i, id)| {
-                row.accepted_transactions.iter().filter(|t| t.transaction_id == *id && t.index_within_block as usize == i + 1).count()
-                    == 1
-            })
-        {
-            return Err(invalid());
-        }
+        exact_consumption(self.link.block(), &self.transactions, acceptance)?;
         Ok(&self.verified)
     }
+}
+
+fn exact_consumption(
+    block: Hash64,
+    txs: &[Hash64],
+    acceptance: &[crate::acceptance_data::MergesetBlockAcceptanceData],
+) -> io::Result<()> {
+    let mut matches = acceptance.iter().filter(|a| a.block_hash == block);
+    let row = matches.next().ok_or_else(invalid)?;
+    if matches.next().is_some()
+        || txs.is_empty()
+        || !txs.iter().enumerate().all(|(i, id)| {
+            let mut assigned = row.accepted_transactions.iter().filter(|t| t.index_within_block as usize == i + 1);
+            assigned.next().is_some_and(|t| t.transaction_id == *id)
+                && assigned.next().is_none()
+                && acceptance.iter().flat_map(|r| &r.accepted_transactions).filter(|t| t.transaction_id == *id).count() == 1
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -368,6 +376,27 @@ mod tests {
         subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
         tx::{ScriptPublicKey, TransactionInput, TransactionOutput},
     };
+
+    #[test]
+    fn selection_requires_exactly_one_accepted_debit_and_disclosure() {
+        use crate::acceptance_data::{AcceptedTxEntry, MergesetBlockAcceptanceData};
+        let h = Hash64::from_u64_word;
+        let row = |block: u64, ids: &[u64]| MergesetBlockAcceptanceData {
+            block_hash: h(block),
+            accepted_transactions: ids
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| AcceptedTxEntry { transaction_id: h(id), index_within_block: i as u32 + 1 })
+                .collect(),
+        };
+        let test = |rows: &[_]| exact_consumption(h(1), &[h(2), h(3)], rows);
+        assert!(test(&[row(1, &[2, 3])]).is_ok());
+        assert!(test(&[row(1, &[2])]).is_err());
+        assert!(test(&[row(1, &[3, 2])]).is_err());
+        assert!(test(&[row(1, &[2, 3]), row(4, &[3])]).is_err());
+        assert!(test(&[row(4, &[2, 3])]).is_err());
+        assert!(test(&[row(1, &[2, 3]), row(1, &[])]).is_err());
+    }
 
     #[test]
     fn exact_width_and_order_even_before_signature_verification() {

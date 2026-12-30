@@ -579,6 +579,18 @@ pub trait ConsensusApi: Send + Sync {
         )))
     }
 
+    /// Exact occurrence in this node's selected history, never a submission ACK.
+    fn palw_tb1_selected_control(&self, _tip: Hash64, _child: Hash64) -> std::io::Result<Option<serde_json::Value>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Re-evaluate an unsigned control proposal locally before voting.
+    fn project_tb1_carriage_v1(
+        &self, _template: BlockTemplate, _budget: &mut crate::block::PalwTemplateProjectionBudgetV1,
+    ) -> Result<(BlockTemplate, crate::palw_tb1::carriage_block::Candidate), RuleError> {
+        Err(RuleError::InvalidGc2Header("control projection unavailable".into()))
+    }
+
     /// Project the ordinary full fold of one actual signed candidate. A
     /// changed root is returned explicitly for normal work regeneration.
     fn project_palw_signed_template_v1(

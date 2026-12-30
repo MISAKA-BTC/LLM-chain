@@ -28,14 +28,21 @@ STAGES = ('registration', 'start', 'lease', *ROLE, *PHASES, 'jointReady', *JOB)
 
 
 def initial_supply(native, plan=None):
-    """Necessary bound for W10 before any paid Final, independent of a simulated timeline.
+    """Necessary bound for W10/W11 before any paid Final, independent of a simulated timeline.
 
     The regular producer can win draws, but no such wins are reserved at
     Genesis. Count only the recovery path here. Its phase, burst cooldown,
     signatures and stable confirmations can reduce this optimistic bound.
     """
     data = native.get('directSupply')
-    require(type(data) is dict and data.get('market1') is True
+    capacity = None
+    if 'tb1CarriageRulesId' in native:
+        from . import direct_carriage
+        capacity = direct_carriage.profile_bounds(native)
+        if 'directSupply' not in native and capacity['available']:
+            return dict(windows={},capacity=capacity,sufficient=False,marketPositions=0,
+                        unreservedDrawsCredited=0,reason='no adopted native W11 supply')
+    require(type(data) is dict and (data.get('market1') is True or capacity is not None and data.get('market1') is False)
             and data.get('roundCarriesPosition') is False
             and ('carriage' in data)==('tb1CarriageRulesId' in native), 'missing or unsupported native TB1 supply')
     recovery = data['recovery']
@@ -60,7 +67,7 @@ def initial_supply(native, plan=None):
     result = dict(windows=windows, intervalMs=recovery['interval_ms'], marketPositions=0,
                   unreservedDrawsCredited=0, sufficient=all(w['additionalPositions']==0 for w in windows.values()))
     if 'carriage' in data:
-        from . import direct_carriage
+        result['capacity'] = capacity
         result['carriage'] = direct_carriage.diagnostic(native,plan)
         # Neither the slot count nor retrospective measurements authorize a
         # new admission. The active native supply reader is required first.
@@ -74,6 +81,18 @@ def require_supply(native, plan=None):
                         if w['additionalPositions'])
     if 'carriage' in supply:
         missing += ', no authenticated prospective TB1 control and ordinary supply'
+    if 'capacity' in supply:
+        capacity = supply['capacity']
+        if capacity['available']:
+            t = capacity['transient']
+            missing += (f", transient Mass requires SCHEDULE >= {t['scheduleMinimum']} "
+                        f"and <= {t['scheduleMaximum']} (deficit {t['deficit']})")
+            if capacity['listing']['selected'] is True:
+                missing += f", listing stock deficit >= {capacity['listing']['minimumDeficit']} bytes"
+        else:
+            missing += ', '+capacity['reason']
+    if not supply['windows']:
+        missing = supply['reason']+missing
     require(supply['sufficient'], 'uncovered pre-Final selected positions: '+missing)
 
 

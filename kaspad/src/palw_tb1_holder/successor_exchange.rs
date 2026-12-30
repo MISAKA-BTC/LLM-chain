@@ -210,7 +210,22 @@ impl AdditionalSuccessor {
     }
 }
 
+// The bootstrap listener is restricted to carriage frames until the
+// regular Holder has its ordinary startup authorizations.
+pub(super) struct Early {
+    _listener: ingress::Listener,
+}
+
+impl Early {
+    pub(super) fn bind(listen: SocketAddr, rx: super::carriage_signing::wire::Rx) -> io::Result<Self> {
+        let listener = ingress::Listener::start(TcpListener::bind(listen)?, None, None, rx.wake.clone(), false)?;
+        listener.carriage.set(rx).map_err(|_| io::Error::other("TB1 carriage channel already mounted"))?;
+        Ok(Self { _listener: listener })
+    }
+}
+
 pub(super) struct Exchange {
+    pub(super) carriage: Option<super::carriage_signing::Session>,
     settings: Settings,
     fees: Option<funding::Fees>,
     // A reconnect notice is valid only on this same selected view. Keep
@@ -293,6 +308,36 @@ fn allows_fee_extension(params: &Params) -> bool {
 }
 
 impl Exchange {
+    pub(super) fn carriage_routes(root: &Path, params: &Params, seat: usize) -> io::Result<[SocketAddr; 4]> {
+        let (settings, listen) = Self::read_settings(root, params)?.ok_or(io::ErrorKind::NotFound)?;
+        let config = kaspa_consensus_core::palw_tb1::direct::Config::selected(params)?;
+        let local = config.seats.get(seat).ok_or(io::ErrorKind::InvalidData)?.keys[0];
+        settings.check_enrollment_routes(local)?;
+        let Settings::Follow(p) = settings else { return Err(io::ErrorKind::PermissionDenied.into()) };
+        if !p.require_enrollment_tcp || p.endpoints.get(&local) != Some(&listen) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut peers = [listen; 4];
+        for (i, spec) in config.seats.iter().enumerate() {
+            peers[i] = *p.endpoints.get(&spec.keys[0]).ok_or(io::ErrorKind::NotFound)?;
+        }
+        check_peers(&peers)?;
+        Ok(peers)
+    }
+
+    pub(super) fn carriage_root(&self) -> &Path { &self.root }
+    pub(super) fn ordinary_waiting(&self) -> bool { self.listener.waiting() }
+
+    pub(super) fn attach_carriage(&mut self, session: super::carriage_signing::Session) -> io::Result<()> {
+        let Settings::Follow(p) = &self.settings else { return Err(io::ErrorKind::PermissionDenied.into()) };
+        if p.listen != session.rx.listen() || !session.rx.routes_match(&p.endpoints) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.listener.carriage.set(session.rx.clone()).map_err(|_| io::Error::other("TB1 carriage channel already mounted"))?;
+        self.carriage = Some(session);
+        Ok(())
+    }
+
     fn read_settings(root: &Path, params: &Params) -> io::Result<Option<(Settings, SocketAddr)>> {
         let file = match OpenOptions::new()
             .read(true)
@@ -409,7 +454,8 @@ impl Exchange {
             new_payload_admission: false,
             fees,
             root: root.into(),
-            listener: ingress::Listener::start(listener, push_policy, limits, dial_ready.clone(), recover_channels)?,
+            carriage: None,
+            listener: ingress::Listener::start(listener, Some(push_policy), limits, dial_ready.clone(), recover_channels)?,
             openings: Default::default(),
             current_assignment: None,
             edge_outbox: Vec::new(),

@@ -865,6 +865,9 @@ impl Consensus {
         ));
 
         // Ensure the relations stores are initialized
+        if config.params.palw_tb1_carriage.is_some() {
+            header_processor.attach_control_reader(&virtual_processor);
+        }
         header_processor.init();
         // Ensure that some pruning point is registered
         virtual_processor.init();
@@ -2128,6 +2131,21 @@ impl ConsensusApi for Consensus {
         sign: &mut dyn FnMut(&mut kaspa_consensus_core::header::Header),
     ) -> Result<BlockTemplate, RuleError> {
         self.virtual_processor.finalize_palw_receipt_template_v3(template, sign)
+    }
+
+    fn palw_tb1_selected_control(&self, tip: BlockHash, child: BlockHash) -> std::io::Result<Option<serde_json::Value>> {
+        let scope = self.material_scope(tip)?;
+        let result = self.virtual_processor.selected_tb1_control(tip, child);
+        if scope != self.material_scope(tip)? {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        result
+    }
+
+    fn project_tb1_carriage_v1(
+        &self, template: BlockTemplate, budget: &mut kaspa_consensus_core::block::PalwTemplateProjectionBudgetV1,
+    ) -> Result<(BlockTemplate, kaspa_consensus_core::palw_tb1::carriage_block::Candidate), RuleError> {
+        self.virtual_processor.project_tb1_carriage_v1(template, budget)
     }
 
     fn project_palw_signed_template_v1(

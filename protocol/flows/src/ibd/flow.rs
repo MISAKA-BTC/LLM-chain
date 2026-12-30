@@ -59,6 +59,8 @@ use tokio::{sync::broadcast, time::sleep};
 use super::compact_headers::compact_headers;
 use super::gc2_bootstrap::{Checkpoint, Fence as Gc2BootstrapFence};
 use super::{HeadersChunk, IBD_BATCH_SIZE, PruningPointUtxosetChunkStream, order::ParentFirstHeaders, progress::ProgressReporter};
+mod control;
+
 type BlockBody = Vec<Transaction>;
 
 async fn receive_pruning_trusted_data(route: &mut IncomingRoute) -> Result<kaspa_p2p_lib::pb::TrustedDataMessage, ProtocolError> {
@@ -220,6 +222,8 @@ pub struct IbdFlow {
     pub(super) incoming_route: IncomingRoute,
     challenger_proof_route: IncomingRoute,
     challenger_proof_pending: bool,
+    // A partial W11 header range cannot share a route with fresh negotiation.
+    control_range_open: bool,
     pub(super) body_only_ibd_permitted: bool,
     header_format: HeaderFormat,
     pub(super) native_palw_receive_lease_v1: Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>,
@@ -304,6 +308,7 @@ impl IbdFlow {
             incoming_route,
             challenger_proof_route,
             challenger_proof_pending: false,
+            control_range_open: false,
             relay_receiver,
             body_only_ibd_permitted,
             header_format,
@@ -593,7 +598,7 @@ impl IbdFlow {
                             if local_history(&e) == Some(HistoryReadV1::GenerationChanged) {
                                 self.prepared_utxo_import_v1 = None;
                             }
-                            if self.ctx.finish_ibd_after_local_resource_failure() {
+                            if self.ctx.finish_ibd_after_local_resource_failure() || self.control_range_open {
                                 return Err(e);
                             }
                             self.native_capacity_retry_v1 = Some(relay_header);
@@ -1936,6 +1941,7 @@ impl IbdFlow {
                     negotiation_output.syncer_virtual_selected_parent,
                     highest_known_syncer_chain_hash,
                     &relay_header,
+                    self.ctx.config.params.palw_tb1_carriage.is_some(),
                 )
                 .await?;
             }
@@ -2184,7 +2190,7 @@ impl IbdFlow {
         // to ensure that we will locally have sufficient headers on top of the syncer's pruning point
         let syncer_pp = negotiation_output.syncer_pruning_point;
         let syncer_sink = negotiation_output.syncer_virtual_selected_parent;
-        self.sync_headers(consensus, syncer_sink, highest_known_syncer_chain_hash, relay_header).await?;
+        self.sync_headers(consensus, syncer_sink, highest_known_syncer_chain_hash, relay_header, false).await?;
 
         // This function's main effect is to confirm the syncer's pruning point can be finalized into the consensus, and to update
         // all the relevant stores
@@ -2310,7 +2316,7 @@ impl IbdFlow {
         let pruning_point = self
             .sync_and_validate_pruning_proof(&staging_session, relay_header, negotiation.syncer_pruning_point)
             .await?;
-        self.sync_headers(&staging_session, syncer_virtual_selected_parent, pruning_point, relay_header).await?;
+        self.sync_headers(&staging_session, syncer_virtual_selected_parent, pruning_point, relay_header, false).await?;
         self.checkpoint.ready(&staging_session)?;
         staging_session.async_validate_pruning_points(syncer_virtual_selected_parent).await?;
         if let Some(fence) = Gc2BootstrapFence::configured(&self.ctx.config.params) {
@@ -2773,10 +2779,12 @@ impl IbdFlow {
         syncer_virtual_selected_parent: BlockHash,
         highest_known_syncer_chain_hash: BlockHash,
         relay_header: &Arc<Header>,
+        // Only ordinary sync after UTXO import. No trusted or staging body admission.
+        control_bodies: bool,
     ) -> Result<(), ProtocolError> {
         self.checkpoint.ready(consensus)?;
         let highest_shared_header_score = consensus.async_get_header(highest_known_syncer_chain_hash).await?.daa_score;
-        let mut progress_reporter = ProgressReporter::new(highest_shared_header_score, relay_header.daa_score, "block headers");
+        let progress_reporter = ProgressReporter::new(highest_shared_header_score, relay_header.daa_score, "block headers");
 
         self.router
             .enqueue(make_message!(
@@ -2787,6 +2795,34 @@ impl IbdFlow {
                 }
             ))
             .await?;
+        if control_bodies {
+            self.sync_control_range(consensus, progress_reporter).await?;
+        } else {
+            self.sync_pipelined_range(consensus, progress_reporter).await?;
+        }
+
+        if import_context_status(consensus, syncer_virtual_selected_parent).await?.is_none() {
+            // If the syncer's claimed sink header has still not been received, the peer is misbehaving
+            return Err(ProtocolError::OtherOwned(format!(
+                "did not receive syncer's virtual selected parent {} from peer {} during header download",
+                syncer_virtual_selected_parent, self.router
+            )));
+        }
+
+        self.checkpoint.ready(consensus)?;
+        self.sync_missing_relay_past_headers(consensus, syncer_virtual_selected_parent, relay_header.hash, control_bodies).await?;
+
+        // W11 additionally checks the prefix before admitting each control body.
+        self.check_synced_chain_against_checkpoints(consensus, syncer_virtual_selected_parent, relay_header).await?;
+
+        Ok(())
+    }
+
+    async fn sync_pipelined_range(
+        &mut self,
+        consensus: &ConsensusProxy,
+        mut progress_reporter: ProgressReporter,
+    ) -> Result<(), ProtocolError> {
         let mut chunk_stream = HeadersChunkStream::new(&self.router, &mut self.incoming_route, self.header_format);
         // Headers go to consensus parents-first, not in the order the syncer sent them: on a
         // round-lane network the fleet's batches carry lanes child-first (see `super::order`). A
@@ -2842,20 +2878,6 @@ impl IbdFlow {
             try_join_all(prev_jobs).await?;
             progress_reporter.report_completion(prev_chunk_len);
         }
-
-        if import_context_status(consensus, syncer_virtual_selected_parent).await?.is_none() {
-            // If the syncer's claimed sink header has still not been received, the peer is misbehaving
-            return Err(ProtocolError::OtherOwned(format!(
-                "did not receive syncer's virtual selected parent {} from peer {} during header download",
-                syncer_virtual_selected_parent, self.router
-            )));
-        }
-
-        self.checkpoint.ready(consensus)?;
-        self.sync_missing_relay_past_headers(consensus, syncer_virtual_selected_parent, relay_header.hash).await?;
-
-        // Before any body is downloaded — a header-only chain moves no sink.
-        self.check_synced_chain_against_checkpoints(consensus, syncer_virtual_selected_parent, relay_header).await?;
 
         Ok(())
     }
@@ -3103,6 +3125,7 @@ impl IbdFlow {
         consensus: &ConsensusProxy,
         syncer_virtual_selected_parent: BlockHash,
         relay_block_hash: BlockHash,
+        control_bodies: bool,
     ) -> Result<(), ProtocolError> {
         // Finished downloading syncer selected tip blocks,
         // check if we already have the triggering relay block
@@ -3131,10 +3154,17 @@ impl IbdFlow {
         let mut ordered = parents_first.admit(consensus, chunk).await;
         ordered.extend(parents_first.drain());
         self.checkpoint.ready(consensus)?;
-        let jobs: Vec<BlockValidationFuture> =
-            ordered.into_iter().map(|h| consensus.validate_and_insert_block(Block::from_header_arc(h)).virtual_state_task).collect();
-        try_join_all(jobs).await?;
-        dequeue_with_timeout!(self.incoming_route, Payload::DoneHeaders)?;
+        if control_bodies {
+            // The antipast response is a single page with no ACK. Clear its
+            // trailer before using this same route for body responses.
+            dequeue_with_timeout!(self.incoming_route, Payload::DoneHeaders)?;
+            self.process_control_page(consensus, ordered).await?;
+        } else {
+            let jobs: Vec<BlockValidationFuture> =
+                ordered.into_iter().map(|h| consensus.validate_and_insert_block(Block::from_header_arc(h)).virtual_state_task).collect();
+            try_join_all(jobs).await?;
+            dequeue_with_timeout!(self.incoming_route, Payload::DoneHeaders)?;
+        }
 
         if import_context_status(consensus, relay_block_hash).await?.is_none() {
             // If the relay block has still not been received, the peer is misbehaving
@@ -3741,7 +3771,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         if self.body_only_ibd_permitted {
             self.queue_block_processing_chunk_body_only(consensus, chunk, endpoints).await
         } else {
-            self.queue_block_processing_chunk_full_block(consensus, chunk).await
+            self.queue_block_processing_chunk_full_block(consensus, chunk, None).await
         }
     }
 
@@ -3749,6 +3779,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         &mut self,
         consensus: &ConsensusProxy,
         chunk: &[BlockHash],
+        control_header: Option<&Header>,
     ) -> Result<QueueChunkOutput, ProtocolError> {
         storage_intake_open()?;
         let mut jobs = Vec::with_capacity(chunk.len());
@@ -3770,6 +3801,9 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             }
             if block.is_header_only() {
                 return Err(ProtocolError::OtherOwned(format!("sent header of {} where expected block with body", block.hash())));
+            }
+            if let Some(header) = control_header {
+                control::check_delivery(header, &block)?;
             }
             // Bridge audit BR-1: the id does not cover the payload bytes; a payload the header
             // does not commit to is the sync peer's fault, never the block's.

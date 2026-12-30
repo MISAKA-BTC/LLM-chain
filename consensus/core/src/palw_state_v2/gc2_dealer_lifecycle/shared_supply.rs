@@ -1013,6 +1013,13 @@ type ActualRoom = ([u64; 6], u64, u64);
 /// Residual service on this actual next selected header. Conditional
 /// obligations have no interval claims on future free markers.
 fn actual_room(state: &PalwChainStateV2, blue: u64, daa: u64) -> io::Result<Option<ActualRoom>> {
+    actual_room_for(state, blue, daa, None)
+}
+
+fn actual_room_for(
+    state: &PalwChainStateV2, blue: u64, daa: u64,
+    handover: Option<&crate::palw_tb1::carriage_block::budget::HandoverTurn>,
+) -> io::Result<Option<ActualRoom>> {
     let supply = supply_for_state(state)?;
     let (period, width) = calendar_for_state(state)?;
     let parent = state.last_point().ok_or_else(|| invalid("missing selected parent for conditional service"))?;
@@ -1045,8 +1052,16 @@ fn actual_room(state: &PalwChainStateV2, blue: u64, daa: u64) -> io::Result<Opti
         return Ok(None);
     }
     let bounds = crate::palw_tb1::stage_capacity::SelectedPositionBounds { blue_min: blue, blue_max: blue, daa_min: daa, daa_max: daa };
-    let t = SelectedRangeReader::new(state)?.upper_at(bounds)?;
-    if t[0] != 0 || t[1] != 0 {
+    let mut reader = SelectedRangeReader::new(state)?;
+    let mut t = reader.upper_at(bounds)?;
+    if let Some(turn) = handover {
+        // A selected predecessor's HCR already owns its phase-seven rate.
+        // Preserve every other funded marker, including overlapping ROLEs.
+        if !reader.role_marker_free(turn.assignment(), Some(7), bounds)? {
+            return Ok(None);
+        }
+        t = turn.residual(t)?;
+    } else if t[0] != 0 || t[1] != 0 {
         return Ok(None);
     }
     let tb1 = PhaseLoad { resources: [0, 0, t[0], t[1], 0, t[2]], io: t[3], transport: t[4] };
@@ -1126,6 +1141,14 @@ impl PalwChainStateV2 {
         &self, blue: u64, daa: u64, demand: [u64; 6], io: u64, transport: u64, background: [u64; 2],
     ) -> io::Result<bool> {
         Ok(actual_room(self, blue, daa)?.is_some_and(|room| fits_actual(room, PhaseLoad { resources: demand, io, transport }, background)))
+    }
+
+    pub(crate) fn tb1_handover_packet_room(
+        &self, blue: u64, daa: u64, turn: &crate::palw_tb1::carriage_block::budget::HandoverTurn,
+        demand: [u64; 6], io: u64, transport: u64,
+    ) -> io::Result<bool> {
+        Ok(actual_room_for(self, blue, daa, Some(turn))?
+            .is_some_and(|room| fits_actual(room, PhaseLoad { resources: demand, io, transport }, [0; 2])))
     }
 }
 

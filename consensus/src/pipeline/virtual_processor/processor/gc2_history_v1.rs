@@ -39,6 +39,7 @@ impl VirtualStateProcessor {
     pub(super) fn prepare_gc2_accepted_link_v1(
         &self, header: &Header, ctx: &UtxoProcessingContext<'_>,
         parent: Option<&kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
+        selected_utxos: &impl UtxoView,
     ) -> Result<Option<crate::model::stores::gc2_ledger::PreparedGc2AcceptedLinkV2>, RuleError> {
         use crate::model::stores::gc2_ledger::PreparedGc2AcceptedLinkV2;
         let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score);
@@ -63,9 +64,17 @@ impl VirtualStateProcessor {
             use kaspa_consensus_core::palw_tb1::carriage_block;
             let txs = self.block_transactions_store.get(header.hash)
                 .map_err(|e| RuleError::LocalNativeCapacityUnavailable(pending(e.to_string())))?;
-            carriage_block::projected_control(&self.native_redemption_params_v33, parent, header, &txs)
-                .and_then(|_| carriage_block::decode(&header.palw_commitment))
-                .map_err(|e| RuleError::InvalidGc2Header(e.to_string()))?;
+            let history = super::super::private_tb1_close::CloseHistory(self, Some(parent));
+            let params = &self.native_redemption_params_v33;
+            carriage_block::prepare(params, parent, &history, header, &txs, |p|selected_utxos.get(p))
+                .and_then(|candidate|candidate.verify_fold(params, candidate.authority(), header, &SecurityParentFold {
+                    order, parent_palw_commitment: self.palw_committed_root_v1(parent),
+                    utxo_commitment: ctx.multiset_hash.clone().finalize(), acceptance: &ctx.mergeset_acceptance_data,
+                }))
+                .map_err(|e|match e.kind(){
+                    std::io::ErrorKind::InvalidData => RuleError::InvalidGc2Header(e.to_string()),
+                    _=>RuleError::LocalNativeCapacityUnavailable(pending(e.to_string())),
+                })?;
         }
         let pinned = PinnedGc2Header::read(profile, header, header.hash).map_err(|e| RuleError::InvalidGc2Header(format!("{e:?}")))?;
         let link = pinned.bind_accepted_fold(&SecurityParentFold {

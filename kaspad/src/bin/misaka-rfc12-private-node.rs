@@ -486,6 +486,10 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                     "selectedEdges": direct::REGISTRATION_EDGES, "blue": direct::REGISTRATION_BLUE,
                     "daa": direct::REGISTRATION_DAA,
                 });
+                if params.palw_tb1_carriage.is_some() {
+                    summary["tb1CarriageCapacity"] = kaspa_consensus_core::palw_tb1::carriage_block::budget::profile_bounds(&params)
+                        .map_err(|e|e.to_string())?;
+                }
                 if let (Some(tx), Some(profile)) = (params.palw_tx_profile, params.palw_fast_final600) {
                     use kaspa_consensus_core::{palw_fast_final600 as fast, pow_layer0};
                     summary["directSupply"] = serde_json::json!({

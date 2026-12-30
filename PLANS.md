@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+## 2026-12-30　専用搬送の通常処理と固定配分の検査
+
+[搬送候補の生成から選択受理まで、固定配分の不足と停止条件](docs/maintenance/t12-devnet-succession-progress.md#w11-26)。型検査の対象と再開地点はツリー外の `../evidence/t12-devnet-succession/check26/settings.json` に保存する。
+
 ## 2026-12-30　新規GenesisのTB1専用搬送
 
 [採択2d81ecbd3bと実装・検証の対応](docs/maintenance/t12-devnet-succession-progress.md#w11-25)。W11の初代権限と選択履歴、1秒と2秒の候補、署名と供給を確認する。公開網は変更しない。

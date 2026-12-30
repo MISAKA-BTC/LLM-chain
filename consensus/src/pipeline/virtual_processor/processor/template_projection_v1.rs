@@ -1,6 +1,7 @@
 //! Disposable full template projection. The actual body and signed header run
 //! through ordinary admission/Court/maturity; no candidate state may commit.
 use super::*;
+use kaspa_consensus_core::palw_tb1::carriage_block::{self, Candidate as CarriageCandidate};
 use super::template::template_parent_fault_v1;
 use kaspa_consensus_core::{
     block::{PalwTemplateProjectionBudgetV1, PalwTemplateProjectionResultV1},
@@ -16,8 +17,42 @@ impl VirtualStateProcessor {
     /// to rebuild, never as a valid block under its previous signature.
     pub fn project_palw_signed_template_v1(
         &self,
-        mut template: BlockTemplate,
+        template: BlockTemplate,
         budget: &mut PalwTemplateProjectionBudgetV1,
+    ) -> Result<PalwTemplateProjectionResultV1, RuleError> {
+        self.project_template_inner_v1(template, budget, &mut None)
+    }
+
+    /// The holder may sign only an immutable fully projected template. A fee
+    /// or root rebind needs another projection under the SAME retry budget.
+    pub fn project_tb1_carriage_v1(
+        &self, mut template: BlockTemplate, budget: &mut PalwTemplateProjectionBudgetV1,
+    ) -> Result<(BlockTemplate, CarriageCandidate), RuleError> {
+        if template.block.header.pow_algo_id != kaspa_consensus_core::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1
+            || !template.block.header.palw_commitment.is_empty()
+        {
+            return Err(RuleError::InvalidGc2Header("expected unsigned control template".into()));
+        }
+        loop {
+            let mut prepared = None;
+            match self.project_template_inner_v1(template, budget, &mut prepared)? {
+                PalwTemplateProjectionResultV1::NeedsSignedWork(next) => {
+                    if let Some(candidate) = prepared {
+                        if !candidate.matches_unsigned(&next.block.header, &next.block.transactions) {
+                            return Err(RuleError::InvalidGc2Header("unstable control projection".into()));
+                        }
+                        return Ok((next, candidate));
+                    }
+                    template = next;
+                }
+                _ => return Err(RuleError::InvalidGc2Header("unsigned control marked ready".into())),
+            }
+        }
+    }
+
+    fn project_template_inner_v1(
+        &self, mut template: BlockTemplate, budget: &mut PalwTemplateProjectionBudgetV1,
+        prepared_control: &mut Option<CarriageCandidate>,
     ) -> Result<PalwTemplateProjectionResultV1, RuleError> {
         use PalwTemplateProjectionResultV1::{NeedsSignedWork, Ready};
         let daa = template.block.header.daa_score;
@@ -68,14 +103,12 @@ impl VirtualStateProcessor {
             (hash, state)
         };
         if control {
-            use kaspa_consensus_core::palw_tb1::carriage_block;
             carriage_block::projected_control(&self.native_redemption_params_v33, parent,
                 &template.block.header, &template.block.transactions).map_err(|e| RuleError::InvalidGc2Header(e.to_string()))?;
-            if template.block.header.palw_commitment.is_empty() {
-                return Ok(NeedsSignedWork(template));
+            if !template.block.header.palw_commitment.is_empty() {
+                carriage_block::decode(&template.block.header.palw_commitment)
+                    .map_err(|e| RuleError::InvalidGc2Header(e.to_string()))?;
             }
-            carriage_block::decode(&template.block.header.palw_commitment)
-                .map_err(|e| RuleError::InvalidGc2Header(e.to_string()))?;
         }
         let virtual_read = self.virtual_stores.read();
         let observed = virtual_read.state.get().map_err(|why| unavailable(&why.to_string()))?;
@@ -242,6 +275,9 @@ impl VirtualStateProcessor {
         self.render_projected_coinbase_v1(&mut template, &header, &mut ctx, &bond_view, parent, &warm.mergeset_non_daa)?;
         let body_changed = template.block.header.hash_merkle_root != header.hash_merkle_root;
         if body_changed || attached {
+            if control && !header.palw_commitment.is_empty() {
+                return Err(RuleError::InvalidGc2Header("signed control body changed".into()));
+            }
             template.block.header.accepted_id_merkle_root =
                 self.calc_accepted_id_merkle_root(ctx.accepted_tx_ids.iter().copied(), *parent_hash);
             template.block.header.utxo_commitment = ctx.multiset_hash.clone().finalize();
@@ -305,14 +341,41 @@ impl VirtualStateProcessor {
         }
         self.finalize_projected_header_v1(&mut template.block.header, &ctx, parent)?;
         if template.block.header.hash != header.hash {
+            if control && !header.palw_commitment.is_empty() {
+                return Err(RuleError::InvalidGc2Header("signed control fold changed".into()));
+            }
             return Ok(NeedsSignedWork(template));
         }
         self.verify_expected_utxo_commitments_v3(&mut ctx, &header)?;
+        if control {
+            let history = super::super::private_tb1_close::CloseHistory(self, Some(parent));
+            let params = &self.native_redemption_params_v33;
+            let invalid = |e: std::io::Error| match e.kind() {
+                std::io::ErrorKind::InvalidData => RuleError::InvalidGc2Header(e.to_string()),
+                _ => unavailable(&e.to_string()),
+            };
+            let proposal = carriage_block::prepare(params, parent, &history, &header,
+                &candidate.transactions, |p| selected_parent_utxo_view.get(p)).map_err(invalid)?;
+            if header.palw_commitment.is_empty() {
+                *prepared_control = Some(proposal);
+            } else {
+                proposal.verify_fold(params, proposal.authority(), &header,
+                    &kaspa_consensus_core::palw_gc2::header::SecurityParentFold {
+                        order: ctx.gc2_order().ok_or_else(|| unavailable("control order absent"))?,
+                        parent_palw_commitment: self.palw_committed_root_v1(parent),
+                        utxo_commitment: ctx.multiset_hash.clone().finalize(),
+                        acceptance: &ctx.mergeset_acceptance_data,
+                    }).map_err(invalid)?;
+            }
+        }
         drop(virtual_read);
         if let Some(prepared) = prepared.as_ref() {
             self.check_prepared_template_parent_v1(prepared).map_err(template_parent_fault_v1)?;
         } else if self.gc2_template_security_parent(&warm).map_err(RuleError::LocalNativeCapacityUnavailable)? != *parent_hash {
             return Err(unavailable("GC2 virtual ledger point changed during projection"));
+        }
+        if prepared_control.is_some() {
+            return Ok(NeedsSignedWork(template));
         }
         Ok(Ready(template))
     }

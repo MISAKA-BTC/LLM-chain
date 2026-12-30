@@ -1,4 +1,5 @@
 """Bounded carriage diagnostics using only synthetic public observations."""
+import json
 from copy import deepcopy
 from hashlib import sha3_512
 import importlib.util
@@ -28,6 +29,56 @@ class Rules(TestCase):
     def setUp(self):
         self.native,self.plan = fixture()
         self.r = provision(self.native)
+
+    def capacity(self,market):
+        self.native['capacityPolicy'] = c.STAGE.hex()
+        self.native['tb1CarriageCapacity'] = dict(
+            version=1,genesis=self.native['genesis'],rulesId=self.r['rulesId'],policy=c.STAGE.hex(),
+            compute=dict(stage=100000,join=66834,lease=56019,planRelease=38673,
+                scheduleMinimum=94692,scheduleMaximum=33166,minimum=161526,deficit=61526),
+            transient=dict(stage=260000,join=224496,lease=181236,planRelease=111852,
+                scheduleMinimum=293088,scheduleMaximum=35504,minimum=517584,deficit=257584),
+            schedule=None if market is None else [40000,120000,600,500000,300000,5000000],
+            market1=market,retainedStage=9437184,listingLane=261564576,
+            listingDeficit=256564576 if market else None)
+        if market is None:
+            self.native.pop('directSupply')
+        else:
+            self.native['directSupply']['market1']=market
+
+    def test_genesis_only_proves_fixed_split_deficit_before_minimal(self):
+        self.capacity(None)
+        report=preflight.initial_supply(self.native)
+        self.assertFalse(report['sufficient'])
+        capacity=report['capacity']
+        self.assertEqual(capacity['compute']['deficit'],61526)
+        self.assertEqual(capacity['compute']['insideOnlyDeficit'],0)
+        self.assertEqual(capacity['transient']['insideOnlyDeficit'],33088)
+        self.assertIsNone(capacity['listing']['selected'])
+        self.assertNotIn('minimumDeficit',capacity['listing'])
+        with self.assertRaisesRegex(ValueError,'293088.*35504.*257584'):
+            preflight.require_supply(self.native)
+
+    def test_listing_only_for_its_adopted_profile_and_never_combined_with_mass(self):
+        for selected in (False,True):
+            self.capacity(selected)
+            result=preflight.initial_supply(self.native,self.plan)
+            self.assertFalse(result['sufficient'])
+            cap=result['capacity']
+            self.assertEqual(cap['transient']['insideDeficit'],173088)
+            self.assertEqual(cap['transient']['outsideDeficit'],84496)
+            self.assertEqual(cap['transient']['deficit'],257584)
+            self.assertIs(cap['listing']['selected'],selected)
+            self.assertEqual(cap['listing'].get('minimumDeficit'),256564576 if selected else None)
+
+    def test_native_profile_limits_and_derived_deficit_are_checked(self):
+        self.capacity(True)
+        view=self.native['tb1CarriageCapacity']
+        for row,update in ((view,dict(policy=h(10))),(view,dict(market1=False)),(view,dict(listingDeficit=0)),
+                           (view['compute'],dict(join=0)),(view['transient'],dict(lease=0)),(view['transient'],dict(scheduleMinimum=True)),
+                           (view['transient'],dict(deficit=0))):
+            with patch.dict(row,update),self.assertRaises(ValueError):
+                preflight.initial_supply(self.native,self.plan)
 
     def test_exact_little_endian_rules_and_both_intervals(self):
         # u16 version + three u64 + four seats + faults/quorum + four u64
@@ -189,6 +240,18 @@ class History(TestCase):
                         importSessionPhase='idle',importSessionEpoch=1,consensusParamsId='1'*64,
                         consensusScheduleId='2'*64,genesisHash=h(5))
                 if kind=='getBlockDagInfo': return dict(sink=h(1019))
+                if kind=='getPalwFenceSchedule':
+                    self.assertEqual(params['view'],c.CONTROL_VIEW)
+                    tip,block=params['key'].split('/')
+                    child=records[block]
+                    parent=records[child['parent']]
+                    state=dict(parent['carrier'],rulesId=self.rule['rulesId'],carrier=parent['block'],
+                               parent=parent['parent'],parentStateRoot=parent['parentStateRoot'],
+                               daa=parent['daa'],blue=parent['blue'],accepting=block,acceptingDaa=child['daa'],
+                               acceptingBlue=child['blue'],acceptingClockMs=child['clockMs'])
+                    doc=dict(kind=c.CONTROL_VIEW,version=1,readOnly=True,found=True,importEpoch='1',
+                             selectedBlock=tip,genesis=h(5),accepting=block,state=state)
+                    return dict(available=True,found=True,viewJson=json.dumps(doc))
                 self.assertEqual(kind,'getBlock')
                 r=records[params['hash']]
                 return dict(block=dict(verboseData=dict(isChainBlock=True,hash=r['block'],selectedParentHash=r['parent']),
@@ -216,6 +279,19 @@ class History(TestCase):
         self.assertNotIn('positions',self.measure(None))
         self.peers.pop()
         self.assertNotIn('positions',self.measure())
+
+    def test_one_wrong_native_child_or_payment_blocks_all_eight_observers(self):
+        old=self.peers[6].call
+        for delta in (dict(accepting=h(567)),dict(fees=h(223)),dict(slot=False),dict(authority=h(0))):
+            def altered(kind,params=None):
+                response=old(kind,params)
+                if kind=='getPalwFenceSchedule':
+                    body=json.loads(response['viewJson'])
+                    body['state'].update(delta)
+                    response['viewJson']=json.dumps(body)
+                return response
+            with self.subTest(delta=delta),patch.object(self.peers[6],'call',altered):
+                self.assertNotIn('positions',self.measure())
 
     def test_one_divergent_reader_or_incomplete_replay_cannot_count(self):
         def divergent(peer,*args):

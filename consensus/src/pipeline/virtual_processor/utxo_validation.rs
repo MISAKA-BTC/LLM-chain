@@ -3982,7 +3982,12 @@ impl VirtualStateProcessor {
         // expected coinbase must expect the same bytes the body rule already enforced.
         let minimal_source=parent_state.map(|state|self.minimal_source_from_body_v1(state,header.daa_score,txs))
             .transpose().map_err(Self::minimal_reward_error_v1)?.flatten();
-        let own_subsidy = if let Some(source)=minimal_source {source.nominal_sompi}
+        let own_subsidy = if header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1 {
+            if minimal_source.is_some() || self.native_redemption_params_v33.palw_tb1_carriage.is_none() {
+                return Err(RuleError::InvalidGc2Header("TB1 control cannot originate a reward".into()));
+            }
+            0
+        } else if let Some(source)=minimal_source {source.nominal_sompi}
         else if self.native_redemption_params_v33.palw_tx_profile_at(header.daa_score).is_some()
             && kaspa_consensus_core::palw_tx_profile::is_base(header.pow_algo_id) { 0 }
         else if header.pow_algo_id == kaspa_consensus_core::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID

@@ -33,6 +33,7 @@ mod reuse;
 pub(crate) const INCOME_VIEW: &str = "resident-service-income-v1";
 pub(crate) const REFUND_VIEW: &str = "minimal-resident-refund-v1";
 pub(crate) const ORDER_VIEW: &str = "moe3-continuous-order-v1";
+pub(crate) const CONTROL_VIEW: &str = "tb1-control-acceptance-v1";
 pub(crate) const LEASE_SOURCE_VIEW: &str = "minimal-resident-lease-source-v2";
 const MAX_ROWS: usize = 64;
 const MAX_CONFIRMATIONS: u32 = 64;
@@ -66,6 +67,7 @@ pub(crate) enum Query {
     Settlement { tip: Hash64, order: Hash64, previous: Option<(Hash64, Hash64)> },
     Order { tip: Hash64, order: Hash64 },
     State { tip: Hash64 },
+    Control { tip: Hash64, child: Hash64 },
     LeaseSource { tip: Hash64 },
     InitialLeaseSource { tip: Hash64 },
     CertifiedLeaseSource { tip: Hash64, anchor: Hash64 },
@@ -80,7 +82,7 @@ impl Query {
     /// None of them authorizes a payment against the protected prefix.
     pub(crate) fn requires_checkpoint(self) -> bool {
         match self {
-            Self::Settlement { .. } | Self::Action(_) | Self::OrderedAction(_) | Self::TargetAction(_) | Self::ProceedsOrigin(_) | Self::ProceedsPayment(_) | Self::RefundWriters(_) | Self::WindowWriters(_) | Self::OrderSteps(_) | Self::RefundExpiry(_) | Self::TradeOrigin(_) | Self::TradePayment(_) | Self::TradePlacement(_) | Self::RefundOrigin(_) | Self::RefundPayment(_) | Self::FundedRefund(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } | Self::InitialLeaseSource { .. } => true,
+            Self::Control { .. } | Self::Settlement { .. } | Self::Action(_) | Self::OrderedAction(_) | Self::TargetAction(_) | Self::ProceedsOrigin(_) | Self::ProceedsPayment(_) | Self::RefundWriters(_) | Self::WindowWriters(_) | Self::OrderSteps(_) | Self::RefundExpiry(_) | Self::TradeOrigin(_) | Self::TradePayment(_) | Self::TradePlacement(_) | Self::RefundOrigin(_) | Self::RefundPayment(_) | Self::FundedRefund(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } | Self::InitialLeaseSource { .. } => true,
             Self::OwnerBook { .. } | Self::PositionPublication { .. } | Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::RoundSupply(..) | Self::State { .. }
             | Self::LeaseSource { .. } | Self::CertifiedLeaseSource { .. } | Self::Stop { .. } | Self::Cycle { .. } | Self::Claim { .. } => false,
         }
@@ -94,7 +96,7 @@ impl Query {
             Self::RefundExpiry(q) | Self::TradeOrigin(q) | Self::TradePayment(q) | Self::TradePlacement(q) | Self::RefundOrigin(q) | Self::RefundPayment(q) => q.tip,
             Self::Capacity(q) | Self::RoundSupply(q, _) => q.tip,
             Self::Action(q) | Self::OrderedAction(q) | Self::TargetAction(q) | Self::RefundWriters(q) | Self::WindowWriters(q) | Self::OrderSteps(q) | Self::FundedRefund(q) => q.tip,
-            Self::ActionSources { tip, .. } => tip,
+            Self::Control { tip, .. } | Self::ActionSources { tip, .. } => tip,
             Self::Payout(q) => q.tip,
             Self::OwnerBook { tip, .. } | Self::PositionPublication { tip, .. } | Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::InitialLeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
             | Self::Cycle { tip, .. } | Self::Claim { tip, .. } | Self::Reuse { tip, .. } => tip,
@@ -125,6 +127,7 @@ impl Query {
             Self::Payout(_) => kaspa_rpc_core::market_payout::VIEW,
             Self::Listing { .. } => LISTING_VIEW,
             Self::Settlement { .. } => SETTLEMENT_VIEW,
+            Self::Control { .. } => CONTROL_VIEW,
             Self::Order { .. } => ORDER_VIEW,
             Self::Reuse { recipient: Some(_), .. } => INCOME_VIEW,
             Self::Reuse { recipient: None, .. } => REFUND_VIEW,
@@ -257,6 +260,7 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
         ORDER_VIEW => Query::Order { tip, order: id(p.next().ok_or_else(input)?)? },
         LISTING_VIEW => Query::Listing { tip, model: id(p.next().ok_or_else(input)?)? },
         "minimal-resident-state-v1" => Query::State { tip },
+        CONTROL_VIEW => Query::Control { tip, child: id(p.next().ok_or_else(input)?)? },
         LEASE_SOURCE_VIEW => match p.next() {
             None => Query::LeaseSource { tip },
             Some("initial") => Query::InitialLeaseSource { tip },
@@ -666,6 +670,9 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
     {
         return Err(bad("listing view requires an adopted listing profile"));
     }
+    if matches!(query, Query::Control { .. }) && params.palw_tb1_carriage.is_none() {
+        return Err(bad("control history requires a carriage Genesis"));
+    }
     let payment_read = matches!(query, Query::Reuse { .. } | Query::Income(_));
     let certified = matches!(query, Query::CertifiedLeaseSource { .. });
     let initial = matches!(query, Query::InitialLeaseSource { .. });
@@ -804,6 +811,16 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
         return Ok((header.daa_score, true, json!({"kind":query.kind(),"key":q.encode()?,"observation":answer.encode()?})));
     }
+    if let Query::Control { child, .. } = query {
+        let receipt = native.palw_tb1_selected_control(tip, child)?;
+        check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
+        let found = receipt.is_some();
+        let value = json!({"version":1,"kind":CONTROL_VIEW,"genesis":params.genesis.hash,
+            "selectedBlock":tip,"importEpoch":epoch.to_string(),"found":found,"readOnly":true,
+            "accepting":child,"state":receipt});
+        if value.to_string().len()>MAX_JSON_BYTES {return Err(bad("oversize TB1 receipt"));}
+        return Ok((header.daa_score, found, value));
+    }
     // Complete historical reads outside the selected-state callback.
     let mut reuse = match query {
         Query::Income(q) => {
@@ -906,6 +923,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
+            Query::Control { .. } => return Err(bad("unexpected nested TB1 control read")),
             Query::OwnerBook { .. } | Query::PositionPublication { .. } | Query::Capacity(_) | Query::RoundSupply(..) | Query::Action(_) | Query::OrderedAction(_) | Query::TargetAction(_) | Query::ProceedsOrigin(_) | Query::ProceedsPayment(_) | Query::RefundWriters(_) | Query::WindowWriters(_) | Query::OrderSteps(_) | Query::RefundExpiry(_) | Query::TradeOrigin(_) | Query::TradePayment(_) | Query::TradePlacement(_) | Query::RefundOrigin(_) | Query::RefundPayment(_) | Query::FundedRefund(_) | Query::ActionSources { .. } | Query::Payout(_) | Query::Settlement { .. } | Query::Listing { .. } | Query::Stop { .. } => return Err(bad("unexpected query in resident view")),
             Query::Order { order, .. } => {
                 let profile = params.palw_market_book_at(p.daa_score)
@@ -1401,6 +1419,17 @@ mod tests {
             assert!(parse(LEASE_SOURCE_VIEW, &invalid).is_err());
         }
         assert!(inspect(&NoReads, &kaspa_consensus_core::config::params::palw_t12_shipped_params(), query).is_err());
+    }
+
+    #[test]
+    fn control_requires_both_pinned_ids_and_a_checkpoint() {
+        let key=format!("{}/{}",h(1),h(2));
+        let q=parse(CONTROL_VIEW,&key).unwrap();
+        assert_eq!(q,Query::Control{tip:h(1),child:h(2)});
+        assert!(q.requires_checkpoint());
+        assert_eq!(q.tip(),h(1));
+        assert!(parse(CONTROL_VIEW,&h(1).to_string()).is_err());
+        assert!(parse(CONTROL_VIEW,&format!("{key}/0")).is_err());
     }
 
     #[test]

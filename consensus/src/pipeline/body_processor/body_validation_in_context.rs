@@ -109,11 +109,12 @@ impl BlockBodyProcessor {
                 // zero keeps every reader of the payload from having to know that.
                 let round = block.header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1
                     && self.palw_round_lane.is_some_and(|fence| fence.is_active(block.header.daa_score));
+                let control = block.header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1;
                 let minimal_source=self.palw_minimal_reward_profile.is_some_and(|p|
                     p.validate_native_activation().is_ok()&&p.active_at(block.header.daa_score))
                     && kaspa_consensus_core::palw_minimal_reward_v1::source_claim(&block.transactions[0].payload)
                         .map_err(|e|RuleError::BadPalwCommitmentShape(e.to_string()))?.is_some();
-                if minimal_source&&(heartbeat||round||data.subsidy==0
+                if minimal_source&&(heartbeat||round||control||data.subsidy==0
                     ||data.subsidy>kaspa_consensus_core::constants::MAX_SOMPI){
                     return Err(RuleError::BadPalwCommitmentShape("minimal reward source has no payable native lane or exceeds the existing money bound".into()));
                 }
@@ -123,7 +124,7 @@ impl BlockBodyProcessor {
                 let recovery_base = self.tx_recovery_from.is_some_and(|start| block.header.daa_score >= start)
                     && kaspa_consensus_core::palw_tx_profile::is_base(block.header.pow_algo_id);
                 let expected_subsidy = if minimal_source {data.subsidy}
-                    else if heartbeat || round || recovery_base { 0 } else { self.coinbase_manager.calc_block_subsidy(block.header.daa_score) };
+                    else if heartbeat || round || control || recovery_base { 0 } else { self.coinbase_manager.calc_block_subsidy(block.header.daa_score) };
 
                 if data.subsidy != expected_subsidy {
                     return Err(RuleError::WrongSubsidy(expected_subsidy, data.subsidy));

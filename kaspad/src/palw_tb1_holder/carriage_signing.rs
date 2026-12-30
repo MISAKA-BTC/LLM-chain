@@ -1,6 +1,10 @@
 //! Initial TB1 carriage custody. The caller holds the resident Holder mutex
 //! and supplies the selected, already verified native action. No byte-string
 //! signing API, clock override or alternate signer is exposed.
+mod exchange;
+pub(super) mod wire;
+pub(super) use exchange::Session;
+
 use super::{
     ConfiguredHolder, Worker, read_key,
     successor_exchange::{funding::bounded_packet, retain_once},
@@ -77,16 +81,20 @@ fn operator(root: &Path, params: &Params, authority: &Authority, seat: u8) -> io
     if i >= seats.len() || seats.iter().zip(&authority.keys).any(|(row, key)| row.operator != palw_operator_id_v2(key)) {
         return Err(invalid("TB1 carriage roster differs from Genesis operator bindings"));
     }
-    let path = root.join(format!("bond-{}-operator.seed", config.seats[i].index));
-    let meta = path.symlink_metadata()?;
-    if !meta.is_file() || meta.mode() & 0o777 != 0o600 || meta.nlink() != 1 || meta.uid() != unsafe { libc::geteuid() } {
-        return Err(invalid("unprotected TB1 carriage operator key"));
-    }
-    let key = ml_dsa_87::generate_key_pair(read_key(&path)?);
+    let key = seat_key(root, config.seats[i].index)?;
     if key.verification_key.as_slice() != authority.keys[i] {
         return Err(invalid("TB1 carriage operator key does not own the requested seat"));
     }
     Ok(key)
+}
+
+fn seat_key(root: &Path, index: u32) -> io::Result<MLDSA87KeyPair> {
+    let path = root.join(format!("bond-{index}-operator.seed"));
+    let meta = path.symlink_metadata()?;
+    if !meta.is_file() || meta.mode() & 0o777 != 0o600 || meta.nlink() != 1 || meta.uid() != unsafe { libc::geteuid() } {
+        return Err(invalid("unprotected TB1 carriage operator key"));
+    }
+    Ok(ml_dsa_87::generate_key_pair(read_key(&path)?))
 }
 
 // A clock vote and the carrier signature may coexist for a single statement.
@@ -296,7 +304,7 @@ mod tests {
         Hash64::from_u64_word(i)
     }
 
-    fn inputs() -> (Rules, Authority, Statement, MLDSA87KeyPair) {
+    pub(super) fn inputs() -> (Rules, Authority, Statement, MLDSA87KeyPair) {
         let key = ml_dsa_87::generate_key_pair([19; 32]);
         let rules = Rules {
             version: 1,

@@ -40,6 +40,10 @@ fn attempt(bytes: &mut &[u8]) -> io::Result<()> {
 
 fn signatures(algo: u8, wire: &[u8]) -> io::Result<usize> {
     let mut bytes;
+    if algo == crate::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1 {
+        crate::palw_tb1::carriage_block::decode(wire)?;
+        return Ok(crate::palw_tb1::carriage::QUORUM + 1);
+    }
     let n = if is_palw_attempt_algo_id(algo) {
         if let Some(material) = wire.strip_prefix(&PALW_ATTEMPT_MATERIAL_WIRE_MAGIC_V3) {
             bytes = material;

@@ -2,6 +2,7 @@
 //! use authenticated credit and accepted SecurityParent links. A body tip can
 //! extend the execution ledger only after the ordinary UTXO/native fold succeeds.
 use super::*;
+mod control_order;
 mod market_safety;
 mod parallel;
 use crate::model::stores::gc2_ledger::{self, DbGc2LedgerStore, Gc2VirtualSidecarV1, Gc2VirtualSidecarV2};
@@ -201,22 +202,35 @@ impl VirtualStateProcessor {
         let ledger_store=DbGc2LedgerStore::new(self.db.clone());
         let old=ledger_store.virtual_record().map_err(|e| self.gc2_wake.read_fault(e))?;
         let generation=old.map_or(Some(1),|r|r.generation.checked_add(1)).ok_or_else(||local("GC2 virtual generation exhausted"))?;
-        // Provisional preference uses distance above the already chosen secure head.
-        // Ties use native hash order. It contributes zero security weight.
+        // Compare only descendants of the secure head. W11 uses accepted
+        // physical paths for ancestry, not their raw length for preference.
+        let control_lane = self.native_redemption_params_v33.palw_tb1_carriage.is_some();
+        let control_view = control_lane.then(||self.palw_historical_view_checked_v1())
+            .transpose().map_err(|e|self.gc2_wake.history_fault(e))?;
         let mut provisional=Vec::with_capacity(tips.len()+2);
         for tip in tips.into_iter().chain([previous_tip,winner]){
             self.check_shutdown_boundary()?;
             if provisional.iter().any(|&(_,id)|id==tip){continue;}
-            let path=match self.gc2_route_v1(profile,winner,tip,true){
+            // W11 compares only completed folds. Pending tips were offered
+            // ordinary execution above. A declared link cannot rank a branch.
+            if control_lane && tip != winner && self.statuses_store.read().get(tip)
+                .map_err(|e| self.gc2_wake.read_fault(e))? != kaspa_consensus_core::blockstatus::BlockStatus::StatusUTXOValid {
+                continue;
+            }
+            let path=match self.gc2_route_v1(profile,winner,tip,!control_lane){
                 Ok(path)=>path,
-                Err(error) if Wait::classify(&error).is_some() => return Err(self.gc2_wake.history_fault(error)),
+                Err(error) if control_lane || Wait::classify(&error).is_some() => return Err(self.gc2_wake.history_fault(error)),
                 Err(error) if tip!=winner && matches!(error.kind(),std::io::ErrorKind::InvalidData
                     |std::io::ErrorKind::WouldBlock|std::io::ErrorKind::NotFound)=>continue,
                 Err(error)=>return Err(local(error)),
             };
             if let Some(distance)=path.distance{provisional.push((distance,tip));}
         }
-        provisional.sort_unstable_by(|a,b|b.0.cmp(&a.0).then_with(||a.1.cmp(&b.1)));
+        if let Some(view) = control_view {
+            self.order_control_tips(profile,winner,&mut provisional,view).map_err(|e|self.gc2_wake.history_fault(e))?;
+        } else {
+            provisional.sort_unstable_by(|a,b|b.0.cmp(&a.0).then_with(||a.1.cmp(&b.1)));
+        }
         let mut choice=None;
         for &(_,candidate) in &provisional{
             let mut diff=previous.utxo_diff.clone().to_reversed();

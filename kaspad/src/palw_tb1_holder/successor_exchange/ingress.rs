@@ -2,6 +2,7 @@
 //! authorize a response. A complete push survives a slow local history read
 //! in bounded memory. Interactive routes preserve the original TCP stream.
 pub(super) mod minimal;
+use crate::palw_tb1_holder::carriage_signing::wire;
 use super::{TimedStream, channel_recovery, dealer_routes::SOCKET_TIMEOUT, fast_cycle, freeze_votes, gc2, handover_votes, minimal_review, release_packets, schedule};
 use kaspa_consensus_core::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1};
 use kaspa_consensus_core::palw_tb1::{
@@ -187,7 +188,13 @@ impl Pending {
 
     // Read only the public request prefix sent unconditionally before the
     // first response. No custody exchange or challenge is attempted here.
+    #[cfg(test)]
     fn advance(&mut self, pushes: gc2::PushPolicy, limits: Option<&minimal::Limits>, recover_channels: bool) -> io::Result<Option<Header>> {
+        self.advance_with(Some(pushes), limits, recover_channels, None)
+    }
+
+    fn advance_with(&mut self, pushes: Option<gc2::PushPolicy>, limits: Option<&minimal::Limits>,
+                    recover_channels: bool, carriage: Option<&wire::Rx>) -> io::Result<Option<Header>> {
         loop {
             if self.start.elapsed() >= SOCKET_TIMEOUT {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -204,7 +211,12 @@ impl Pending {
             let tag: Header = self.bytes[..4].try_into().unwrap();
             let original = &tag == release_packets::ORIGINAL_TAG || &tag == freeze_votes::ORIGINAL_TAG;
             let prefix = if original { 4 + 64 } else { 4 };
-            let target = if &tag == release_packets::TAG || &tag == release_packets::ORIGINAL_TAG {
+            let target = if wire::handles(&tag) {
+                let channel = carriage.ok_or(io::ErrorKind::PermissionDenied)?;
+                channel.extent(&self.bytes, self.socket.peer_addr()?.ip())?
+            } else if pushes.is_none() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            } else if &tag == release_packets::TAG || &tag == release_packets::ORIGINAL_TAG {
                 let base = prefix + 5;
                 if self.used < base {
                     base
@@ -236,7 +248,7 @@ impl Pending {
             } else if &tag == schedule::TAG {
                 4 + 64 + 3 + if self.bytes.get(68) == Some(&schedule::FETCH) { 64 } else { 0 }
             } else if &tag == gc2::PUBLIC_TAG || &tag == gc2::BALLOT_TAG {
-                let (target, body) = pushes.extent(&tag, &self.bytes)?;
+                let (target, body) = pushes.ok_or(io::ErrorKind::PermissionDenied)?.extent(&tag, &self.bytes)?;
                 if body && self.used < target {
                     self.lease = reserve_native_pending_requests_v1(target as u64)
                         .map_err(|_| io::ErrorKind::WouldBlock)?;
@@ -267,6 +279,7 @@ impl Pending {
             // The lease follows the buffered request through parsing.
             if (&tag == fast_cycle::TAG && self.used > 4)
                 || (&tag == fast_cycle::LEASE_TAG && self.used == 8)
+                || (wire::handles(&tag) && self.used == wire::PREFIX)
             {
                 self.lease = reserve_native_pending_requests_v1(target as u64)
                     .map_err(|_| io::ErrorKind::WouldBlock)?;
@@ -292,7 +305,7 @@ impl Pending {
             let stream = TimedStream::new(self.socket, remaining)?.with_buffered_request(body, self.lease);
             return Ok(Ready { material: self.material, started: self.start, enqueued: Instant::now(), tag, stream, live_until: None });
         }
-        if [release_packets::TAG, release_packets::ORIGINAL_TAG, freeze_votes::TAG, freeze_votes::ORIGINAL_TAG,
+        if wire::handles(&tag) || [release_packets::TAG, release_packets::ORIGINAL_TAG, freeze_votes::TAG, freeze_votes::ORIGINAL_TAG,
             handover_votes::TAG, gc2::PUBLIC_TAG].contains(&&tag) {
             return Ok(Ready { material: self.material, started: self.start, enqueued: Instant::now(), tag, stream: TimedStream::received(body, self.lease), live_until: None });
         }
@@ -302,6 +315,7 @@ impl Pending {
 }
 
 pub(super) struct Listener {
+    pub(super) carriage: Arc<std::sync::OnceLock<wire::Rx>>,
     inbox: Arc<Mutex<Inbox>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -309,12 +323,14 @@ pub(super) struct Listener {
 
 impl Listener {
     pub(super) fn start(
-        listener: TcpListener, pushes: gc2::PushPolicy, limits: Option<minimal::Limits>, wake: super::dial::Wake, recover_channels: bool,
+        listener: TcpListener, pushes: Option<gc2::PushPolicy>, limits: Option<minimal::Limits>, wake: super::dial::Wake, recover_channels: bool,
     ) -> io::Result<Self> {
         listener.set_nonblocking(true)?;
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let (shared, shutdown) = (inbox.clone(), stop.clone());
+        let carriage = Arc::new(std::sync::OnceLock::<wire::Rx>::new());
+        let enabled = carriage.clone();
         let thread = thread::Builder::new().name("tb1-ingress".into()).spawn(move || {
             let mut peers = Vec::<Pending>::with_capacity(PARTIAL);
             let mut fds = Vec::with_capacity(PARTIAL + 1);
@@ -334,15 +350,22 @@ impl Listener {
                 let accepting = fds.len() > peers.len() && fds[peers.len()].revents != 0;
                 for i in (0..peers.len()).rev() {
                     if fds[i].revents == 0 && peers[i].start.elapsed() < SOCKET_TIMEOUT { continue; }
-                    match peers[i].advance(pushes, limits.as_ref(), recover_channels) {
+                    match peers[i].advance_with(pushes, limits.as_ref(), recover_channels, enabled.get()) {
                         Ok(None) => {
-                            if peers[i].opening() && peers.iter().filter(|p| p.opening()).count() > OPENING_LIMIT {
+                            let carrying = |p: &Pending| p.used >= 4 && wire::handles(&p.bytes[..4]);
+                            if (peers[i].opening() && peers.iter().filter(|p| p.opening()).count() > OPENING_LIMIT)
+                                || (carrying(&peers[i]) && peers.iter().filter(|p| carrying(p)).count() > PARTIAL / 2)
+                            {
                                 peers.swap_remove(i);
                             }
                         }
                         Err(_) => { peers.swap_remove(i); }
                         Ok(Some(tag)) => {
                             if let Ok(item) = peers.swap_remove(i).finish(tag) {
+                                if wire::handles(&tag) {
+                                    if let Some(channel) = enabled.get() { channel.push(tag, item.stream); }
+                                    continue;
+                                }
                                 let Ok(mut queue) = shared.lock() else { return };
                                 queue.push(item);
                             }
@@ -367,7 +390,7 @@ impl Listener {
                 }
             }
         })?;
-        Ok(Self { inbox, stop, thread: Some(thread) })
+        Ok(Self { carriage, inbox, stop, thread: Some(thread) })
     }
 
     // A normal ROLE seat may have no independent schedule, lease or
@@ -620,6 +643,24 @@ mod tests {
         socket.set_nonblocking(true).unwrap();
         peer.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
         (Pending { material: None, socket, start: Instant::now(), bytes: vec![0; 4], used: 0, lease: None }, peer)
+    }
+
+    #[test]
+    fn carriage_needs_an_approved_receiver_and_bootstrap_never_handles_regular_requests() {
+        use std::io::Write;
+        for (tag, policy) in [(*b"TBC1", Some(gc2::PushPolicy::default())), (*b"TBP1", Some(gc2::PushPolicy::default())),
+                              (*release_packets::TAG, None)] {
+            let (mut item, mut sender) = opening_pair();
+            sender.write_all(&tag).unwrap();
+            loop {
+                match item.advance_with(policy, None, false, None) {
+                    Ok(None) => std::thread::yield_now(),
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => break,
+                    other => panic!("unapproved listener result: {other:?}"),
+                }
+            }
+            assert_eq!(item.bytes.len(), 4);
+        }
     }
 
     #[test]

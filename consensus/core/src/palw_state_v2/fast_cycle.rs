@@ -285,7 +285,7 @@ impl PalwChainStateV2 {
 
     /// At Job intake a selected lease already owns its whole signed slice.
     /// Recheck the remaining calendar without charging that lease again.
-    pub(super) fn fast_job_schedule_room(
+    pub(crate) fn fast_job_schedule_room(
         &self, params: &Params, native: &dyn ConsensusApi, daa: u64,
     ) -> io::Result<bool> {
         let policy = params.palw_exec_schedule.ok_or_else(|| invalid("missing Job SCHEDULE"))?;

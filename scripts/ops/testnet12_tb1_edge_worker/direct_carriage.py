@@ -5,8 +5,10 @@ read must be supplied by the pinned native history reader, independently
 of any plan. The old W10 bootstrap has no such authority. Even a complete
 retrospective comparison cannot grant a future slot or a public activation.
 """
+import json
+from devnet_verification import unique
 from hashlib import sha3_512
-from paid_direct_genesis import CARRIAGE, CARRIAGE_DOMAIN, carriage_wire
+from paid_direct_genesis import CARRIAGE, CARRIAGE_DOMAIN, STAGE, carriage_wire
 
 from protected_claim_observation import hash64, require, unsigned
 
@@ -31,6 +33,59 @@ def rules_id(rule,interval):
     raw = CARRIAGE.pack(rule['version'],rule['originMs'],interval,rule['slotLimit'],*rule['order'],
                         rule['faults'],rule['quorum'],*(rule[k] for k in DELAYS))
     return sha3_512(CARRIAGE_DOMAIN+raw).hexdigest()
+
+
+def profile_bounds(native):
+    """Check the fixed split even on the Genesis-only reader, before Minimal.
+
+    Solve two inequalities on one immutable SCHEDULE partition. A later
+    lease does not spend a registration slot. Its floor still constrains
+    how large the partition must be at installation.
+    """
+    view = native.get('tb1CarriageCapacity')
+    if view is None:
+        return dict(available=False,reason='native W11 capacity readback unavailable',launchAuthorized=False)
+    require(type(view) is dict and unsigned(view['version'])==1 and native['network']=='devnet-1'
+            and hash64(view['genesis'])==native['genesis']
+            and hash64(view['rulesId'])==native['tb1CarriageRulesId']
+            and hash64(view['policy'])==native['capacityPolicy']==STAGE.hex(), 'different W11 capacity contract')
+    schedule = view['schedule']
+    market = view['market1']
+    require(schedule is None or type(schedule) is list and len(schedule)==6 and all(map(unsigned,schedule)),
+            'invalid W11 SCHEDULE partition')
+    require((market is None or type(market) is bool)
+            and ('directSupply' not in native or market is native['directSupply']['market1'] and schedule is not None),
+            'different adopted market contract')
+    require(unsigned(view['retainedStage'])==9_437_184, 'different funded W11 envelope')
+    def axis(index,name,expected):
+        data = view[name]
+        stage,join,lease,release = [unsigned(data[k]) for k in ('stage','join','lease','planRelease')]
+        require((stage,join,lease,release)==expected, 'different funded W11 envelope')
+        lower,upper = unsigned(lease+release),stage-join
+        require(unsigned(data['scheduleMinimum'])==lower and unsigned(data['scheduleMaximum'])==upper
+                and unsigned(data['minimum'])==unsigned(join+lower)
+                and unsigned(data['deficit'])==max(0,lower-upper), 'different W11 static partition bounds')
+        bound = dict(data,formula='lease + planRelease <= SCHEDULE <= stage - join',
+                     insideOnlyDeficit=max(0,lower-stage))
+        if schedule is not None:
+            bound.update(configured=schedule[index],insideDeficit=max(0,lower-schedule[index]),
+                         outsideDeficit=max(0,schedule[index]-upper))
+        return bound
+    compute = axis(0,'compute',(100_000,66_834,56_019,38_673))
+    transient = axis(1,'transient',(260_000,224_496,181_236,111_852))
+    # Listing is conditional on the separately adopted TX version. Do
+    # not add stock to mass, or charge a listing lane to a bare Genesis.
+    listing = dict(selected=market)
+    if market is True:
+        limit = min(view['retainedStage'],schedule[5]) if schedule is not None else view['retainedStage']
+        required = unsigned(view['listingLane'])
+        require(required>0 and unsigned(view['listingDeficit'])==max(0,required-limit),
+                'different W11 listing floor')
+        listing.update(required=required,limit=limit,minimumDeficit=view['listingDeficit'])
+    else:
+        require(view['listingDeficit'] is None, 'unselected market cannot spend a TB1 stock reservation')
+    return dict(available=True,compute=compute,transient=transient,listing=listing,launchAuthorized=False,
+                resume='re-evaluate the native fixed partition and signed duties under an adopted compatible profile')
 
 
 def _latency(rule):
@@ -331,6 +386,36 @@ def _check_pair(rows,events,plan,candidate,head,history,finals,observed):
 
 
 
+CONTROL_VIEW = 'tb1-control-acceptance-v1'
+RECEIPT_FIELDS = ('original','validationReceipt','authority','fees','reservation','round','transactions',
+                  'slot','seat','stampMs','operator','activeMask','firstSlot','endSlot','deadlineMs',
+                  'deadlineDaa','timeVotes','purpose')
+
+
+def control_receipt(peer,pin,tip,rule,row,child):
+    # Independent of the timing journal. This call rebuilds the original
+    # from GC2, its parent UTXOs and the accepting child's ordered fold.
+    reply = peer.call('getPalwFenceSchedule',dict(view=CONTROL_VIEW,key=tip+'/'+child['block']))
+    require(reply['available'] is True and reply['found'] is True, 'missing selected control receipt')
+    raw = reply['viewJson']
+    require(type(raw) is str and len(raw.encode())<=512*1024,'oversized control receipt')
+    doc = json.loads(raw,object_pairs_hook=unique)
+    require(doc['kind']==CONTROL_VIEW and unsigned(doc['version'])==1 and doc['readOnly'] is True
+            and doc['found'] is True and doc['selectedBlock']==tip and doc['genesis']==rule['genesis']
+            and doc['importEpoch']==str(pin['importEpoch']) and doc['accepting']==child['block'],
+            'different control receipt scope')
+    state = doc['state']
+    expected = dict(rulesId=rule['rulesId'],carrier=row['block'],parent=row['parent'],parentStateRoot=row['parentStateRoot'],
+                    daa=row['daa'],blue=row['blue'],accepting=child['block'],acceptingDaa=child['daa'],
+                    acceptingBlue=child['blue'],acceptingClockMs=child['clockMs'])
+    expected.update({k:row['carrier'][k] for k in RECEIPT_FIELDS})
+    require(all(type(state[k]) is type(v) and state[k]==v for k,v in expected.items())
+            and all(unsigned(state['spent'][k])==unsigned(row['carrier']['spent'][k]) for k in BUDGET if k!='stock')
+            and unsigned(state['acceptingClockMs'])<unsigned(state['deadlineMs']),
+            'selected receipt differs from carrier or original deadline')
+    return state
+
+
 def measure(native,plan,index,*,history,start,resident,peers,read_native,guard):
     """Diagnostic replay against eight pinned readers, never launch input.
 
@@ -386,8 +471,10 @@ def measure(native,plan,index,*,history,start,resident,peers,read_native,guard):
             require(len(times)==len(rows) and times==sorted(times) and times[-1]>times[0],
                     'missing or rolled back monotonic observation')
             observed[pin['peer']] = times
-            for row in rows[1:]:
+            for at,row in enumerate(rows[1:],1):
                 guard()
+                if at+1<len(rows) and row['lane']=='control':
+                    control_receipt(peer,pin,tip,rule,row,rows[at+1])
                 check = selected(peer,row['block'])
                 require(all(row[k]==check[k] for k in ('block','parent','daa','blue','palwCommitment')),
                         'native selection differs from independent selected header')

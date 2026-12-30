@@ -1520,6 +1520,7 @@ mod manifest_candidate_driver_v3;
 mod moe3_maturity;
 mod moe3_maturity_restore;
 mod gc2_history_v1;
+mod tb1_control;
 mod gc2_certificate_relay_v1;
 mod gc2_virtual_v1;
 mod exec_tip_selection;
@@ -3285,7 +3286,7 @@ impl VirtualStateProcessor {
                                 }
                             }
                         }
-                        let gc2_link = match self.prepare_gc2_accepted_link_v1(&header, &ctx, palw_state.as_deref()) {
+                        let gc2_link = match self.prepare_gc2_accepted_link_v1(&header, &ctx, palw_state.as_deref(), &selected_parent_utxo_view) {
                             Ok(link) => link,
                             Err(RuleError::LocalNativeCapacityUnavailable(why)) => return Err(why.into()),
                             Err(RuleError::LocalNativeStateContextUnavailable(why)) => return Err(PalwLocalTransitionFaultV1::Context(why)),

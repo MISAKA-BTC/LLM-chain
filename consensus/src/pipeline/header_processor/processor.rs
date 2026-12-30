@@ -95,6 +95,7 @@ impl HeaderProcessingContext {
 }
 
 pub struct HeaderProcessor {
+    pub(super) tb1_control: std::sync::OnceLock<std::sync::Weak<crate::pipeline::virtual_processor::VirtualStateProcessor>>,
     /// Instance-local test wall clock; absent from production builds.
     #[cfg(test)]
     pub(crate) validation_clock: std::sync::atomic::AtomicU64,
@@ -316,7 +317,12 @@ impl HeaderProcessor {
             pow_palw_ollama_activation: params.pow_palw_ollama_activation,
             evm_activation_daa_score: params.evm_activation_daa_score,
             isolated_gc2_profile: params.isolated_gc2_profile(),
+            tb1_control: Default::default(),
         }
+    }
+
+    pub(crate) fn attach_control_reader(&self, processor: &Arc<crate::pipeline::virtual_processor::VirtualStateProcessor>) {
+        assert!(self.tb1_control.set(Arc::downgrade(processor)).is_ok());
     }
 
     pub fn worker(self: &Arc<HeaderProcessor>) {
@@ -400,7 +406,7 @@ impl HeaderProcessor {
             BlockTask::Ordinary { .. } => {
                 // [ibd-perf §7-1] split-time Phase-A (parallelizable compute) vs the serial committer.
                 let hp_t0 = std::time::Instant::now();
-                let ctx = match self.validate_header(header) {
+                let ctx = match self.validate_header(task.block()) {
                     Ok(ctx) => ctx,
                     Err(e) => {
                         self.palw_note_round_header_refusal(header, &e);
@@ -449,7 +455,8 @@ impl HeaderProcessor {
     }
 
     /// Runs full ordinary header validation
-    fn validate_header(&self, header: &Arc<Header>) -> BlockProcessResult<HeaderProcessingContext> {
+    fn validate_header(&self, block: &Block) -> BlockProcessResult<HeaderProcessingContext> {
+        let header = &block.header;
         // Cheap, parent-independent isolation checks first; then parent relations; then the PoW.
         // The Layer-0 PoW on a PALW network is one LLM inference under a global spawn gate, so it
         // MUST come after `validate_parent_relations` — a header with fabricated/absent parents is
@@ -465,7 +472,16 @@ impl HeaderProcessor {
         // something unverified. Any header that fails only the PoW still reports `InvalidPoW`.
         self.validate_header_in_isolation_sans_pow(header)?;
         self.validate_parent_relations(header)?;
-        let block_level = self.check_pow_and_calc_block_level(header)?;
+        let block_level = if header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1 {
+            // Neither an unauthenticated header nor the trusted import path
+            // can supply this level. The full body must already be available.
+            let reader = self.tb1_control.get().and_then(std::sync::Weak::upgrade)
+                .ok_or(RuleError::UnknownPowAlgoId(header.pow_algo_id))?;
+            reader.authenticate_tb1_control(block)?;
+            0
+        } else {
+            self.check_pow_and_calc_block_level(header)?
+        };
         let mut ctx = self.build_processing_context(header, block_level);
         self.ghostdag(&mut ctx);
         self.pre_pow_validation(&mut ctx, header)?;
@@ -597,7 +613,9 @@ impl HeaderProcessor {
         // either — it would hint reachability toward a chain that does not exist.
         let round_block =
             self.palw_execution_lane.is_some() && header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1;
-        let heavier = !round_block && candidate_tip > prev_hst;
+        let heavier = !round_block
+            && header.pow_algo_id != kaspa_consensus_core::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1
+            && candidate_tip > prev_hst;
         if heavier && reachability::is_chain_ancestor_of(&staging, ctx.pruning_point, ctx.hash).unwrap() {
             // Hint reachability about the new tip.
             reachability::hint_virtual_selected_parent(&mut staging, ctx.hash).unwrap();

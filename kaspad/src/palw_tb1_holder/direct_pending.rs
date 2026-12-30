@@ -38,6 +38,7 @@ struct Declaration {
 }
 
 pub(super) struct Waiting {
+    pub(super) carriage: Option<super::carriage_signing::Session>,
     root: PathBuf,
     pin: [u8; 64],
     sources: Vec<kaspa_consensus_core::tx::TransactionOutpoint>,
@@ -54,7 +55,23 @@ impl super::ConfiguredHolder {
     }
 }
 
+pub(super) fn carriage_seat(root: &Path, pin: Option<[u8; 64]>) -> io::Result<usize> {
+    let raw = bounded_packet(&root.join(DECLARED), 1 << 20)?.ok_or(io::ErrorKind::NotFound)?;
+    let decl: Declaration = serde_json::from_slice(&raw)?;
+    let pin = match pin {
+        Some(pin) => pin,
+        None => bounded_packet(&root.join(MOUNTED), 64)?.ok_or(io::ErrorKind::NotFound)?.try_into().map_err(|_| io::ErrorKind::InvalidData)?,
+    };
+    check(decl.seat < 4 && pin == *blake2b_simd::blake2b(&raw).as_array())?;
+    Ok(decl.seat)
+}
+
 impl Waiting {
+    pub(super) fn carriage_identity(&self) -> io::Result<(&Path, usize)> {
+        check(self.reservation.is_some() && self.launch.is_some())?;
+        Ok((&self.root, carriage_seat(&self.root, Some(self.pin))?))
+    }
+
     pub(super) fn reserve(mut self, params: &Params) -> io::Result<Self> {
         self.reservation = Some(fee_scope::Lease::ordinary(params.genesis.hash, self.sources.iter().copied())?);
         Ok(self)
@@ -216,7 +233,7 @@ pub(super) fn waiting(root: &Path, params: &Params) -> io::Result<Option<Waiting
         return Ok(None);
     }
     check(installed.is_none())?;
-    Ok(Some(Waiting { root: root.to_owned(), pin, sources: decl.policy.authorized_sources, reservation: None, launch: None }))
+    Ok(Some(Waiting { carriage: None, root: root.to_owned(), pin, sources: decl.policy.authorized_sources, reservation: None, launch: None }))
 }
 
 // A restart may see READY after publication but before the first poll.
@@ -234,18 +251,22 @@ pub(super) fn seal_installed(root: &Path, params: &Params) -> io::Result<()> {
 
 fn activate(service: &HolderService) -> io::Result<()> {
     let mut holder = service.holder.lock().map_err(|_| io::Error::other("direct Holder lock poisoned"))?;
-    let Worker::WaitingDirect(wait) = &holder.worker else { return Err(io::Error::other("direct Holder already mounted")) };
+    let Worker::WaitingDirect(wait) = &mut holder.worker else { return Err(io::Error::other("direct Holder already mounted")) };
     let root = &wait.root;
     let params = &service.config.params;
     let raw = bounded_packet(&root.join(DECLARED), 1 << 20)?.ok_or_else(|| io::Error::other("lost Holder declaration"))?;
     check(wait.reservation.is_some() && wait.pin == *blake2b_simd::blake2b(&raw).as_array() && waiting(root, params)?.is_none())?;
     let launch = wait.launch.as_deref().ok_or_else(|| io::Error::other("direct Holder lacks launch services"))?;
     resident_preflight::holder(launch, params, root).map_err(io::Error::other)?;
+    // Stop the bootstrap-only socket before opening the normal, same
+    // address. Keep the bounded queues, pending dials and original wake.
+    if let Some(session) = &mut wait.carriage { drop(session.early.take()); }
     let mut exchange = Exchange::open(root, params)?.ok_or_else(|| io::Error::other("missing direct Holder exchange"))?;
     exchange.require_operation_policy(params, service.managed_gc.is_some())?;
     check(waiting(root, params)?.is_none() && bounded_packet(&root.join(DECLARED), 1 << 20)?.as_ref() == Some(&raw))?;
     retain_once(root, MOUNTED, &wait.pin)?;
     exchange.attach_archive_controller(service.managed_gc.clone());
+    if let Some(session) = wait.carriage.take() { exchange.attach_carriage(session)?; }
     holder.worker = Worker::Successor(Box::new(exchange));
     Ok(())
 }

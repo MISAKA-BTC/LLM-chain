@@ -37,6 +37,7 @@ mod minimal_review_gateway;
 mod minimal_miner_gateway;
 mod managed_gc;
 mod carriage_signing;
+mod carriage_producer;
 mod direct_gateway;
 mod direct_pending;
 mod claim_scan;
@@ -588,7 +589,32 @@ impl AsyncService for HolderService {
     }
     fn start(self: Arc<Self>) -> AsyncServiceFuture {
         Box::pin(async move {
-            if !direct_gateway::mount(&self).await? || !direct_pending::mount(&self).await? {
+            if !direct_gateway::mount(&self).await? {
+                return Ok(());
+            }
+            let enabled = self.open_control_service()?;
+            if enabled {
+                tokio::select! {
+                    result = self.clone().start_resident() => result,
+                    result = self.run_control_service() => result,
+                }
+            } else {
+                self.start_resident().await
+            }
+        })
+    }
+    fn signal_exit(self: Arc<Self>) {
+        self.shutdown.trigger.trigger();
+    }
+    fn stop(self: Arc<Self>) -> AsyncServiceFuture {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+impl HolderService {
+    fn start_resident(self: Arc<Self>) -> AsyncServiceFuture {
+        Box::pin(async move {
+            if !direct_pending::mount(&self).await? {
                 return Ok(());
             }
             let evaluation = match &self.holder.lock().unwrap().worker {
@@ -827,15 +853,7 @@ impl AsyncService for HolderService {
             Ok(())
         })
     }
-    fn signal_exit(self: Arc<Self>) {
-        self.shutdown.trigger.trigger();
-    }
-    fn stop(self: Arc<Self>) -> AsyncServiceFuture {
-        Box::pin(async { Ok(()) })
-    }
-}
 
-impl HolderService {
     // Archive copying/deletion must not hold the normal signer worker mutex.
     // It is a bounded sibling task in the same ordinary resident service.
     async fn run_managed_gc(&self) {

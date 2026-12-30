@@ -192,6 +192,13 @@ impl HeaderProcessor {
         let exec_lane_open = header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_EXEC_V3
             && attempt_lane == kaspa_consensus_core::pow_layer0::PalwAttemptLaneV1::ExecutionArm;
         // ADR-0125: the round lane is a top-level fence too, ORed in on the same terms — only past it.
+        let control = header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1;
+        let control_open = control && self.tb1_control.get().is_some()
+            && self.isolated_gc2_profile.is_some_and(|p| p.exec_annex_at(header.daa_score))
+            && self.palw_execution_lane.is_some_and(|lane| lane.activation.is_active(header.daa_score));
+        if control && !control_open {
+            return Err(RuleError::UnknownPowAlgoId(header.pow_algo_id));
+        }
         let round_lane_open = header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1
             && self.palw_execution_lane.is_some_and(|lane| lane.activation.is_active(header.daa_score));
         // Accepts, not demands: a V2 network admits its receipt lane as well as its attempt
@@ -204,7 +211,7 @@ impl HeaderProcessor {
             // ADR-0072 SA-4 adds the second attempt id on the same terms.
             self.palw_consensus_mode
                 .accepts_algo_id(header.pow_algo_id)
-                .map(|a| a || heartbeat_open || exec_lane_open || round_lane_open),
+                .map(|a| a || heartbeat_open || exec_lane_open || round_lane_open || control_open),
             palw_ollama_active,
             palw_active,
             blake2b_sha3_active,
@@ -245,12 +252,15 @@ impl HeaderProcessor {
         // hash-INVISIBLE, so a non-zero value there is block-hash malleability (two serialized
         // headers, one identity) and is refused at the door. This also closes the pre-ADR-0060
         // gap: nothing previously refused a stuffed root on an algo-1..5 header at all.
-        let root_committing_lane = kaspa_consensus_core::pow_layer0::is_palw_v2_algo_id(header.pow_algo_id) || heartbeat_open
+        let root_committing_lane = kaspa_consensus_core::pow_layer0::is_palw_v2_algo_id(header.pow_algo_id) || heartbeat_open || control_open
             || (header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1
                 && self.isolated_gc2_profile.is_some_and(|p| p.exec_annex_at(header.daa_score)));
         if !root_committing_lane && header.palw_state_root != kaspa_hashes::ZERO_HASH64 {
             return Err(RuleError::UncommittedPalwStateRoot(header.pow_algo_id));
         }
+        // Shape is checked above. Only validate_header with a full body can
+        // supply the control signature check after parent validation.
+        if control_open { return Ok(()); }
         self.check_palw_carriage_stateless(header, attempt_lane)
     }
 
@@ -671,6 +681,9 @@ impl HeaderProcessor {
     }
 
     pub(super) fn check_pow_and_calc_block_level(&self, header: &Header) -> BlockProcessResult<BlockLevel> {
+        if header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1 {
+            return Err(RuleError::UnknownPowAlgoId(header.pow_algo_id));
+        }
         // PR-8.6: kaspa-pq Layer 0 PoW (BLAKE2b-512, 512-bit target) replaces the
         // legacy 32-byte kHeavyHash check. `StateLayer0` wraps the Phase-1
         // (algo_id=1) kHeavyHash inner loop inside the domain-separated Layer 0
