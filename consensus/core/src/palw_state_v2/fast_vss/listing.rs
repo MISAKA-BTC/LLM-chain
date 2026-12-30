@@ -4,6 +4,9 @@
 //! -> book and provider), the selected ROLE and the original capacity lot.
 use super::*;
 use crate::palw_fast_final600::{PurposeV2, cycle::CycleLeaseV1};
+mod selected;
+pub(in crate::palw_state_v2) use selected::apply_transfer;
+pub(super) use selected::charged_bytes;
 pub(crate) const PAIRS: u16 = 5;
 pub(crate) const SUPPLY: &[u8] = b"MISAKA/T13-MARKET-1/TB1/independent-pairs/v1";
 
@@ -86,6 +89,13 @@ pub(super) fn initialize_due(
         if !(bounds[0]..=bounds[1]).contains(&clock.0) {
             continue;
         }
+        if let Some(rules) = b.extras.tb1_edge_rules {
+            if rules.version != crate::palw_tb1::carriage::EDGE_MARKET_VERSION {
+                return Err(INVALID);
+            }
+            selected::prepare(b, point, clock, &duty, n, rules.id())?;
+            continue;
+        }
         let count = lane_count(b.extras.exec_schedule_policy.as_ref().ok_or(INVALID)?).ok_or(INVALID)?;
         if lease.resources.0[5] < stock_per_lane() * u64::from(count) {
             continue;
@@ -115,6 +125,24 @@ pub(crate) fn stock_per_lane() -> u64 {
         * (u64::from(PAIRS) * transition::independent_stock_floor()
             + 9 * super::super::moe3_order::batch::venue::supply::PUBLICATION_BYTES)
 }
+/// A ceiling on *simultaneous* listings, not a request to install that
+/// many VSS pairs. Separate custody is verified against the selected ledger
+/// on opening, on lease admission and again before installing new rounds.
+pub(crate) fn configured_lanes(
+    policy: &crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
+    separate: bool,
+) -> Option<u16> {
+    if !separate {
+        return lane_count(policy);
+    }
+    policy.schedule_partition.0[5]
+        .checked_sub(policy.history_stock_bytes()?)?
+        .checked_sub(policy.minimum_retained_plan_bytes().ok()?)?
+        .checked_sub(transition::independent_stock_floor())?;
+    let limit = (u64::from(policy.max_reservation_changes) / 9).min(256);
+    u16::try_from(limit).ok().filter(|n| *n != 0)
+}
+
 pub(crate) fn lane_count(policy: &crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) -> Option<u16> {
     let capacity = policy.schedule_partition.0[5]
         .checked_sub(policy.history_stock_bytes()?)?

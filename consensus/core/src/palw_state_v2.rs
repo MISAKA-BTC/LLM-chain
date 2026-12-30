@@ -17061,6 +17061,7 @@ fn apply_palw_transition_v7_inner(
     palw_native_closed_facts_fold_v1::promote_native39_closed_facts_v1(&mut builder, parent, ctx)?;
     palw_native_mining_fold_v39::write_native39_settlement_checkpoint_v1(&mut builder, parent, ctx)?;
     palw_claim_local_context_gc_v3::finish_fold_v3(&mut builder)?;
+    qf1_terminal_court::position::advance(&mut builder, parent, ctx)?;
     let new_frontier = (builder.state.safe_frontier_blue_score, builder.state.safe_frontier);
     // Weight / frontier / position entries, exactly once.
     let weights_changed = (parent.safe_weight, parent.bounded_immature) != (builder.state.safe_weight, builder.state.bounded_immature);
@@ -22221,6 +22222,9 @@ pub struct PalwTransitionExtrasV1 {
     /// Winner-qualified funded contracts with the public Court on testnet-12.
     pub testnet_winner_contracts: bool,
     pub winner_material_stock_bytes: Option<u64>,
+    /// Derived from the authenticated direct Genesis only. No CLI override.
+    pub tb1_edge_genesis: Option<Hash64>,
+    pub tb1_edge_rules: Option<crate::palw_tb1::carriage::Rules>,
     pub exec_schedule_policy: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
     /// Full adopted TB1 partition before SCHEDULE reservations. Native input
     /// for capture and replay only, never read from a carrier or an RPC peer.

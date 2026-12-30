@@ -71,6 +71,10 @@ fn room(params: &Params) -> Option<Resources> {
 }
 
 pub(super) fn fits_profile(params: &Params) -> bool {
+    if params.palw_tb1_carriage.is_some_and(|r| r.per_edge()) {
+        // Startup envelope only. A payment still needs actual selected room.
+        return params.palw_tb1_stage_capacity_policy().is_some_and(|p| fits_in(params, p.partition));
+    }
     room(params).is_some_and(|available| fits_in(params, available))
 }
 

@@ -9736,3 +9736,16 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 |4席の登録と開始|paid_autonomous_four.supervise、direct_fleet、mining tb1-direct、direct_setup|8台の同じ選択点、8原資、元の許可と支払記録。4登録、開始の受理子と予約を direct/start.json と選択点別の観測原本に照合|
 |同一任期の2件|direct_resident、通常Holderのfast_cycle、Miner、G14、isolated_final|署名済みのLease、Ready、Jobの原本、Job1の選択Final後のJob2と新しい独立乱数を照合。再起動・再編・IBDと4台の同一Claimの確認は実機で行う|
 |資金循環と交代|採択モデルの通常報酬・市場・ROLE運転、tb1_session|受賞から決済・再投資、6交代と第7世代、全6モデル、実時間12時間・市場360周期はすべて未実証|
+
+### 2026-12-31　W12選択位置と市場原本
+
+採択元 `7a6e8c5146`。RFC・ADR 0006、0014、0016、0018、0020 の tb1-capacity。W11の署名・固定枠・原期限は旧契約専用。以下の検査は通常速度の隔離devnet-1に限定。外部APIは共通予算の予約上限により送信なし。
+
+|段階|通常入口と永続化|検査・残件|
+|---|---|---|
+|Genesis・4登録・開始|paid_direct_genesis → carriage_genesis → direct::verify → budget → 署名と選択受理。通常の台帳差分で position と登録を更新|版2は市場なし、版3は市場保管を要求。1秒・2秒の読戻し、原資の競合と全依存位置・受理子の予約を区別する。全工程の予約一括確定は未接続|
+|Lease・公開|fast_cycle と edge_schedule が元のBlue窓と保持量を照合。gc2_history_v1 が選択子の課金と期限を照合|新権限の親、期限切れとHeartbeat継続、再編、両IBD、workerの実供給は実機確認を要する|
+|市場・原本|venue::supply → fast_vss::listing → moe3_order::evidence、market_evidence の専用行|同時上場のみ計上。保管者4者の署名、未移管量と39周期分を照合。上場時の事前授権、資金・経路、受領取引、再取得と最終解放は未接続。推計で保管を控除しない|
+|実動|direct_preflight、8台、共通原本、46行とTB1追加6群|候補固定後に型検査、回帰、バイナリ照合。準備3,000秒・運転43,200秒以内。4台同一ClaimのFinal後に次を受理、報酬・交代・全6モデル・360周期を別判定。未起動は実績に含めない|
+
+証跡は作業ツリー外の `evidence/t12-devnet-succession` に置く。各工程の settings.json に固定SHA・ビルド条件・再開先、cargo.log・resources.jsonl・exit に結果を記録する。

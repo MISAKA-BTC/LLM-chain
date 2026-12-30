@@ -241,6 +241,17 @@ fn carriage_is_a_distinct_genesis_contract_and_never_a_w10_extension() {
     assert!(decode(b"MSKPDV11", &raw).is_err());
     assert!(decode(b"MSKPDW11", &raw[..2432]).is_err());
     assert_eq!(decode(b"MSKPDW11", &raw).unwrap().1, Some(r));
+    assert!(decode(b"MSKPDW12", &raw).is_err());
+    for (version, interval_ms, expected) in [
+        (2, 1000, "a97b5f7fa04904bcd03bd8f35aa1ae4fb6fbbefbe0e3ec576fc8c9f64b9190ecd17198ba3928e6a25f2464efd5275e222d5d82c75207c3b5abb730ae0e9be543"),
+        (3, 2000, "97e511a05701454355a9d895bc2a1cb421d3f7665042b760fb3765e3ca90312b9128ed4253265859226e9c742af16e2013ee1b97496268ac2301bd9cfc08b312"),
+    ] {
+        let next = Rules { version, interval_ms, ..r };
+        let bytes = borsh::to_vec(&(&c, next)).unwrap();
+        assert_eq!(next.id().to_string(), expected);
+        assert_eq!(decode(b"MSKPDW12", &bytes).unwrap().1, Some(next));
+        assert!(decode(b"MSKPDW11", &bytes).is_err());
+    }
     assert_eq!(decode(b"MSKPDW10", &raw[..2432]).unwrap().1, None);
     let mut p = DEVNET_PARAMS;
     assert!(p.palw_tb1_carriage.is_none() && MAINNET_PARAMS.palw_tb1_carriage.is_none());

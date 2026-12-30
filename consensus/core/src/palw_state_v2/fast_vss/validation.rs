@@ -26,8 +26,8 @@ fn owner(state: &PalwChainStateV2, k: &[u8], raw: &[u8]) -> io::Result<Hash64> {
     Ok(row.plan.lease)
 }
 
-/// All payloads and all compact pointers retain their actual encoded bytes in
-/// their original lease's resource partition.
+/// Reconstruct the write-time charge, including indexes and every packet
+/// whose exact original has not been accepted for separate custody.
 pub fn retained_bytes(state: &PalwChainStateV2, lease: Hash64) -> io::Result<u64> {
     let Some(route) = &state.kernel_route else { return Ok(0) };
     let mut sum = 0u64;
@@ -37,7 +37,7 @@ pub fn retained_bytes(state: &PalwChainStateV2, lease: Hash64) -> io::Result<u64
         }
         if owner(state, k, raw)? == lease {
             sum = sum
-                .checked_add(transition::bytes(k, Some(raw)).map_err(io::Error::other)?)
+                .checked_add(listing::charged_bytes(state, lease, k, Some(raw)).map_err(io::Error::other)?)
                 .ok_or_else(|| invalid("recurring VSS stock overflow"))?;
         }
     }

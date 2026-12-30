@@ -199,7 +199,7 @@ impl Params {
             || !matches!(schedule.rate_clock,NativeRateClockPolicy::SelectedPrefixMonotonicV2{origin_ms} if origin_ms==profile.origin_ms)
             || self.palw_active_exec_schedule_at(cut) != Some(schedule)
             || !tx.matches_schedule(&schedule)
-            || supply::lane_count(&schedule).is_none()
+            || supply::configured_lanes(&schedule, self.palw_tb1_carriage.is_some_and(|r| r.version == crate::palw_tb1::carriage::EDGE_MARKET_VERSION)).is_none()
             || gc2.manifest().network != network
             || gc2.manifest().genesis != self.genesis.hash
             || self.palw_tb1_stage_capacity_policy().is_none()

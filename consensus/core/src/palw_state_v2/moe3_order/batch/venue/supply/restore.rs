@@ -276,6 +276,7 @@ impl PalwChainStateV2 {
     pub fn check_listing_contract_v1(&self, expected: Option<Contract>) -> ResultV<()> {
         let Some(r) = self.kernel_route.as_ref() else { return if expected.is_none() { Ok(()) } else { Err(MISSING) } };
         control::check_contract(r, expected)?;
+        crate::palw_state_v2::moe3_order::evidence::check_snapshot(self, expected)?;
         fast_vss::check_listing_terms(self, expected)
     }
 }
@@ -288,6 +289,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn check_replay(
     changes: &[PalwDeltaEntryV2],
 ) -> ResultV<()> {
     let Some(r) = &s.kernel_route else { return Ok(()) };
+    crate::palw_state_v2::moe3_order::evidence::check_replay(s, changes)?;
     let mut final_rows = BTreeMap::new();
     let mut leases = BTreeSet::new();
     for change in changes {

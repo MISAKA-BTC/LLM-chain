@@ -14,6 +14,7 @@ use crate::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
+pub mod edge;
 mod meter;
 mod profile;
 pub use profile::profile_bounds;
@@ -106,6 +107,8 @@ fn shared_room(
     charge: Charge,
     owner: Owner,
     outside: Resources,
+    edge_position: Option<u64>,
+    initial: bool,
 ) -> io::Result<()> {
     let blue = header.blue_score;
     let daa = header.daa_score;
@@ -142,8 +145,12 @@ fn shared_room(
     let mut left = outside.subtract(reserved).ok_or_else(invalid)?;
     match owner {
         Owner::Outside(_) => {
-            charge.within(left)?;
-            left = left.subtract(charge.resources).ok_or_else(invalid)?;
+            if let Some(position) = edge_position {
+                left = edge::check_charge(position, outside, Resources([0; 6]), reserved, charge)?;
+            } else {
+                charge.within(left)?;
+                left = left.subtract(charge.resources).ok_or_else(invalid)?;
+            }
         }
         Owner::Handover(turn) => {
             // Preserve the whole stage reservation in the reciprocal
@@ -151,13 +158,18 @@ fn shared_room(
             let mut rate = turn.rate;
             rate.0[5] = left.0[5];
             charge.within(rate)?;
+            if let Some(position) = edge_position {
+                edge::check_charge(position, rate, Resources([0; 6]), Resources([0; 6]), charge)?;
+            }
         }
         Owner::Schedule => {}
     }
     // Court can borrow mass outside SCHEDULE. Signed cycles inside the
     // schedule have already been deducted from the reciprocal partition.
     let cap = params.palw_winner_service_capacity_at(daa).ok_or_else(invalid)?;
-    if let Some(shared) = params.palw_shared_winner_mass_at(daa) {
+    // Initial room already subtracts the selected Court loan. The old
+    // outside-only floor applies to all other uncovered duties.
+    if let Some(shared) = params.palw_shared_winner_mass_at(daa).filter(|_| !initial) {
         let used = [outside.0[0] - left.0[0], outside.0[1] - left.0[1]];
         if !state.tb1_mass_fits_winners(daa, cap, shared, used).map_err(io::Error::other)? {
             return Err(insufficient("Court owns the requested TB1 mass"));
@@ -202,7 +214,15 @@ pub(super) fn check(
     scope.authority.assigned(&rules, slot)?;
     let policy = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?;
     let schedule = params.palw_winner_schedule_policy().ok_or_else(invalid)?;
-    let outside = policy.partition.subtract(schedule.schedule_partition).ok_or_else(invalid)?;
+    let position = if rules.per_edge() {
+        Some(state.tb1_selected_position(params.genesis.hash, rules.id())?.checked_add(1).ok_or_else(invalid)?)
+    } else { None };
+    let initial = position.is_some() && matches!(scope.stage, Stage::Genesis);
+    let outside = if initial {
+        fast_cycle::initial_room(params, state, history, header.blue_score, daa)?
+    } else {
+        policy.partition.subtract(schedule.schedule_partition).ok_or_else(invalid)?
+    };
     if point.block != scope.parent.block
         || header.gc2_extension.security_parent != point.block
         || point.blue_score >= header.blue_score
@@ -215,6 +235,12 @@ pub(super) fn check(
         return Err(invalid());
     }
     let charge = meter::measure(params, row, txs, fees, &mut lookup)?;
+    let signed_slice = |available: Resources| -> io::Result<()> {
+        if let Some(pos) = position {
+            edge::check_charge(pos, available, Resources([0; 6]), Resources([0; 6]), charge)?;
+        }
+        charge.within(available)
+    };
     // Authenticated anchor, history, old duties, active leases (including
     // all protected Court and VSS stock), and unreleased closed stock.
     if !state.fast_job_schedule_room(params, history, daa)? {
@@ -260,7 +286,7 @@ pub(super) fn check(
             if proposed.role_assignment != assignment {
                 return Err(invalid());
             }
-            charge.within(proposed.resources)?;
+            signed_slice(proposed.resources)?;
             Owner::Schedule
         }
         (Stage::Cycle { lease, sequence }, _) => {
@@ -275,7 +301,7 @@ pub(super) fn check(
             }
             let mut available = signed.lease.resources;
             available.0[5] = fast_cycle::available_retained_stock(state, lease)?;
-            charge.within(available)?;
+            signed_slice(available)?;
             Owner::Schedule
         }
         (Stage::Handover { .. }, Kind::Authorization) => {
@@ -294,6 +320,6 @@ pub(super) fn check(
         }
         _ => return Err(invalid()),
     };
-    shared_room(params, state, header, charge, owner, outside)?;
+    shared_room(params, state, header, charge, owner, outside, position, initial)?;
     Ok(charge)
 }

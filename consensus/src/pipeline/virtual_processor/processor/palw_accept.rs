@@ -4484,6 +4484,8 @@ impl VirtualStateProcessor {
             // Object and fee rehearsals have no finalized native block identity.
             // The UTXO candidate owner attaches this once, alongside its accepted order.
             exec_carrier: None,
+            tb1_edge_genesis: self.native_redemption_params_v33.palw_tb1_carriage.filter(|r| r.per_edge()).map(|_| self.genesis.hash),
+            tb1_edge_rules: self.native_redemption_params_v33.palw_tb1_carriage.filter(|r| r.per_edge()),
             exec_schedule_policy,
             exec_schedule_tb1_partition: exec_schedule_policy.and_then(|_| self.native_redemption_params_v33
                 .palw_tb1_stage_capacity_policy().map(|stage| stage.partition.0)),

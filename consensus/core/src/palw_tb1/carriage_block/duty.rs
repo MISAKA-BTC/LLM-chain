@@ -226,6 +226,15 @@ pub fn derive(
     if daa >= grant.deadline_daa || header.timestamp >= deadline_ms {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "TB1 carriage original or service expired"));
     }
+    if rules.per_edge() {
+        state.tb1_selected_position(params.genesis.hash, rules.id())?;
+        if let Some(anchor) = grant.anchor {
+            // A carrier cannot grant authority to its own accepting child.
+            // The selected parent must already contain that acceptance.
+            if anchor == parent.block { return Err(io::ErrorKind::WouldBlock.into()); }
+            require(history.palw_gc2_checked_ancestor_v1(anchor, parent.block)?)?;
+        }
+    }
     let at = grant.anchor.map(|a| activation(history, a, &parent)).transpose()?;
     let (first_slot, end_slot) = range(&rules, at, until)?;
     let mut authority = Authority {

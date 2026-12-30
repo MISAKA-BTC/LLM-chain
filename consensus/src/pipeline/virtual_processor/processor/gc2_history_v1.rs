@@ -1,6 +1,8 @@
 //! Strict execution-history owner. Raw GHOSTDAG remains available to difficulty
 //! and timing; version-three semantic history is read only from real accepted
 //! folds. Absence/capacity faults are pending, never legacy-parent fallbacks.
+mod tb1_acceptance;
+
 use super::*;
 use crate::model::stores::gc2_ledger::{DbGc2LedgerStore, Gc2VirtualPublication};
 use kaspa_consensus_core::{
@@ -38,8 +40,9 @@ impl std::ops::Deref for LedgerChainPathV1 {
 impl VirtualStateProcessor {
     pub(super) fn prepare_gc2_accepted_link_v1(
         &self, header: &Header, ctx: &UtxoProcessingContext<'_>,
-        parent: Option<&kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
+        parent: Option<&kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>,
         selected_utxos: &impl UtxoView,
+        next: Option<&kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
     ) -> Result<Option<crate::model::stores::gc2_ledger::PreparedGc2AcceptedLinkV2>, RuleError> {
         use crate::model::stores::gc2_ledger::PreparedGc2AcceptedLinkV2;
         let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score);
@@ -81,6 +84,9 @@ impl VirtualStateProcessor {
             order, parent_palw_commitment: self.palw_committed_root_v1(parent),
             utxo_commitment: ctx.multiset_hash.clone().finalize(), acceptance: &ctx.mergeset_acceptance_data,
         }).map_err(|e| RuleError::InvalidGc2Header(format!("actual GC2 acceptance differs: {e:?}")))?;
+        if self.native_redemption_params_v33.palw_tb1_carriage.is_some_and(|r| r.per_edge()) {
+            self.check_tb1_parent_acceptance_v1(header, link, &ctx.mergeset_acceptance_data, parent, selected_utxos, next)?;
+        }
         PreparedGc2AcceptedLinkV2::from_actual_fold(&link, parent, &self.native_redemption_params_v33)
             .map(Some).map_err(|e| RuleError::LocalNativeCapacityUnavailable(pending(e.to_string())))
     }

@@ -99,7 +99,12 @@ pub fn verify(
     let debit = input.previous_outpoint;
     let entry = lookup(&debit).ok_or_else(invalid)?;
     let starting = tx.payload.starts_with(START);
-    succession::carrier::check(params, starting, tx, &entry)?;
+    if params.palw_tb1_carriage.is_some_and(|r| r.per_edge()) {
+        let room = crate::palw_state_v2::fast_cycle::initial_room(params, state, history, blue, daa)?;
+        succession::carrier::check_in(params, starting, tx, &entry, room)?;
+    } else {
+        succession::carrier::check(params, starting, tx, &entry)?;
+    }
     let funded = funded_common_candidates(params, state, c.exposure_sompi, c.max_candidates, |p| {
         if *p == debit { None } else { lookup(p).map(|e| e.amount) }
     })

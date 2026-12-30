@@ -48,6 +48,22 @@ pub fn profile_bounds(params: &Params) -> io::Result<Value> {
     let schedule = params.palw_exec_schedule.map(|s| s.schedule_partition.0);
     let lane = listing::stock_per_lane();
     let stock = policy.partition.0[5];
+    if rules.per_edge() {
+        // These are necessary individual envelopes. Never infer a
+        // selected reservation or market custody from Genesis alone.
+        let prices = |axis: usize| -> io::Result<Value> {
+            let mut bounds = mass_bounds(params, policy, axis)?;
+            bounds.as_object_mut().ok_or_else(invalid)?.retain(|key, _|
+                matches!(key.as_str(), "stage" | "join" | "lease" | "planRelease"));
+            bounds["start"] = json!(succession::carrier::demand(params, true)?.0[axis]);
+            Ok(bounds)
+        };
+        return Ok(json!({
+            "version":rules.version, "genesis":params.genesis.hash, "rulesId":rules.id(), "policy":config.policy,
+            "compute":prices(0)?, "transient":prices(1)?, "schedule":schedule, "stage":policy.partition.0,
+            "market1":market, "retainedStage":stock, "listingLane":lane, "paidPair":fast_cycle::pair_stock_floor(),
+        }));
+    }
     let limit = schedule.map_or(stock, |s| s[5].min(stock));
     Ok(json!({
         "version":1, "genesis":params.genesis.hash, "rulesId":rules.id(), "policy":config.policy,

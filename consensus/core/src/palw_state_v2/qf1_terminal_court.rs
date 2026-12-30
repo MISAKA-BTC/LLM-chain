@@ -7,6 +7,7 @@ mod supplier_turn;
 mod shared_parameters;
 mod split_duties;
 mod direct;
+pub(super) mod position;
 pub(super) mod restart_receipts;
 pub mod succession;
 pub(super) mod restore;
@@ -883,6 +884,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
     selected_v3::validate_snapshot(route)?;
     split_cases::validate_snapshot(route)?;
     split_duties::validate_snapshot(route)?;
+    position::validate_snapshot(route)?;
     direct::validate_snapshot(route)?;
     restart_receipts::validate_snapshot(route)?;
     succession::validate_snapshot(route)?;
@@ -1850,6 +1852,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         return Vec::<u8>::scan_native_wire_v1(frame);
     }
     if key.strip_prefix(INITIAL_SUCCESSOR_KEYS).is_some_and(|id| id.len() == 64) { return <[Hash64; 4]>::scan_native_wire_v1(frame); }
+    if key == position::KEY { return <[u8; position::SIZE]>::scan_native_wire_v1(frame); }
     if key == direct::START_KEY { return <[u8; direct::START_BYTES]>::scan_native_wire_v1(frame); }
     if direct::seat_key(key) { return <[u8; direct::SEAT_BYTES]>::scan_native_wire_v1(frame); }
     if key == COMMON_RECOVERY_KEY { return <[u8; 128 + crate::palw_tb1::common_rebootstrap::BODY_LEN]>::scan_native_wire_v1(frame); }

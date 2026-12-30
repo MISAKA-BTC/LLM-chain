@@ -49,6 +49,7 @@ mod capacity_review;
 mod intake_restore;
 pub use capacity_review::native_capacity_review_v1;
 pub use stock::retained_stock;
+pub(super) use stock::first_preparation_stock;
 pub use protected::{ReviewCourtStockKindV1, available_retained_stock};
 pub(in crate::palw_state_v2) use protected::{check_review_court_stock,check_review_batch_stock,reserve_review_court_stock,consume_review_court_stock,release_review_court_stock};
 pub(super) use stock::{charge_retained_rows, charge_retained_stock};
@@ -156,7 +157,14 @@ fn add(a: Resources, b: Resources) -> io::Result<Resources> {
 fn schedule_available(
     policy: &crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
     plans: &[SchedulePlan],
+    from_blue: Option<u64>,
 ) -> io::Result<Resources> {
+    if let Some(blue) = from_blue {
+        let mut pressure = plan_pressure(plans, blue, u64::MAX)?;
+        pressure.0[5] = pressure.0[5].checked_add(policy.history_stock_bytes().ok_or_else(|| invalid("missing history"))?)
+            .ok_or_else(|| invalid("history stock overflow"))?;
+        return policy.schedule_partition.subtract(pressure).ok_or_else(|| invalid("live SCHEDULE over capacity"));
+    }
     let mut used = Resources([0; 6]);
     used.0[5] = policy.history_stock_bytes().ok_or_else(|| invalid("invalid SCHEDULE history stock"))?;
     for plan in plans {
@@ -172,6 +180,11 @@ fn schedule_available(
     }
     policy.schedule_partition.subtract(used).ok_or_else(|| invalid("existing SCHEDULE owns the available cycle capacity"))
 }
+
+pub(crate) fn pair_stock_floor() -> u64 { super::fast_vss::independent_stock_floor() }
+mod edge_schedule;
+use edge_schedule::plan_pressure;
+pub(crate) use edge_schedule::initial_room;
 
 fn check_lease_carriage(params: &Params, lease: &CycleLeaseV1) -> io::Result<()> {
     use crate::palw_native_carriage_v22::{NativeCarriageMassParamsV22, NativeCarrierEnvelopeV22};
@@ -302,7 +315,8 @@ impl PalwChainStateV2 {
             SchedulePlan::read_all(native, &policy, parent)?
         };
         if plans.is_empty() { return Err(invalid("Job lacks authenticated SCHEDULE plans")); }
-        let mut remaining = schedule_available(&policy, &plans)?;
+        let blue = self.last_point().ok_or(io::ErrorKind::WouldBlock)?.blue_score;
+        let mut remaining = schedule_available(&policy, &plans, params.palw_tb1_carriage.filter(|r| r.per_edge()).map(|_| blue))?;
         let mut closed = stock::total(self)?;
         for duty in self.fast_cycle_leases()? {
             closed = closed.checked_sub(retained_stock(self,duty.id())?).ok_or_else(||invalid("Job lease stock underflow"))?;
@@ -506,7 +520,7 @@ fn project_admission(
     if plans.is_empty() {
         return Err(invalid("cycle admission lacks authenticated SCHEDULE plans"));
     }
-    let available = schedule_available(&policy, &plans)?;
+    let available = schedule_available(&policy, &plans, params.palw_tb1_carriage.filter(|r| r.per_edge()).map(|_| point.blue_score))?;
     let max_live =
         params.palw_tb1_stage_capacity_policy().ok_or_else(|| invalid("missing native TB1 capacity profile"))?.max_open_assignments;
     if !state.fast_cycle_resources_fit(&lease, available, max_live)? || state.fast_cycle_lease(lease.id())?.is_some() {
@@ -528,8 +542,14 @@ fn project_admission(
     receipt.validate()?;
     if params.t13_market_1_at(accepted_daa) {
         let terms = params.palw_exec_schedule.as_ref().ok_or_else(|| invalid("market TB1 lacks schedule"))?;
-        let lanes = super::fast_vss::listing::lane_count(terms).ok_or_else(|| invalid("market TB1 capacity missing"))?;
-        if !market_preparation_fits(state, &receipt, lanes)? {
+        let fits = if let Some(r) = params.palw_tb1_carriage.filter(|r| r.version == crate::palw_tb1::carriage::EDGE_MARKET_VERSION) {
+            super::moe3_order::batch::venue::supply::check_selected_lease(state, terms, &receipt, r.id())?;
+            initial_pair_fits(state, &receipt)?
+        } else {
+            let lanes = super::fast_vss::listing::lane_count(terms).ok_or_else(|| invalid("market TB1 capacity missing"))?;
+            market_preparation_fits(state, &receipt, lanes)?
+        };
+        if !fits {
             return Err(if payload.is_none() {
                 LeaseCapacityHold::Preparation.refusal()
             } else {

@@ -46,6 +46,41 @@ class Rules(TestCase):
         else:
             self.native['directSupply']['market1']=market
 
+    def edge_capacity(self,market):
+        self.capacity(market)
+        self.r['version'] = self.native['tb1CarriageVersion'] = 3
+        view = self.native['tb1CarriageCapacity']
+        view.update(version=3, paidPair=c.PAIR_STOCK,
+                    stage=[100000,260000,16384,134217728,4194304,9437184])
+        self.r['rulesId'] = view['rulesId'] = self.native['tb1CarriageRulesId'] = c.rules_id(self.r,1000)
+        for axis in ('compute','transient'):
+            view[axis] = {k:view[axis][k] for k in ('stage','join','lease','planRelease')}
+            view[axis]['start'] = view[axis]['join']
+        view.pop('listingDeficit')
+        return view
+
+    def test_w12_genesis_passes_only_structural_capacity(self):
+        view = self.edge_capacity(None)
+        preflight.require_genesis_capacity(self.native)
+        report = preflight.initial_supply(self.native)
+        self.assertFalse(report['sufficient'])
+        self.assertFalse(report['capacity']['launchAuthorized'])
+        self.assertIsNone(report['capacity']['firstCapacityShortage'])
+        view['version'] = 1
+        with self.assertRaises(ValueError):
+            c.profile_bounds(self.native)
+
+    def test_w12_keeps_selected_schedule_and_market_checks(self):
+        view = self.edge_capacity(True)
+        report = c.profile_bounds(self.native)
+        self.assertEqual(report['firstCapacityShortage']['stage'],'lease')
+        self.assertEqual(report['firstCapacityShortage']['axes']['transient']['deficit'],61236)
+        self.assertFalse(report['listing']['custodyConfirmed'])
+        self.assertFalse(report['launchAuthorized'])
+        self.native['directSupply']['market1'] = view['market1'] = False
+        with self.assertRaisesRegex(ValueError,'market version'):
+            c.profile_bounds(self.native)
+
     def test_before_fleet_requires_bare_native_capacity(self):
         self.capacity(None)
         with self.assertRaisesRegex(ValueError,'partition.*293088.*35504.*257584'):

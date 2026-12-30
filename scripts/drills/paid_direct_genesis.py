@@ -165,8 +165,23 @@ MAX_WIRE = WIRE_SIZE + CARRIAGE.size
 CARRIAGE_DOMAIN = b"MISAKA/TB1/carriage/rules/v1"
 
 
+EDGE_DOMAIN = b"MISAKA/TB1/carriage/edge/v1/genesis/65536/history1/stage1"
+CARRIAGE_DOMAINS = {1:CARRIAGE_DOMAIN, 2:EDGE_DOMAIN, 3:EDGE_DOMAIN+b"/T13-MARKET-1/custody1"}
+
+
+def carriage_id(raw):
+    version, = struct.unpack_from("<H",raw)
+    require(len(raw)==CARRIAGE.size and version in CARRIAGE_DOMAINS, "unknown carriage profile")
+    return hashlib.sha3_512(CARRIAGE_DOMAINS[version]+raw).hexdigest()
+
+
 def direct_wire(raw):
-    return (raw[:8],len(raw)) in ((b"MSKPDW10", WIRE_SIZE), (b"MSKPDW11", MAX_WIRE))
+    if len(raw)==WIRE_SIZE:
+        return raw[:8]==b"MSKPDW10"
+    if len(raw)!=MAX_WIRE:
+        return False
+    version, = struct.unpack_from("<H",raw,WIRE_SIZE)
+    return (raw[:8]==b"MSKPDW11" and version==1) or (raw[:8]==b"MSKPDW12" and version in (2,3))
 
 
 def carriage_wire(r):
@@ -176,7 +191,7 @@ def carriage_wire(r):
             and all(type(n) is int and 0<=n<=MAX for n in r['order']+[r[k] for k in fields if k!='order']),
             "invalid TB1 carriage terms")
     cost = 2*r['skewMs'] + 2*r['signatureMs'] + 3*r['propagationMs'] + 2*r['verificationMs']
-    require(r['version']==1 and r['intervalMs'] in (1000,2000)
+    require(r['version'] in CARRIAGE_DOMAINS and r['intervalMs'] in (1000,2000)
             and sorted(r['order'])==list(range(4)) and (r['faults'],r['quorum'])==(1,3)
             and min(r['originMs'],r['slotLimit'],r['signatureMs'],r['propagationMs'],r['verificationMs'])>0
             and cost < r['intervalMs'] and r['originMs']+r['intervalMs']*r['slotLimit']<=MAX,
@@ -239,7 +254,8 @@ def prepare_w10(state, plan_path):
     config = struct.pack("<HQ", version, 1) + bytes(seats) + suffix
     configuration = hashlib.sha3_512(b"MISAKA/TB1/direct/genesis/v1" + rules + config).hexdigest()
     # The original fixed manifest prefix retains only the independent MAD2 assignment.
-    prefix = (struct.pack("<8sIQQ", b"MSKPDW11" if extension else b"MSKPDW10", 1, plan["fullDaa"], plan["openDaa"])
+    magic = (b"MSKPDW11" if extension[:2]==b"\x01\x00" else b"MSKPDW12") if extension else b"MSKPDW10"
+    prefix = (struct.pack("<8sIQQ", magic, 1, plan["fullDaa"], plan["openDaa"])
               + bytes.fromhex(base.RELEASE_PROFILE_SHA256) + nonce + base.mad2_assignment(ballots, stops)
               + bytes(4*2592 + 11*8) + treasury + b"".join(bonds + ballots + stops + resumes))
     require(len(prefix) == 85812 and len(config) == 2432, "unexpected W10 wire extent")
@@ -248,7 +264,7 @@ def prepare_w10(state, plan_path):
     metadata = dict(network="devnet-1", manifestSha256=pin, planSha256=hashlib.sha256(raw).hexdigest(),
                     tb1DirectService=dict(configuration=configuration, rulesId=rules.hex(), openDaa=plan["openDaa"]))
     if extension:
-        metadata["tb1CarriageRulesId"] = hashlib.sha3_512(CARRIAGE_DOMAIN + extension).hexdigest()
+        metadata["tb1CarriageRulesId"] = carriage_id(extension)
     create(state / SUMMARY, (json.dumps(metadata, sort_keys=True)+"\n").encode())
     create(state / MANIFEST, manifest)
     return pin

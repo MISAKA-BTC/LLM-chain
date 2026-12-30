@@ -17,11 +17,16 @@ def readback(native, wire):
             and 'recoveryDaa' not in native and 'predecessorPlan' not in native
             and not any(wire[188:10644]), 'expected the pinned W10 manifest without legacy rights')
     direct = native['tb1DirectService']
-    from paid_direct_genesis import WIRE_SIZE, CARRIAGE_DOMAIN
+    from paid_direct_genesis import WIRE_SIZE, carriage_id
     config = wire[99814:WIRE_SIZE]
     if len(wire) == MAX_WIRE:
         require(config[:2]==b'\x02\x00' and native.get('tb1CarriageRulesId')==
-                sha3_512(CARRIAGE_DOMAIN+wire[WIRE_SIZE:]).hexdigest(), 'changed W11 carriage rules')
+                carriage_id(wire[WIRE_SIZE:]), 'changed W11 carriage rules')
+        if wire[:8]==b'MSKPDW12':
+            version = struct.unpack_from('<H',wire,WIRE_SIZE)[0]
+            require(unsigned(native['tb1CarriageVersion'])==unsigned(native['tb1CarriageCapacity']['version'])==version
+                    and ('directSupply' not in native or native['directSupply']['market1'] is (version==3)),
+                    'W12 market and custody contract differ')
         if 'directSupply' in native:
             require(native['directSupply']['carriage']['rulesId']==native['tb1CarriageRulesId'],
                     'different installed carriage rules')

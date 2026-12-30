@@ -13,7 +13,8 @@ pub(super) fn write<T: BorshSerialize>(
 ) -> Result<(), PalwStateV2Error> {
     let old = builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux.get(&(TABLE, k.clone()));
     let new = row.map(borsh::to_vec).transpose().map_err(|_| INVALID)?;
-    let delta = i128::from(bytes(&k, new.as_deref())?) - i128::from(bytes(&k, old.map(Vec::as_slice))?);
+    let delta = i128::from(listing::charged_bytes(&builder.state, lease, &k, new.as_deref())?)
+        - i128::from(listing::charged_bytes(&builder.state, lease, &k, old.map(Vec::as_slice))?);
     builder.write_kernel_row(TABLE, k, new)?;
     super::super::fast_cycle::charge_retained_stock(builder, lease, i64::try_from(delta).map_err(|_| INVALID)?)
 }

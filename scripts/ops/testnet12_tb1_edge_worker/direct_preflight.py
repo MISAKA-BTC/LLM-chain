@@ -41,7 +41,7 @@ def initial_supply(native, plan=None):
         capacity = direct_carriage.profile_bounds(native)
         if 'directSupply' not in native and capacity['available']:
             return dict(windows={},capacity=capacity,sufficient=False,marketPositions=0,
-                        unreservedDrawsCredited=0,reason='no adopted native W11 supply')
+                        unreservedDrawsCredited=0,reason='no adopted native W12 supply' if capacity.get('perEdge') else 'no adopted native W11 supply')
     require(type(data) is dict and (data.get('market1') is True or capacity is not None and data.get('market1') is False)
             and data.get('roundCarriesPosition') is False
             and ('carriage' in data)==('tb1CarriageRulesId' in native), 'missing or unsupported native TB1 supply')
@@ -83,6 +83,8 @@ def _capacity_reason(capacity):
             missing += f", first capacity shortage at {first['stage']}"
             for axis, cost in first['axes'].items():
                 missing += f", {axis} requires {cost['required']} with {cost['remaining']} available"
+        if capacity.get('perEdge'):
+            return missing + ', W12 requires selected reservations and observed ordinary supply'
         for axis in ('transient','compute'):
             bound = capacity[axis]
             missing += (f", {axis} Mass requires SCHEDULE >= {bound['scheduleMinimum']} "

@@ -27,9 +27,12 @@ fn validate(config: &Config, rules: &Rules) -> io::Result<()> {
 pub fn decode(magic: &[u8; 8], raw: &[u8]) -> io::Result<(Config, Option<Rules>)> {
     let (config, rules) = match magic {
         b"MSKPDW10" => (borsh::from_slice::<Config>(raw)?, None),
-        b"MSKPDW11" => {
+        b"MSKPDW11" | b"MSKPDW12" => {
             let (config, rules): (Config, Rules) = borsh::from_slice(raw)?;
             validate(&config, &rules)?;
+            if rules.per_edge() != (magic == b"MSKPDW12") {
+                return Err(invalid());
+            }
             (config, Some(rules))
         }
         _ => return Err(invalid()),
@@ -52,6 +55,11 @@ pub fn check(params: &Params) -> io::Result<()> {
     match params.palw_tb1_carriage {
         Some(rules) => {
             validate(direct, &rules)?;
+            if rules.per_edge() && params.palw_tx_profile.is_some_and(|tx|
+                tx.t13_market_1.is_some() != (rules.version == super::carriage::EDGE_MARKET_VERSION))
+            {
+                return Err(invalid());
+            }
             if !prefix.ends_with(&commitment(&rules)) {
                 return Err(invalid());
             }

@@ -12,6 +12,8 @@ use crate::{
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 
+mod capacity;
+pub(crate) use capacity::{check_evidence_scope, check_selected_lease, due_lanes, market_room_for, stage_peak};
 const GRANT: &[u8] = b"MOE3/listing/v7/TB1/";
 const LIVE: &[u8] = b"MOE3/listing/v7/TB1-live/";
 const MISSING: PalwStateV2Error = DeltaMismatch("T13-MARKET-1 missing or inconsistent native supply evidence");
@@ -66,6 +68,10 @@ impl Grant {
 }
 
 pub(super) fn scan<R: io::Read>(k: &[u8], r: &mut NativeWireReaderV1<R>) -> Option<io::Result<NativeWireShapeV1>> {
+    use crate::palw_state_v2::moe3_order::evidence;
+    if k.starts_with(evidence::PREFIX) {
+        return evidence::scan(k, r);
+    }
     if k.strip_prefix(LANE).is_some_and(|s| s.len() == 64) {
         Some(Lane::scan_native_wire_v1(r))
     } else if k.strip_prefix(HELD).is_some_and(|s| s.len() == 2) {
@@ -113,19 +119,26 @@ pub(super) fn allocate(
             return Err(MISSING);
         }
     }
+    let rules = capacity::rules(b)?;
+    if let Some(rules) = rules {
+        capacity::check_allocation(&b.state, rules, model, opening, lane, source.as_ref().map(|(duty, _)| duty))?;
+    }
     let Some((duty, n)) = source else { return Ok(None) };
     let lease = duty.id();
+    // A genuine failed individual preparation may stay unassigned. A
+    // missing service hold or storage contract cannot fund that fallback.
+    let unavailable = || if rules.is_some() { Err(MISSING) } else { Ok(None) };
     let absolute_start = duty.profile.consensus_time(start).map_err(|_| MISSING)?.0;
     if duty.released_seats != 0
         || p.daa_score >= duty.lease.original_service_until_exclusive_daa
         || absolute_start.checked_add(ROUND_MS).is_none_or(|end| end > duty.lease.coverage_until_ms)
         || fast_cycle::available_retained_stock(&b.state, lease).map_err(|_| MISSING)? < 9 * PUBLICATION_BYTES
     {
-        return Ok(None);
+        return unavailable();
     }
     let keys = fast_vss::role_keys(&b.state, lease).map_err(|_| MISSING)?;
     for (seat, &(owner, bond)) in duty.seats.iter().enumerate() {
-        let Some(lot) = b.state.gc2_held_service_lot(lease, bond) else { return Ok(None) };
+        let Some(lot) = b.state.gc2_held_service_lot(lease, bond) else { return unavailable() };
         if lot.owner != owner
             || lot.index != duty.lot_indices[seat]
             || lot.remaining != duty.lease.per_seat_exposure_sompi
@@ -135,7 +148,7 @@ pub(super) fn allocate(
                 .map_err(|_| MISSING)?
                 .is_none_or(|row| row.signing_key != keys[seat] || row.channels[..2].contains(&Hash64::default()))
         {
-            return Ok(None);
+            return unavailable();
         }
     }
     let mut ids = [Hash64::default(); 9];
@@ -277,8 +290,20 @@ type Lane = (Hash64, u16, Option<Hash64>);
 fn held(lane: u16) -> Vec<u8> {
     [HELD, &lane.to_be_bytes()].concat()
 }
-pub(super) fn reserve_market(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, model: Hash64, opening: Hash64) -> ResultV<()> {
-    let count = fast_vss::listing::lane_count(b.extras.exec_schedule_policy.as_ref().ok_or(MISSING)?).ok_or(MISSING)?;
+#[cfg(test)]
+fn reserve_market(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, model: Hash64, opening: Hash64) -> ResultV<()> {
+    if capacity::rules(b)?.is_some() {
+        return Err(MISSING);
+    }
+    reserve_market_at(b, p, model, opening, 0)
+}
+pub(super) fn reserve_market_at(
+    b: &mut TransitionBuilder<'_>,
+    p: &PalwBlockContextV2,
+    model: Hash64,
+    opening: Hash64,
+    start: u64,
+) -> ResultV<()> {
     let r = db(&b.state)?;
     let genesis = b.extras.t13_market_1.is_some_and(|t| opening == t.1)
         && b.extras.batch_auction.is_some_and(|a| a.activation_daa == 0)
@@ -286,8 +311,12 @@ pub(super) fn reserve_market(b: &mut TransitionBuilder<'_>, p: &PalwBlockContext
     if (opening != p.block && !genesis) || read::<Lane>(r, LANE, model)?.is_some() {
         return Err(MISSING);
     }
-    let lane =
-        (0..count).find(|&i| !r.aux.contains_key(&(TABLE, held(i)))).ok_or(DeltaMismatch("market TB1 reservation unavailable"))?;
+    let lane = if let Some(rules) = capacity::rules(b)? {
+        capacity::opening_lane(b, model, opening, start, rules)?
+    } else {
+        let count = fast_vss::listing::lane_count(b.extras.exec_schedule_policy.as_ref().ok_or(MISSING)?).ok_or(MISSING)?;
+        (0..count).find(|&i| !r.aux.contains_key(&(TABLE, held(i)))).ok_or(DeltaMismatch("market TB1 reservation unavailable"))?
+    };
     b.write_kernel_row_encoded_v1(TABLE, &held(lane), Some(&model))?;
     b.write_kernel_row_encoded_v1(TABLE, &index(LANE, model), Some(&(opening, lane, None::<Hash64>)))
 }

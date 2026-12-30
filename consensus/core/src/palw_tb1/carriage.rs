@@ -18,6 +18,12 @@ mod tests;
 
 pub const RULES_DOMAIN: &[u8] = b"MISAKA/TB1/carriage/rules/v1";
 pub const VERSION: u16 = 1;
+pub const EDGE_VERSION: u16 = 2;
+pub const EDGE_MARKET_VERSION: u16 = 3;
+// Separate domains pin the planner, absolute genesis origin, history codec
+// and custody contract. Never reinterpret the W11 preimage.
+pub const EDGE_DOMAIN: &[u8] = b"MISAKA/TB1/carriage/edge/v1/genesis/65536/history1/stage1";
+pub const MARKET_DOMAIN: &[u8] = b"MISAKA/TB1/carriage/edge/v1/genesis/65536/history1/stage1/T13-MARKET-1/custody1";
 pub const SEATS: usize = 4;
 pub const QUORUM: usize = 3;
 pub const PROOF_BYTES: usize = QUORUM * (1 + 8 + MLDSA87_SIGNATURE_LEN) + MLDSA87_SIGNATURE_LEN;
@@ -52,7 +58,15 @@ pub struct Rules {
 
 impl Rules {
     pub fn id(&self) -> Hash64 {
-        digest(RULES_DOMAIN, self)
+        digest(match self.version {
+            EDGE_VERSION => EDGE_DOMAIN,
+            EDGE_MARKET_VERSION => MARKET_DOMAIN,
+            _ => RULES_DOMAIN,
+        }, self)
+    }
+
+    pub fn per_edge(&self) -> bool {
+        matches!(self.version, EDGE_VERSION | EDGE_MARKET_VERSION)
     }
 
     pub fn processing_ms(&self) -> io::Result<u64> {
@@ -67,7 +81,7 @@ impl Rules {
         let mut seats = self.order;
         seats.sort_unstable();
         let work = self.processing_ms()?;
-        if self.version != VERSION
+        if !matches!(self.version, VERSION | EDGE_VERSION | EDGE_MARKET_VERSION)
             || self.origin_ms == 0
             || !matches!(self.interval_ms, 1_000 | 2_000)
             || self.slot_limit == 0

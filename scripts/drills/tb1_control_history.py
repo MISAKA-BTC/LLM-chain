@@ -1,9 +1,9 @@
 """Read-only W11 records on the selected path. Neither a grant nor a clock source."""
-from hashlib import sha256, sha3_512
+from hashlib import sha256
 import json
 
 from devnet_verification import unique
-from paid_direct_genesis import CARRIAGE, CARRIAGE_DOMAIN, WIRE_SIZE, carriage_wire, direct_wire
+from paid_direct_genesis import CARRIAGE, carriage_id, WIRE_SIZE, carriage_wire, direct_wire
 from protected_claim_observation import hash64, require, unsigned
 
 VIEW = 'tb1-control-acceptance-v1'
@@ -52,7 +52,7 @@ def contract(wire, pin, profile, activation, seats):
                 propagationMs=propagation, verificationMs=verification)
     require(carriage_wire(rule) == suffix and len(seats) == len(set(map(hash64, seats))) == 4,
             'invalid control Genesis calendar or first operators')
-    return dict(rule, rulesId=sha3_512(CARRIAGE_DOMAIN + suffix).hexdigest(),
+    return dict(rule, rulesId=carriage_id(suffix),
                 profile=hash64(profile), activationDaa=unsigned(activation), operators=seats)
 
 

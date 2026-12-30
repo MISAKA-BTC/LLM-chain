@@ -6,8 +6,7 @@ of any plan. The old W10 bootstrap has no such authority. Even a complete
 retrospective comparison cannot grant a future slot or a public activation.
 """
 import tb1_control_history as control_history
-from hashlib import sha3_512
-from paid_direct_genesis import CARRIAGE, CARRIAGE_DOMAIN, STAGE, carriage_wire
+from paid_direct_genesis import CARRIAGE, carriage_id, STAGE, carriage_wire
 
 from protected_claim_observation import hash64, require, unsigned
 
@@ -31,7 +30,7 @@ BUDGET = ('computeMass','transientMass','storageMass','verification','io','trans
 def rules_id(rule,interval):
     raw = CARRIAGE.pack(rule['version'],rule['originMs'],interval,rule['slotLimit'],*rule['order'],
                         rule['faults'],rule['quorum'],*(rule[k] for k in DELAYS))
-    return sha3_512(CARRIAGE_DOMAIN+raw).hexdigest()
+    return carriage_id(raw)
 
 
 # fast_cycle_vss and fast_vss::transition::independent_stock_floor.
@@ -52,7 +51,8 @@ def profile_bounds(native):
     view = native.get('tb1CarriageCapacity')
     if view is None:
         return dict(available=False,reason='native W11 capacity readback unavailable',launchAuthorized=False)
-    require(type(view) is dict and unsigned(view['version'])==1 and native['network']=='devnet-1'
+    require(type(view) is dict and unsigned(view['version']) in (1,2,3)
+            and unsigned(native.get('tb1CarriageVersion',1))==view['version'] and native['network']=='devnet-1'
             and hash64(view['genesis'])==native['genesis']
             and hash64(view['rulesId'])==native['tb1CarriageRulesId']
             and hash64(view['policy'])==native['capacityPolicy']==STAGE.hex(), 'different W11 capacity contract')
@@ -64,6 +64,8 @@ def profile_bounds(native):
             and ('directSupply' not in native or market is native['directSupply']['market1'] and schedule is not None),
             'different adopted market contract')
     require(unsigned(view['retainedStage'])==9_437_184, 'different funded W11 envelope')
+    if view['version'] != 1:
+        return _edge_bounds(view,native)
     def axis(index,name,expected):
         data = view[name]
         stage,join,lease,release = [unsigned(data[k]) for k in ('stage','join','lease','planRelease')]
@@ -101,6 +103,55 @@ def profile_bounds(native):
     result = dict(available=True,compute=compute,transient=transient,listing=listing,preparation=preparation,launchAuthorized=False,
                   resume='re-evaluate the native fixed partition and signed duties under an adopted compatible profile')
     result['firstCapacityShortage'] = _first_capacity_shortage(result)
+    return result
+
+
+def _edge_bounds(view, native):
+    # Only necessary inequalities. No presumed positions, custodians,
+    # transfers, acceptance children or reusable payment inputs.
+    stage = view['stage']
+    require(type(stage) is list and [unsigned(x) for x in stage]==
+            [100_000,260_000,16_384,134_217_728,4_194_304,9_437_184]
+            and unsigned(view['paidPair'])==PAIR_STOCK
+            and unsigned(view['listingLane'])==39*(5*PAIR_STOCK+9*65_536),
+            'different W12 native envelope')
+    schedule = view['schedule']
+    require(schedule is None or all(v<=s for v,s in zip(schedule,stage,strict=True)),
+            'W12 schedule exceeds stage')
+    market = view['market1']
+    require(market is None or market is (view['version']==3), 'different W12 market version')
+    if 'directSupply' in native:
+        r = native['directSupply']['carriage']
+        require(unsigned(r['version'])==view['version'] and r['rulesId']==view['rulesId'],
+                'different W12 selected rules')
+    limit = stage[5] if schedule is None else schedule[5]
+    result = dict(available=True,perEdge=True,launchAuthorized=False,
+                  listing=dict(selected=market,bytesPerLane=view['listingLane'],custodyConfirmed=False),
+                  preparation=dict(paidPair=PAIR_STOCK,minimum=PAIR_STOCK,limit=limit,
+                                   minimumDeficit=max(0,PAIR_STOCK-limit)),
+                  firstCapacityShortage=None,
+                  resume='price selected positions, payments, dependencies, custody and acceptance children')
+    axes = ('compute','transient')
+    for axis,name,expected in zip(range(2),axes,((66_834,56_019,38_673),(224_496,181_236,111_852)),strict=True):
+        data = view[name]
+        require(unsigned(data['stage'])==stage[axis] and unsigned(data['start'])>0 and
+                tuple(unsigned(data[k]) for k in ('join','lease','planRelease'))==expected,
+                'different W12 funded envelope')
+        result[name] = dict(data)
+    for op in ('join','start','lease','planRelease','preparation'):
+        needs = {}
+        if op=='preparation':
+            if limit<PAIR_STOCK:
+                needs['retained'] = dict(required=PAIR_STOCK,remaining=limit,deficit=PAIR_STOCK-limit)
+        else:
+            for i,axis in enumerate(axes):
+                need = result[axis][op]
+                room = schedule[i] if schedule and op in ('lease','planRelease') else stage[i]
+                if need>room:
+                    needs[axis] = dict(required=need,remaining=room,deficit=need-room)
+        if needs:
+            result['firstCapacityShortage'] = dict(stage=op,axes=needs,deadline=None,resume=result['resume'])
+            break
     return result
 
 
@@ -150,7 +201,8 @@ def rules(native):
     require(type(r) is dict and set(r)=={'version','rulesId','genesis','activationDaa','originMs',
             'intervalMs','slotLimit','operators','order','faults','quorum',*POLICIES,*DELAYS}
             and all(r[k]==v for k,v in POLICIES.items()) and native['network']=='devnet-1'
-            and unsigned(r['version'])==1 and hash64(r['genesis'])==native['genesis']
+            and unsigned(r['version']) in (1,2,3) and unsigned(native.get('tb1CarriageVersion',1))==r['version']
+            and hash64(r['genesis'])==native['genesis']
             and unsigned(native['directRegistration']['version'])==2
             and unsigned(r['activationDaa'])==unsigned(native['tb1DirectService']['openDaa'])
             and unsigned(r['originMs'])>0
@@ -160,7 +212,7 @@ def rules(native):
             and unsigned(r['faults'])==1 and unsigned(r['quorum'])==3
             and all(unsigned(r[k])>0 for k in DELAYS[1:]), 'unknown control carriage rules or roster')
     raw = carriage_wire({k:r[k] for k in ('version','originMs','intervalMs','slotLimit','order','faults','quorum',*DELAYS)})
-    require(sha3_512(CARRIAGE_DOMAIN+raw).hexdigest()==hash64(r['rulesId'])==native.get('tb1CarriageRulesId'),
+    require(carriage_id(raw)==hash64(r['rulesId'])==native.get('tb1CarriageRulesId'),
             'no certified slot time or different control carriage rules ID')
     return r
 

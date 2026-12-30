@@ -38,7 +38,7 @@ fn minimum(row: &FastCycleLeaseReceipt) -> Result<u64, PalwStateV2Error> {
 /// live and backed at this point. A new service lot and its owner pointer use
 /// the same fixed-width codec (including an absent liability deadline).
 /// Existing source counters and holder balances are fixed-width overwrites.
-pub(super) fn first_preparation_stock(
+pub(in crate::palw_state_v2) fn first_preparation_stock(
     state: &PalwChainStateV2, row: &FastCycleLeaseReceipt,
 ) -> io::Result<u64> {
     let assignment = row.lease.role_assignment;

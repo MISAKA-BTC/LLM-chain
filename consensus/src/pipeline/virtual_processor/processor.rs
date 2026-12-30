@@ -3286,7 +3286,9 @@ impl VirtualStateProcessor {
                                 }
                             }
                         }
-                        let gc2_link = match self.prepare_gc2_accepted_link_v1(&header, &ctx, palw_state.as_deref(), &selected_parent_utxo_view) {
+                        let gc2_link = match self.prepare_gc2_accepted_link_v1(
+                            &header, &ctx, palw_state.as_ref(), &selected_parent_utxo_view, next_palw_state.as_deref(),
+                        ) {
                             Ok(link) => link,
                             Err(RuleError::LocalNativeCapacityUnavailable(why)) => return Err(why.into()),
                             Err(RuleError::LocalNativeStateContextUnavailable(why)) => return Err(PalwLocalTransitionFaultV1::Context(why)),

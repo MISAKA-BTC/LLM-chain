@@ -4,6 +4,7 @@ mod activation;
 #[cfg(test)]
 pub(crate) use activation::tests::market_stage as fixture_market_stage;
 pub mod provisional;
+pub mod evidence;
 pub mod batch;
 use super::*;
 use super::{moe3_award::{position, row}, qf1_terminal_court::{TABLE, key}};

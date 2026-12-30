@@ -131,6 +131,15 @@ fn schedule_usage(
         "source": "actual installed Params.palw_exec_schedule only; no proposed descriptor is used",
         "unavailable": ["SCHEDULE is configured but not active at the candidate DAA"]
     });
+    if let Some(rules) = params.palw_tb1_carriage.filter(|r| r.per_edge()) {
+        let position = state.tb1_selected_position(params.genesis.hash, rules.id())?;
+        view["selectedEdge"] = json!({
+            "rulesId":rules.id(), "genesis":params.genesis.hash, "parent":point.block,
+            "position":position.to_string(), "next":position.checked_add(1).map(|n| n.to_string()),
+            "marketCustodyRequired":rules.version == crate::palw_tb1::carriage::EDGE_MARKET_VERSION,
+            "authorization":false
+        });
+    }
     if daa < policy.activation_daa { return Ok(Some(view)); }
     let plans = if params.resident_service_v3_active_at(daa) {
         SchedulePlan::read_all_resident(native, &policy, point.block)?
@@ -145,8 +154,8 @@ fn schedule_usage(
         return Ok(Some(view));
     }
     // Exactly the existing lease-admission projection: history plus each signed
-    // plan's phase peak and retained stock; no current-clock discount.
-    let available = schedule_available(&policy, &plans)?;
+    // plan's retained stock, including the W12 remaining Blue calendar.
+    let available = schedule_available(&policy, &plans, params.palw_tb1_carriage.filter(|r| r.per_edge()).map(|_| point.blue_score))?;
     let reserved = policy.schedule_partition.subtract(available).ok_or_else(|| invalid("native SCHEDULE subtraction differs"))?;
     let mut plan_peak = reserved;
     plan_peak.0[5] = plan_peak.0[5].checked_sub(history).ok_or_else(|| invalid("native plan stock is below history reservation"))?;

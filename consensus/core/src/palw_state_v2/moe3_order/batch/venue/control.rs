@@ -238,7 +238,7 @@ pub(super) fn open(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, orig
     let start = origin.checked_add(clock.opened).and_then(|n| n.checked_add(ROUND_MS * u64::from(clock.settled))).ok_or(MISSING)?;
     let now = origin.checked_add(clock.observed).ok_or(MISSING)?;
     if clock.settled == 0 {
-        supply::reserve_market(b, ctx, clock.model, clock.listing)?;
+        supply::reserve_market_at(b, ctx, clock.model, clock.listing, start)?;
     }
     let ids = supply::allocate(b, ctx, clock.model, clock.listing, clock.settled, start)?;
     if start > now || ids.is_some_and(|ids| ids.contains(&Hash64::default()) || BTreeSet::from(ids).len() != 9) {

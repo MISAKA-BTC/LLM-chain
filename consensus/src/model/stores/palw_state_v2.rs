@@ -63,6 +63,7 @@ use serde::{Deserialize, Serialize};
 pub mod assignment_journal;
 pub(crate) mod funding_relay;
 mod moe3_reservation;
+pub mod market_evidence;
 #[cfg(feature = "private-integration-config")]
 pub mod recovery_votes;
 pub mod positive_journal;

@@ -145,8 +145,20 @@ class DirectGenesis(unittest.TestCase):
         self.assertEqual(summary['tb1CarriageRulesId'],'1d13c704b34fc451267d193b5e484e4f43a4cd1ba8db8d9bf667b3bde1f39f0d2eca59ccdf3e5020f9e83b7070155f7b0a4c7f90fa96675babbd088ed23f15f9')
         self.assertEqual(hashlib.sha256(raw).hexdigest(),pin)
 
+    def test_per_edge_wire_cannot_reuse_static_schedule(self):
+        r = dict(self.carriage(),version=3,intervalMs=2000)
+        self.input.write_text(json.dumps(dict(plan(),carriage=r)))
+        self.generate()
+        raw = (self.root/direct.MANIFEST).read_bytes()
+        self.assertEqual(raw[:8],b'MSKPDW12')
+        self.assertTrue(direct.direct_wire(raw))
+        self.assertFalse(direct.direct_wire(b'MSKPDW11'+raw[8:]))
+        self.assertFalse(direct.direct_wire(raw[:direct.WIRE_SIZE]+direct.carriage_wire(self.carriage())))
+        self.assertEqual(direct.carriage_id(raw[direct.WIRE_SIZE:]),
+            '97e511a05701454355a9d895bc2a1cb421d3f7665042b760fb3765e3ca90312b9128ed4253265859226e9c742af16e2013ee1b97496268ac2301bd9cfc08b312')
+
     def test_invalid_carriage_rejected_before_creating_keys(self):
-        for change in (dict(version=True),dict(faults=0),dict(quorum=2),dict(intervalMs=1500),
+        for change in (dict(version=True),dict(version=4),dict(faults=0),dict(quorum=2),dict(intervalMs=1500),
                        dict(slotLimit=2**64-1),dict(order=[2,2,0,1]),dict(skewMs=400),dict(unbounded=True)):
             self.input.write_text(json.dumps(dict(plan(),carriage=dict(self.carriage(),**change))))
             with self.assertRaises(ValueError):

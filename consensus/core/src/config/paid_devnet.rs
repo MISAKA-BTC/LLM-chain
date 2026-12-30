@@ -412,8 +412,8 @@ impl GenesisManifest {
             b"MSKPDV01" if opening.is_empty() => {}
             // W10 retains the fixed MAD2 roster slot. All former predecessor
             // key and calendar bytes are reserved zero, not a fallback plan.
-            b"MSKPDV10" | b"MSKPDV11"
-                if matches!(&manifest.magic, b"MSKPDW10" | b"MSKPDW11") && opening.len() > MODEL_OPENING_SIZE => {
+            b"MSKPDV10" | b"MSKPDV11" | b"MSKPDV12"
+                if matches!(&manifest.magic, b"MSKPDW10" | b"MSKPDW11" | b"MSKPDW12") && opening.len() > MODEL_OPENING_SIZE => {
                 let (model, config) = opening.split_at(MODEL_OPENING_SIZE);
                 let (direct, carriage) = crate::palw_tb1::carriage_genesis::decode(&manifest.magic, config)?;
                 manifest.carriage = carriage;

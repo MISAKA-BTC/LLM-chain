@@ -6219,7 +6219,8 @@ impl Params {
             && self.palw_tb1_stage_capacity_policy().is_some_and(|stage| {
                 stage.partition.subtract(p.schedule_partition).is_some_and(|room| {
                     self.palw_tb1_generation.is_none_or(|rules| !rules.bounded_role_controls)
-                        || crate::palw_tb1::common_role::funded::fits_in(self, room)
+                        || crate::palw_tb1::common_role::funded::fits_in(self,
+                            if self.palw_tb1_carriage.is_some_and(|r| r.per_edge()) { stage.partition } else { room })
                 })
             })
             && match self.palw_tx_profile {

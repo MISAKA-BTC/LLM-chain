@@ -31,12 +31,16 @@ pub fn demand(params: &Params, withdrawal: bool) -> io::Result<Resources> {
 }
 
 pub(crate) fn check(params: &Params, withdrawal: bool, tx: &Transaction, entry: &UtxoEntry) -> io::Result<()> {
-    let native = NativeCarriageMassParamsV22::from_consensus_params(params);
-    let (e, cost) = envelope(&native, withdrawal)?;
     let mut room = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?.partition;
     if let Some(schedule) = params.palw_winner_schedule_policy() {
         room = room.subtract(schedule.schedule_partition).ok_or_else(invalid)?;
     }
+    check_in(params, withdrawal, tx, entry, room)
+}
+
+pub(crate) fn check_in(params: &Params, withdrawal: bool, tx: &Transaction, entry: &UtxoEntry, room: Resources) -> io::Result<()> {
+    let native = NativeCarriageMassParamsV22::from_consensus_params(params);
+    let (e, cost) = envelope(&native, withdrawal)?;
     let ([input], [change]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else { return Err(invalid()) };
     if room.subtract(cost).is_none()
         || tx.version != TX_VERSION
