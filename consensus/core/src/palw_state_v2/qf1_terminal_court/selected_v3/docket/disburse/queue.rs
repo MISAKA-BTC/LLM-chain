@@ -134,20 +134,23 @@ pub(super) fn check_increase(key: Hash64, old: Option<PalwPayoutV2>, row: PalwPa
     Ok(())
 }
 
-// Standalone upload projections receive two selected states and a supplied
-// delta. Bind the verified docket increment to the parent and every later
-// update of the recipient, just as full native replay does.
+// The checked journal includes the immutable credit history, even when
+// no new payout is due on this edge. Only earned legs can name a queue
+// row. A provider's pending custody allocation is never a payment.
 pub(in super::super) fn check_credit_edge(
     parent: &State,
     child: &State,
     delta: &PalwStateDeltaV2,
-    credits: &[Entry],
+    accounts: &Accounts,
 ) -> io::Result<()> {
-    if credits.is_empty() {
+    if accounts.is_empty() {
         return Ok(());
     }
     crate::palw_state_v2::block_preparation::queue_drain_workspace_v2::check_replayed_payouts(parent, delta).map_err(|_| invalid())?;
-    check_writes(Some(parent), child, delta, credits.iter())
+    let recipients = accounts.values().flat_map(|b| {
+        b.delivery.iter().map(|p| p.1).chain([b.judgment, b.refund].into_iter().flatten().filter(|p| p.1 != 0).map(|p| p.0))
+    });
+    check_writes(Some(parent), child, delta, recipients)
 }
 
 // Both attach and detach have the authenticated child. Full replay
@@ -161,16 +164,20 @@ pub(in super::super::super) fn check_docket_edges(child: &State, delta: &PalwSta
         }
         _ => None,
     });
-    check_writes(None, child, delta, credits.flatten())
+    let recipients = credits.flatten().filter_map(|e| match e {
+        Entry::Payout { new: Some(p), .. } => Some(p.payload),
+        _ => None, // preceding returns only panel credits
+    });
+    check_writes(None, child, delta, recipients)
 }
 
-fn check_writes<'a>(
+fn check_writes(
     parent: Option<&State>,
     child: &State,
     delta: &PalwStateDeltaV2,
-    credits: impl Iterator<Item = &'a Entry> + Clone,
+    recipients: impl Iterator<Item = Hash64> + Clone,
 ) -> io::Result<()> {
-    let count = credits.clone().count();
+    let count = recipients.clone().count();
     if count == 0 {
         return Ok(());
     }
@@ -179,9 +186,13 @@ fn check_writes<'a>(
     let lease = reserve_native_pending_requests_v1(bytes as u64).map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
     let mut balances = Vec::<Balance>::new();
     balances.try_reserve_exact(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
-    for credit in credits {
-        let Entry::Payout { key, new: Some(_), .. } = credit else { return Err(invalid()) };
-        balances.push((*key, child.pending_payout(key).copied(), false));
+    for recipient in recipients {
+        let key = palw_panel_payout_key_v1(&recipient);
+        let current = child.pending_payout(&key);
+        if current.into_iter().chain(parent.and_then(|p| p.pending_payout(&key))).any(|p| p.payload != recipient || p.amount == 0) {
+            return Err(invalid());
+        }
+        balances.push((key, current.copied(), false));
     }
     if let Some(l) = &lease {
         l.materialized_v1();

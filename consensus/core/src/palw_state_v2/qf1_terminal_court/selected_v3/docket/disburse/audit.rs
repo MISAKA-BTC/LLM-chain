@@ -2,7 +2,7 @@
 //! selected coinbases. Keep only retained payees and sources. Unrelated
 //! credits can share a row, but a drain can cover only its own generation.
 use super::*;
-use crate::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1};
+use crate::palw_native_resource_v1::{NativeDemandLeaseV1, btree_node_envelope_bytes_v1, reserve_native_pending_requests_v1};
 use crate::{api::CourtSourcePaymentV3, palw_gc2::court_v3::upload::DISPLAYED_FILINGS};
 
 mod closing;
@@ -30,7 +30,9 @@ pub struct CourtPaymentAuditV3 {
     visible: Vec<Option<CourtSourcePaymentV3>>,
     claims: BTreeSet<Hash64>,
     sources: BTreeMap<Hash64, Origin>,
-    recipients: BTreeMap<Hash64, Segment>,
+    // Follow the physical row even if a later write names a different
+    // payload. The original recipient comes only from the selected debt.
+    recipients: BTreeMap<Hash64, (Hash64, Segment)>,
     leases: Vec<NativeDemandLeaseV1>,
     completed: u64,
     paid: u128,
@@ -134,6 +136,12 @@ impl CourtPaymentAuditV3 {
         // when all sources qualify, the peak derived receipt array and the
         // source identities at both the original failure and the first lock.
         let closure_slots = if failure.is_some() { (book.entries.len() as u64).checked_mul(10).ok_or_else(invalid)? } else { 0 };
+        // The physical key and its expected payload now coexist. Account
+        // for the wider recipient tree before materializing any addresses.
+        let recipient_width = btree_node_envelope_bytes_v1::<Hash64, (Hash64, Segment)>()
+            .checked_sub(btree_node_envelope_bytes_v1::<Hash64, Segment>())
+            .ok_or_else(invalid)?;
+        let extra = slots.checked_mul(recipient_width as u64).ok_or_else(invalid)?;
         let bytes = slots
             // One retained purpose record per positive credit plus its
             // bounded display. Charge all filings, including retired ones.
@@ -144,7 +152,8 @@ impl CourtPaymentAuditV3 {
             .checked_add(book.entries.len() as u64)
             .and_then(|n| n.checked_add(displayed))
             .and_then(|n| n.checked_mul(1024))
-            .and_then(|n| n.checked_add(crate::palw_native_resource_v1::btree_node_envelope_bytes_v1::<Hash64, Hash64>() as u64))
+            .and_then(|n| n.checked_add(extra))
+            .and_then(|n| n.checked_add(btree_node_envelope_bytes_v1::<Hash64, Hash64>() as u64))
             .and_then(|n| n.checked_add(borsh::object_length(book).ok()? as u64))
             .ok_or_else(invalid)?;
         let lease = reserve_native_pending_requests_v1(bytes).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
@@ -152,7 +161,7 @@ impl CourtPaymentAuditV3 {
         self.legs.get_or_insert_with(legs::Audit::default).include(book, self.requested.is_some(), &mut self.receipts)?;
         self.register(book.times.claim, &balances, |to| {
             let row = tip.pending_payout(&palw_panel_payout_key_v1(&to));
-            if row.is_some_and(|p| p.payload != to) {
+            if row.is_some_and(|p| p.payload != to || p.amount == 0) {
                 return Err(invalid());
             }
             Ok(row.map_or(0, |p| p.amount))
@@ -184,8 +193,13 @@ impl CourtPaymentAuditV3 {
             }
         }
         visit(&Accounts::new(), balances, invalid, |_, to, _, _| {
-            if let std::collections::btree_map::Entry::Vacant(slot) = self.recipients.entry(to) {
-                slot.insert(Segment { remaining: pending(to)?, drained: None, output: None });
+            use std::collections::btree_map::Entry;
+            match self.recipients.entry(palw_panel_payout_key_v1(&to)) {
+                Entry::Vacant(slot) => {
+                    slot.insert((to, Segment { remaining: pending(to)?, drained: None, output: None }));
+                }
+                Entry::Occupied(slot) if slot.get().0 != to => return Err(invalid()),
+                Entry::Occupied(_) => {}
             }
             Ok(())
         })
@@ -212,7 +226,10 @@ impl CourtPaymentAuditV3 {
     ) -> io::Result<()> {
         visit(before, after, invalid, |id, to, n, purpose| {
             let source = self.sources.get_mut(&id).filter(|s| s.claim == claim).ok_or_else(invalid)?;
-            let segment = self.recipients.get_mut(&to).ok_or_else(invalid)?;
+            let (recipient, segment) = self.recipients.get_mut(&palw_panel_payout_key_v1(&to)).ok_or_else(invalid)?;
+            if *recipient != to {
+                return Err(invalid());
+            }
             let remaining = cover(to, n, segment.remaining)?;
             if let Some(legs) = &mut self.legs {
                 // Use the actual part position in this selected balance.
@@ -284,14 +301,10 @@ impl CourtPaymentAuditV3 {
 
     #[cfg(test)]
     fn drain(&mut self, key: Hash64, payee: Hash64, amount: u64) {
-        self.drain_selected(key, payee, amount, None)
-    }
-
-    fn drain_selected(&mut self, key: Hash64, payee: Hash64, amount: u64, output: Option<crate::api::CourtDrainV3>) {
-        if key == palw_panel_payout_key_v1(&payee)
-            && let Some(segment) = self.recipients.get_mut(&payee)
+        if let Some((to, segment)) = self.recipients.get_mut(&key)
+            && *to == payee
         {
-            *segment = Segment { remaining: amount, drained: Some(self.edge), output };
+            *segment = Segment { remaining: amount, drained: Some(self.edge), output: None };
         }
     }
 
@@ -344,6 +357,7 @@ impl CourtPaymentAuditV3 {
                     let output = crate::api::CourtDrainV3 { block, transaction, index: end, value: p.amount };
                     self.rewind_drain(*key, *p, output)?;
                 }
+                Entry::Payout { key, old: None, new: None } if self.recipients.contains_key(key) => return Err(invalid()),
                 _ => {}
             }
         }

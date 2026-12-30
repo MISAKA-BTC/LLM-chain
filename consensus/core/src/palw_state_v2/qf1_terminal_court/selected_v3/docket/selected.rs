@@ -139,7 +139,6 @@ pub(in super::super) fn check_upload_change(
     };
     if let Some(entries) = prefix {
         history::step(state, claim, old, new, previous, now, entries)?;
-        disburse::check_credit_edge(previous_state, state, delta, disburse::preceding(entries))?;
     }
     let current = decode(new)?;
     let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
@@ -152,6 +151,9 @@ pub(in super::super) fn check_upload_change(
         return Err(invalid());
     }
     history::check(route, &row, &current)?;
+    // The parent can pay an earlier delivery on a quiet edge, even if
+    // this filing only retains its existing custody balance.
+    disburse::check_credit_edge(previous_state, state, delta, &current.balances)?;
     check_records(current.accepted.get(count..).ok_or_else(invalid)?, after, step)
 }
 

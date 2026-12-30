@@ -800,7 +800,7 @@ mod tests {
         let check = |edge: &PalwStateDeltaV2| {
             let refund = &edge.entries[cut..=cut];
             replay_selected(&writer.state, &before, &end, refund)?;
-            check_credit_edge(&prior.state, &writer.state, edge, refund)
+            check_credit_edge(&prior.state, &writer.state, edge, &end)
         };
         check(&delta).unwrap();
         // The increment still equals 10 and the tip can cover it. A
@@ -828,7 +828,7 @@ mod tests {
         assert!(settled.pending_payout(&key).is_none());
         let restored = revert_delta_v2(&settled, &drain, &params).unwrap();
         assert_eq!(restored.pending_payout(&key).unwrap().amount, 19);
-        check_credit_edge(&prior.state, &restored, &delta, &delta.entries[cut..=cut]).unwrap();
+        check_credit_edge(&prior.state, &restored, &delta, &end).unwrap();
         assert_eq!(apply_delta_v2(&restored, &drain, &params).unwrap(), settled);
         check(&delta).unwrap();
     }
@@ -876,6 +876,13 @@ mod tests {
         cash.credit(&hold, &end).unwrap();
         let next = Point { block: h(84), daa_score: 2, blue_score: 2, subsidy: 0 };
         let (settled, refund) = apply_palw_transition_v2(&closing.state, &params, &next, &[], None).unwrap();
+        // No docket increment accompanies this payment. Reopen the old
+        // credit and keep the separate provider reserve out of the drain.
+        check_credit_edge(&closing.state, &settled, &refund, &end).unwrap();
+        let mut missing = refund.clone();
+        missing.entries.retain(|e| !matches!(e, Entry::Payout { key: k, new: None, .. } if *k == key));
+        assert!(check_credit_edge(&closing.state, &settled, &missing, &end).is_err());
+        assert!(check_credit_edge(&closing.state, &closing.state, &refund, &end).is_err());
         cash.drain(&refund.entries).unwrap();
         let prior = cash.finish(&settled, &end).unwrap()[&release.source];
         assert_eq!((prior.burned, prior.paid, prior.credited, prior.other_obligations), (10, 15, 0, 5));
