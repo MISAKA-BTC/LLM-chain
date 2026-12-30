@@ -3244,3 +3244,16 @@ dc1a2df439からRust 7ファイル +532/−51、回帰4件追加。署名・DB�
 0838979630からRust 16ファイル +847/−113。回帰11件追加。DB・wire・署名形式は維持。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代目録署名・最終再提示・全口閉鎖とFull受付、R06系5件は既発行分と過去の実支出・提供者別全期間履行・失権と全額精算、R05系2件は実配布原本・審査済み読取器と再計算器・独立承認と原因別解除を残す。①は型検査、ビルド、[同一会期の全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds264)、R19独立監査、R63資源実測、R66性能を担当。
 
 LLMarket Rust 1111、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11の構文・差分検査を実施。LLMarket 348a9547dc、Studio 44faee8との仮マージで競合なし。Studio 867deaeは変更なし。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビューのみ。公開操作、資金操作、配備、pushなし。
+
+<a id="handoff265"></a>
+## 第265回　市場の受領と支払原本の照合
+
+- 0ca290cbdc。M01・M03。売却代金と返金のRPCで、既存の支払キュー・coinbase・受理順の照合後に palw_market_credit_v1 が受理ブロックの元UTXO差分を reopen_debits_v3 で再生する。元の受理DAA・出力番号・額・宛先・coinbase区分が一致した一回の追加を確認。後日の送金で履歴を消さず、支出可否は通常の成熟と拘束規則に従う。元差分欠落や資源上限では保留。RPC形式は維持。`historical_market_credit_is_the_ranked_addition_at_the_accepting_daa`、`market_refund_and_sale_wait_for_the_original_addition_after_a_reorg`。
+- 84a9922d0b。Assignment、Case、RとR2で、原本と同じ支出の受理順・取引ID・収録元と位置を再照合。入力のサイズ検査と実復元で同じ関数を使い、元UTXOの除去と同一更新内の先行生成のどちらか一方を要求。履歴欠落は保留。追加側に残る入力・二重生成・後発の生成は拒否。`assignment_creator_must_be_unique_across_all_accepting_groups`、`assignment_spent_input_cannot_survive_the_net_change_at_the_same_index`。
+- b1ec4fe69a。A登録済みop14はCと実費再計算を共用し、本人と上限を検査。既払op12は選択原本がある場合に当時の両入力・支払・釣銭・署名・massを照合。現在の中継料やdustで過去の支払を除外しない。新規見積は維持。`poster_registration_replays_signed_extra_tip_only_within_the_saved_cap`、`paid_poster_return_replays_both_inputs_without_requiring_a_fresh_relay_quote`。
+- 9e06bb16ca。立証者の受賞時に予算債権と固定受賞者の遷移、資料保持の行と受賞記録を照合。発効前の債権に後から資料の帰属を推定せず、発効後の分割払・留保移動・キュー・実支出と満期解除を追う。`expired_finder_income_requires_the_budget_tick_and_a_later_selected_coinbase`、`pre_fence_award_keeps_unknown_material_origin_for_later_tranches_and_drains`、`rooted_finder_payment_keeps_its_claim_and_material_hold_through_actual_drain_and_expiry`。
+- 68b3a7caa8。隔離環境の停止中に、既存の独立承認と保存予約がそろった通知原本だけを再取得。支払証跡に代用せず停止を解除しない。`an_online_stopped_reader_opens_only_the_approved_notice_before_the_paid_export_arrives`、`interrupted_notice_selects_historical_limits_only_for_a_local_or_doubly_pinned_branch`。
+
+3345a8a357からRust 20ファイル +925/−183、回帰8件追加。DB・wire・署名形式は維持。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代目録署名・最終再提示・全口閉鎖・J原本とFull受付、R06系5件は既発行分と過去の実支出・全期間履行・失権と全額精算、R05系2件は実配布原本、審査済み読取器・再計算器、独立承認と原因別解除を残す。市場の利用者はnative鍵だけで操作可能な構成。EVM非搭載での有償PQ起動は既存所有者の照合が必要なため未対応。①は型検査・ビルド・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds265)・R19独立監査・R63資源実測・R66性能を担当。
+
+LLMarket Rust 1113、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11の構文・差分検査。LLMarket 348a9547dc、Studio 44faee8との仮マージで競合なし。Studio 867deaeに変更なし。[合成入力8件](t13-recovery-closure-api.md)は共通予約額不足でプレビューまで。公開操作、資金操作、配備、pushなし。
