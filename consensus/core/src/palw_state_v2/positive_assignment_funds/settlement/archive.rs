@@ -47,13 +47,20 @@ fn retained_funding(key: &[u8], current: &[u8], written: &[u8], at: AcceptedOrig
     // An intact earlier receipt does not authorize another account, or
     // a later event that merely restamps the cursor. The earlier debit
     // must still be included in every cumulative counter at the tip.
-    let (prior, last, cursor) = match (&native(key, written)?, &native(key, current)?) {
+    let (prior, last, cursor) = match (native(key, written)?, native(key, current)?) {
         (NativeRowBody::AssignmentFunding(old), NativeRowBody::AssignmentFunding(new))
-            if old.current_outpoint.is_some() && poster_progress(old, new) =>
+            if old.current_outpoint.is_some() && poster_progress(&old, &new) =>
         {
             (old.last_settlement, new.last_settlement, new.current_outpoint)
         }
-        (NativeRowBody::Funding(old), NativeRowBody::Funding(new)) if case_progress(old, new) => {
+        (NativeRowBody::AssignmentProverFunding(old), NativeRowBody::AssignmentProverFunding(new)) => {
+            let links = (old.last_settlement, new.last_settlement, new.current_outpoint);
+            if old.current_outpoint.is_none() || retained_join(&old, new)? {
+                return Err(mismatch());
+            }
+            links
+        }
+        (NativeRowBody::Funding(old), NativeRowBody::Funding(new)) if case_progress(&old, &new) => {
             (old.last_settlement, new.last_settlement, new.current_outpoint)
         }
         _ => return Err(mismatch()),
@@ -119,7 +126,7 @@ pub(in crate::palw_state_v2) fn interval<'a>(
                     }
                     false
                 }
-                NativeRowKey::AssignmentFunding(_) | NativeRowKey::Funding(_) => {
+                NativeRowKey::AssignmentFunding(_) | NativeRowKey::AssignmentProverFunding { .. } | NativeRowKey::Funding(_) => {
                     let current = retained.get(&address).ok_or_else(mismatch)?;
                     retained_funding(key, current, new, at)?;
                     if let Some((funding, purpose, bound)) = rotation.take() {
@@ -289,10 +296,33 @@ impl AssignmentControlBoundaryV2 {
         crate::palw_positive_assignment_funds_v2::matches_join_funding_tx_v2(&funds, tx).then_some(()).ok_or_else(mismatch)
     }
 
-    /// Compare the actual outputs with every original A tranche, including
-    /// the single combined refund and the optional continuation. The input
-    /// and fee have already been validated at this same archive boundary.
+    /// Preserve the A-only entry point. The common walk below verifies that
+    /// this first marker/receipt pair and every further row share the debit.
     pub fn check_archived_poster_debit_v2(
+        &self,
+        states: (&PalwChainStateV2, &PalwChainStateV2),
+        delta: &PalwStateDeltaV2,
+        frame: AssignmentJournalFrameRow,
+        tx: &Transaction,
+        populated: &[crate::tx::UtxoEntry],
+        result_prefix: Option<&PalwChainStateV2>,
+    ) -> Result<(), PalwStateV2Error> {
+        let index = usize::try_from(self.before_delta_end).ok().and_then(|n| n.checked_add(1)).ok_or_else(mismatch)?;
+        let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, new: Some(raw), .. }) = delta.entries.get(index)
+        else {
+            return Err(mismatch());
+        };
+        let NativeRowBody::AssignmentSettlement(row) = native(key, raw)? else { return Err(mismatch()) };
+        if row.funding != AssignmentSettlementFundingV2::Poster {
+            return Err(mismatch());
+        }
+        self.check_archived_assignment_debit_v2(states, delta, frame, tx, populated, result_prefix)
+    }
+
+    /// Reopen the actual locked input and outputs of one A or J event.
+    /// J has only service payments and one mandatory continuation. Neither
+    /// the retained delta nor its R2 authorizes a new carrier.
+    pub fn check_archived_assignment_debit_v2(
         &self,
         (prefix, selected): (&PalwChainStateV2, &PalwChainStateV2),
         delta: &PalwStateDeltaV2,
@@ -326,22 +356,44 @@ impl AssignmentControlBoundaryV2 {
         })?;
         let [.., funding, _, journal, _] = entries else { return Err(mismatch()) };
         let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(bytes), .. } = journal else { return Err(mismatch()) };
-        if native(key, bytes)? != NativeRowBody::AssignmentJournalFrame(frame) || !seen {
+        if !seen
+            || native(key, bytes)? != NativeRowBody::AssignmentJournalFrame(frame)
+            || selected.kernel_route_state_v1().ok_or_else(mismatch)?.aux.get(&(KERNEL_AUX_TABLE, key.clone())) != Some(bytes)
+        {
             return Err(mismatch());
         }
         let PalwDeltaEntryV2::KernelRouteRow { key, old: Some(old), new: Some(new), .. } = funding else { return Err(mismatch()) };
-        let NativeRowBody::AssignmentFunding(before) = native(key, old)? else { return Err(mismatch()) };
-        let NativeRowBody::AssignmentFunding(after) = native(key, new)? else { return Err(mismatch()) };
-        let payer = before.authorization.refund_payload;
-        let current = native_assignment_outpoint_v2(before.current_outpoint.ok_or_else(mismatch)?);
-        if !conditional::locked_input(
-            tx,
-            populated,
-            current,
-            before.last_settlement.map_or(before.funding_origin, |s| s.origin),
-            before.remaining().map_err(|_| mismatch())?,
-            &payer.0,
-        ) {
+        let (payer, current, created, amount, successor, remaining) = match (native(key, old)?, native(key, new)?) {
+            (NativeRowBody::AssignmentFunding(before), NativeRowBody::AssignmentFunding(after)) => (
+                before.authorization.refund_payload,
+                before.current_outpoint,
+                before.last_settlement.map_or(before.funding_origin, |s| s.origin),
+                before.remaining(),
+                after.current_outpoint,
+                after.remaining(),
+            ),
+            (NativeRowBody::AssignmentProverFunding(before), NativeRowBody::AssignmentProverFunding(after)) => {
+                let [.., binding, _, _, _, _] = entries else { return Err(mismatch()) };
+                let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(pending), new: Some(bound) } = binding
+                else {
+                    return Err(mismatch());
+                };
+                let aux = &prefix.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
+                crate::palw_positive_rows_v2::restore::check_replayed_custody_v2(aux, key, Some(pending), bound)
+                    .map_err(|_| mismatch())?;
+                (
+                    Digest(kaspa_hashes::blake2b_512_address_payload(&before.payer_key).as_bytes()),
+                    before.current_outpoint,
+                    before.last_settlement.map_or(before.funding_origin, |s| s.origin),
+                    before.remaining(),
+                    after.current_outpoint,
+                    after.remaining(),
+                )
+            }
+            _ => return Err(mismatch()),
+        };
+        let current = native_assignment_outpoint_v2(current.ok_or_else(mismatch)?);
+        if !conditional::locked_input(tx, populated, current, created, amount.map_err(|_| mismatch())?, &payer.0) {
             return Err(mismatch());
         }
         let mut burned = 0u64;
@@ -349,6 +401,10 @@ impl AssignmentControlBoundaryV2 {
         let mut spend = conditional::Spend::new(tx);
         receipts::posted(tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(mismatch)?, entries, |a, row| {
             use AssignmentSettlementLegV2 as Leg;
+            if matches!(row.funding, AssignmentSettlementFundingV2::Prover(_)) {
+                let aux = &prefix.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
+                crate::palw_positive_rows_v2::restore::check_replayed_join_service_v2(aux, &row).map_err(|_| mismatch())?;
+            }
             if row.leg == Leg::WorkerPayment {
                 let recipient = crate::palw_state_v2::positive_assignment_certification::worker_recipient_at_result_v2(
                     result_prefix.ok_or_else(mismatch)?,
@@ -375,8 +431,7 @@ impl AssignmentControlBoundaryV2 {
             .continuation
             .map(|index| misaka_palw_positive_contract::rows::NativeOutpoint { transaction: self.origin.carrier_transaction, index });
         prefix.check_assignment_debit_points_v2(tx, next)?;
-        if after.current_outpoint != next || after.remaining().map_err(|_| mismatch())? != tail.continued || tail.gross_fee != self.fee
-        {
+        if successor != next || remaining.map_err(|_| mismatch())? != tail.continued || tail.gross_fee != self.fee {
             return Err(mismatch());
         }
         Ok(())

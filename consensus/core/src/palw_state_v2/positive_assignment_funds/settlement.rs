@@ -5,6 +5,7 @@ use super::*;
 pub(in crate::palw_state_v2) mod archive;
 mod handover;
 mod open;
+pub(super) mod personal;
 pub(in crate::palw_state_v2) mod receipts;
 #[cfg(test)]
 mod replay_tests;
@@ -212,9 +213,12 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
     let NativeRowBody::AssignmentSettlement(row) = native(key, bytes)? else { return Err(mismatch()) };
     // This pair has the same order for apply and undo. The marker was
     // already installed on apply and is still installed on undo.
-    if row.funding == AssignmentSettlementFundingV2::Poster {
+    if row.funding == AssignmentSettlementFundingV2::Poster || row.leg == AssignmentSettlementLegV2::ServiceFee {
         let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, row.once.digest.0.to_vec());
         marker_data(&key.1, aux.get(&key).ok_or_else(mismatch)?, &row)?;
+    }
+    if matches!(row.funding, AssignmentSettlementFundingV2::Prover(_)) && row.leg == AssignmentSettlementLegV2::ServiceFee {
+        crate::palw_positive_rows_v2::restore::check_replayed_join_service_v2(aux, &row).map_err(|_| mismatch())?;
     }
     check_selected_payment_tail(aux, &row)
 }
@@ -245,7 +249,7 @@ pub(super) fn check_selected_frame(
         return Err(mismatch());
     };
     if funds.last_settlement != Some(frame.payload) {
-        return Err(mismatch());
+        personal::at_frame(aux, frame.header.assignment, frame.payload)?;
     }
     check_preceding_frame(aux, frame)
 }
@@ -553,6 +557,16 @@ impl Paid {
     }
 }
 
+fn assignment_change(
+    entry: Option<&PalwDeltaEntryV2>,
+) -> Result<(misaka_palw_positive_contract::assignment::rows::AssignmentRow, &[u8], &[u8]), PalwStateV2Error> {
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(old), new: Some(new) }) = entry else {
+        return Err(mismatch());
+    };
+    let NativeRowBody::Assignment(expected) = native(key, old)? else { return Err(mismatch()) };
+    Ok((expected, key, new))
+}
+
 /// Funding, Assignment, frame and head form a single contiguous write.
 /// A payment can only advance last_event on the retained Assignment.
 #[inline(never)]
@@ -564,10 +578,7 @@ fn assignment_advance(
     event: AcceptedOrigin,
 ) -> Result<AcceptedOrigin, PalwStateV2Error> {
     use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2 as Status;
-    let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(old), new: Some(new) }) = entry else {
-        return Err(mismatch());
-    };
-    let NativeRowBody::Assignment(mut expected) = native(key, old)? else { return Err(mismatch()) };
+    let (mut expected, key, new) = assignment_change(entry)?;
     let previous = expected.last_event;
     if expected.id() != funding.assignment
         || expected.bundle.funding != funding.authorization
@@ -672,7 +683,7 @@ fn binding_span(
     new: &[u8],
     prefix: &[PalwDeltaEntryV2],
     suffix: &[PalwDeltaEntryV2],
-    poster_payment: bool,
+    assignment_payment: bool,
 ) -> Result<(), PalwStateV2Error> {
     use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::{CaseC, PosterA, ProverJoin};
     let NativeRowBody::FundingRelayCustody(c) = native(key, new)? else { return Err(mismatch()) };
@@ -738,13 +749,14 @@ fn binding_span(
                 return Err(mismatch());
             }
         }
-        (PosterA | CaseC, Some(_)) => {
+        (PosterA | CaseC | ProverJoin, Some(_)) => {
             let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(_), new: Some(_) }) = suffix.first()
             else {
                 return Err(mismatch());
             };
             match (c.purpose, key_kind(key)?) {
-                (PosterA, NativeRowKey::AssignmentFunding(_)) if poster_payment => {}
+                (PosterA, NativeRowKey::AssignmentFunding(_)) if assignment_payment => {}
+                (ProverJoin, NativeRowKey::AssignmentProverFunding { .. }) if assignment_payment => {}
                 (CaseC, NativeRowKey::Funding(_)) => {}
                 _ => return Err(mismatch()),
             }
@@ -758,7 +770,7 @@ fn binding_span(
             };
             let NativeRowBody::AssignmentProverFunding(f) = native(key, raw)? else { return Err(mismatch()) };
             let NativeRowBody::AssignmentJournalFrame(frame) = fresh(0)? else { return Err(mismatch()) };
-            if poster_payment
+            if assignment_payment
                 || frame.header.kind != AssignmentJournalEventKindV2::JoinProver
                 || frame.header.assignment != f.assignment
                 || frame.header.origin != b.origin
@@ -771,8 +783,6 @@ fn binding_span(
                 return Err(mismatch());
             }
         }
-        // A rotation needs its own proved payment, never an initial Join.
-        (ProverJoin, Some(_)) => return Err(mismatch()),
     }
     Ok(())
 }
@@ -916,6 +926,22 @@ fn visit_entries(
                     return Err(mismatch());
                 };
                 observe(after.last_settlement.ok_or_else(mismatch)?.origin)?;
+            }
+            NativeRowKey::AssignmentProverFunding { assignment, .. } if old.is_some() => {
+                if opening.is_some() || join.incomplete() || pending.is_some() {
+                    return Err(mismatch());
+                }
+                let from = start.take().and_then(|n| n.checked_sub(1)).ok_or_else(mismatch)?;
+                let NativeRowBody::AssignmentProverFunding(before) = native(key, old.as_deref().ok_or_else(mismatch)?)? else {
+                    return Err(mismatch());
+                };
+                let NativeRowBody::AssignmentProverFunding(after) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
+                    return Err(mismatch());
+                };
+                let event = after.last_settlement.ok_or_else(mismatch)?;
+                observe(event.origin)?;
+                let previous = personal::payment(&entries[from..i], before, &after, entries.get(i + 1))?;
+                pending = Some((assignment, event, previous, i + 2, from));
             }
             kind @ (NativeRowKey::Assignment(_)
             | NativeRowKey::AssignmentRole { .. }

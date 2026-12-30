@@ -697,7 +697,7 @@ impl VirtualStateProcessor {
         let count = usize::try_from(count).map_err(|_| E::Invalid("Assignment control index address space"))?;
         let mut controls = Vec::<NativeCommittedAssignmentRecordV2>::new();
         let mut result_at: Option<usize> = None;
-        let mut last_payment: Option<(AcceptedMaterial, usize)> = None;
+        let mut last_poster_payment: Option<(AcceptedMaterial, usize)> = None;
         controls.try_reserve_exact(count).map_err(|_| E::Unavailable("Assignment control index allocation"))?;
         if controls.capacity() > count {
             return Err(E::Unavailable("Assignment control index allocation exceeds quote"));
@@ -765,10 +765,18 @@ impl VirtualStateProcessor {
             };
             if frame.header.kind == AssignmentJournalEventKindV2::Settlement {
                 charge_archive_work_v2(remaining_work, open.material.native_preimages.source_policy.work.per_control)?;
-                if poster_funding_v2(&prefix_rows, id)?.last_settlement != last_payment.map(|(event, _)| event) {
+                let poster = poster_funding_v2(&prefix_rows, id)?;
+                if poster.last_settlement != last_poster_payment.map(|(event, _)| event) {
                     return Err(E::Invalid("Assignment debit does not follow the previous retained payment"));
                 }
-                last_payment = Some((frame.payload, controls.len()));
+                // The archived debit has already matched input zero and the
+                // entire A or J write. A personal fee never creates A's coin.
+                let debit = accepted.carriage.transaction().inputs.first().ok_or(E::Invalid("Assignment debit missing input"))?;
+                if poster.current_outpoint.map(kaspa_consensus_core::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2)
+                    == Some(debit.previous_outpoint)
+                {
+                    last_poster_payment = Some((frame.payload, controls.len()));
+                }
             }
             if actual_prior != prior {
                 return Err(E::Invalid("Assignment control pre-event history differs"));
@@ -779,10 +787,10 @@ impl VirtualStateProcessor {
         }
         charge_archive_work_v2(remaining_work, open.material.native_preimages.source_policy.work.per_control)?;
         let poster = poster_funding_v2(&rows, id)?;
-        if prior != head || poster.last_settlement != last_payment.map(|(event, _)| event) {
+        if prior != head || poster.last_settlement != last_poster_payment.map(|(event, _)| event) {
             return Err(E::Invalid("Assignment control history differs from rooted head or payment cursor"));
         }
-        let creator = last_payment.map_or(&open.carriage, |(_, n)| controls[n].carriage());
+        let creator = last_poster_payment.map_or(&open.carriage, |(_, n)| controls[n].carriage());
         *remaining_work = open
             .material
             .check_recovered_poster_relay_v2(state, &open.assignment, &poster, creator, (*remaining_heap, *remaining_work))
@@ -1870,8 +1878,8 @@ impl VirtualStateProcessor {
                 if frame.header.kind == AssignmentJournalEventKindV2::Settlement =>
             {
                 charge_debit(4)?;
-                b.check_archived_poster_debit_v2((&prefix, current_state), &delta, *frame, tx, &populated.entries, *result_prefix)
-                    .map_err(|e| debit_fault_v2(e, "retained Assignment debit differs from original Full carrier"))?;
+                b.check_archived_assignment_debit_v2((&prefix, current_state), &delta, *frame, tx, &populated.entries, *result_prefix)
+                    .map_err(|e| debit_fault_v2(e, "retained A or J debit differs from original Full carrier"))?;
             }
             NativeArchiveBoundaryV2::Case(b, record)
                 if record.header().kind == misaka_palw_positive_contract::journal::CaseJournalEventKind::NativeTransaction

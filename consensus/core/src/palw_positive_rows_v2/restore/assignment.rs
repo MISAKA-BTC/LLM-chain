@@ -16,6 +16,53 @@ fn observe_debit(last: &mut Option<AcceptedOrigin>, event: AcceptedOrigin) -> Re
     Ok(())
 }
 
+// Forward and reverse CAS both see the predecessor J and its admission.
+// The current prover may be a different bond. A later retention payment
+// needs its own earlier typed writer frame, not another admission.
+pub(crate) fn check_replayed_join_service_v2(
+    aux: &PositiveAuxRowsV2,
+    row: &AssignmentSettlementRow,
+) -> Result<(), PositiveRowErrorV2> {
+    let AssignmentSettlementFundingV2::Prover(prover) = row.funding else { return inconsistent() };
+    let mut reader = Reader { aux, report: PositiveRestoreReportV2::default() };
+    let NativeRowBody::AssignmentProverFunding(f) =
+        reader.required(NativeRowKey::AssignmentProverFunding { assignment: row.assignment, prover })?
+    else {
+        return inconsistent();
+    };
+    if row.leg != AssignmentSettlementLegV2::ServiceFee || f.current_outpoint != Some(row.debit) {
+        return inconsistent();
+    }
+    let a = reader.assignment(row.assignment)?;
+    let NativeRowBody::AssignmentRole(role) = reader.required(NativeRowKey::AssignmentRole {
+        assignment: row.assignment,
+        role: AssignmentRoleV2::Prover,
+        bond: f.consent.prover,
+    })?
+    else {
+        return inconsistent();
+    };
+    crate::palw_positive_assignment_funds_v2::check_join_owner_v2(&a, &role, &f)?;
+    if row.party != principal(&a.worker_key)
+        || row.recipient.0 != kaspa_hashes::blake2b_512_address_payload(&a.worker_key).as_bytes()
+        || !assignment_tx_precedes_v2(row.receipt.origin, row.origin)
+    {
+        return inconsistent();
+    }
+    if row.receipt.origin == role.origin {
+        if row.receipt != role.admission {
+            return inconsistent();
+        }
+        return reader.control_frame(row.assignment, role.origin, AssignmentJournalEventKindV2::JoinProver);
+    }
+    if !assignment_tx_precedes_v2(role.origin, row.receipt.origin)
+        || reader.control_payload(row.assignment, row.receipt.origin, AssignmentJournalEventKindV2::MetadataReceipt)? != row.receipt
+    {
+        return inconsistent();
+    }
+    Ok(())
+}
+
 impl Reader<'_> {
     fn check_last_relay(
         &mut self,

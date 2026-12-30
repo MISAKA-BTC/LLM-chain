@@ -1,11 +1,9 @@
 //! The J cursor follows the original payer, including after retirement.
 //! Only a selected nonempty service spend can move it before closure.
 use super::*;
-use crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2;
 use misaka_palw_positive_contract::{
     assignment::{
         AssignmentRoleV2,
-        funding_relay_rows::FundingRelayBindingV2,
         rows::{AssignmentProverFundingRow, AssignmentRow},
     },
     rows::{AcceptedOrigin, BalanceLeg},
@@ -164,11 +162,7 @@ impl Cursor {
         let pair = |rows: &PositiveRowsV2<'_>, funding| spends::relay(rows, funding, purpose);
         let (previous, hold) = pair(prior, funding)?;
         let (r, mut c) = pair(prior, self.current)?;
-        if c.binding.is_some()
-            || !relay_registered_before_funding_v2(c.material.origin, at)
-            || r.payer_key != old.payer_key
-            || r.terms.expected_amount != old.initial_locked.checked_sub(self.paid)?
-        {
+        if r.payer_key != old.payer_key || r.terms.expected_amount != old.initial_locked.checked_sub(self.paid)? {
             return None;
         }
         crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2::check_join_rotation_at_cursor_v2(
@@ -183,17 +177,7 @@ impl Cursor {
         )
         .ok()?;
         let (auth, bound) = pair(post, self.current)?;
-        c.binding = Some(FundingRelayBindingV2 {
-            origin: at,
-            original_funding: old.original_outpoint,
-            predecessor: Some(funding),
-            original_contract: old.consent.id(),
-            reservation: crate::palw_positive_assignment_funds_v2::assignment_relay_rotation_reservation_v2(
-                at,
-                old.reservation,
-                c.reservation,
-            ),
-        });
+        settlement::personal::bind(&mut c, old, self.current, at)?;
         c.check_pair(&r).ok()?;
         (r == auth && c == bound).then_some(())
     }
@@ -202,15 +186,9 @@ impl Cursor {
     // consume only the service due earned before this partial. Compare
     // the whole row so a coincident refund, burn or lease change cannot
     // hide behind an unchanged total or an eventual closure balance.
-    fn reconcile(&self, mut old: AssignmentProverFundingRow, after: &AssignmentProverFundingRow) -> Option<()> {
-        use crate::palw_positive_assignment_funds_v2::{AssignmentLegDebitV2, debit_assignment_leg_v2};
-        let paid = self.paid.checked_sub(old.fee.paid).filter(|n| *n != 0)?;
-        old.earned_service_due = old.earned_service_due.checked_sub(paid)?;
-        old.fee =
-            debit_assignment_leg_v2(old.fee, AssignmentLegDebitV2 { paid, ..Default::default() }, old.earned_service_due).ok()?;
-        old.current_outpoint = Some(self.current);
-        old.last_settlement = Some(self.last?);
-        (&old == after).then_some(())
+    fn reconcile(&self, old: AssignmentProverFundingRow, after: &AssignmentProverFundingRow) -> Option<()> {
+        let amount = self.paid.checked_sub(old.fee.paid)?;
+        settlement::personal::reconcile(old, after, amount, self.current, self.last?)
     }
 
     fn matches(&self, f: &AssignmentProverFundingRow, a: &Account<'_>, at: AcceptedOrigin) -> Option<()> {

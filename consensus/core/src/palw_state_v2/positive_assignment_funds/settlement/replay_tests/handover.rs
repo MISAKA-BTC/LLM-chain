@@ -1119,3 +1119,184 @@ fn personal_rotation_limits_count_pending_by_prover_and_keep_expired_continuatio
         room(&undo, &candidate, now, policy).unwrap();
     }
 }
+
+// Historical DATA only. The registration uses the original payer's two
+// signatures. No script execution or new r1 admission is asserted here.
+#[test]
+fn personal_service_replays_one_atomic_debit_with_the_selected_r2_and_literal_worker_output() {
+    personal_service_replay(false);
+}
+
+#[test]
+fn personal_service_rejects_a_payer_output_even_with_the_matching_transaction_id_and_r2() {
+    personal_service_replay(true);
+}
+
+fn personal_service_replay(wrong_recipient: bool) {
+    use crate::{
+        mldsa87_primitives::p2pkh_mldsa87_spk,
+        palw_state_v2::{apply_delta_prefix_v2, apply_delta_v2, revert_delta_v2},
+        tx::{TransactionInput, TransactionOutput},
+    };
+    let PersonalRelay { installed, a, role, f, mut next, r2, mut spend, .. } = personal_relay_prefix();
+    let id = a.id();
+    let owner = principal(&a.worker_key);
+    let recipient = Digest(kaspa_hashes::blake2b_512_address_payload(&a.worker_key).as_bytes());
+    let payer = kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes();
+    let script = p2pkh_mldsa87_spk(&payer);
+    let mut body = vec![1, 0, 176];
+    body.extend(
+        borsh::to_vec(&PositiveAssignmentNativeBodyV2 {
+            version: 2,
+            revision: 1,
+            operation: PositiveAssignmentNativeOperationV2::SettleAssignment {
+                assignment: id,
+                case: None,
+                receipts: vec![role.admission],
+            },
+        })
+        .unwrap(),
+    );
+    let tx = Transaction::new(
+        0,
+        vec![TransactionInput::new(native_assignment_outpoint_v2(f.original_outpoint), vec![], 0, 1)],
+        vec![
+            TransactionOutput::new(2, p2pkh_mldsa87_spk(if wrong_recipient { &payer } else { &recipient.0 })),
+            TransactionOutput::new(18, script.clone()),
+        ],
+        0,
+        crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        0,
+        body,
+    );
+    let populated = [UtxoEntry::new(20, script.clone(), f.funding_origin.accepted_daa, false)];
+    spend.carrier_transaction = NativeHash64(tx.id().as_bytes());
+    next.funding_outpoint.transaction = spend.carrier_transaction;
+    let RelayTargetV2::Continuation { parent_spend, .. } = &mut next.target else { panic!() };
+    *parent_spend = spend.carrier_transaction;
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0)
+        .unwrap()
+        .with_settlement_once_from(Some(0));
+    let registration = personal_registration_delta(next, r2);
+    let prefix = apply_delta_v2(&installed, &registration, &params).unwrap();
+    let rows = PositiveRowsV2::new(&prefix);
+    let rooted = rows.assignment(id).unwrap();
+    let key = NativeRowKey::FundingRelayCustody { funding: next.funding_outpoint, purpose: next.funding_purpose };
+    let Body::FundingRelayCustody(pending) = rows.read(key).unwrap().unwrap().body else { panic!() };
+    let mut bound = pending.clone();
+    bound.binding = Some(FundingRelayBindingV2 {
+        origin: spend,
+        original_funding: f.original_outpoint,
+        predecessor: f.current_outpoint,
+        original_contract: f.consent.id(),
+        reservation: assignment_relay_rotation_reservation_v2(spend, f.reservation, pending.reservation),
+    });
+    let boundary =
+        AssignmentControlBoundaryV2::from_actual_data_v2(id, spend, registration.point.block, prefix.state_root(), 0, &populated, 0)
+            .unwrap();
+    let payload = encode_assignment_control_v2(&boundary.canonical_bytes().unwrap(), &tx.payload[3..], 16384).unwrap();
+    let head = rooted.journal;
+    let frame =
+        assignment_frame_v2(id, head.next_ordinal, head.last_frame, AssignmentJournalEventKindV2::Settlement, spend, &payload, 16384)
+            .unwrap();
+    let new_head = frame.append_to(Some(&head), head.retention_until_daa).unwrap();
+    let once = PalwSettlementObligationV1::assignment_service_v2(id, role.admission.digest, owner);
+    let marker = assignment_marker(once, f.original_outpoint, 2, spend.accepted_daa);
+    let row = AssignmentSettlementRow {
+        assignment: id,
+        funding: AssignmentSettlementFundingV2::Prover(role.bond),
+        leg: AssignmentSettlementLegV2::ServiceFee,
+        party: owner,
+        ordinal: 0,
+        debit: f.original_outpoint,
+        origin: spend,
+        amount: 2,
+        receipt: role.admission,
+        once: AcceptedMaterial { origin: spend, digest: Digest(once.id_v1()) },
+        recipient,
+    };
+    let mut after = f.clone();
+    after.earned_service_due = 0;
+    after.fee.paid = 2;
+    after.fee.remaining = 3;
+    after.current_outpoint = Some(next.funding_outpoint);
+    after.last_settlement = Some(frame.payload);
+    let mut updated = rooted.assignment.clone();
+    updated.last_event = spend;
+    let delta = PalwStateDeltaV2 {
+        point: point(spend),
+        entries: vec![
+            PalwDeltaEntryV2::KernelRouteRow {
+                table: PALW_SETTLEMENT_ONCE_TABLE_V1,
+                key: once.id_v1().to_vec(),
+                old: None,
+                new: Some(borsh::to_vec(&marker).unwrap()),
+            },
+            write(None, Body::AssignmentSettlement(row)),
+            write(Some(Body::FundingRelayCustody(pending)), Body::FundingRelayCustody(bound)),
+            write(Some(Body::AssignmentProverFunding(f.clone())), Body::AssignmentProverFunding(after.clone())),
+            write(Some(Body::Assignment(rooted.assignment)), Body::Assignment(updated)),
+            write(None, Body::AssignmentJournalFrame(frame)),
+            write(Some(Body::AssignmentJournalHead(head)), Body::AssignmentJournalHead(new_head)),
+        ],
+    };
+    for cut in 1..delta.entries.len() {
+        assert!(apply_delta_prefix_v2(&prefix, &delta, cut, &params).is_err(), "incomplete J event at {cut}");
+    }
+    let tip = apply_delta_v2(&prefix, &delta, &params).unwrap();
+    let aux = &tip.kernel_route.as_ref().unwrap().aux;
+    validate_positive_aux_restore_v2(aux).unwrap();
+    let now = PositiveRowsV2::new(&tip).assignment(id).unwrap();
+    assert_eq!(now.funding, rooted.funding);
+    let mut following = now.funding.clone();
+    let later =
+        AcceptedOrigin { accepted_tx_ordinal: spend.accepted_tx_ordinal + 1, carrier_transaction: NativeHash64([87; 64]), ..spend };
+    following.last_settlement = Some(AcceptedMaterial { origin: later, digest: Digest([92; 64]) });
+    rotation::previous_cursor(aux, &now.assignment, &now.funding, &following).unwrap();
+    let mut missing_binding = aux.clone();
+    missing_binding.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
+    assert!(rotation::previous_cursor(&missing_binding, &now.assignment, &now.funding, &following).is_err());
+    let archived = |delta: &PalwStateDeltaV2, tx: &Transaction| {
+        boundary.check_archived_assignment_debit_v2((&prefix, &tip), delta, frame, tx, &populated, None)
+    };
+    boundary.check_populated_data(&tx, &populated, 0).unwrap();
+    if wrong_recipient {
+        assert!(archived(&delta, &tx).is_err());
+        return;
+    }
+    archived(&delta, &tx).unwrap();
+    assert!(boundary.check_archived_poster_debit_v2((&prefix, &tip), &delta, frame, &tx, &populated, None).is_err());
+    let mut torn = tip.clone();
+    let frame_key = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal: head.next_ordinal };
+    torn.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, frame_key.encode())).unwrap();
+    assert!(boundary.check_archived_assignment_debit_v2((&prefix, &torn), &delta, frame, &tx, &populated, None).is_err());
+    assert!(apply_delta_v2(&tip, &delta, &params).is_err());
+    let recovered = revert_delta_v2(&tip, &delta, &params).unwrap();
+    assert_eq!(recovered.state_root(), prefix.state_root());
+    assert_eq!(apply_delta_v2(&recovered, &delta, &params).unwrap().state_root(), tip.state_root());
+    for index in 0..delta.entries.len() {
+        let mut missing = delta.clone();
+        missing.entries.remove(index);
+        assert!(apply_delta_v2(&prefix, &missing, &params).is_err());
+        assert!(revert_delta_v2(&tip, &missing, &params).is_err());
+        assert!(archived(&missing, &tx).is_err());
+    }
+    for index in [1, 2, 3, 4] {
+        let mut changed = delta.clone();
+        mutate(&mut changed.entries[index], |r| match r {
+            Body::AssignmentSettlement(s) => s.recipient.0[0] ^= 1,
+            Body::FundingRelayCustody(c) => c.binding.as_mut().unwrap().reservation.digest.0[0] ^= 1,
+            Body::AssignmentProverFunding(j) => j.liability_floor -= 1,
+            Body::Assignment(a) => a.last_event.accepted_tx_ordinal += 1,
+            _ => panic!(),
+        });
+        assert!(apply_delta_v2(&prefix, &changed, &params).is_err());
+        assert!(archived(&changed, &tx).is_err());
+    }
+    let mut detached = row;
+    detached.receipt.digest.0[0] ^= 1;
+    assert!(
+        crate::palw_positive_rows_v2::restore::check_replayed_join_service_v2(&prefix.kernel_route.as_ref().unwrap().aux, &detached)
+            .is_err()
+    );
+}

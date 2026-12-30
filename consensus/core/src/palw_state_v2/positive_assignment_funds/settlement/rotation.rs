@@ -180,7 +180,7 @@ pub(in crate::palw_state_v2) fn poster_package(
 // A restored balance therefore needs the very same selected original,
 // including the end of the journal that preceded this payment.
 #[inline(never)]
-fn previous_cursor(
+pub(super) fn previous_cursor(
     aux: &Aux,
     a: &AssignmentRow,
     before: &AssignmentFundingRow,
@@ -215,12 +215,16 @@ fn previous_cursor(
     {
         return Err(mismatch());
     }
-    if frame.header.kind == AssignmentJournalEventKindV2::Settlement {
-        if before.last_settlement != Some(frame.payload) {
+    let settlement = frame.header.kind == AssignmentJournalEventKindV2::Settlement;
+    if !settlement || before.last_settlement != Some(frame.payload) {
+        if before.last_settlement.is_some_and(|last| !relay_origin_precedes_v2(last.origin, head.origin)) {
             return Err(mismatch());
         }
-    } else if before.last_settlement.is_some_and(|last| !relay_origin_precedes_v2(last.origin, head.origin)) {
-        return Err(mismatch());
+        if settlement {
+            // A may follow a J payment, but only the actual bound
+            // personal successor can explain an intervening debit.
+            super::personal::at_frame(aux, id, frame.payload)?;
+        }
     }
     match (a.status, get(aux, NativeRowKey::AssignmentUse(id))?) {
         (Status::Consumed { case, result }, Some(NativeRowBody::AssignmentUse(u)))
