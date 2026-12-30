@@ -5,6 +5,8 @@
 use super::{DbPalwStateV2Store, NativeStoreWriteTicketV1, native_writer_is_strict_v1};
 use kaspa_consensus_core::{
     palw_native_resource_v1::{actual_hard_database_quota_v1, reserve_native_requests_v1},
+    palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2,
+    palw_positive_court_v2::coordinator::assignment_body::{AssignmentBodyLimitsV2, AssignmentBodySummaryV2, scan_assignment_body_v2},
     palw_state_v2::{AssignmentControlBoundaryV2, PalwDeltaEntryV2, PalwStateDeltaV2},
 };
 use kaspa_database::{
@@ -26,7 +28,7 @@ pub(crate) mod snapshot;
 const ASSIGNMENT_JOURNAL_SUFFIX: u8 = 0x4b;
 // Read only the native typed envelope. This check runs before publication
 // and before the first visitor callback. It never certifies performance.
-fn metadata(
+pub(crate) fn metadata(
     view: &AssignmentJournalRecordViewV2<'_>,
 ) -> StoreResult<Option<(AssignmentControlBoundaryV2, AssignmentMetadataReceiptV2)>> {
     if view.header().kind != AssignmentJournalEventKindV2::MetadataReceipt {
@@ -44,18 +46,18 @@ pub(crate) fn retained_control(
     view: &AssignmentJournalRecordViewV2<'_>,
     payments: &mut Payments<'_>,
     read: impl FnOnce(NativeRowKey) -> Option<NativeRowBody>,
-) -> StoreResult<()> {
+) -> StoreResult<Option<u64>> {
     use kaspa_consensus_core::palw_positive_court_v2::coordinator::assignment_body::scan_assignment_continuation_id_v2;
     let h = view.header();
     if matches!(h.kind, AssignmentJournalEventKindV2::Open | AssignmentJournalEventKindV2::MetadataReceipt) {
-        return Ok(());
+        return Ok(None);
     }
     let (_, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(view, u64::from(h.payload_bytes))
         .map_err(|_| corrupt("assignment control envelope or operation differs"))?;
     if h.kind == AssignmentJournalEventKindV2::JoinProver {
-        if !kaspa_consensus_core::palw_positive_assignment_funds_v2::matches_retained_join_v2(&h, body, read) {
-            return Err(corrupt("retained Join differs from original selected funding"));
-        }
+        let fee = kaspa_consensus_core::palw_positive_assignment_funds_v2::retained_join_fee_limit_v2(&h, body, read)
+            .ok_or_else(|| corrupt("retained Join differs from original selected funding"))?;
+        return Ok(Some(fee));
     } else if h.kind == AssignmentJournalEventKindV2::Settlement {
         payments.check(&h, body)?;
     } else if matches!(h.kind, AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire) {
@@ -63,7 +65,46 @@ pub(crate) fn retained_control(
     } else if scan_assignment_continuation_id_v2(body).ok() != Some(h.assignment) {
         return Err(corrupt("assignment control names another source"));
     }
-    Ok(())
+    Ok(None)
+}
+
+// Export and restore walk in opposite directions. Only the immediately
+// preceding Open/Join can back an admission. No body copies or second
+// funding lookup, even if the selected tip has advanced beyond payment.
+pub(crate) struct AdmissionSource {
+    boundary: AssignmentControlBoundaryV2,
+    summary: AssignmentBodySummaryV2,
+    personal: Option<u64>,
+}
+impl AdmissionSource {
+    pub(crate) fn read(
+        material: &AssignmentAdmissionMaterialV2,
+        view: &AssignmentJournalRecordViewV2<'_>,
+        personal: Option<u64>,
+    ) -> StoreResult<Self> {
+        let (boundary, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(view, view.payload().len() as u64)
+            .map_err(|_| corrupt("metadata source envelope"))?;
+        let limits =
+            AssignmentBodyLimitsV2::from_policy(&material.assignment_policy).map_err(|_| corrupt("original admission policy"))?;
+        let summary = scan_assignment_body_v2(body, limits).map_err(|_| corrupt("metadata source body"))?;
+        Ok(Self { boundary, summary, personal })
+    }
+
+    pub(crate) fn check(
+        &self,
+        material: &AssignmentAdmissionMaterialV2,
+        parent: &AssignmentJournalHeaderV2,
+        child: &AssignmentJournalHeaderV2,
+        boundary: &AssignmentControlBoundaryV2,
+        receipt: &AssignmentMetadataReceiptV2,
+    ) -> StoreResult<()> {
+        boundary
+            .check_admission_pair_v2(child, receipt, parent, &self.boundary, self.summary.canonical_bytes)
+            .map_err(|_| corrupt("metadata differs from original inputs"))?;
+        material
+            .check_retained_admission_v2(receipt, &self.summary, self.personal)
+            .ok_or_else(|| corrupt("metadata fee or work differs from original admission"))
+    }
 }
 
 fn admission_inputs(
@@ -551,7 +592,7 @@ impl DbPalwStateV2Store {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         assignment: misaka_palw_positive_contract::assignment::AssignmentId,
         limits: AssignmentJournalReadLimitsV2,
-        open: Option<&AssignmentJournalRecordViewV2<'_>>,
+        open: Option<(&AssignmentJournalRecordViewV2<'_>, &AssignmentAdmissionMaterialV2)>,
         incoming: Option<(&[u8], &[Vec<u8>])>,
         mut visit: impl FnMut(Digest, AssignmentJournalHeaderV2, &[u8]) -> StoreResult<()>,
     ) -> StoreResult<AssignmentJournalReadReportV2> {
@@ -630,6 +671,9 @@ impl DbPalwStateV2Store {
         lease.materialized_v1();
         let mut expected = head.last_frame;
         let mut pending_receipt: Option<(_, _, AssignmentMetadataReceiptV2)> = None;
+        // This is original accepted work, not the current archive read
+        // budget. The diagnostic visitor has no authenticated Open profile.
+        let mut recorded = open.map(|(_, m)| m.custody.replay_work);
         let mut raw_bytes = 0;
         for ordinal in (0..head.next_ordinal).rev() {
             let mut check = |view: &AssignmentJournalRecordViewV2<'_>| {
@@ -639,7 +683,7 @@ impl DbPalwStateV2Store {
                 if h.id() != expected || h.assignment != assignment || h.ordinal != ordinal {
                     return Err(corrupt("persisted frame chain identity"));
                 }
-                retained_control(view, &mut payments, |key| {
+                let personal = retained_control(view, &mut payments, |key| {
                     kaspa_consensus_core::palw_positive_rows_v2::PositiveRowsV2::new(state).read(key).ok().flatten().map(|r| r.body)
                 })?;
                 if let Some((child, boundary, child_receipt)) = pending_receipt.take() {
@@ -648,7 +692,11 @@ impl DbPalwStateV2Store {
                         return Err(corrupt("metadata purpose differs from selected predecessor"));
                     }
                     if purpose == AssignmentMetadataPurposeV2::Admission {
-                        admission_inputs(&child, &boundary, &child_receipt, view)?;
+                        if let Some((_, material)) = open {
+                            AdmissionSource::read(material, view, personal)?.check(material, &h, &child, &boundary, &child_receipt)?;
+                        } else {
+                            admission_inputs(&child, &boundary, &child_receipt, view)?;
+                        }
                     }
                 }
                 if let Some((boundary, receipt)) = metadata(view)? {
@@ -660,11 +708,18 @@ impl DbPalwStateV2Store {
                     if Some(receipt.provider) != worker {
                         return Err(corrupt("persisted metadata provider differs from original worker"));
                     }
+                    if let (Some((_, material)), Some(left)) = (open, recorded) {
+                        recorded = Some(
+                            material
+                                .remaining_metadata_work_v2(&receipt, left)
+                                .ok_or_else(|| corrupt("metadata exceeds original tariff, size or shared work limit"))?,
+                        );
+                    }
                     pending_receipt = Some((h, boundary, receipt));
                 }
                 Ok((h.previous, h.origin, h.kind))
             };
-            let (previous, origin, kind) = if let Some(first) = open.filter(|_| ordinal == 0) {
+            let (previous, origin, kind) = if let Some((first, _)) = open.filter(|_| ordinal == 0) {
                 check(first)?
             } else {
                 self.with_selected_frame_v2(incoming, ordinal as usize, expected, extent.largest_record_bytes, |raw| {

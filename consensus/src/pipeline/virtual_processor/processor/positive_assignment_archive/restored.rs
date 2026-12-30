@@ -250,9 +250,14 @@ fn check_journals(
         if let Some((reader, batch)) = source {
             let frames = snapshot::receive_assignment(state, id, head.next_ordinal, limits, raw, reader)?;
             let report = store
-                .visit_selected_assignment_journal_v2(state, id, limits, Some(&open), Some((raw, &frames.records)), |key, _, bytes| {
-                    batch.assignment(key, bytes)
-                })
+                .visit_selected_assignment_journal_v2(
+                    state,
+                    id,
+                    limits,
+                    Some((&open, m)),
+                    Some((raw, &frames.records)),
+                    |key, _, bytes| batch.assignment(key, bytes),
+                )
                 .map_err(reader_store_io_error)?;
             drop(frames);
             if let Some(pin) = pin {
@@ -264,7 +269,7 @@ fn check_journals(
             }
         } else {
             let report = store
-                .visit_selected_assignment_journal_v2(state, id, limits, Some(&open), None, |_, _, _| Ok(()))
+                .visit_selected_assignment_journal_v2(state, id, limits, Some((&open, m)), None, |_, _, _| Ok(()))
                 .map_err(reader_store_io_error)?;
             if let Some(pin) = pin {
                 let (heap, work) = case_budget(report.hash_work)?;

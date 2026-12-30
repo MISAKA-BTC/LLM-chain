@@ -217,6 +217,71 @@ fn retained_admission_must_reopen_the_identical_open_or_join_carrier() {
 }
 
 #[test]
+fn snapshot_and_reverse_walk_pair_admissions_with_only_the_immediate_populated_operation() {
+    use AssignmentJournalEventKindV2 as K;
+    use misaka_palw_positive_contract::assignment::control_material::encode_assignment_control_v2;
+    let a = assignment();
+    let boundary = AssignmentControlBoundaryV2 {
+        version: 2,
+        revision: 1,
+        assignment: a.id(),
+        origin: a.origin,
+        selected_parent: NativeHash64([88; 64]),
+        pre_event_root: d(49),
+        before_delta_end: 0,
+        populated_inputs: d(52),
+        input_count: 1,
+        fee: 1,
+    };
+    let receipt = AssignmentMetadataReceiptV2 {
+        version: 2,
+        revision: 1,
+        assignment: a.id(),
+        provider: principal(&a.worker_key),
+        purpose: AssignmentMetadataPurposeV2::Admission,
+        bytes: 5,
+        work: 10,
+        fee: 5,
+        schedule: d(53),
+    };
+    for (n, kind, inner) in [(0, K::Open, open_payload()), (4, K::JoinProver, vec![2, 0, 1, 0, 13])] {
+        let payload = encode_assignment_control_v2(&boundary.canonical_bytes().unwrap(), &inner, 4096).unwrap();
+        let parent = assignment_frame_v2(a.id(), n, if n == 0 { d(0) } else { d(17) }, kind, a.origin, &payload, 4096).unwrap();
+        let raw = encode_assignment_journal_record_v2(parent.header, &payload, 4096).unwrap();
+        let view = AssignmentJournalRecordViewV2::decode(&raw, 4096).unwrap();
+        let (prior, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(&view, 4096).unwrap();
+        let origin = AcceptedOrigin { event_ordinal: 2, ..a.origin };
+        let child = AssignmentJournalHeaderV2 {
+            kind: K::MetadataReceipt,
+            ordinal: n + 1,
+            previous: parent.header.id(),
+            origin,
+            ..parent.header
+        };
+        let later = AssignmentControlBoundaryV2 { origin, pre_event_root: d(51), before_delta_end: 3, ..boundary };
+        let pair = |header, control: AssignmentControlBoundaryV2, r| {
+            let forward = control.check_admission_pair_v2(&header, &r, &parent.header, &prior, body.len() as u64);
+            let reverse = control.check_admission_inputs_v2(&header, &r, &view);
+            assert_eq!(forward.is_ok(), reverse.is_ok());
+            forward.is_ok()
+        };
+        assert!(pair(child, later, receipt));
+        assert!(!pair(AssignmentJournalHeaderV2 { ordinal: n + 2, ..child }, later, receipt));
+        assert!(!pair(AssignmentJournalHeaderV2 { previous: d(77), ..child }, later, receipt));
+        assert!(!pair(child, later, AssignmentMetadataReceiptV2 { bytes: 6, ..receipt }));
+        for changed in [
+            AssignmentControlBoundaryV2 { populated_inputs: d(55), ..later },
+            AssignmentControlBoundaryV2 { fee: 2, ..later },
+            AssignmentControlBoundaryV2 { selected_parent: NativeHash64([89; 64]), ..later },
+            AssignmentControlBoundaryV2 { pre_event_root: prior.pre_event_root, ..later },
+            AssignmentControlBoundaryV2 { before_delta_end: 0, ..later },
+        ] {
+            assert!(!pair(child, changed, receipt));
+        }
+    }
+}
+
+#[test]
 fn retained_journal_matches_each_literal_control_to_its_original_subject_and_operation() {
     use AssignmentJournalEventKindV2::*;
     use misaka_palw_positive_contract::assignment::control_material::encode_assignment_control_v2;

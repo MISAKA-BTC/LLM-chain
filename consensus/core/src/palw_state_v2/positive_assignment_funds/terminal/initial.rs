@@ -211,9 +211,14 @@ impl<'a> History<'a, ()> {
             return None;
         }
         extension.check_open(&rooted.assignment, &PositiveRowsV2::new(self.prefix)).ok()?;
+        // Do not allocate or project a closing archive when the selected
+        // Open/Join is missing its own native service event. The same
+        // pair is checked again on the actual closing prefix.
+        let rows = PositiveRowsV2::new(self.prefix);
         // Only the accepted prefix is billed. The unused suffix was
         // already validated as part of the original Open reservation.
         for (ordinal, (fixed, accepted)) in extension.fixed.get(..entries.len())?.iter().zip(entries).enumerate() {
+            accepted.check_admission_slot(self.journal, &rows, self.open.assignment)?;
             if ordinal > 0 {
                 let earlier = accepted.join?;
                 extension.incremental(ordinal, earlier.catalogue, earlier.measured)?;

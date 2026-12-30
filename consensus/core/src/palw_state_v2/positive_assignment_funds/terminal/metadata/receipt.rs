@@ -97,8 +97,7 @@ pub(super) fn check(
             let recorded = entry.admission_receipt?;
             if unit.proof != m.admission
                 || unit.position != m.admitted_position
-                || recorded.position <= unit.position
-                || recorded.position != frame.header.ordinal
+                || entry.admission_position()? != frame.header.ordinal
                 || recorded.accepted != frame.payload
                 || !frame.header.is_receipt_of(m.admission.origin)
             {
@@ -444,6 +443,14 @@ mod tests {
         entry.admission_receipt = Some(paid_once);
         let left = check(&event, &registration, &entry, &admission, w, &RATES, 10).unwrap();
         assert_eq!(left, 4);
+        // Advancing both supplied positions cannot skip a journal slot.
+        let shifted = AssignmentJournalFrameRow {
+            header: misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2 { ordinal: 2, ..event.header },
+            ..event
+        };
+        entry.admission_receipt = Some(AdmissionReceipt { position: 2, ..paid_once });
+        assert!(check(&shifted, &registration, &entry, &admission, w, &RATES, 10).is_none());
+        entry.admission_receipt = Some(paid_once);
         let repriced = AssignmentWorkScheduleV2 { per_signature: 2, ..RATES };
         assert!(check(&event, &registration, &entry, &admission, w, &repriced, 10).is_none());
         // A different number of signatures cannot hide behind an equal work sum.

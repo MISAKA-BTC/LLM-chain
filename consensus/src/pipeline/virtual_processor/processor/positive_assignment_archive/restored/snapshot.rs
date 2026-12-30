@@ -2,7 +2,7 @@
 //! record size. Only Case records need a length prefix. Neither side takes
 //! DB keys, signatures, economic decisions or retention limits from the peer.
 use super::*;
-use crate::model::stores::palw_state_v2::assignment_journal::{PaymentOrder, Payments, retained_control};
+use crate::model::stores::palw_state_v2::assignment_journal::{AdmissionSource, PaymentOrder, Payments, metadata, retained_control};
 use kaspa_consensus_core::{palw_positive_rows_v2::restore::PositiveAuxRowsV2, palw_state_v2::PalwStateCarriageV2};
 use misaka_palw_positive_contract::journal::CASE_JOURNAL_MIN_RECORD_BYTES;
 use std::{
@@ -92,10 +92,16 @@ fn write_owner(
             let mut worker_bytes = 0;
             let mut work = remaining(left, worker_bytes).ok_or_else(|| wait("snapshot Open replay"))?;
             out.write_all(raw)?;
-            let mut previous = first.header.id();
+            let mut prior = first.header;
+            let mut tip = first.append_to(None, head.retention_until_daa).map_err(|_| invalid("snapshot Open head"))?;
+            let mut recorded = m.custody.replay_work;
+            let mut provider = None;
+            // The previous Join buffer is released before reading its
+            // invoice. Keep only the boundary, original fee limit and body summary.
+            let mut join = None;
             for ordinal in 1..head.next_ordinal {
                 let f = frame(ordinal)?;
-                if f.header.previous != previous || u64::from(f.header.payload_bytes) > policy.max_frame_bytes {
+                if u64::from(f.header.payload_bytes) > policy.max_frame_bytes {
                     return Err(invalid("snapshot assignment chain"));
                 }
                 let len = u64::from(f.header.payload_bytes) + ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
@@ -108,20 +114,47 @@ fn write_owner(
                     return Err(wait("snapshot payment index and frame exceed original heap"));
                 }
                 let _record = reserve(len)?;
-                previous = f.header.id();
+                tip = f.append_to(Some(&tip), head.retention_until_daa).map_err(|_| invalid("snapshot journal order"))?;
                 store
-                    .with_positive_assignment_journal_record_v2(previous, len, |raw| {
+                    .with_positive_assignment_journal_record_v2(tip.last_frame, len, |raw| {
                         let view = AssignmentJournalRecordViewV2::decode(raw, len).map_err(|_| invalid("snapshot frame codec"))?;
                         if view.frame() != f {
                             return Err(invalid("snapshot frame identity"));
                         }
-                        retained_control(&view, &mut payments, |key| get(aux, key).ok()).map_err(reader_store_io_error)?;
+                        let personal =
+                            retained_control(&view, &mut payments, |key| get(aux, key).ok()).map_err(reader_store_io_error)?;
+                        if let Some((boundary, receipt)) = metadata(&view).map_err(reader_store_io_error)? {
+                            let worker =
+                                *provider.get_or_insert_with(|| misaka_palw_positive_contract::identity::principal(&a.worker_key));
+                            if receipt.provider != worker
+                                || !AssignmentControlBoundaryV2::metadata_position_v2(receipt.purpose, &f.header, prior.origin)
+                            {
+                                return Err(invalid("snapshot metadata provider or predecessor"));
+                            }
+                            recorded = m
+                                .remaining_metadata_work_v2(&receipt, recorded)
+                                .ok_or_else(|| invalid("snapshot metadata differs from original limits"))?;
+                            if receipt.purpose == AssignmentMetadataPurposeV2::Admission {
+                                let source = if prior.kind == AssignmentJournalEventKindV2::Open {
+                                    AdmissionSource::read(m, &open, None).map_err(reader_store_io_error)?
+                                } else {
+                                    join.take().ok_or_else(|| invalid("snapshot admission missing preceding Join"))?
+                                };
+                                source.check(m, &prior, &f.header, &boundary, &receipt).map_err(reader_store_io_error)?;
+                            }
+                        }
+                        join = if f.header.kind == AssignmentJournalEventKindV2::JoinProver {
+                            Some(AdmissionSource::read(m, &view, personal).map_err(reader_store_io_error)?)
+                        } else {
+                            None
+                        };
+                        prior = f.header;
                         out.write_all(raw)
                     })
                     .map_err(reader_store_io_error)??;
             }
             payments.finish().map_err(reader_store_io_error)?;
-            if previous != head.last_frame {
+            if tip != head {
                 return Err(invalid("snapshot assignment tip"));
             }
             if let Some(pin) = case_pin(a, |key| get(aux, key))? {

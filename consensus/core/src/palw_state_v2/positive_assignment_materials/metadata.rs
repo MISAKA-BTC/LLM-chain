@@ -36,12 +36,26 @@ impl AssignmentControlBoundaryV2 {
         let parent = previous.header();
         let (prior, body) =
             Self::native_body_from_record_data_v2(previous, previous.payload().len() as u64).map_err(|_| mismatch())?;
-        Self::check_admission_parent_v2(child, &parent)?;
+        self.check_admission_pair_v2(child, receipt, &parent, &prior, u64::try_from(body.len()).map_err(|_| mismatch())?)
+    }
+
+    /// A forward snapshot retains only the immediately preceding decoded
+    /// boundary and canonical length, never another full journal payload.
+    pub fn check_admission_pair_v2(
+        &self,
+        child: &AssignmentJournalHeaderV2,
+        receipt: &AssignmentMetadataReceiptV2,
+        parent: &AssignmentJournalHeaderV2,
+        prior: &Self,
+        body_bytes: u64,
+    ) -> Result<(), PalwStateV2Error> {
+        Self::check_admission_parent_v2(child, parent)?;
         receipt.check_shape(self.assignment).map_err(|_| mismatch())?;
         // The canonical operation is billed once. The enclosing envelope,
         // signatures in the carrier inputs and journal header are not its body.
         if receipt.purpose != AssignmentMetadataPurposeV2::Admission
-            || receipt.bytes != u64::try_from(body.len()).map_err(|_| mismatch())?
+            || receipt.bytes != body_bytes
+            || prior.origin != parent.origin
             || receipt.fee == 0
             || child.previous != parent.id()
             || parent.ordinal.checked_add(1) != Some(child.ordinal)

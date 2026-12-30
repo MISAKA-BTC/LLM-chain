@@ -629,6 +629,12 @@ fn retained_join_reopens_original_consent_signature_and_position_with_or_without
             Some(Body::AssignmentProverFunding(f.clone()))
         };
         assert!(matches(&h, &body, read));
+        use crate::palw_positive_assignment_funds_v2::retained_join_fee_limit_v2 as original_cap;
+        assert_eq!(original_cap(&h, &body, read), Some(f.fee.initial));
+        let mut later = f.clone();
+        later.fee.remaining = 0;
+        later.earned_service_due = 0;
+        assert_eq!(original_cap(&h, &body, |_| Some(Body::AssignmentProverFunding(later))), Some(f.fee.initial));
         assert!(!matches(&h, &body, |_| None));
         let mut moved = h;
         moved.origin.accepted_tx_ordinal += 1;

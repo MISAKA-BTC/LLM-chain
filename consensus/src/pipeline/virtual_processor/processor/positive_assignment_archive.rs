@@ -890,7 +890,7 @@ impl VirtualStateProcessor {
             maximum_storage.checked_sub(open.raw.len() as u64).ok_or(E::Invalid("original Open exceeds Assignment journal extent"))?;
         // Recorded work belongs to one original budget for A and all J.
         // The cost of restoring their actual transactions is metered apart.
-        let mut receipt_work = open.material.custody.replay_work.min(policy.max_replay_work);
+        let mut receipt_work = open.material.custody.replay_work;
         let mut prior = open.frame.append_to(None, head.retention_until_daa).map_err(|_| E::Invalid("retained Open head"))?;
         for ordinal in 1..head.next_ordinal {
             charge_archive_work_v2(remaining_work, open.material.native_preimages.source_policy.work.per_control)?;
@@ -934,7 +934,10 @@ impl VirtualStateProcessor {
                 if receipt.purpose != AssignmentMetadataPurposeV2::Admission {
                     return Err(E::Unavailable("signed fixed catalogue and final presentation required"));
                 }
-                receipt_work = receipt_work.checked_sub(receipt.work).ok_or(E::Invalid("admissions exceed original work budget"))?;
+                receipt_work = open
+                    .material
+                    .remaining_metadata_work_v2(&receipt, receipt_work)
+                    .ok_or(E::Invalid("admission differs from original tariff or shared work limits"))?;
                 let (bytes, original) = controls.last().map_or((open.raw.as_slice(), &open.carriage), |r| (r.raw(), r.carriage()));
                 let work = (bytes.len() as u64).checked_mul(2).ok_or(E::Invalid("admission input work overflow"))?;
                 charge_archive_work_v2(remaining_work, work)?;

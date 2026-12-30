@@ -41,6 +41,42 @@ pub(in super::super) struct Original<'a> {
     pub confirmation: Option<Confirmation<'a>>,
 }
 
+impl Original<'_> {
+    // The Open and each accepted Join have exactly one admission. Their
+    // transaction may have other native events; the *journal* has no gap.
+    fn admission_position(&self) -> Option<u64> {
+        let record = self.admission_receipt?;
+        let ordinal = self.measured.admitted_position.checked_add(1)?;
+        (record.position == ordinal).then_some(ordinal)
+    }
+
+    pub(super) fn check_admission_slot(&self, journal: Journal<'_>, rows: &PositiveRowsV2<'_>, id: AssignmentId) -> Option<()> {
+        let ordinal = self.admission_position()?;
+        let (open, controls) = journal.admissions();
+        let at = usize::try_from(self.measured.admitted_position).ok()?;
+        let parent = match at {
+            0 => open,
+            n => controls.get(n - 1)?.carriage(),
+        };
+        // Open is separate from controls. The Admission immediately
+        // following physical ordinal n is at controls[n].
+        let carrier = controls.get(at)?.carriage();
+        let key = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal };
+        let NativeRowBody::AssignmentJournalFrame(frame) = rows.read(key).ok()??.body else { return None };
+        if frame.header.ordinal != ordinal
+            || frame.header.assignment != id
+            || frame.header.origin != carrier.origin()
+            || frame.payload != self.admission_receipt?.accepted
+            || self.measured.admission.origin != parent.origin()
+            || !frame.header.is_receipt_of(parent.origin())
+            || !parent.matches_signed_carrier_v2(carrier.transaction(), carrier.entries(), carrier.fee(), carrier.selected_parent())
+        {
+            return None;
+        }
+        Some(())
+    }
+}
+
 // An unearned retention fee has no Unit or once marker. Retain the
 // native negative finding itself so equal payouts cannot substitute a
 // different manifest, event or decision position during recovery.
@@ -151,8 +187,7 @@ impl Originals<'_> {
         let (_, mut remaining_work) = history.open.terminal_image_caps()?;
         let mut positions = Vec::new();
         let confirmations = self.entries.iter().filter(|e| e.confirmation.is_some()).count();
-        let admissions = self.entries.iter().filter(|e| e.admission_receipt.is_some()).count();
-        let count = confirmations.checked_add(admissions)?;
+        let count = confirmations.checked_add(self.entries.len())?;
         if count > controls.len() {
             return None;
         }
@@ -163,9 +198,7 @@ impl Originals<'_> {
                 continue;
             }
             let entry = fixed.next()?;
-            if let Some(record) = entry.admission_receipt {
-                positions.push((record.position, account.service.first()?, entry));
-            }
+            positions.push((entry.admission_position()?, account.service.first()?, entry));
             if let Some(unit) = account.service.get(1) {
                 entry.confirmation.as_ref()?;
                 positions.push((unit.position, unit, entry));
@@ -221,20 +254,7 @@ impl Originals<'_> {
                         return None;
                     }
                     if service.purpose == 0 {
-                        // Admission DATA is another event of the actual Open
-                        // or Join, including its signature bytes and inputs.
-                        let admitted = match service.position {
-                            0 => open,
-                            n => controls.get(usize::try_from(n.checked_sub(1)?).ok()?)?.carriage(),
-                        };
-                        if !admitted.matches_signed_carrier_v2(
-                            carrier.transaction(),
-                            carrier.entries(),
-                            carrier.fee(),
-                            carrier.selected_parent(),
-                        ) {
-                            return None;
-                        }
+                        entry.check_admission_slot(history.journal, rows, assignment)?;
                     }
                     let receipt = receipt::retained(&frame, record, max_payload)?;
                     remaining_work = receipt::check(&frame, &receipt, entry, service, window, schedule, remaining_work)?;

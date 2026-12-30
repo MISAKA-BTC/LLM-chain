@@ -48,7 +48,7 @@ fn check(
     let payload = encode_assignment_control_v2(&boundary.canonical_bytes().unwrap(), &body, 4096).unwrap();
     let frame = assignment_frame_v2(id, 1, d(17), AssignmentJournalEventKindV2::Settlement, at, &payload, 4096).unwrap();
     let raw = encode_assignment_journal_record_v2(frame.header, &payload, 4096).unwrap();
-    retained_control(&AssignmentJournalRecordViewV2::decode(&raw, 4096).unwrap(), payments, |_| panic!("unexpected Join"))
+    retained_control(&AssignmentJournalRecordViewV2::decode(&raw, 4096).unwrap(), payments, |_| panic!("unexpected Join")).map(|_| ())
 }
 
 #[test]

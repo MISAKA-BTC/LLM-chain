@@ -483,18 +483,29 @@ pub fn matches_retained_join_v2(
     body: &[u8],
     read: impl FnOnce(misaka_palw_positive_contract::native::NativeRowKey) -> Option<NativeRowBody>,
 ) -> bool {
+    retained_join_fee_limit_v2(header, body, read).is_some()
+}
+
+/// Recover only the original personal fee ceiling. Current remaining
+/// funds and accrued service can already reflect later payments.
+pub fn retained_join_fee_limit_v2(
+    header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    body: &[u8],
+    read: impl FnOnce(misaka_palw_positive_contract::native::NativeRowKey) -> Option<NativeRowBody>,
+) -> Option<u64> {
     use misaka_palw_positive_contract::{assignment::role_actions::AssignmentProverJoinV2, native::NativeRowKey};
-    let Some(mut bytes) = body.strip_prefix(&[2, 0, 1, 0, 13]) else { return false };
-    let Ok(join) = AssignmentProverJoinV2::deserialize_reader(&mut bytes) else { return false };
+    let mut bytes = body.strip_prefix(&[2, 0, 1, 0, 13])?;
+    let join = AssignmentProverJoinV2::deserialize_reader(&mut bytes).ok()?;
     if header.kind != AssignmentJournalEventKindV2::JoinProver
         || (join.version, join.revision) != (2, 1)
         || join.assignment != header.assignment
     {
-        return false;
+        return None;
     }
     let key = NativeRowKey::AssignmentProverFunding { assignment: header.assignment, prover: join.prover };
-    let Some(NativeRowBody::AssignmentProverFunding(f)) = read(key) else { return false };
-    f.assignment == header.assignment && f.funding_origin == header.origin && matches_join_funding_body_v2(&f, body)
+    let NativeRowBody::AssignmentProverFunding(f) = read(key)? else { return None };
+    (f.assignment == header.assignment && f.funding_origin == header.origin && matches_join_funding_body_v2(&f, body))
+        .then_some(f.fee.initial)
 }
 
 pub(crate) fn matches_poster_open_v2(

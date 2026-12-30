@@ -79,16 +79,67 @@ fn check_charge(
     Some(())
 }
 
+// Recorded service work and the cost of reading its archive are
+// independent. All actual A and J receipts consume one original ceiling.
+fn receipt_work_left(receipt: &AssignmentMetadataReceiptV2, schedule: Digest, cap: u64, remaining: u64) -> Option<u64> {
+    if receipt.schedule != schedule || receipt.bytes > cap || receipt.fee == 0 {
+        return None;
+    }
+    remaining.checked_sub(receipt.work)
+}
+
 impl AssignmentAdmissionMaterialV2 {
+    /// Necessary bounds only. This neither recognizes a service nor
+    /// authorizes a payment from historical metadata.
+    pub fn remaining_metadata_work_v2(&self, receipt: &AssignmentMetadataReceiptV2, remaining: u64) -> Option<u64> {
+        receipt.check_shape(self.assignment).ok()?;
+        let profile = &self.native_preimages.physical;
+        let cap = match receipt.purpose {
+            AssignmentMetadataPurposeV2::Admission => profile.max_admission_bytes.min(self.assignment_policy.max_frame_bytes),
+            AssignmentMetadataPurposeV2::FixedMetadataRetention => {
+                profile.max_retained_bytes.min(self.assignment_policy.max_retained_bytes)
+            }
+        };
+        if self.money.fee_schedule != self.assignment_policy.assignment_fee_schedule {
+            return None;
+        }
+        receipt_work_left(
+            receipt,
+            self.money.fee_schedule,
+            cap,
+            remaining.min(self.custody.replay_work).min(self.assignment_policy.max_replay_work),
+        )
+    }
+
     pub(in crate::palw_state_v2) fn check_admission_charge_v2(
         &self,
         receipt: &AssignmentMetadataReceiptV2,
         body: &[u8],
         personal: Option<(u64, u64)>,
     ) -> Option<()> {
+        let summary = scan_assignment_body_v2(body, AssignmentBodyLimitsV2::from_policy(&self.assignment_policy).ok()?).ok()?;
+        self.check_admission_summary_v2(receipt, &summary, personal)
+    }
+
+    /// Validate an archive invoice without retaining another carrier body.
+    /// Only the live pre-event delta can additionally attest the accrual.
+    pub fn check_retained_admission_v2(
+        &self,
+        receipt: &AssignmentMetadataReceiptV2,
+        summary: &crate::palw_positive_court_v2::coordinator::assignment_body::AssignmentBodySummaryV2,
+        personal_fee: Option<u64>,
+    ) -> Option<()> {
+        self.check_admission_summary_v2(receipt, summary, personal_fee.map(|fee| (fee, 0)))
+    }
+
+    fn check_admission_summary_v2(
+        &self,
+        receipt: &AssignmentMetadataReceiptV2,
+        summary: &crate::palw_positive_court_v2::coordinator::assignment_body::AssignmentBodySummaryV2,
+        personal: Option<(u64, u64)>,
+    ) -> Option<()> {
         receipt.check_shape(self.assignment).ok()?;
         let policy = &self.assignment_policy;
-        let summary = scan_assignment_body_v2(body, AssignmentBodyLimitsV2::from_policy(policy).ok()?).ok()?;
         let original = &self.native_preimages;
         let prices = &original.assignment_fees;
         let expected_kind = if personal.is_some() { 13 } else { 8 };
@@ -118,6 +169,39 @@ mod tests {
     use super::*;
     use crate::palw_positive_assignment_funds_v2::tentative_tests::fixture;
     use misaka_palw_positive_contract::identity::PUBKEY_BYTES;
+
+    #[test]
+    fn original_tariff_and_work_follow_all_metadata_receipts_in_either_replay_direction() {
+        let (f, ..) = fixture(&[17; PUBKEY_BYTES]);
+        let schedule = Digest([14; 64]);
+        let poster = AssignmentMetadataReceiptV2 {
+            version: 2,
+            revision: 1,
+            assignment: f.assignment,
+            provider: f.authorization.payer,
+            purpose: AssignmentMetadataPurposeV2::Admission,
+            bytes: 10,
+            work: 7,
+            fee: 5,
+            schedule,
+        };
+        let join = AssignmentMetadataReceiptV2 { bytes: 4, work: 3, ..poster };
+        let retention =
+            AssignmentMetadataReceiptV2 { purpose: AssignmentMetadataPurposeV2::FixedMetadataRetention, bytes: 8, work: 2, ..poster };
+        for entries in [[poster, join, retention], [retention, join, poster]] {
+            let walk = |cap| entries.iter().try_fold(cap, |left, r| receipt_work_left(r, schedule, 10, left));
+            assert_eq!(walk(12), Some(0));
+            assert_eq!(walk(11), None);
+            assert_eq!(walk(13), Some(1));
+        }
+        for changed in [
+            AssignmentMetadataReceiptV2 { schedule: Digest([15; 64]), ..poster },
+            AssignmentMetadataReceiptV2 { fee: 0, ..poster },
+            AssignmentMetadataReceiptV2 { bytes: 11, ..poster },
+        ] {
+            assert!(receipt_work_left(&changed, schedule, 10, 12).is_none());
+        }
+    }
 
     #[test]
     fn admission_invoice_is_bounded_by_the_original_tariff_body_and_individual_fee_leg() {
