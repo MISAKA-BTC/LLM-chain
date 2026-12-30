@@ -2,9 +2,22 @@
 //! response identifier used for the once marker and the manifest unit's
 //! (purpose, id) need not coincide, e.g. a later retention confirmation.
 mod join;
+mod poster;
+mod spends;
 use super::*;
 use crate::palw_positive_rows_v2::{PositiveRowErrorV2, assignment::PositiveAssignmentRowsV2, restore::visit_assigned_sources_v2};
 use misaka_palw_positive_contract::identity::principal;
+pub(super) use spends::Spends;
+
+// The same fixed A or J account may have earned a later retention
+// confirmation by closure. It cannot fund an earlier payment.
+fn unpaid_fixed(a: &Account<'_>, at: misaka_palw_positive_contract::rows::AcceptedOrigin, paid: u64) -> Option<u64> {
+    a.service
+        .iter()
+        .filter(|u| precedes(u.proof.origin, at) || u.proof.origin == at && at == a.close.origin)
+        .try_fold(0u64, |n, u| n.checked_add(u.amount))?
+        .checked_sub(paid)
+}
 
 fn subject(id: AssignmentId, proof: AcceptedMaterial, party: PrincipalId) -> [u8; 64] {
     PalwSettlementObligationV1::assignment_service_v2(id, proof.digest, party).id_v1()
@@ -207,7 +220,6 @@ fn retains_response(
 }
 
 impl Closed<'_> {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prior_payments(
         &self,
         rooted: &PositiveAssignmentRowsV2,
@@ -215,8 +227,7 @@ impl Closed<'_> {
         service_end: Option<&super::super::super::positive_assignment_case::CaseServicesV2>,
         selected: &Aux,
         completed: &[(NativeOutpoint, misaka_palw_positive_contract::rows::AcceptedOrigin)],
-        journal: Journal<'_>,
-        max_payload: u64,
+        mut spends: Spends<'_>,
     ) -> Option<(Vec<Issued>, batch::Ordinals)> {
         use AssignmentSettlementFundingV2 as F;
         use AssignmentSettlementLegV2 as L;
@@ -236,6 +247,7 @@ impl Closed<'_> {
         }
         let mut services = Services::new(id, self.accounts.iter().map(|a| a.service))?;
         let mut worker = 0u64;
+        let mut partials = poster::Paid::default();
         let mut ordinals = batch::Ordinals::default();
         if rooted.use_row.is_some() != service_end.is_some() {
             return None;
@@ -287,6 +299,9 @@ impl Closed<'_> {
                 }
             }
             ordinals.issue(s.leg, s.party)?;
+            if s.funding == F::Poster {
+                partials.add(s)?;
+            }
             match s.leg {
                 L::ServiceFee => {
                     let (i, start) = match s.funding {
@@ -329,10 +344,11 @@ impl Closed<'_> {
                 }
             }
         }
+        partials.check(rooted, poster, &mut spends, &route.aux)?;
         for (_, (index, paid)) in joins {
-            paid.check(self.accounts.get(index)?, &rows, journal, provider, max_payload, window.refund_before)?;
+            paid.check(self.accounts.get(index)?, &rows, &mut spends, provider, window.refund_before)?;
         }
-        if worker != rooted.funding.worker.paid {
+        if spends.remaining != 0 || worker != rooted.funding.worker.paid {
             return None;
         }
 

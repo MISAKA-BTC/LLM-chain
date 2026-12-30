@@ -1199,15 +1199,20 @@ impl History<'_> {
             &self.open.native_preimages.assignment_fees,
             &self.open.native_preimages.physical,
         )?;
-        self.phase.fixed.check_selected(self.journal, &rows, &accounts, (provider, recipient), p.max_frame_bytes)?;
+        let payment_count =
+            self.phase.fixed.check_selected(self.journal, &rows, &accounts, (provider, recipient), p.max_frame_bytes)?;
         let (issued, ordinals) = closed.prior_payments(
             &rooted,
             window,
             service_end.as_ref(),
             &selected.kernel_route_state_v1()?.aux,
             &completed,
-            self.journal,
-            p.max_frame_bytes,
+            prior::Spends {
+                prefix: self.prefix,
+                controls: self.journal.admissions().1,
+                max_payload: p.max_frame_bytes,
+                remaining: payment_count,
+            },
         )?;
         let payments = close_accounts(&accounts, &issued, window, case, &joins)?;
         for account in &accounts {

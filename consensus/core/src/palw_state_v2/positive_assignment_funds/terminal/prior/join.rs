@@ -6,7 +6,6 @@ use misaka_palw_positive_contract::{
     assignment::{
         AssignmentRoleV2,
         funding_relay_rows::FundingRelayBindingV2,
-        journal::{ASSIGNMENT_JOURNAL_HEADER_BYTES_V2, AssignmentJournalRecordViewV2},
         rows::{AssignmentProverFundingRow, AssignmentRow},
     },
     rows::{AcceptedOrigin, BalanceLeg},
@@ -37,9 +36,8 @@ impl Paid {
         self,
         account: &Account<'_>,
         rows: &PositiveRowsV2<'_>,
-        journal: Journal<'_>,
+        spends: &mut Spends<'_>,
         provider: PrincipalId,
-        max_payload: u64,
         refund_before: u64,
     ) -> Option<()> {
         let purpose = Purpose::ProverJoin;
@@ -73,56 +71,22 @@ impl Paid {
             let mut active = initial.material;
             let mut spend = |group: &[AssignmentSettlementRow]| {
                 let at = group.first()?.origin;
-                let controls = journal.admissions().1;
-                // Physical control order, not the little-endian row key order.
-                let i = controls.partition_point(|c| precedes(c.carriage().origin(), at));
-                let record = controls.get(i)?;
-                let ordinal = u64::try_from(i).ok()?.checked_add(1)?;
-                let frame = NativeRowKey::AssignmentJournalFrame { assignment, ordinal };
-                let NativeRowBody::AssignmentJournalFrame(frame) = rows.read(frame).ok()??.body else { return None };
-                let limit = max_payload.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64)?;
-                let data = AssignmentJournalRecordViewV2::decode(record.raw(), limit).ok()?;
-                if frame.header.kind != AssignmentJournalEventKindV2::Settlement || frame.header.origin != at || data.frame() != frame
-                {
-                    return None;
-                }
-                let (boundary, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(&data, max_payload).ok()?;
-                let carrier = record.carriage();
-                let before = carrier.prefix_state().ok()?;
-                if carrier.origin() != at
-                    || boundary.selected_parent.0 != carrier.selected_parent().as_bytes()
-                    || carrier.selected_parent() != before.last_point()?.block
-                    || boundary.pre_event_root.0 != before.state_root().as_bytes()
-                    || carrier.transaction().payload.strip_prefix(&[1, 0, 176])? != body
-                {
-                    return None;
-                }
-                boundary.check_populated_data(carrier.transaction(), carrier.entries(), carrier.fee()).ok()?;
-                let prior = PositiveRowsV2::new(before);
-                let a = prior.assignment(assignment).ok()?;
-                frame.append_to(Some(&a.journal), a.journal.retention_until_daa).ok()?;
+                let spends::Event { prior, post, a, carrier, payload } = spends.reopen(group)?;
                 let NativeRowBody::AssignmentProverFunding(old) = prior.read(key).ok()??.body else { return None };
+                let NativeRowBody::AssignmentProverFunding(after) = post.read(key).ok()??.body else { return None };
                 cursor.matches(&old, account, at)?;
-                if f.consent != old.consent
-                    || f.payer_signature != old.payer_signature
-                    || f.payer_key != old.payer_key
-                    || f.funding_origin != old.funding_origin
-                {
+                if [&old, &after].iter().any(|row| {
+                    f.consent != row.consent
+                        || f.payer_signature != row.payer_signature
+                        || f.payer_key != row.payer_key
+                        || f.funding_origin != row.funding_origin
+                }) {
                     return None;
                 }
                 let case = a.use_row.map(|u| u.case);
-                let next = cursor.debit(&old, frame.payload, group, case, carrier.transaction(), carrier.entries(), carrier.fee())?;
-                // Reopen the bound package before the very next control.
-                // It might no longer be live at closure after a second debit.
-                let following = controls.get(i.checked_add(1)?);
-                let later;
-                let post = if let Some(next_control) = following {
-                    later = PositiveRowsV2::new(next_control.carriage().prefix_state().ok()?);
-                    &later
-                } else {
-                    rows
-                };
-                active = next.check_rotation(&prior, post, &a.assignment, &old, active, refund_before)?;
+                let next = cursor.debit(&old, payload, group, case, carrier.transaction(), carrier.entries(), carrier.fee())?;
+                next.matches(&after, account, at)?;
+                active = next.check_rotation(&prior, &post, &a.assignment, &old, active, refund_before)?;
                 cursor = next;
                 Some(())
             };
@@ -179,18 +143,7 @@ impl Cursor {
         else {
             return None;
         };
-        let pair = |rows: &PositiveRowsV2<'_>, funding| {
-            let NativeRowBody::FundingRelayAuthorization(r) =
-                rows.read(NativeRowKey::FundingRelayAuthorization { funding, purpose }).ok()??.body
-            else {
-                return None;
-            };
-            let NativeRowBody::FundingRelayCustody(c) = rows.read(NativeRowKey::FundingRelayCustody { funding, purpose }).ok()??.body
-            else {
-                return None;
-            };
-            Some((r, c))
-        };
+        let pair = |rows: &PositiveRowsV2<'_>, funding| spends::relay(rows, funding, purpose);
         let (previous, hold) = pair(prior, funding)?;
         let (r, mut c) = pair(prior, self.current)?;
         if previous.material != active
@@ -230,11 +183,6 @@ impl Cursor {
 
     fn matches(&self, f: &AssignmentProverFundingRow, a: &Account<'_>, at: AcceptedOrigin) -> Option<()> {
         f.validate_shape().ok()?;
-        let earned = a
-            .service
-            .iter()
-            .filter(|u| precedes(u.proof.origin, at) || u.proof.origin == at && at == a.close.origin)
-            .try_fold(0u64, |n, u| n.checked_add(u.amount))?;
         let pristine = |l: BalanceLeg| l.remaining == l.initial;
         (f.assignment == a.assignment
             && f.original_outpoint == a.original
@@ -247,7 +195,7 @@ impl Cursor {
             && f.fee.initial == a.legs[1].initial
             && f.fee.paid == self.paid
             && f.fee.remaining == f.fee.initial.checked_sub(self.paid)?
-            && f.earned_service_due == earned.checked_sub(self.paid)?
+            && f.earned_service_due == unpaid_fixed(a, at, self.paid)?
             && f.capital == a.legs[2]
             && f.surplus == a.legs[3]
             && pristine(f.capital)

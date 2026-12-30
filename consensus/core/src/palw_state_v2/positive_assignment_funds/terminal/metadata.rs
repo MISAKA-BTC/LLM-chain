@@ -105,7 +105,7 @@ impl Originals<'_> {
         accounts: &[Account<'_>],
         worker: (PrincipalId, Digest),
         max_payload: u64,
-    ) -> Option<()> {
+    ) -> Option<usize> {
         let (provider, recipient) = worker;
         let assignment = accounts.first()?.assignment;
         let (open, controls) = journal.admissions();
@@ -162,6 +162,7 @@ impl Originals<'_> {
             }
             Some(())
         };
+        let mut payments = 0usize;
         let carriers = std::iter::once(open).chain(controls.iter().map(|r| r.carriage()));
         for (index, carrier) in carriers.enumerate() {
             let ordinal = u64::try_from(index).ok()?;
@@ -172,6 +173,7 @@ impl Originals<'_> {
             }
             match frame.header.kind {
                 AssignmentJournalEventKindV2::Open | AssignmentJournalEventKindV2::JoinProver => check(ordinal, carrier)?,
+                AssignmentJournalEventKindV2::Settlement => payments = payments.checked_add(1)?,
                 AssignmentJournalEventKindV2::MetadataReceipt => {
                     let record = controls.get(index.checked_sub(1)?)?;
                     let receipt = receipt::retained(&frame, record, max_payload)?;
@@ -188,7 +190,7 @@ impl Originals<'_> {
                 _ => {}
             }
         }
-        (originals.next().is_none() && due.next().is_none()).then_some(())
+        (originals.next().is_none() && due.next().is_none()).then_some(payments)
     }
 
     pub(super) fn reconcile(
