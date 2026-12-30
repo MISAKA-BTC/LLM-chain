@@ -9,7 +9,7 @@
 //! their disjoint nonce-index allowances to order a single Assignment's or
 //! Case's debits. Neither scratch array survives its own account walk.
 //! Carrier and once ID sorts share the unused witness allowance on funding
-//! frames, Assignment settlements and paid assigned Case receipts.
+//! frames, relay authorizations, Assignment settlements and paid assigned Case receipts.
 use super::PositiveRowErrorV2;
 use misaka_palw_positive_contract::{
     ContractError,
@@ -304,9 +304,12 @@ impl Reader<'_> {
             }
             NativeRowBody::AssignmentRole(row) => self.validate_assignment_role_row(row),
             NativeRowBody::AssignmentJournalHead(row) => self.validate_assignment_journal_head_row(row),
-            NativeRowBody::AssignmentJournalFrame(row) => self.validate_assignment_journal_frame_row(row),
+            NativeRowBody::AssignmentJournalFrame(row) => self.validate_assignment_journal_frame_row(row, carriers),
             NativeRowBody::AssignmentProverFunding(row) => self.validate_assignment_prover_funding_row(row),
-            NativeRowBody::FundingRelayAuthorization(row) => self.validate_funding_relay_authorization_row(row),
+            NativeRowBody::FundingRelayAuthorization(row) => {
+                self.validate_funding_relay_authorization_row(row)?;
+                carriers.push(row.origin)
+            }
             NativeRowBody::FundingRelayCustody(row) => self.validate_funding_relay_custody_row(row),
         }
     }
@@ -589,11 +592,12 @@ impl FundingCarriers {
             return inconsistent();
         }
         self.events.sort_unstable_by_key(|o| (o.accepting_block.0, o.accepted_tx_ordinal));
-        if self
-            .events
-            .windows(2)
-            .any(|w| w[0].accepting_block == w[1].accepting_block && w[0].accepted_tx_ordinal == w[1].accepted_tx_ordinal)
-        {
+        if self.events.windows(2).any(|w| {
+            w[0].accepting_block == w[1].accepting_block
+                && (w[0].accepted_tx_ordinal == w[1].accepted_tx_ordinal
+                    || w[0].accepted_daa != w[1].accepted_daa
+                    || w[0].accepted_blue_score != w[1].accepted_blue_score)
+        }) {
             return inconsistent();
         }
         Ok(())
@@ -626,11 +630,6 @@ fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveR
                 use AssignmentJournalEventKindV2 as Kind;
                 if f.header.kind == Kind::JoinProver {
                     joins.observe(f.header.origin, JoinCarriers::FRAME)?;
-                }
-                // BindResult already represents the C opening. Never add
-                // the corresponding funding or use rows a second time.
-                if matches!(f.header.kind, Kind::Open | Kind::BindResult | Kind::JoinProver | Kind::Settlement) {
-                    carriers.push(f.header.origin)?;
                 }
             }
             NativeRowBody::AssignmentRole(role) if role.role == AssignmentRoleV2::Prover => carriers.tenures.role(role)?,

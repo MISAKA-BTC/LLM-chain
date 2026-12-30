@@ -10,6 +10,21 @@ pub struct AssignmentJournalExtentV2 {
     pub largest_record_bytes: u64,
 }
 
+/// Full selected histories know the preceding event kind. A receipt
+/// sharing a carrier must have the same parent as in native delta replay.
+/// Independent retention transactions keep their own acceptance slots.
+pub(super) fn assignment_frame_carrier_v2(
+    prior: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    next: &AssignmentJournalFrameRow,
+) -> Result<Option<AcceptedOrigin>, PositiveRowErrorV2> {
+    if crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(prior.origin, next.header.origin) {
+        return Ok(Some(next.header.origin));
+    }
+    crate::palw_state_v2::AssignmentControlBoundaryV2::check_admission_parent_v2(&next.header, prior)
+        .map_err(|_| PositiveRowErrorV2::InconsistentLinks)?;
+    Ok(None)
+}
+
 fn measure_assignment_journal_v2(
     head: &AssignmentJournalHeadRow,
     open_origin: AcceptedOrigin,
@@ -26,16 +41,17 @@ fn measure_assignment_journal_v2(
     }
     let mut extent = AssignmentJournalExtentV2::default();
     let mut prior: Option<AssignmentJournalHeadRow> = None;
+    let mut previous_header = None;
     for ordinal in 0..head.next_ordinal {
         let frame = read(ordinal)?;
         if frame.header.assignment != head.assignment
             || frame.header.ordinal != ordinal
             || (ordinal == 0 && frame.header.origin != open_origin)
-            || prior
-                .as_ref()
-                .is_some_and(|head| !crate::palw_positive_assignment_funds_v2::assignment_control_follows_v2(head.origin, &frame))
         {
             return Err(PositiveRowErrorV2::InconsistentLinks);
+        }
+        if let Some(header) = &previous_header {
+            assignment_frame_carrier_v2(header, &frame)?;
         }
         let bytes = u64::from(frame.header.payload_bytes) + ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
         extent.record_bytes = extent
@@ -44,6 +60,7 @@ fn measure_assignment_journal_v2(
             .filter(|n| *n <= maximum_total_bytes && bytes <= maximum_record_bytes)
             .ok_or(ContractError::Budget)?;
         extent.largest_record_bytes = extent.largest_record_bytes.max(bytes);
+        previous_header = Some(frame.header);
         prior = Some(frame.append_to(prior.as_ref(), head.retention_until_daa)?);
     }
     if prior.as_ref() != Some(head) {
@@ -363,6 +380,33 @@ mod assignment_journal_extent_tests {
         assert!(check(None).is_err());
         u.binding.digest = join.header.id();
         assert!(check(Some(u)).is_err());
+    }
+
+    #[test]
+    fn restored_secondary_receipt_requires_the_original_admission_even_with_a_rebuilt_head() {
+        use AssignmentJournalEventKindV2 as E;
+        let open = frame(0, Digest([0; 64]), E::Open, 10);
+        let initial = open.append_to(None, 100).unwrap();
+        let check = |kind, event, shared| {
+            let mut parent = frame(1, open.header.id(), kind, 10);
+            parent.header.origin.event_ordinal = event;
+            parent.payload.origin = parent.header.origin;
+            let prior = parent.append_to(Some(&initial), 100).unwrap();
+            let mut child = frame(2, parent.header.id(), E::MetadataReceipt, 10);
+            if shared {
+                child.header.origin = parent.header.origin;
+            }
+            child.header.origin.event_ordinal = event + 1;
+            child.payload.origin = child.header.origin;
+            let head = child.append_to(Some(&prior), 100).unwrap();
+            measure_assignment_journal_v2(&head, open.header.origin, 3, 1024, 3072, |i| Ok([open, parent, child][i as usize]))
+        };
+        check(E::JoinProver, 0, true).unwrap();
+        assert!(check(E::JoinProver, 1, true).is_err());
+        for kind in [E::BindResult, E::Cancel, E::Expire, E::Settlement, E::MetadataReceipt] {
+            assert!(check(kind, 0, true).is_err());
+        }
+        check(E::MetadataReceipt, 0, false).unwrap();
     }
 
     #[test]

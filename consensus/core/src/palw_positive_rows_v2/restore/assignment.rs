@@ -2,7 +2,7 @@
 use super::*;
 mod payments;
 pub(crate) mod source;
-use crate::palw_positive_assignment_funds_v2::{assignment_control_follows_v2, assignment_tx_precedes_v2, relay_origin_precedes_v2};
+use crate::palw_positive_assignment_funds_v2::{assignment_tx_precedes_v2, relay_origin_precedes_v2};
 use crate::palw_settlement_once_v1::PalwSettlementObligationV1;
 // Settlement keys are grouped by leg and party, not by acceptance time.
 // One carrier can close several legs. Never infer the final cursor from
@@ -813,7 +813,11 @@ impl Reader<'_> {
         Ok(())
     }
     #[inline(never)]
-    pub(super) fn validate_assignment_journal_frame_row(&mut self, row: &AssignmentJournalFrameRow) -> Result<(), PositiveRowErrorV2> {
+    pub(super) fn validate_assignment_journal_frame_row(
+        &mut self,
+        row: &AssignmentJournalFrameRow,
+        carriers: &mut FundingCarriers,
+    ) -> Result<(), PositiveRowErrorV2> {
         let a = self.assignment(row.header.assignment)?;
         let head = self.assignment_head(a.id())?;
         if row.header.ordinal >= head.next_ordinal || row.header.origin.accepted_daa < a.origin.accepted_daa {
@@ -823,10 +827,16 @@ impl Reader<'_> {
             if row.header.origin != a.origin {
                 return inconsistent();
             }
+            carriers.push(row.header.origin)?;
         } else {
             let prev = self.assignment_frame(a.id(), row.header.ordinal - 1)?;
-            if prev.header.id() != row.header.previous || !assignment_control_follows_v2(prev.header.origin, row) {
+            if prev.header.id() != row.header.previous {
                 return inconsistent();
+            }
+            // Count the BindResult once for the C opening. Only a genuine
+            // child of Open/Join shares its parent's carrier.
+            if let Some(at) = crate::palw_positive_rows_v2::assignment::assignment_frame_carrier_v2(&prev.header, row)? {
+                carriers.push(at)?;
             }
         }
         if row.header.ordinal + 1 < head.next_ordinal {
