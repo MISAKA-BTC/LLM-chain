@@ -726,6 +726,11 @@ pub struct AssignmentRelayOpenV2 {
     pub(crate) refund_before: u64,
 }
 impl AssignmentRelayOpenV2 {
+    /// Original exclusive refund bound. Reopening never extends it.
+    pub fn refund_before_daa(self) -> u64 {
+        self.refund_before
+    }
+
     pub fn material(self) -> AcceptedMaterial {
         self.material
     }
