@@ -34,6 +34,11 @@ pub(super) fn basis(
     let (mut funded, mut redeemed) = (0u128, 0u128);
     for row in rows {
         if row.awarded == 0 {
+            // The cash digest excludes unsettled and lapsed reserves,
+            // but the selected audit must still reopen their full term.
+            if row.reserved != 0 || row.terminal_burn != 0 {
+                visit(&row, None)?;
+            }
             continue;
         }
         let known = observe(state, claim, &row)?;

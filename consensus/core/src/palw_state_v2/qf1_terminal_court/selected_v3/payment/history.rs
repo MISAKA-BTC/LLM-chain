@@ -12,6 +12,7 @@ use crate::{
 pub(in super::super) mod grant;
 mod material;
 mod one_shot;
+mod reveal;
 mod window;
 
 struct Held<T>(T, Option<NativeDemandLeaseV1>);
@@ -43,6 +44,8 @@ pub(in super::super) struct Trace {
     rulings: BTreeMap<Hash64, Held<Option<(Observed, Qf1RefutationReceipt)>>>,
     awards: BTreeMap<Hash64, Held<Award>>,
     migrated: bool,
+    reserves: BTreeMap<Hash64, Held<reveal::Reserve>>,
+    reveal_end: Option<u64>,
     singles: BTreeMap<Hash64, Held<one_shot::Right>>,
     decisions: BTreeMap<Hash64, Held<(u64, usize)>>,
     payees: BTreeMap<Hash64, Held<()>>,
@@ -102,6 +105,10 @@ impl Trace {
         }
         add(&mut self.rulings, claim, Some(ruling))?;
         let observed = basis::basis(state, claim, |item, funded| {
+            self.include_reserve(state, item, decision)?;
+            if item.awarded == 0 {
+                return Ok(());
+            }
             let Some((_, debt)) = funded else {
                 return self.register_single(state, item, decision);
             };
@@ -153,6 +160,8 @@ impl Trace {
     pub(in super::super) fn finish(&self) -> io::Result<Option<CourtReporterV3>> {
         if self.rulings.values().any(|r| r.0.is_some())
             || !self.decisions.is_empty()
+            || self.reveal_end.is_some()
+            || self.reserves.values().any(|r| !r.0.complete())
             || self.awards.values().any(|a| a.0.next.is_some())
             || self.singles.values().any(|right| !right.0.complete())
             || self.observed.is_some_and(|v| v.paid.checked_add(v.queued) != Some(v.redeemed))
@@ -170,6 +179,9 @@ impl Trace {
         payout: Option<(Hash64, Option<u32>)>,
         params: &Params,
     ) -> io::Result<()> {
+        if !self.reserves.is_empty() {
+            self.rewind_reserves(point, entries, params.window_receipt())?;
+        }
         if !self.singles.is_empty() {
             self.rewind_singles(point, entries, payout, params)?;
         }

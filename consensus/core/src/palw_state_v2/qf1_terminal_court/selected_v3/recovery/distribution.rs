@@ -51,6 +51,33 @@ pub(in super::super) fn check(state: &State, entries: &[Entry], point: &Point) -
     walk(entries, point, selected, |id, index| payment::history::grant::selected(state, id, point, entries, index))
 }
 
+// collect_roles and collect_position both open the entire reserve.
+// Only apply_reporter_revealed may improve the winning precommit. A
+// later replacement cannot restart the window or change its evidence.
+pub(in super::super) fn check_pending(
+    r: &RecoveryReceipt,
+    point: &Point,
+    previous: Option<PalwPendingRewardV1>,
+    next: PalwPendingRewardV1,
+) -> io::Result<()> {
+    if next.amount == 0 || next.amount != r.finder_reserve || next.evidence_id != r.evidence || point.daa_score > next.reveal_until {
+        return Err(invalid());
+    }
+    match previous {
+        None if point.block == r.decision && next.best.is_none() => Ok(()),
+        Some(old) if old.accepts_reveals() && (PalwPendingRewardV1 { best: next.best, ..old }) == next => {
+            let best = next.best.ok_or_else(invalid)?;
+            if best.committed_daa >= r.filing_daa
+                || old.best.is_some_and(|prior| (prior.committed_daa, prior.commitment) <= (best.committed_daa, best.commitment))
+            {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+        _ => Err(invalid()),
+    }
+}
+
 enum Step<'a> {
     Sweep(PalwPendingRewardV1),
     Award(PalwBondKeyV2, Hash64, u64),
@@ -90,6 +117,15 @@ fn walk(
 ) -> io::Result<()> {
     let mut active: Option<Run> = None;
     for (i, entry) in entries.iter().enumerate() {
+        if let Entry::RewardPending { key, old, new: Some(next) } = entry {
+            if let Some((r, _)) = selected(*key)? {
+                if r.remaining_reserve() != Some(next.amount) {
+                    return Err(invalid());
+                }
+                check_pending(&r, point, *old, *next)?;
+            }
+            continue;
+        }
         let Some((id, event)) = step(entry) else { continue };
         if active.as_ref().is_none_or(|r| r.id != id) {
             let Some((receipt, reporter)) = selected(id)? else { continue };
@@ -192,6 +228,28 @@ mod tests {
         let block = if daa_score == 44 { r.decision } else { h(30) };
         let point = Point { block, daa_score, blue_score: 3, subsidy: 0 };
         walk(entries, &point, |id| Ok((id == h(6)).then_some((r, r.finder_output.map(|_| winner().reporter)))), |_, _| Ok(()))
+    }
+
+    #[test]
+    fn pending_finder_cannot_change_disclosure_evidence_or_extend_the_original_deadline() {
+        let r = debit();
+        let p = PalwPendingRewardV1 { amount: r.finder_reserve, reveal_until: 60, evidence_id: r.evidence, best: None };
+        let change = |old, new| Entry::RewardPending { key: h(6), old, new: Some(new) };
+        check_run(&[change(None, p)], r, 44).unwrap();
+        assert!(check_run(&[change(None, p)], r, 45).is_err());
+        let revealed = PalwPendingRewardV1 { best: Some(winner()), ..p };
+        check_run(&[change(Some(p), revealed)], r, 60).unwrap();
+        assert!(check_run(&[change(Some(p), revealed)], r, 61).is_err());
+        for altered in [
+            PalwPendingRewardV1 { amount: p.amount - 1, ..revealed },
+            PalwPendingRewardV1 { reveal_until: 61, ..revealed },
+            PalwPendingRewardV1 { evidence_id: h(93), ..revealed },
+            PalwPendingRewardV1 { best: Some(PalwRewardWinnerV1 { committed_daa: r.filing_daa, ..winner() }), ..p },
+        ] {
+            assert!(check_run(&[change(Some(p), altered)], r, 59).is_err());
+        }
+        assert!(check_run(&[change(Some(revealed), revealed)], r, 59).is_err());
+        assert!(check_run(&[change(Some(revealed), p)], r, 59).is_err());
     }
 
     #[test]
