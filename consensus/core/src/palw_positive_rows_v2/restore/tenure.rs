@@ -182,7 +182,21 @@ impl Reader<'_> {
                         return inconsistent();
                     }
                     opening(&row, &used, role, attempts, *deadline)?;
-                    latest = Some(witness);
+                    // A Join may happen while the previous prover is still
+                    // checking. Only another Start requires the previous
+                    // attempt to have failed in a distinct earlier carrier.
+                    if let Some((prior, opened)) = latest {
+                        let end = self.coverage(prior)?;
+                        if end.case != used.case
+                            || end.result != used.result
+                            || !matches!(end.state, CoverageState::Mismatched | CoverageState::EndedUnverified)
+                            || !precedes(opened, end.last_event)
+                            || !precedes(end.last_event, row.origin)
+                        {
+                            return inconsistent();
+                        }
+                    }
+                    latest = Some((witness, row.origin));
                     // The global ordinal continues across handovers. Only the
                     // new prover's personal limit starts afresh. Record bytes
                     // and signed packet costs still require the native journal.
@@ -198,7 +212,7 @@ impl Reader<'_> {
         }
         if !bound
             || attempts != case.usage.witness_attempts
-            || (case.status == ClaimStatus::PositivePassed && case.positive_witness != latest)
+            || (case.status == ClaimStatus::PositivePassed && case.positive_witness != latest.map(|(id, _)| id))
         {
             return inconsistent();
         }

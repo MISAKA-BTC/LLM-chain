@@ -16,6 +16,7 @@ struct History {
     initial: AssignmentRoleRow,
     replacement: AssignmentRoleRow,
     first: WitnessRow,
+    prior: Option<CoverageRow>,
     second: WitnessRow,
 }
 
@@ -26,7 +27,7 @@ fn move_opening(row: &mut WitnessRow, at: AcceptedOrigin) {
 }
 
 fn history(service_before_daa: u64) -> History {
-    let (_, mut result, mut case, _, mut first, _) = crate::palw_positive_rows_v2::tests::signed_bundle();
+    let (_, mut result, mut case, _, mut first, mut prior) = crate::palw_positive_rows_v2::tests::signed_bundle();
     let (mut a, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
     let id = a.id();
     let binding = position(a.origin, 2);
@@ -99,14 +100,16 @@ fn history(service_before_daa: u64) -> History {
     first.role_assignment = initial.admission;
     move_opening(&mut first, position(a.origin, 3));
     let mut second = first.clone();
-    move_opening(&mut second, position(a.origin, 5));
+    prior.state = CoverageState::EndedUnverified;
+    prior.last_event = position(a.origin, 5);
+    move_opening(&mut second, position(a.origin, 6));
     second.witness.attempt = 1;
     second.role_assignment = admission;
     second.panel_signature = *ml::sign(&keys.signing_key, &second.witness.id().0.0, WITNESS_SIGN_CONTEXT, [3; 32]).unwrap().as_ref();
     case.positive_witness = Some(second.witness.id());
     case.usage.witness_attempts = 2;
     case.last_event = second.origin;
-    History { assignment: a, used, case, result, initial, replacement, first, second }
+    History { assignment: a, used, case, result, initial, replacement, first, prior: Some(prior), second }
 }
 
 impl History {
@@ -119,6 +122,9 @@ impl History {
         put(NativeRowBody::Assignment(self.assignment.clone()));
         put(NativeRowBody::AssignmentUse(self.used));
         put(NativeRowBody::Case(self.case));
+        if let Some(prior) = self.prior {
+            put(NativeRowBody::Coverage(prior));
+        }
         put(NativeRowBody::AssignmentRole(self.replacement.clone()));
         put(NativeRowBody::AssignmentRole(self.initial.clone()));
         for &row in starts {
@@ -170,8 +176,9 @@ fn assigned_attempts_restore_the_personal_cap_and_exclusive_service_deadline() {
     move_opening(&mut earlier, position(h.assignment.origin, 5));
     earlier.role_assignment = h.replacement.admission;
     let mut later = h.second.clone();
-    move_opening(&mut later, position(h.assignment.origin, 6));
+    move_opening(&mut later, position(h.assignment.origin, 7));
     let mut h = h;
+    h.prior.as_mut().unwrap().last_event = position(h.assignment.origin, 6);
     h.case.last_event = later.origin;
     assert!(h.check(&[&earlier, &later]).is_err());
     for (personal, boundary) in [(45, 45), (150, 50)] {
@@ -190,6 +197,32 @@ fn assigned_attempts_restore_the_personal_cap_and_exclusive_service_deadline() {
         h.case.last_event.accepted_daa = boundary;
         move_opening(&mut w, h.case.last_event);
         assert!(h.check(&[&h.first, &w]).is_err());
+    }
+}
+
+#[test]
+fn assigned_retries_require_a_failed_attempt_between_distinct_start_carriers() {
+    let mut h = history(45);
+    let end = h.prior.take().unwrap();
+    assert!(h.check(&[&h.first, &h.second]).is_err());
+    for state in [CoverageState::Checking, CoverageState::Matched] {
+        h.prior = Some(CoverageRow { state, ..end });
+        assert!(h.check(&[&h.first, &h.second]).is_err());
+    }
+    for state in [CoverageState::Mismatched, CoverageState::EndedUnverified] {
+        h.prior = Some(CoverageRow { state, ..end });
+        h.check(&[&h.first, &h.second]).unwrap();
+    }
+    for last_event in [
+        h.first.origin,
+        AcceptedOrigin { event_ordinal: 1, ..h.first.origin },
+        h.second.origin,
+        position(h.assignment.origin, 7),
+        AcceptedOrigin { carrier_transaction: h.second.origin.carrier_transaction, ..end.last_event },
+        AcceptedOrigin { accepting_block: NativeHash64([74; 64]), ..end.last_event },
+    ] {
+        h.prior = Some(CoverageRow { last_event, ..end });
+        assert!(h.check(&[&h.first, &h.second]).is_err());
     }
 }
 
