@@ -2254,3 +2254,35 @@ kaspad/Cargo.tomlの標準機能にevmを含む。kaspad/src/daemon.rsでは非�
 ### 確認範囲
 
 Rust 8ファイル +163/−18。新しい資産台帳、UTXO種別、署名形式、DB、wireなし。累積構文確認はLLMarket Rust 912、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先 `b4ab840652`、Studio `44faee8` への仮マージは競合なし。既存のAGENTS.md編集を保全。[合成API](t13-recovery-closure-api.md)は予約予算不足で送信・採用なし。型検査、ビルド、実動、R19独立監査、R63資源実測、R66性能検証は①。公開操作、資金操作、配備、pushなし。
+
+<a id="handoff207"></a>
+## 第207回　EVMを使わない市場と共通精算の到達点
+
+LLMarket実装 `34c7a6a262`、Studio `0a3d95b`。T13新規Genesis。99行は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。①は[全46行と今回の再検査](t13-recovery-closure-drill.md#funds207)を同一候補で判定する。
+
+### 市場
+
+M01〜M04・S12・C03・R27の7件は静的に実装確認。新契約のresolve_at_fillで元Claim・登録受取先と受付版を照合し、成熟と購入成立後にwallet_positionへ付与。旧Bondは自動移行しない。通常注文はmoe3_orderのauthenticated_first_payer_keyで本人を認証。中間Transfer、Falcon登録、EVM接続、Gas、ブリッジは不要。自然受賞から売却代金の受領、再注文、再編・再起動・両IBD後の残高まで実動判定は未実施。
+
+kaspadの既定機能はevmを含む。標準DEVNET_PARAMSはDAA 0発効で、daemon.rsはEVM非搭載時に発効済み・発効予定の網への起動を拒否。既存のEVM資産、D07、Genesis設定は維持。EVM非搭載のチェーン全体の実証は含まない。
+
+### R01系9件とR06系5件
+
+- `ff2ff65f61`。SelectedFundingV2からA・C・Jの拘束を共有。Fullの77バイト要求では最初の実入力、元原資、現出力、金額、所有者、他の拘束と登録済み解錠列を支払判定前に確認。署名検証と実支出は別途必要。回帰は `full_preflight_requires_the_selected_join_coin_and_literal_registered_unlock`。
+- `38759e2848`。Pruning、cold start、UTXO importで保管終了後のFirstなしPublishも保持範囲で再照合。履歴欠落は再取得待ち。回帰は `released_publish_without_first_reopens_the_material_cut_and_retries_missing_history`。
+
+新版のfirst_archive生成、交代の署名原本、MetadataReceipt、J口実支出、全額精算と両IBDの初期履歴、提供者別の全期間履行が残る。RFC-0010 §11.1の未割当の識別子・署名範囲を作らず、r1の支払権を維持。
+
+### R03・R04
+
+- `46e663bc03`。未使用時の失効と取消、追加原本、Caseの受付上限を弁別。回帰は `assignment_release_distinguishes_shared_close_from_extra_inputs_and_case_replay`。
+- `a90020b02b`。Manifest等を伴う厳格な再適用で変動するCaseの認証を追加計上。回帰は `strict_case_replay_obeys_each_transaction_then_the_shared_block_limit`、`strict_history_replays_packets_and_requests_but_keeps_one_witness_and_one_poster_pair`。
+- `34c7a6a262`。Assignmentの仮適用・本適用と追加の再適用、役務再照合、新規登録を区別。同一Open内に限りPosterA署名対の重複検証を支払時と同様に共有。受取鍵、登録原本、期限と拘束の再照合は維持。回帰は `control_replay_reserves_each_live_fold_but_one_poster_package`。
+
+ML-DSA-87は18件で129,942バイト、19件で137,161バイト。131,072バイト超過のResultやCaseとの併用は発効保留。署名条件と上限を緩和しない。
+
+### R05・R17と確認範囲
+
+`d84daf284c`。移設後の発行者を再起動で再発行する前に移設元・先の同期を再試行。回帰は `cold_recovery_retries_both_rename_barriers_before_publishing_the_same_owner`。独立承認と既払原本の供給、全writerの復帰は未完。
+
+前回からRust 29ファイル +819/−192。DB、wire、新規台帳、UTXO種別の追加なし。累積構文確認はLLMarket Rust 914、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先はLLMarket `f66ca4e632`、Studio `44faee8`。既存AGENTS.md差分を保全。[合成入力](t13-recovery-closure-api.md)は共通予約予算不足でプレビューのみ。型検査・ビルド・実動とR19独立監査、R63資源実測、R66性能検証は①。公開操作、実資金操作、配備、pushなし。
