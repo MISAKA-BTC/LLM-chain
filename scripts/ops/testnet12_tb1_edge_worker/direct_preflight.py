@@ -284,7 +284,7 @@ def _candidate(t, plan, candidate, fleet, result):
     require(starts == sorted(set(starts)) and starts[-1] < t.end, 'missing ordinary handover opportunity')
     rows = t.rows
     regs = list(map(unsigned, candidate['seatRegistrationEdges']))
-    require(len(regs) == 4 and min(regs)>0 and max(regs)<starts[0]
+    require(len(regs) == len(set(regs)) == 4 and min(regs)>0 and max(regs)<starts[0]
             and rows[starts[0]]['daa'] < unsigned(candidate['startUntilDaa']),
             'direct start needs four prior registrations in the original start window')
     for k,n in zip(AXES,_values(candidate['registrationFloor'])):
@@ -374,7 +374,7 @@ def _candidate(t, plan, candidate, fleet, result):
     result['projected'] = True
 
 
-def compare(native, plan):
+def compare(native, plan, *, fixed=None):
     """Screen untrusted isolated projections. Never creates an execution grant."""
     service = native['tb1DirectService']
     require(native['network'] == 'devnet-1' and plan['kind'] == 'tb1-direct-preflight-v1'
@@ -391,6 +391,9 @@ def compare(native, plan):
     for candidate in plan['candidates']:
         report = dict(projected=False)
         try:
+            if fixed is not None:
+                from .direct_readback import match
+                match(native,fixed,plan,candidate)
             _candidate(t,plan,candidate,fleet,report)
         except (ValueError, KeyError, TypeError, IndexError) as exc:
             report['blocked'] = f'{type(exc).__name__}: {exc}'
@@ -400,4 +403,4 @@ def compare(native, plan):
                 initializationMs=t.rows[0]['realMs'],coverage=coverage,candidates=reports,
                 longScenarioFits=t.long and coverage['wallCoverage'] and coverage['marketCoverage']
                 and any(r['projected'] for r in reports), assumption='projectedSelectedOpportunities',
-                qualification=False,launchAuthorized=False,signingAuthorized=False)
+                manifestChecked=fixed is not None, qualification=False,launchAuthorized=False,signingAuthorized=False)

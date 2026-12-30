@@ -77,7 +77,11 @@ def inspect(network):
     native = json.loads(after,object_pairs_hook=unique)
     if 'tb1DirectService' in native:
         raw = (network/'direct-service-plan.json').read_bytes()
-        report = estimate(native,direct=json.loads(raw,object_pairs_hook=unique))
+        from .direct_preflight import compare
+        from .direct_readback import readback
+        from paid_direct_genesis import MANIFEST
+        fixed = readback(native,(network/MANIFEST).read_bytes())
+        report = compare(native,json.loads(raw,object_pairs_hook=unique),fixed=fixed)
         return dict(report,afterSha256=sha256(after).hexdigest(),directPlanSha256=sha256(raw).hexdigest())
     funded = (network/'funded-plan.json').read_bytes()
     generation = (network/'generation.json').read_bytes()

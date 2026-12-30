@@ -1,6 +1,5 @@
 """Projected opportunities only. No changing clocks, native state, keys or permissions."""
 from copy import deepcopy
-from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -106,13 +105,45 @@ class DirectPreflight(TestCase):
         for key in ('qualification','launchAuthorized','signingAuthorized'):
             self.assertIs(result[key],False)
 
-    def test_diagnostic_reader_needs_no_recovery_plan(self):
+    def test_selected_registration_edges_cannot_be_shared(self):
+        self.c['seatRegistrationEdges'] = [1,2,3,3]
+        self.assertFalse(self.review()['candidates'][0]['projected'])
+
+    def test_observed_configuration_cannot_lend_a_candidate_different_seats_or_limits(self):
+        from testnet12_tb1_edge_worker.direct_readback import match
+        first, second = self.c['terms'][:2]
+        self.c['commonManagement'] = True
+        fixed = {key:self.c[key] for key in ('openDaa','startUntilDaa','cumulativeCapSompi','exposureSompi')}
+        fixed.update(faults=1, commonManagement=True, generationDescriptor=h(500), registrations=[
+            {k:s[k] for k in ('owner','operator','keys','payer','bond','feeCapSompi')} for s in self.c['registrations']],
+            serviceUntilDaa=first['serviceUntilDaa'],evidenceUntilDaa=first['evidenceUntilDaa'],
+            successorUntilDaa=second['serviceUntilDaa'],successorEvidenceUntilDaa=second['evidenceUntilDaa'])
+        for i,term in enumerate(self.c['terms'][2:],1):
+            term['evidenceUntilDaa'] += i*(second['serviceUntilDaa']-first['serviceUntilDaa'])
+        with self.assertRaises(ValueError):
+            match(self.native,fixed,self.plan,self.c)
+        self.native['tb1DirectService'].update(assignment=h(520),rolePolicy=h(530),generationDescriptor=h(500))
+        self.native.update(minimalGc2Activation=dict(genesis=self.native['genesis'],activationDaa=0,publicDeployment=False),
+                    tb1Generation=dict(rules=dict(genesis=self.native['genesis'],activation_daa=0,
+                        receipt_calendar=True,candidate_intent=True,bounded_role_controls=True,
+                        protected_key_intake=True,shared_job_capacity=True)))
+        match(self.native,fixed,self.plan,self.c)
+        for change in (dict(faults=0),dict(serviceUntilDaa=40),dict(commonManagement=False),
+                       dict(generationDescriptor=h(900)),dict(exposureSompi=300),dict(successorEvidenceUntilDaa=4)):
+            with self.assertRaises(ValueError):
+                match(self.native,dict(fixed,**change),self.plan,self.c)
+        self.c['registrations'][1]['owner'] = h(9001)
+        with self.assertRaises(ValueError):
+            match(self.native,fixed,self.plan,self.c)
+
+    def test_diagnostic_reader_requires_pinned_w10_manifest(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             (root/'after.json').write_text(json.dumps(self.native))
             raw = json.dumps(self.plan).encode()
             (root/'direct-service-plan.json').write_bytes(raw)
-            self.assertEqual(ordered.inspect(root)['directPlanSha256'],sha256(raw).hexdigest())
+            with self.assertRaises(FileNotFoundError):
+                ordered.inspect(root)
             self.assertEqual(len(list(root.iterdir())),2)
         for change in (dict(rulesId=h(91)),dict(configuration=h(92)),dict(genesis=h(1)),dict(sourceCommit='2'*40)):
             with self.assertRaises(ValueError):
@@ -211,3 +242,116 @@ class DirectPreflight(TestCase):
         plan['pin']['awardSource']['sessionMaxRequests'] = 4
         with self.assertRaises(ValueError):
             self.review()
+
+
+class DirectSetup(TestCase):
+    def setUp(self):
+        from testnet12_tb1_edge_worker.direct_setup import records
+        self.records = records
+        native,plan = fixture()
+        native.update(consensusParamsId='b'*64,consensusScheduleId='c'*64,manifestSha256='d'*64)
+        self.native, self.c = native,plan['candidates'][0]
+        self.fixed = dict(openDaa=0,startUntilDaa=10,registrations=[{k:s[k] for k in
+            ('bond','payer','feeCapSompi','keys','owner','operator')} for s in self.c['registrations']])
+        self.selected = dict(native,sourceCommit='7'*40,block=h(111),stateRoot=h(113),daa=1,seats=[])
+        for i,seat in enumerate(self.c['registrations']):
+            row = dict(seat=i)
+            for field in ('join','registration'):
+                grant = seat[field]
+                row[field] = dict(point=dict(transactionId=grant['transactionId'],index=grant['index']),
+                    output=dict(value=100,scriptPublicKey='000076c440'+seat['payer']+'88a6'),
+                    acceptingDaa=0,unspent=True,mature=True)
+            self.selected['seats'].append(row)
+
+    def review(self):
+        return self.records(Path('/isolated'),self.native,self.fixed,self.c,self.selected)
+
+    def test_distinct_seat_local_cli_inputs_without_secret_material(self):
+        files = dict(self.review())
+        self.assertEqual(len(files),12)
+        for i in range(4):
+            home = Path(f'/isolated/node-{i+1}/keys')
+            setup = files[home/'direct-setup.json']
+            self.assertEqual(setup['seat'],i)
+            self.assertEqual(setup['ownerSeed'],str(home/f'bond-{i}-owner.seed'))
+            self.assertEqual(files[Path(setup['joinFunding'])]['payer_seed'],str(home/'direct-payer.seed'))
+            self.assertNotEqual(setup['joinFunding'],setup['startFunding'])
+
+    def test_one_wrong_fee_output_blocks_all_seats(self):
+        last = self.selected['seats'][-1]
+        for change in (dict(unspent=False),dict(mature=False),dict(acceptingDaa=5),dict(output={}),dict(point={})):
+            original = last['registration']
+            last['registration'] = dict(original,**change)
+            with self.assertRaises(ValueError):
+                self.review()
+            last['registration'] = original
+        self.selected['daa'] = 10
+        with self.assertRaises(ValueError):
+            self.review()
+
+    def test_a_send_result_never_completes_a_selected_start(self):
+        from testnet12_tb1_edge_worker.direct_setup import action
+        n, v = self.native, self.selected
+        n['tb1DirectService']['assignment'] = h(810)
+        n['tb1Generation'] = dict(rules=dict(activation_daa=2))
+        v.update(assignment=h(810),legacyRecoveryUsed=False,parent=h(803),start=None,registrations=[None]*4)
+        self.assertEqual(action(n,v),dict(kind='wait',reason='generation'))
+        v['daa'] = 2
+        for i in range(4):
+            self.assertEqual(action(n,v),dict(kind='register',seat=i))
+            v['registrations'][i] = dict(id=h(900+i),seat=i,stable=False)
+        self.assertEqual(action(n,v),dict(kind='wait',reason='stable-registrations'))
+        for r in v['registrations']:
+            r['stable'] = True
+        self.assertEqual(action(n,v),dict(kind='start',seat=0))
+        v['start'] = dict(block=h(910),transactionId=h(911),acceptedChild=h(910),
+                          authority=h(912),assignment=h(810),registrations=[h(900+i) for i in range(4)])
+        with self.assertRaises(ValueError):
+            action(n,v)
+        v['start']['acceptedChild'] = h(913)
+        self.assertEqual(action(n,v),dict(kind='resident',assignment=h(810),initialAuthority=h(912),
+                                            initialSourceAnchor=h(910),acceptedChild=h(913)))
+        for change in (dict(network='testnet-12'),dict(legacyRecoveryUsed=True),dict(assignment=h(811))):
+            with self.assertRaises(ValueError):
+                action(n,dict(v,**change))
+
+    def test_guarded_stage_never_resubmits_on_an_unchanged_selected_view(self):
+        from testnet12_tb1_edge_worker.direct_setup import drive
+        from testnet12_selected_carrier import transaction_hash
+        n, v = self.native,self.selected
+        n['tb1DirectService']['assignment'] = h(810)
+        n['tb1Generation'] = dict(rules=dict(activation_daa=1))
+        v.update(assignment=h(810),legacyRecoveryUsed=False,parent=h(803),start=None,registrations=[None]*4)
+        self.fixed.update(serviceUntilDaa=80,evidenceUntilDaa=160,exposureSompi=55)
+        calls = []
+        grants = [h(940+i) for i in range(4)]
+        coin = v['seats'][0]['join']
+        tx = dict(version=0,subnetworkId='4b'+'00'*19,lockTime=0,gas=0,mass=0,
+                  inputs=[dict(previousOutpoint=coin['point'],sequence=0)],
+                  outputs=[dict(coin['output'],value=99)],payload=b'TB1G1R01'.hex())
+        txid = transaction_hash(tx,identifier=True)
+        def fake(i,*argv):
+            self.assertEqual(i,0)
+            if argv[1] == 'submit-paid-hex64':
+                calls.append('send')
+                return dict(transactionIds=[txid])
+            result = dict(signed=False,submitted=False,approval=grants[i],action='register',seat=i,
+                          genesis=n['genesis'],configuration=n['tb1DirectService']['configuration'],
+                          assignment=h(810),registrations=[h(0)]*4,pinnedBlock=v['block'],committedParent=v['parent'],
+                          candidateDaa=2,startUntilExclusive=10,serviceUntilExclusive=80,
+                          evidenceUntilExclusive=160,exposureSompi=55,joinInput=coin['point'])
+            if '--approved' in argv:
+                calls.append('sign')
+                result.update(signed=True,packet=argv[-1],transactionId=txid)
+                Path(argv[-1]).write_text(json.dumps(dict(genesis=n['genesis'],pinned_block=v['block'],
+                                               source_parent=v['parent'],transactions=[tx])))
+            return result
+        with TemporaryDirectory() as parent:
+            base = Path(parent).resolve()
+            (base/'node-1/keys').mkdir(mode=0o700,parents=True)
+            for _ in range(2):
+                result = drive(base,n,self.fixed,v,grants,fake,lambda:None)
+                self.assertEqual(result['kind'],'await-selection')
+            with self.assertRaises(ValueError):
+                drive(base,n,self.fixed,v,list(reversed(grants)),fake,lambda:None)
+            self.assertEqual(calls,['sign','send'])
