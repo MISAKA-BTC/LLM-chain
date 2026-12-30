@@ -3,13 +3,36 @@
 use super::*;
 use crate::{
     palw_positive_court_v2::coordinator::assignment_body::{PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2},
-    palw_positive_source_v2::history::response_body_data,
+    palw_positive_source_v2::history::{request_body_data, response_body_data},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
 };
 use misaka_palw_positive_contract::rows::NativeHash64;
 
+fn literal_source_body(tx: &Transaction) -> Option<&[u8]> {
+    if tx.is_coinbase() || !tx.id_is_current() || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
+        return None;
+    }
+    tx.payload.strip_prefix(&[1, 0, 176])
+}
+
 impl PositiveSourcePaymentV2 {
+    /// Read the request actually cited by the selected response, which
+    /// can differ from an overlapping query. The accepted carrier and
+    /// original role signature must still be authenticated by the caller
+    /// and native replay respectively. No authority follows from parsing.
+    pub fn source_duty_for_unit_v2(case: Hash64, tx: &Transaction, unit: u64, catalog_units: u64) -> Option<Hash64> {
+        let request = request_body_data(literal_source_body(tx)?).ok()?;
+        request.validate(catalog_units).ok()?;
+        (request.case.0.0 == case.as_bytes() && (request.first..request.end).contains(&unit))
+            .then(|| Hash64::from_bytes(request.id().0.0))
+    }
+
+    pub fn source_response_duty_v2(case: Hash64, tx: &Transaction) -> Option<Hash64> {
+        let (id, _) = response_body_data(CaseId(Digest(case.as_bytes())), literal_source_body(tx)?).ok()?;
+        Some(Hash64::from_bytes(id.0.0))
+    }
+
     /// The operator has matched the unpaid receipt to an accepted op4.
     /// Keep the actual carrying block distinct from the accepting header.
     /// The native spend verifier will replay this response and its duty
@@ -22,19 +45,12 @@ impl PositiveSourcePaymentV2 {
         (daa, blue, ordinal): (u64, u64, u32),
         opening_bytes: u64,
     ) -> Option<Vec<u8>> {
-        if [assignment, case, carrier, accepting].contains(&Hash64::default())
-            || carrier == accepting
-            || ordinal == 0
-            || response.is_coinbase()
-            || !response.id_is_current()
-            || response.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
-            || response.payload.get(..3)? != [1, 0, 176]
-        {
+        if [assignment, case, carrier, accepting].contains(&Hash64::default()) || carrier == accepting || ordinal == 0 {
             return None;
         }
         // Only scan the outer op4. The authenticated node read establishes
         // which original request owns this unit, not the caller's query id.
-        let body = response.payload.get(3..)?;
+        let body = literal_source_body(response)?;
         let case = CaseId(Digest(case.as_bytes()));
         let (_, opening) = response_body_data(case, body).ok()?;
         if opening_bytes == 0 || opening.len() as u64 != opening_bytes {
@@ -65,6 +81,47 @@ impl PositiveSourcePaymentV2 {
 mod tests {
     use super::*;
     use crate::palw_positive_court_v2::coordinator::native_body::{PositiveNativeBodyV2, PositiveNativeOperationV2};
+
+    #[test]
+    fn accepted_request_and_response_use_the_same_original_even_when_ranges_overlap() {
+        use misaka_palw_positive_contract::{identity::SIGNATURE_BYTES, messages::SourceKind};
+        let h = Hash64::from_u64_word;
+        let case = CaseId(Digest(h(2).as_bytes()));
+        let original = SourceRequest {
+            version: 2,
+            revision: 1,
+            case,
+            contract: Digest(h(3).as_bytes()),
+            source: Digest(h(4).as_bytes()),
+            kind: SourceKind::Input,
+            first: 2,
+            end: 6,
+        };
+        let raw = |operation| {
+            let mut bytes = vec![1, 0, 176];
+            borsh::to_writer(&mut bytes, &PositiveNativeBodyV2 { version: 2, revision: 1, operation }).unwrap();
+            Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, bytes)
+        };
+        // Framing only. Neither fixture is submitted for admission.
+        let duty = |request| {
+            raw(PositiveNativeOperationV2::SourceRequest {
+                request,
+                requester: PrincipalId(Digest(h(5).as_bytes())),
+                signature: [11; SIGNATURE_BYTES],
+            })
+        };
+        let response = raw(PositiveNativeOperationV2::SourceResponse { case, request: original.id(), response: vec![4; 16] });
+        let id = PositiveSourcePaymentV2::source_response_duty_v2(h(2), &response).unwrap();
+        let read = |tx: &Transaction, unit| PositiveSourcePaymentV2::source_duty_for_unit_v2(h(2), tx, unit, 8);
+        let first = duty(original);
+        assert_eq!(read(&first, 2), Some(id));
+        assert_eq!(read(&first, 6), None);
+        assert_eq!(read(&first, 1), None);
+        assert_ne!(read(&duty(SourceRequest { first: 1, ..original }), 2).unwrap(), id);
+        assert_eq!(read(&response, 2), None);
+        assert_eq!(PositiveSourcePaymentV2::source_response_duty_v2(h(3), &response), None);
+        assert_eq!(PositiveSourcePaymentV2::source_duty_for_unit_v2(h(2), &first, 2, 5), None);
+    }
 
     #[test]
     fn candidate_preserves_the_distinct_carrier_and_acceptance_ordinal_of_the_first_response() {

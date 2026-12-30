@@ -88,6 +88,21 @@ struct Position {
     tx_ordinal: u32,
 }
 
+impl Position {
+    fn source(r: Receipt) -> io::Result<Self> {
+        if r.event_ordinal != 0 || r.digest != r.transaction {
+            return Err(held());
+        }
+        Ok(Self {
+            accepting_block: r.accepting_block,
+            transaction: r.transaction,
+            accepted_daa: r.accepted_daa,
+            accepted_blue_score: r.accepted_blue_score,
+            tx_ordinal: r.tx_ordinal,
+        })
+    }
+}
+
 // Compare just the first selected edge. Later pages may have grown by
 // the second RPC. The chained ID root alone does not commit to order.
 async fn locate(
@@ -205,7 +220,7 @@ pub async fn selected_source_candidate(
     report: &Observation,
 ) -> io::Result<Option<PaymentCandidate>> {
     let Ok(s) = report.status else { return Ok(None) };
-    let Charge::Unpaid { response: r, .. } = s.charge else { return Ok(None) };
+    let Charge::Unpaid { duty, response: r } = s.charge else { return Ok(None) };
     let b = s.basis.ok_or_else(held)?;
     let amount = s.accounting()?.unit;
     let debit = s.current.ok_or_else(held)?;
@@ -216,17 +231,18 @@ pub async fn selected_source_candidate(
     if params.genesis.hash != report.genesis {
         return Err(held());
     }
-    if r.event_ordinal != 0 || r.digest != r.transaction {
-        return Err(held());
-    }
-    let position = Position {
-        accepting_block: r.accepting_block,
-        transaction: r.transaction,
-        accepted_daa: r.accepted_daa,
-        accepted_blue_score: r.accepted_blue_score,
-        tx_ordinal: r.tx_ordinal,
-    };
+    // The receipt identifies its actual signed op3. A different request
+    // covering the same unit can observe this debt but cannot replace it.
+    let duty_position = Position::source(duty)?;
+    let (_, _, original) = accepted_carrier(client, params, report, &s, &duty_position, |_, tx| {
+        PositiveSourcePaymentV2::source_duty_for_unit_v2(s.case, tx, report.query.unit, b.catalog.units).ok_or_else(held)
+    })
+    .await?;
+    let position = Position::source(r)?;
     let (carrier, ordered_carrier_index, payload) = accepted_carrier(client, params, report, &s, &position, |carrier, tx| {
+        if PositiveSourcePaymentV2::source_response_duty_v2(s.case, tx) != Some(original) {
+            return Err(held());
+        }
         PositiveSourcePaymentV2::source_payment_payload_v2(
             s.assignment,
             s.case,
