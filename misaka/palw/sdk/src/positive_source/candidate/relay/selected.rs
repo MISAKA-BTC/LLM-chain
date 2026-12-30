@@ -429,7 +429,15 @@ impl PaymentCandidate {
                 if assignment != input.assignment.id() || case != input.case.case {
                     return Err(held());
                 }
-                history.spend(params, &mut room, tx, entries, before.as_deref(), (prior, origin), &receipts)?;
+                history.spend(
+                    params,
+                    &mut room,
+                    tx,
+                    entries,
+                    before.as_deref().ok_or_else(missing_history)?,
+                    (prior, origin),
+                    &receipts,
+                )?;
                 Ok((tx.clone(), receipts))
             })
             .await?;

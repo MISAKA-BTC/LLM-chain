@@ -4,7 +4,7 @@ use super::*;
 use kaspa_consensus_core::{
     palw_settlement_once_v1::{
         PALW_SETTLEMENT_ONCE_ROW_VERSION_V1, PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementConsumerV1, PalwSettlementDebitV1,
-        PalwSettlementLegV1, PalwSettlementObligationV1, PalwSettlementOnceRowV1, palw_settlement_subject_v1,
+        PalwSettlementObligationV1, PalwSettlementOnceRowV1,
     },
     palw_state_v2::PalwChainStateV2,
 };
@@ -63,32 +63,49 @@ pub(super) fn original(
         unit: report.query.unit,
     };
     let provider = principal(&assignment.worker_key);
-    let obligation = PalwSettlementObligationV1::with_party(
-        PalwSettlementLegV1::AssignmentServiceFee,
-        palw_settlement_subject_v1(b"assignment-service/v2", &[&assignment.id().0.0, &response.digest.as_bytes()]),
-        provider.0.0,
-        0,
-    );
-    if marker(state, obligation)?.is_some() {
-        return Err(held());
-    }
-    // A response earlier in the same accepting block cannot be present
-    // in its parent. It still needs its own accepted carrier and ordinal.
-    let same_block = response.accepting_block == settlement.accepting_block;
-    let prior = match PositiveRowsV2::new(state).read(key).map_err(|_| held())?.map(|r| r.body) {
-        Some(NativeRowBody::ServiceReceipt(r)) if !same_block && r.settlement.is_none() => Some(r),
-        None if same_block && response.tx_ordinal < settlement.tx_ordinal => None,
+    let response = material(response, delivery.carrier);
+    let obligation = PalwSettlementObligationV1::assignment_service_v2(assignment.id(), response.digest, provider);
+    let found = match PositiveRowsV2::new(state).read(key).map_err(|_| held())?.map(|r| r.body) {
+        Some(NativeRowBody::ServiceReceipt(row)) => Some(row),
+        None => None,
         _ => return Err(held()),
     };
+    let prior = unpaid_before(
+        found,
+        marker(state, obligation)?.is_some(),
+        response,
+        NativeHash64(settlement.accepting_block.as_bytes()),
+        settlement.tx_ordinal,
+    )?;
     Ok(Original {
         key,
         result: ResultId(Digest(report.query.result.as_bytes())),
         provider,
         duty: material(duty, delivery.duty_carrier),
-        response: material(response, delivery.carrier),
+        response,
         prior,
         obligation,
     })
+}
+
+// A first response in the same accepting block cannot be present in
+// its parent. Both readers also reopen the literal op4 independently.
+pub(in crate::positive_source::candidate::relay) fn unpaid_before(
+    found: Option<ServiceReceiptRow>,
+    posted: bool,
+    response: AcceptedMaterial,
+    block: NativeHash64,
+    ordinal: u32,
+) -> io::Result<Option<ServiceReceiptRow>> {
+    if posted {
+        return Err(held());
+    }
+    let same = response.origin.accepting_block == block;
+    match found {
+        Some(r) if !same && r.response == response && r.settlement.is_none() => Ok(Some(r)),
+        None if same && response.origin.accepted_tx_ordinal < ordinal => Ok(None),
+        _ => Err(held()),
+    }
 }
 
 impl Original {
@@ -107,14 +124,13 @@ impl Original {
     }
 }
 
-fn check_marker(
+pub(in crate::positive_source::candidate::relay) fn posted_debit(
     raw: Option<&[u8]>,
     obligation: PalwSettlementObligationV1,
-    debit: TransactionOutpoint,
-    amount: u64,
     daa: u64,
-) -> io::Result<()> {
+) -> io::Result<(TransactionOutpoint, u64)> {
     let row: PalwSettlementOnceRowV1 = borsh::from_slice(raw.ok_or_else(held)?).map_err(|_| held())?;
+    let PalwSettlementDebitV1::NativeUtxo { outpoint: debit, amount } = row.debit else { return Err(held()) };
     let expected = PalwSettlementOnceRowV1 {
         version: PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
         obligation,
@@ -126,7 +142,21 @@ fn check_marker(
     if row != expected || amount == 0 {
         return Err(held());
     }
-    row.validate_v1(&obligation.id_v1()).map_err(|_| held())
+    row.validate_v1(&obligation.id_v1()).map_err(|_| held())?;
+    Ok((debit, amount))
+}
+
+fn check_marker(
+    raw: Option<&[u8]>,
+    obligation: PalwSettlementObligationV1,
+    debit: TransactionOutpoint,
+    amount: u64,
+    daa: u64,
+) -> io::Result<()> {
+    if posted_debit(raw, obligation, daa)? != (debit, amount) {
+        return Err(held());
+    }
+    Ok(())
 }
 
 fn spent(mut leg: BalanceLeg, amount: u64, service_limit: u64) -> io::Result<BalanceLeg> {
@@ -198,6 +228,7 @@ pub(super) async fn confirm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kaspa_consensus_core::palw_settlement_once_v1::PalwSettlementLegV1;
 
     fn receipt(n: u64) -> AcceptedMaterial {
         let h = Hash64::from_u64_word;
@@ -276,6 +307,11 @@ mod tests {
         let raw = borsh::to_vec(&row).unwrap();
         let data = Some(raw.as_slice());
         check_marker(data, obligation, debit, 12, 23).unwrap();
+        assert_eq!(posted_debit(data, obligation, 23).unwrap(), (debit, 12));
+        // The amount paid and the amount withdrawn are both literal.
+        let larger = PalwSettlementDebitV1::NativeUtxo { outpoint: debit, amount: 13 };
+        let mismatch = borsh::to_vec(&PalwSettlementOnceRowV1 { debit: larger, ..row }).unwrap();
+        assert!(posted_debit(Some(mismatch.as_slice()), obligation, 23).is_err());
         assert!(check_marker(None, obligation, debit, 12, 23).is_err());
         assert!(check_marker(data, obligation, TransactionOutpoint::new(debit.transaction_id, 0), 12, 23).is_err());
         assert!(check_marker(data, obligation, debit, 13, 23).is_err());

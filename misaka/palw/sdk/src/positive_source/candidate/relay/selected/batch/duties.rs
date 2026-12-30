@@ -2,6 +2,7 @@
 //! the original op3 from the paid rows committed immediately after the
 //! last debit. A later overlapping request is not a substitute.
 use super::*;
+use kaspa_consensus_core::palw_settlement_once_v1::{PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementObligationV1};
 use kaspa_consensus_core::{palw_positive_rows_v2::PositiveRowsV2, palw_state_v2::PalwChainStateV2};
 use misaka_palw_positive_contract::{
     identity::principal,
@@ -9,10 +10,41 @@ use misaka_palw_positive_contract::{
     native::{KERNEL_AUX_TABLE, NativeRowKey},
     rows::{NativeRowBody, NativeRowValue, ServiceReceiptRow},
 };
+use registration::case::posted;
 
 pub(super) struct Due {
     row: ServiceReceiptRow,
+    marker_key: [u8; 64],
+    debit: (TransactionOutpoint, u64),
     request: Option<SourceRequest>,
+}
+
+// The final committed payment state still has all once markers.
+// Compare each with its own actual first input and worker output, and
+// verify that neither the marker nor a paid row predates this spend.
+impl Due {
+    fn check_prefix(
+        &self,
+        prior: Option<ServiceReceiptRow>,
+        marked: bool,
+        response: AcceptedMaterial,
+        payment: AcceptedOrigin,
+        debit: (TransactionOutpoint, u64),
+    ) -> io::Result<()> {
+        if self.debit != debit || self.row.response != response || self.row.settlement.ok_or_else(held)?.origin != payment {
+            return Err(held());
+        }
+        let unpaid = posted::unpaid_before(prior, marked, response, payment.accepting_block, payment.accepted_tx_ordinal)?;
+        if unpaid.is_some_and(|old| old != (ServiceReceiptRow { settlement: None, ..self.row })) {
+            return Err(held());
+        }
+        Ok(())
+    }
+}
+
+fn reserve_read(room: &mut Room, schedule: &AssignmentWorkScheduleV2, bytes: usize) -> io::Result<()> {
+    let bytes = u64::try_from(bytes).map_err(|_| capacity())?;
+    room.reserve(0, bytes, bytes, schedule.source_preparation_read_work_v2(bytes).map_err(|_| capacity())?, 0)
 }
 
 fn literal(m: AcceptedMaterial) -> bool {
@@ -61,10 +93,10 @@ fn prior_response(funded: AcceptedOrigin, response: AcceptedMaterial, paid: Acce
 fn reserve_index(room: &mut Room, schedule: &AssignmentWorkScheduleV2) -> io::Result<()> {
     let n = room.units;
     let heap = n.checked_mul(size_of::<Due>() as u64).ok_or_else(capacity)?;
-    // Two in-place sorts, a binary lookup per response and bounded
+    // Two in-place sorts, two lookups per response and bounded
     // scans for grouping, deduplication and final reconciliation.
     let bits = u64::from(u64::BITS - n.leading_zeros());
-    let elements = n.checked_mul(5 * bits + 5).ok_or_else(capacity)?;
+    let elements = n.checked_mul(6 * bits + 5).ok_or_else(capacity)?;
     let work = schedule
         .charge(AssignmentWorkQuantitiesV2 {
             codec_steps: 0,
@@ -80,6 +112,43 @@ fn reserve_index(room: &mut Room, schedule: &AssignmentWorkScheduleV2) -> io::Re
 }
 
 impl History {
+    pub(super) fn check_prefix(
+        &self,
+        state: &PalwChainStateV2,
+        room: &mut Room,
+        tx: &Transaction,
+        payment: AcceptedOrigin,
+        receipts: &[AcceptedMaterial],
+    ) -> io::Result<()> {
+        let aux = &state.kernel_route_state_v1().ok_or_else(held)?.aux;
+        let debit = tx.inputs.first().ok_or_else(held)?.previous_outpoint;
+        for (i, &response) in receipts.iter().enumerate() {
+            let index = self.duties.binary_search_by_key(&response.digest.0, |d| d.row.response.digest.0).map_err(|_| held())?;
+            let due = &self.duties[index];
+            let key = NativeRowBody::ServiceReceipt(due.row).key().encode();
+            let raw = aux.get(&(KERNEL_AUX_TABLE, key.clone()));
+            let bytes = key
+                .len()
+                .checked_add(due.marker_key.len())
+                .and_then(|n| n.checked_add(raw.map_or(0, Vec::len)))
+                .ok_or_else(capacity)?;
+            reserve_read(room, &self.policy.work, bytes)?;
+            let prior = match raw {
+                Some(bytes) => {
+                    let NativeRowBody::ServiceReceipt(row) = NativeRowValue::decode(&key, bytes).map_err(|_| held())?.body else {
+                        return Err(held());
+                    };
+                    Some(row)
+                }
+                None => None,
+            };
+            let posted = aux.contains_key(&(PALW_SETTLEMENT_ONCE_TABLE_V1, due.marker_key.to_vec()));
+            let output = tx.outputs.get(i).ok_or_else(held)?;
+            due.check_prefix(prior, posted, response, payment, (debit, output.value))?;
+        }
+        Ok(())
+    }
+
     fn index(
         &mut self,
         state: &PalwChainStateV2,
@@ -103,6 +172,7 @@ impl History {
         if self.duties.capacity() > n {
             return Err(capacity());
         }
+        let assignment = input.assignment.id();
         let provider = principal(&input.assignment.worker_key);
         let aux = &state.kernel_route_state_v1().ok_or_else(held)?.aux;
         // Match the native Case prefix, excluding kind, source and unit.
@@ -137,7 +207,12 @@ impl History {
             {
                 return Err(held());
             }
-            self.duties.push(Due { row, request: None });
+            let obligation = PalwSettlementObligationV1::assignment_service_v2(assignment, row.response.digest, provider);
+            let marker_key = obligation.id_v1();
+            let raw = aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, marker_key.to_vec())).ok_or_else(missing_history)?;
+            reserve_read(room, &self.policy.work, marker_key.len().checked_add(raw.len()).ok_or_else(capacity)?)?;
+            let debit = posted::posted_debit(Some(raw.as_slice()), obligation, paid.origin.accepted_daa)?;
+            self.duties.push(Due { row, marker_key, debit, request: None });
         }
         if self.duties.len() as u64 != room.units {
             return Err(held());
@@ -251,8 +326,49 @@ mod tests {
                 additional_work: 1,
                 settlement: Some(event(3)),
             },
+            marker_key: [12; 64],
+            debit: (TransactionOutpoint::new(Hash64::from_u64_word(15), 1), 7),
             request: Some(request),
         }
+    }
+
+    #[test]
+    fn historical_batch_allows_only_earlier_same_block_delivery_without_a_parent_receipt() {
+        let mut d = due();
+        let prior = ServiceReceiptRow { settlement: None, ..d.row };
+        let paid = event(3).origin;
+        let check =
+            |d: &Due, row: Option<ServiceReceiptRow>, marked: bool, at| d.check_prefix(row, marked, d.row.response, at, d.debit);
+        check(&d, None, false, paid).unwrap();
+        assert!(check(&d, Some(prior), false, paid).is_err());
+        assert!(check(&d, None, true, paid).is_err());
+        for ordinal in [paid.accepted_tx_ordinal, paid.accepted_tx_ordinal + 1] {
+            d.row.response.origin.accepted_tx_ordinal = ordinal;
+            assert!(check(&d, None, false, paid).is_err());
+        }
+        d.row.response = event(2);
+        d.row.duty.origin.accepting_block = NativeHash64([33; 64]);
+        d.row.duty.origin.accepted_blue_score -= 1;
+        d.row.response.origin.accepting_block = d.row.duty.origin.accepting_block;
+        d.row.response.origin.accepted_blue_score -= 1;
+        let original = ServiceReceiptRow { settlement: None, ..d.row };
+        check(&d, Some(original), false, paid).unwrap();
+        assert!(check(&d, None, false, paid).is_err());
+        assert!(check(&d, Some(d.row), false, paid).is_err());
+        assert!(check(&d, Some(original), true, paid).is_err());
+        assert!(check(&d, Some(ServiceReceiptRow { additional_work: 5, ..original }), false, paid).is_err());
+    }
+
+    #[test]
+    fn historical_batch_once_debit_belongs_to_the_exact_spend_and_output() {
+        let d = due();
+        let (coin, amount) = d.debit;
+        let check = |response, payment, debit| d.check_prefix(None, false, response, payment, debit);
+        check(event(2), event(3).origin, (coin, amount)).unwrap();
+        assert!(check(event(2), event(3).origin, (TransactionOutpoint::new(coin.transaction_id, 2), amount)).is_err());
+        assert!(check(event(2), event(3).origin, (coin, amount + 1)).is_err());
+        assert!(check(event(1), event(3).origin, (coin, amount)).is_err());
+        assert!(check(event(2), event(4).origin, (coin, amount)).is_err());
     }
 
     #[test]
@@ -292,11 +408,11 @@ mod tests {
             per_control: 1,
         };
         let heap = 2 * size_of::<Due>() as u64;
-        let mut room = Room { heap, scratch: 0, bytes: 80, work: 60, units: 2 };
+        let mut room = Room { heap, scratch: 0, bytes: 80, work: 68, units: 2 };
         reserve_index(&mut room, &rates).unwrap();
         assert_eq!((room.heap, room.work, room.units), (0, 0, 2));
         assert!(reserve_index(&mut room, &rates).is_err());
-        for (bytes, work) in [(heap - 1, 60), (heap, 59)] {
+        for (bytes, work) in [(heap - 1, 68), (heap, 67)] {
             let mut limited = Room { heap: bytes, scratch: 0, bytes: 80, work, units: 2 };
             assert!(reserve_index(&mut limited, &rates).is_err());
             assert_eq!((limited.heap, limited.work), (bytes, work));

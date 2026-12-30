@@ -5,7 +5,7 @@ use super::*;
 use kaspa_consensus_core::{palw_positive_assignment_funds_v2::case_funding_coin_matches_v2, palw_positive_rows_v2::PositiveRowsV2};
 use misaka_palw_positive_contract::{native::NativeRowKey, rows::NativeRowBody};
 
-mod posted;
+pub(in crate::positive_source::candidate::relay) mod posted;
 
 struct Prior {
     auth: Authorization,

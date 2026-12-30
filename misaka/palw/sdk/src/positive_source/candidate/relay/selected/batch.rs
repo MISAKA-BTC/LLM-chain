@@ -119,7 +119,7 @@ impl History {
         room: &mut Room,
         tx: &Transaction,
         entries: Vec<UtxoEntry>,
-        before: Option<&PalwStateCarriageVerifiedV1>,
+        before: &PalwStateCarriageVerifiedV1,
         (created, paid): (AcceptedOrigin, AcceptedOrigin),
         receipts: &[AcceptedMaterial],
     ) -> io::Result<()> {
@@ -149,7 +149,8 @@ impl History {
             .map_err(|_| capacity())?;
         room.reserve(0, heap, bytes, work.checked_add(checks).ok_or_else(capacity)?, 0)?;
         let (next, _) = check_spend(tx, &entries, self.cursor, created, self.recipient, receipts.len())?;
-        sponsor::verify(params, before, paid.accepted_daa, tx, entries, sponsor::Inputs::All)?;
+        self.check_prefix(&before.state, room, tx, paid, receipts)?;
+        sponsor::verify(params, Some(before), paid.accepted_daa, tx, entries, sponsor::Inputs::All)?;
         self.cursor = next;
         Ok(())
     }
