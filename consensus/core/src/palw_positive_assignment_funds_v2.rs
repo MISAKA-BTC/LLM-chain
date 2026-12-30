@@ -2250,21 +2250,16 @@ pub struct AssignmentSpendPlanV2 {
     pub(crate) accepted_debit: Option<AssignmentUtxoDebitV2>,
 }
 impl AssignmentSpendPlanV2 {
-    /// Attach the exact acceptance position and populated entries only
-    /// after the UTXO verifier has accepted the spend. A preview alone
-    /// cannot stand in for this comparison at the native checkpoint.
-    pub fn with_accepted_utxo_v2(
-        mut self,
-        parent: crate::BlockHash,
-        carrier_block: crate::BlockHash,
-        ordinal: usize,
+    /// A matching populated-data digest alone cannot establish that
+    /// input zero was the selected owner's coin at the recorded DAA.
+    pub(crate) fn check_populated_debit_v2(
+        &self,
         transaction: &Transaction,
         entries: &[UtxoEntry],
         fee: u64,
-    ) -> Result<Self, AssignmentFundsErrorV2> {
+    ) -> Result<(), AssignmentFundsErrorV2> {
         let current = self.old.current_outpoint.ok_or(AssignmentFundsErrorV2::Input)?;
-        if self.accepted_debit.is_some()
-            || transaction.id() != self.transaction
+        if transaction.id() != self.transaction
             || !conditional::locked_input(
                 transaction,
                 entries,
@@ -2279,6 +2274,25 @@ impl AssignmentSpendPlanV2 {
         if self.external_fee.checked_add(self.burned_now) != Some(fee) {
             return Err(AssignmentFundsErrorV2::Conservation);
         }
+        Ok(())
+    }
+
+    /// Attach the exact acceptance position and populated entries only
+    /// after the UTXO verifier has accepted the spend. A preview alone
+    /// cannot stand in for this comparison at the native checkpoint.
+    pub fn with_accepted_utxo_v2(
+        mut self,
+        parent: crate::BlockHash,
+        carrier_block: crate::BlockHash,
+        ordinal: usize,
+        transaction: &Transaction,
+        entries: &[UtxoEntry],
+        fee: u64,
+    ) -> Result<Self, AssignmentFundsErrorV2> {
+        if self.accepted_debit.is_some() {
+            return Err(AssignmentFundsErrorV2::Input);
+        }
+        self.check_populated_debit_v2(transaction, entries, fee)?;
         self.accepted_debit =
             Some(AssignmentUtxoDebitV2::populated(parent, transaction, entries)?.accepted(parent, carrier_block, ordinal, fee)?);
         Ok(self)
@@ -2357,6 +2371,25 @@ impl AssignmentSpendPlanV2 {
     }
 }
 
+/// Both r1 returns use one owner output, with an independent once
+/// identity per nonempty source leg. No fee or liability capital is freed.
+pub(crate) fn poster_return_dues_v2(
+    funding: &AssignmentFundingRow,
+    receipt: AcceptedMaterial,
+) -> impl Iterator<Item = AssignmentAuthorizedDueV2> + '_ {
+    use misaka_palw_positive_contract::assignment::rows::AssignmentSettlementLegV2;
+    [(0, funding.worker.remaining), (3, funding.surplus.remaining)].into_iter().filter(|&(_, amount)| amount != 0).map(
+        move |(source_leg, amount)| AssignmentAuthorizedDueV2 {
+            source_leg,
+            kind: AssignmentSettlementLegV2::Refund,
+            party: funding.authorization.payer,
+            recipient: funding.authorization.refund_payload,
+            amount,
+            receipt,
+        },
+    )
+}
+
 /// Qualifies exactly one current native Assignment A input at index zero.
 /// Native authorizes exact op12 receipts, not arbitrary payload bytes. Ordinary
 /// scripts remain mandatory. All fees/change outside this account use foreign
@@ -2370,19 +2403,7 @@ pub(crate) fn qualify_unconsumed_assignment_refund_v2(
     max_frame_bytes: u64,
     max_history_frames: u32,
 ) -> Result<AssignmentSpendPlanV2, AssignmentFundsErrorV2> {
-    use misaka_palw_positive_contract::assignment::rows::AssignmentSettlementLegV2;
-    let dues = [(0, funding.worker.remaining), (3, funding.surplus.remaining)]
-        .into_iter()
-        .filter(|&(_, amount)| amount != 0)
-        .map(|(source_leg, amount)| AssignmentAuthorizedDueV2 {
-            source_leg,
-            kind: AssignmentSettlementLegV2::Refund,
-            party: funding.authorization.payer,
-            recipient: funding.authorization.refund_payload,
-            amount,
-            receipt,
-        })
-        .collect();
+    let dues = poster_return_dues_v2(&funding, receipt).collect();
     let authorization = AssignmentSpendAuthorizationV2 {
         protected_after: [0, funding.earned_service_due, funding.liability_floor, 0],
         before: funding,

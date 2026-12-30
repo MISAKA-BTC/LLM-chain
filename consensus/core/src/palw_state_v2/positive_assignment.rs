@@ -48,6 +48,7 @@ pub struct CheckedUnconsumedAssignmentCloseV2 {
 }
 
 mod close;
+pub use close::{UnusedAssignmentRefundQuoteV2, unused_assignment_refund_quote_v2};
 pub(super) mod inventory;
 pub(super) mod prover_history;
 fn assignment_checker_room_v2(cap: u64, open: u64) -> Result<u64, PalwStateV2Error> {

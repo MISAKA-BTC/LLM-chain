@@ -60,7 +60,14 @@ pub(super) fn check_partial_receipt_v2(
     now: u64,
     retention_until: u64,
 ) -> Result<(), PalwStateV2Error> {
-    if supplied != [accepted] || now < accepted.origin.accepted_daa || now >= retention_until || retention_until == u64::MAX {
+    if supplied != [accepted] {
+        return Err(refused("partial op12 requires the exact accepted receipt in its original journal window"));
+    }
+    check_partial_window_v2(accepted, now, retention_until)
+}
+
+pub(super) fn check_partial_window_v2(accepted: AcceptedMaterial, now: u64, retention_until: u64) -> Result<(), PalwStateV2Error> {
+    if now < accepted.origin.accepted_daa || now >= retention_until || retention_until == u64::MAX {
         return Err(refused("partial op12 requires the exact accepted receipt in its original journal window"));
     }
     Ok(())
@@ -344,6 +351,7 @@ impl TransitionBuilder<'_> {
         if rooted.funding != plan.old || plan.transaction != tx.id() || plan.daa != ctx.daa_score {
             return Err(refused("settlement CAS or actual transaction changed"));
         }
+        plan.check_populated_debit_v2(tx, action.entries(), action.fee()).map_err(refused)?;
         if !self.params.settlement_once_active_at(ctx.daa_score) {
             return Err(refused("actual settlement-once owner is dormant"));
         }

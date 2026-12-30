@@ -143,6 +143,112 @@ fn exact_unused_payment_count(state: &PalwChainStateV2, id: AssignmentId, expect
     Ok(())
 }
 
+/// Read-only split at a selected state. Neither the present UTXO nor
+/// the original signed controls are authenticated by this projection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UnusedAssignmentRefundQuoteV2 {
+    pub status: AssignmentStatusV2,
+    pub debit: crate::tx::TransactionOutpoint,
+    pub recipient: crate::Hash64,
+    pub worker: u64,
+    pub surplus: u64,
+    pub returned: u64,
+    pub continued: u64,
+    pub before_daa: u64,
+    pub receipt: misaka_palw_positive_contract::rows::AcceptedMaterial,
+}
+
+fn check_first_return(
+    state: &PalwChainStateV2,
+    f: &AssignmentFundingRow,
+    receipt: misaka_palw_positive_contract::rows::AcceptedMaterial,
+) -> Result<u64, PalwStateV2Error> {
+    use crate::{palw_positive_assignment_funds_v2::poster_return_dues_v2, palw_settlement_once_v1::PALW_SETTLEMENT_ONCE_TABLE_V1};
+    if f.last_settlement.is_some()
+        || f.current_outpoint != Some(f.original_outpoint)
+        || f.remaining().map_err(refusal)? != f.initial_locked
+        || kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes() != f.authorization.refund_payload.0
+    {
+        return Err(refusal("unused return is not the intact original poster account"));
+    }
+    exact_unused_payment_count(state, f.assignment, 0)?;
+    let route = state.kernel_route_state_v1().ok_or_else(missing_assignment_history)?;
+    let mut total = 0u64;
+    for due in poster_return_dues_v2(f, receipt) {
+        let key = due.obligation(f)?.id_v1();
+        if route.aux.contains_key(&(PALW_SETTLEMENT_ONCE_TABLE_V1, key.to_vec())) {
+            return Err(refusal("unused return already has a consumed tranche"));
+        }
+        total = total.checked_add(due.amount).ok_or_else(|| refusal("unused return overflow"))?;
+    }
+    Ok(total)
+}
+
+/// Quote only the r1 cooperative return after a selected Cancel/Expire.
+/// A clock crossing, a detached close or an empty op12 is not a receipt.
+/// Native execution separately replays the signed Open and every control,
+/// the relay, resource reservations and the actual locked coin.
+pub fn unused_assignment_refund_quote_v2(
+    state: &PalwChainStateV2,
+    id: AssignmentId,
+    now: u64,
+) -> Result<UnusedAssignmentRefundQuoteV2, PalwStateV2Error> {
+    use crate::palw_positive_assignment_funds_v2::{assignment_tx_precedes_v2, native_assignment_outpoint_v2};
+    let rows = PositiveRowsV2::new(state);
+    let rooted = rows.assignment(id).map_err(refusal)?;
+    let (a, f, head) = (&rooted.assignment, &rooted.funding, rooted.journal);
+    let read = |ordinal| {
+        let key = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal };
+        let Some(NativeRowBody::AssignmentJournalFrame(frame)) = rows.read(key).map_err(refusal)?.map(|v| v.body) else {
+            return Err(missing_assignment_history());
+        };
+        frame.validate_shape().map_err(refusal)?;
+        Ok(frame)
+    };
+    let prior = head.next_ordinal.checked_sub(2).ok_or_else(missing_assignment_history)?;
+    let previous = read(prior)?;
+    let frame = read(head.next_ordinal - 1)?;
+    let receipt = frame.payload;
+    let before_daa = head.retention_until_daa;
+    let prior_ok = if prior == 0 {
+        previous.header.kind == AssignmentJournalEventKindV2::Open && previous.header.origin == a.origin
+    } else {
+        previous.header.kind == AssignmentJournalEventKindV2::JoinProver
+    };
+    if !prior_ok
+        || rooted.use_row.is_some()
+        || head.assignment != id
+        || head.last_frame != frame.header.id()
+        || frame.header.previous != previous.header.id()
+        || a.last_event != head.origin
+        || head.origin != receipt.origin
+        || !assignment_tx_precedes_v2(previous.header.origin, receipt.origin)
+        || close_status(frame.header.kind, receipt.origin.accepted_daa, a.bundle.terms.result_before_daa)? != a.status
+    {
+        return Err(refusal("missing selected unused return boundary"));
+    }
+    super::super::positive_assignment_funds::check_partial_window_v2(receipt, now, before_daa)?;
+    let returned = check_first_return(state, f, receipt)?;
+    if returned == 0 {
+        return Err(refusal("no unused compensation or surplus to return"));
+    }
+    let continued = f.initial_locked.checked_sub(returned).ok_or_else(missing_assignment_history)?;
+    if f.fee.remaining.checked_add(f.capital.remaining) != Some(continued) {
+        return Err(refusal("unused return would release protected capital or fees"));
+    }
+    Ok(UnusedAssignmentRefundQuoteV2 {
+        status: a.status,
+        debit: native_assignment_outpoint_v2(f.original_outpoint),
+        recipient: crate::Hash64::from_bytes(f.authorization.refund_payload.0),
+        worker: f.worker.remaining,
+        surplus: f.surplus.remaining,
+        returned,
+        continued,
+        before_daa,
+        receipt,
+    })
+}
+
 impl NativeAssignmentRulesV2 {
     /// VP supplies only previously accepted controls in physical journal
     /// order. Recheck every prefix and the literal closing operation before
@@ -164,13 +270,9 @@ impl NativeAssignmentRulesV2 {
         let policy = &material.assignment_policy;
         if self != Self::from_original_material_data_v2(a, material).map_err(refusal)?
             || open.transaction().payload.get(..3) != Some(&[1, 0, 176])
-            || f.last_settlement.is_some()
-            || f.current_outpoint != Some(f.original_outpoint)
-            || f.remaining().map_err(refusal)? != f.initial_locked
         {
             return Err(refusal("unconsumed return differs from original Open, journal or account"));
         }
-        exact_unused_payment_count(state, id, 0)?;
         let limits = self.body_limits().map_err(refusal)?;
         let (_, joins) =
             TransitionBuilder::assignment_role_accounts_v2_at(state, a, policy.max_role_candidates, policy.max_prover_joins)?;
@@ -270,6 +372,7 @@ impl NativeAssignmentRulesV2 {
                 return Err(refusal("close is not the accepted terminal Assignment control"));
             }
             authenticate_close(prefix, a, f, Some(&material.native_preimages.cancellation), &op, now)?;
+            check_first_return(state, f, frame.payload)?;
             self.unconsumed_close = Some(CheckedUnconsumedAssignmentCloseV2 {
                 assignment: id,
                 original: a.admission_material,
@@ -349,6 +452,8 @@ impl NativeAssignmentRulesV2 {
         amounts.extend(carrier.entries().iter().map(|entry| entry.amount));
         amounts_lease.materialized_v1();
         let plan = checked.qualify_unconsumed_return_v2(prefix, tx, &amounts, last.origin.accepted_daa)?;
+        plan.check_populated_debit_v2(tx, carrier.entries(), carrier.fee()).map_err(refusal)?;
+        prefix.check_assignment_debit_points_v2(tx, plan.new.current_outpoint)?;
         if plan.accepted_funding_row_v2(&frame, view.payload()).map_err(refusal)? != current.funding {
             return Err(refusal("unused return changed continuation, reserved balances or source"));
         }

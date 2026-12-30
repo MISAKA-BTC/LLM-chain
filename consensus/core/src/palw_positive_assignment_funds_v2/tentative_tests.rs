@@ -361,6 +361,27 @@ fn unconsumed_assignment_refund_preserves_service_and_liability_on_the_continuat
 }
 
 #[test]
+fn unused_refund_reopens_the_exact_populated_coin_and_external_fee_before_posting() {
+    let (row, mut tx, entries, auth) = fixture(&[17; PUBKEY_BYTES]);
+    let script = entries[0].script_public_key.clone();
+    tx.outputs = [125, 50, 7].map(|value| TransactionOutput::new(value, script.clone())).to_vec();
+    tx.finalize();
+    let plan = qualify_unconsumed_assignment_refund_v2(row, auth.dues[0].receipt, &tx, &[175, 10], 20, 16000, 100).unwrap();
+    plan.check_populated_debit_v2(&tx, &entries, 3).unwrap();
+    assert!(plan.check_populated_debit_v2(&tx, &entries, 10).is_err());
+    for coin in [
+        UtxoEntry::new(175, script.clone(), 11, false),
+        UtxoEntry::new(175, script.clone(), 10, true),
+        UtxoEntry::new(175, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&[8; 64]), 10, false),
+        UtxoEntry::new(174, script, 10, false),
+    ] {
+        let mut other = entries.clone();
+        other[0] = coin;
+        assert!(plan.check_populated_debit_v2(&tx, &other, 3).is_err());
+    }
+}
+
+#[test]
 fn unused_refund_binds_the_live_service_lock_before_external_change() {
     let (row, mut tx, entries, auth) = fixture(&[17; PUBKEY_BYTES]);
     let script = entries[0].script_public_key.clone();

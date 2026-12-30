@@ -176,6 +176,24 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     assert!(check_delta(&displaced).is_err());
     assert!(check_close(&parent, &displaced).is_err());
 
+    let quote = |state: &PalwChainStateV2, daa| crate::palw_state_v2::unused_assignment_refund_quote_v2(state, f.assignment, daa);
+    // The clock alone cannot produce a receipt. A retained close is
+    // useful for quoting only within the original partial payment window.
+    assert!(quote(&opened, now).is_err());
+    assert!(quote(&parent, now - 1).is_err());
+    assert!(quote(&parent, head.retention_until_daa).is_err());
+    let quoted = quote(&parent, now).unwrap();
+    assert_eq!(quote(&parent, head.retention_until_daa - 1).unwrap(), quoted);
+    assert_eq!((quoted.status, quoted.receipt), (AssignmentStatusV2::ExpiredUnconsumed, end.payload));
+    assert_eq!(quoted.debit, native_assignment_outpoint_v2(f.original_outpoint));
+    assert_eq!(quoted.recipient.as_bytes(), f.authorization.refund_payload.0);
+    assert_eq!((quoted.worker, quoted.surplus, quoted.returned, quoted.continued), (100, 25, 125, 50));
+    for key in [first, end].map(|frame| NativeRowBody::AssignmentJournalFrame(frame).key().encode()) {
+        let mut torn = parent.clone();
+        torn.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, key)).unwrap();
+        assert!(quote(&torn, now).is_err());
+    }
+
     // The two eligible legs share one output. Fee and capital stay locked.
     tx.payload.truncate(3);
     tx.payload.extend_from_slice(&body(PositiveAssignmentNativeOperationV2::SettleAssignment {
@@ -237,6 +255,14 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
             }),
         ));
     }
+    assert_eq!((plan.returned_now, plan.continued_now), (quoted.returned, quoted.continued));
+    for entry in &entries {
+        // A torn once marker OR payment row alone must suppress a
+        // second quote, even while the funding row still appears intact.
+        let mut torn = parent.clone();
+        apply_delta_entry(&mut torn, entry, false).unwrap();
+        assert!(quote(&torn, now).is_err());
+    }
     let mut updated = a.clone();
     updated.last_event = event;
     let next = frame.append_to(Some(&head), head.retention_until_daa).unwrap();
@@ -275,6 +301,11 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     let check = |prefix: &PalwChainStateV2, d: &PalwStateDeltaV2, b: AssignmentControlBoundaryV2| {
         b.check_archived_assignment_debit_v2((prefix, &confirmed), d, (frame, None), &tx, &populated, None)
     };
+    assert!(quote(&confirmed, now).is_err());
+    assert!(quote(&replayed, now).is_err());
+    assert_eq!(quote(&reverted, now).unwrap(), quoted);
+    assert!(quote(&rolled_back, now).is_err());
+    assert_eq!(quote(&closed_again, now).unwrap(), quoted);
     check(&reverted, &delta, boundary).unwrap();
     boundary.check_archived_poster_debit_v2((&parent, &confirmed), &delta, frame, &tx, &populated, None).unwrap();
     // Recommitting a different coin creation point into the populated
