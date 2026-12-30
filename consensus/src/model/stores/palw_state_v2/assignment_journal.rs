@@ -5,7 +5,7 @@
 use super::{DbPalwStateV2Store, NativeStoreWriteTicketV1, native_writer_is_strict_v1};
 use kaspa_consensus_core::{
     palw_native_resource_v1::{actual_hard_database_quota_v1, reserve_native_requests_v1},
-    palw_state_v2::{PalwDeltaEntryV2, PalwStateDeltaV2},
+    palw_state_v2::{AssignmentControlBoundaryV2, PalwDeltaEntryV2, PalwStateDeltaV2},
 };
 use kaspa_database::{
     prelude::{DbKey, StoreError, StoreResult},
@@ -23,12 +23,14 @@ pub(crate) mod terminal;
 const ASSIGNMENT_JOURNAL_SUFFIX: u8 = 0x4b;
 // Read only the native typed envelope. This check runs before publication
 // and before the first visitor callback. It never certifies performance.
-fn metadata(view: &AssignmentJournalRecordViewV2<'_>) -> StoreResult<Option<AssignmentMetadataReceiptV2>> {
+fn metadata(
+    view: &AssignmentJournalRecordViewV2<'_>,
+) -> StoreResult<Option<(AssignmentControlBoundaryV2, AssignmentMetadataReceiptV2)>> {
     if view.header().kind != AssignmentJournalEventKindV2::MetadataReceipt {
         return Ok(None);
     }
-    kaspa_consensus_core::palw_state_v2::AssignmentControlBoundaryV2::metadata_from_record_data_v2(view, view.payload().len() as u64)
-        .map(|(_, receipt)| Some(receipt))
+    AssignmentControlBoundaryV2::metadata_from_record_data_v2(view, view.payload().len() as u64)
+        .map(Some)
         .map_err(|_| corrupt("invalid native metadata receipt boundary"))
 }
 
@@ -37,6 +39,29 @@ fn admission_parent(child: &AssignmentJournalHeaderV2, prior: &AssignmentJournal
         || !child.is_receipt_of(prior.origin)
     {
         return Err(corrupt("metadata admission differs from original Open or Join"));
+    }
+    Ok(())
+}
+
+// Admission has a new executed prefix but exactly the same transaction
+// inputs. Check both retained envelopes before publishing or visiting DATA.
+fn admission_inputs(
+    header: &AssignmentJournalHeaderV2,
+    boundary: &AssignmentControlBoundaryV2,
+    previous: &AssignmentJournalRecordViewV2<'_>,
+) -> StoreResult<()> {
+    admission_parent(header, &previous.header())?;
+    let (prior, _) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(previous, previous.payload().len() as u64)
+        .map_err(|_| corrupt("missing literal admission boundary"))?;
+    if prior.assignment != boundary.assignment
+        || prior.selected_parent != boundary.selected_parent
+        || prior.input_count != boundary.input_count
+        || prior.populated_inputs != boundary.populated_inputs
+        || prior.fee != boundary.fee
+        || prior.before_delta_end >= boundary.before_delta_end
+        || prior.pre_event_root == boundary.pre_event_root
+    {
+        return Err(corrupt("admission receipt changed inputs or reused the opening prefix"));
     }
     Ok(())
 }
@@ -267,7 +292,7 @@ impl DbPalwStateV2Store {
             let header = view.header();
             let id = header.id();
             let receipt = metadata(view)?;
-            let admission = receipt.is_some_and(|r| r.purpose == AssignmentMetadataPurposeV2::Admission);
+            let admission = receipt.filter(|(_, r)| r.purpose == AssignmentMetadataPurposeV2::Admission);
             if views[..i]
                 .iter()
                 .any(|v| v.header().id() == id || (v.header().assignment == header.assignment && v.header().ordinal == header.ordinal))
@@ -279,7 +304,7 @@ impl DbPalwStateV2Store {
             let mut matched_frame = false;
             let mut matched_head = false;
             let mut matched_assignment = false;
-            for entry in &delta.entries {
+            for (index, entry) in delta.entries.iter().enumerate() {
                 let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry else { continue };
                 if *table != KERNEL_AUX_TABLE {
                     continue;
@@ -319,15 +344,15 @@ impl DbPalwStateV2Store {
                         if receipt.is_some() {
                             metadata_head = Some(prior.origin);
                         }
-                        if admission {
+                        if let Some((boundary, _)) = admission {
                             // Opening the account and recording its admission
                             // are one transaction. Orphan DB bytes cannot
                             // supply the first half of this batch.
-                            let parent = views[..i].last().ok_or_else(|| corrupt("missing same-batch admission"))?.header();
-                            if parent.id() != prior.last_frame {
+                            let parent = views[..i].last().ok_or_else(|| corrupt("missing same-batch admission"))?;
+                            if parent.header().id() != prior.last_frame {
                                 return Err(corrupt("wrong same-batch admission"));
                             }
-                            admission_parent(&header, &parent)?;
+                            admission_inputs(&header, &boundary, parent)?;
                         }
                         if let Some(pre) = views.iter().find(|v| v.header().id() == prior.last_frame) {
                             if pre.header().assignment != prior.assignment
@@ -358,7 +383,24 @@ impl DbPalwStateV2Store {
                 {
                     let NativeRowBody::Assignment(a) = decode(key, bytes)? else { return Err(corrupt("assignment kind")) };
                     if a.last_event == header.origin {
-                        if let Some(r) = receipt {
+                        if let Some((boundary, r)) = receipt {
+                            let start = usize::try_from(boundary.before_delta_end).map_err(|_| corrupt("metadata prefix overflow"))?;
+                            if index < start || matched_frame || matched_head {
+                                return Err(corrupt("metadata mutation outside its executed interval"));
+                            }
+                            if admission.is_some() {
+                                let Some(PalwDeltaEntryV2::KernelRouteRow { table, key, new: Some(raw), .. }) =
+                                    start.checked_sub(1).and_then(|n| delta.entries.get(n))
+                                else {
+                                    return Err(corrupt("missing head before admission receipt"));
+                                };
+                                if *table != KERNEL_AUX_TABLE
+                                    || !matches!(decode(key, raw)?, NativeRowBody::AssignmentJournalHead(h)
+                                        if h.assignment == header.assignment && h.last_frame == header.previous)
+                                {
+                                    return Err(corrupt("admission receipt prefix does not end at its parent head"));
+                                }
+                            }
                             let previous = old.as_deref().ok_or_else(|| corrupt("metadata lacks prior Assignment"))?;
                             let NativeRowBody::Assignment(mut before) = decode(key, previous)? else {
                                 return Err(corrupt("metadata predecessor kind"));
@@ -532,10 +574,10 @@ impl DbPalwStateV2Store {
                     if h.id() != expected || h.assignment != assignment || h.ordinal != ordinal {
                         return Err(corrupt("persisted frame chain identity"));
                     }
-                    if let Some(child) = admission.take() {
-                        admission_parent(&child, &h)?;
+                    if let Some((child, boundary)) = admission.take() {
+                        admission_inputs(&child, &boundary, &view)?;
                     }
-                    if let Some(receipt) = metadata(&view)? {
+                    if let Some((boundary, receipt)) = metadata(&view)? {
                         if worker.is_none() {
                             hash_work = bound(add(hash_work, rows.assignment.worker_key.len() as u64)?, limits.max_work)?;
                             worker = Some(misaka_palw_positive_contract::identity::principal(&rows.assignment.worker_key));
@@ -544,7 +586,7 @@ impl DbPalwStateV2Store {
                             return Err(corrupt("persisted metadata provider differs from original worker"));
                         }
                         if receipt.purpose == AssignmentMetadataPurposeV2::Admission {
-                            admission = Some(h);
+                            admission = Some((h, boundary));
                         }
                     }
                     Ok((h.previous, h.origin, h.kind))

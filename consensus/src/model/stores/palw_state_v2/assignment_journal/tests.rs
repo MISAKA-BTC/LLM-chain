@@ -216,20 +216,18 @@ fn retained_admission_must_reopen_the_identical_open_or_join_carrier() {
 
 #[test]
 fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_batch() {
-    use kaspa_consensus_core::palw_state_v2::AssignmentControlBoundaryV2;
     use misaka_palw_positive_contract::assignment::control_material::{
         ASSIGNMENT_METADATA_CONTROL_BYTES_V2, encode_assignment_control_v2, encode_assignment_metadata_control_v2,
     };
 
     let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
     let mut store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(4));
-    let (open, first, _) = fixture();
-    let head = open.append_to(None, 500).unwrap();
-    let at = AcceptedOrigin { event_ordinal: 1, ..head.origin };
+    let a = assignment();
+    let at = AcceptedOrigin { event_ordinal: 1, ..a.origin };
     let boundary = AssignmentControlBoundaryV2 {
         version: 2,
         revision: 1,
-        assignment: head.assignment,
+        assignment: a.id(),
         origin: at,
         selected_parent: NativeHash64([88; 64]),
         pre_event_root: d(51),
@@ -237,12 +235,15 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
         populated_inputs: d(52),
         input_count: 1,
         fee: 1,
-    }
-    .canonical_bytes()
-    .unwrap();
-    let a = assignment();
+    };
+    let original = AssignmentControlBoundaryV2 { origin: a.origin, pre_event_root: d(49), before_delta_end: 0, ..boundary };
+    let payload = encode_assignment_control_v2(&original.canonical_bytes().unwrap(), &open_payload(), 4096).unwrap();
+    let open = assignment_frame_v2(a.id(), 0, d(0), AssignmentJournalEventKindV2::Open, a.origin, &payload, 4096).unwrap();
+    let head = open.append_to(None, 500).unwrap();
+    let first = encode_assignment_journal_record_v2(open.header, &payload, 4096).unwrap();
     let worker = principal(&a.worker_key);
-    let attempt = |store: &mut DbPalwStateV2Store, provider, change: bool, reverse: bool| {
+    let attempt = |store: &mut DbPalwStateV2Store, provider, change: bool, reverse: bool, image: AssignmentControlBoundaryV2| {
+        let boundary = image.canonical_bytes().unwrap();
         let receipt = AssignmentMetadataReceiptV2 {
             version: 2,
             revision: 1,
@@ -274,6 +275,8 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
             PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(row(old).1), new: Some(bytes) }
         };
         let (_, _, mut delta) = fixture();
+        delta.entries[1] = entry(NativeRowBody::AssignmentJournalFrame(open));
+        delta.entries[2] = entry(NativeRowBody::AssignmentJournalHead(head));
         delta.entries.extend([
             replace(NativeRowBody::Assignment(a.clone()), NativeRowBody::Assignment(updated)),
             entry(NativeRowBody::AssignmentJournalFrame(frame)),
@@ -297,12 +300,23 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
         assert!(batch.size_in_bytes() > before);
         true
     };
-    assert!(!attempt(&mut store, PrincipalId(d(61)), false, false));
-    assert!(!attempt(&mut store, worker, false, true));
+    assert!(!attempt(&mut store, PrincipalId(d(61)), false, false, boundary));
+    assert!(!attempt(&mut store, worker, false, true, boundary));
     let mut replaced = a.worker_key;
     replaced[0] ^= 1;
-    assert!(!attempt(&mut store, principal(&replaced), true, false));
-    assert!(attempt(&mut store, worker, false, false));
+    assert!(!attempt(&mut store, principal(&replaced), true, false, boundary));
+    for changed in [
+        AssignmentControlBoundaryV2 { populated_inputs: d(99), ..boundary },
+        AssignmentControlBoundaryV2 { input_count: 2, ..boundary },
+        AssignmentControlBoundaryV2 { fee: 2, ..boundary },
+        AssignmentControlBoundaryV2 { selected_parent: NativeHash64([87; 64]), ..boundary },
+        AssignmentControlBoundaryV2 { pre_event_root: original.pre_event_root, ..boundary },
+        AssignmentControlBoundaryV2 { before_delta_end: 2, ..boundary },
+        AssignmentControlBoundaryV2 { before_delta_end: 4, ..boundary },
+    ] {
+        assert!(!attempt(&mut store, worker, false, false, changed));
+    }
+    assert!(attempt(&mut store, worker, false, false, boundary));
 }
 
 #[test]
