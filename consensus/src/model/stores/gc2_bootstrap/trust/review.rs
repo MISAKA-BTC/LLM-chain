@@ -318,6 +318,7 @@ impl Approved<'_> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LocalCause {
+    ConsensusFault,
     LostCustody,
     LegacyConflict,
     ConflictPair,
@@ -326,6 +327,10 @@ enum LocalCause {
 fn check_local_cause(pin: ManifestV1, name: &str, bytes: &[u8]) -> io::Result<LocalCause> {
     if bytes.len() > 4096 {
         return Err(invalid("oversized local stop cause"));
+    }
+    if name.starts_with(super::persistence::FAULT) {
+        super::persistence::check_fault(pin, name, bytes)?;
+        return Ok(LocalCause::ConsensusFault);
     }
     if let Some(id) = name.strip_prefix("conflicting-manifest-") {
         let (old, rejected): (ManifestV1, ManifestV1) = borsh::from_slice(bytes)?;
@@ -370,7 +375,13 @@ pub(super) fn valid_cause(name: &str) -> bool {
     if matches!(name, "lost-custody-v1" | "conflicting-generation") {
         return true;
     }
-    let Some(id) = name.strip_prefix("notice-").or_else(|| name.strip_prefix("conflicting-manifest-")) else { return false };
+    let Some(id) = name
+        .strip_prefix("notice-")
+        .or_else(|| name.strip_prefix("conflicting-manifest-"))
+        .or_else(|| name.strip_prefix(super::persistence::FAULT))
+    else {
+        return false;
+    };
     id.parse::<Hash64>().is_ok_and(|v| v != Hash64::default() && v.to_string() == id)
 }
 

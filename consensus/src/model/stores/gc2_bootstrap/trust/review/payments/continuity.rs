@@ -254,7 +254,7 @@ mod tests {
         let paid = v2::LockRow { paid: Some(payment), ..lock };
         let history = recovered(&lock);
         let veto = |prior, current| {
-            guard.veto(false, || {
+            guard.veto(None, || {
                 let h = Hash64::from_u64_word;
                 history.check_committed(h(49), h(50), |_| Ok(Some(prior)), |_| Ok(Some(current)), |_, tip| Ok(tip == h(50)))
             })

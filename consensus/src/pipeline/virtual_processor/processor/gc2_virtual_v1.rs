@@ -241,14 +241,15 @@ impl VirtualStateProcessor {
         }
         let (native,next,diff,sidecar,parent_evm,confirmed_evm)=choice.ok_or_else(||local("GC2 has no verified active ledger descendant of the secure head"))?;
         let tip=sidecar.base.ledger_tip;
-        let stopped = native.state().gc2_consensus_fault_receipt(profile.id()).map_err(local)?.is_some();
+        let fault = native.state().gc2_consensus_fault_receipt(profile.id()).map_err(local)?;
+        let stopped = fault.is_some();
         native.state().check_selected_gc2_credit_coverage_v1(profile, &observed).map_err(local)?;
         let market_stop = self.market_stop_record_v1(profile, old.and_then(|row| row.confirmed_head()), previous.daa_score, confirmed, native.state())
             .map_err(local)?;
         let path=self.ledger_chain_path_v1(previous_tip,tip)?;
         // Check the actual chosen parent while history reads are still
         // possible. A failed local check never changes the selected branch.
-        let veto = adoption.writer_veto(self, &self.native_redemption_params_v33, sidecar, native.state(), stopped, || {
+        let veto = adoption.writer_veto(self, &self.native_redemption_params_v33, sidecar, native.state(), fault, || {
             // Only the preceding durable publication under this virtual
             // read guard may supply receipts for the writer check.
             old.filter(|row| row.ledger_tip == previous_tip && self.lkg_virtual_state.load_gc2_versioned().2 == old)

@@ -6,6 +6,10 @@ use sha2::{Digest, Sha256};
 use std::io::Seek;
 
 pub(super) mod conflict;
+mod fault;
+#[cfg(test)]
+pub(super) use fault::fault_fixture;
+pub(super) use fault::{FAULT, check_fault};
 
 pub(super) const INTENT: &str = "pending-v1-";
 pub(super) const DATA: &str = "staging-v1-";
@@ -15,7 +19,7 @@ pub(super) fn incomplete(name: &str) -> bool {
 }
 
 // A direct distribution update must not strand a stopped VERIFIED
-// reader whose only incident is a notice or custody loss. This opens
+// reader whose only incident is a notice, custody loss or selected fault. This opens
 // no authority: the full original and any intent still require replay.
 pub(super) fn retained_incident(dir: &Path, prior: super::ManifestV1) -> io::Result<bool> {
     for entry in fs::read_dir(dir)? {
@@ -23,7 +27,7 @@ pub(super) fn retained_incident(dir: &Path, prior: super::ManifestV1) -> io::Res
         let label = entry.file_name();
         let Some(label) = label.to_str() else { continue };
         let name = label.strip_prefix(INTENT).unwrap_or(label);
-        if !(name == "lost-custody-v1" || name.starts_with("notice-"))
+        if !(name == "lost-custody-v1" || name.starts_with("notice-") || name.starts_with(FAULT))
             || !super::review::valid_cause(name)
             || !entry.file_type()?.is_file()
         {
@@ -46,6 +50,10 @@ pub(super) fn retained_incident(dir: &Path, prior: super::ManifestV1) -> io::Res
                 // resolution. The stopped worker may seek a matching copy.
                 digest != [0; 32]
             }
+        } else if name.starts_with(FAULT) {
+            let mut raw = Vec::new();
+            (&file).take(4097).read_to_end(&mut raw)?;
+            check_fault(prior, name, &raw).is_ok()
         } else if name == "lost-custody-v1" {
             super::read(&path)? == prior
         } else {
@@ -332,7 +340,10 @@ impl Guard {
 
     pub(super) fn resume_incident(&self, reason: &str, mut source: &File, pieces: &[&[u8]]) -> io::Result<()> {
         if !self.is_held()
-            || !(reason.starts_with("notice-") || reason.starts_with("conflicting-manifest-") || reason == "lost-custody-v1")
+            || !(reason.starts_with("notice-")
+                || reason.starts_with("conflicting-manifest-")
+                || reason.starts_with(FAULT)
+                || reason == "lost-custody-v1")
         {
             return Err(invalid("not an interrupted local incident"));
         }

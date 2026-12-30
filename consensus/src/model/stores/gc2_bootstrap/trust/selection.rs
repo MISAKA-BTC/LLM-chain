@@ -9,7 +9,7 @@ use crate::{
     },
     pipeline::virtual_processor::VirtualStateProcessor,
 };
-use kaspa_consensus_core::palw_state_v2::PalwChainStateV2;
+use kaspa_consensus_core::palw_state_v2::{Gc2FaultReceipt, PalwChainStateV2};
 use std::sync::{Arc, OnceLock, Weak};
 
 // Keep the allocation identity and verified payment history,
@@ -65,7 +65,7 @@ impl<T> Owner<T> {
 #[must_use]
 pub(crate) struct Veto<'a> {
     owner: &'a Guard,
-    fault: bool,
+    fault: Option<Gc2FaultReceipt>,
     reason: io::Error,
 }
 
@@ -74,10 +74,10 @@ impl Veto<'_> {
     // can still be dropped. Do not wait for signers under virtual locks.
     pub(crate) fn withdraw(self) -> io::Error {
         self.owner.withdraw_writer();
-        if self.fault {
-            // The native fault receipt is retained by the selected ledger.
-            // Keep the existing custody marker stopped across a later reorg.
-            if let Err(error) = self.owner.mark_stopped() {
+        if let Some(receipt) = self.fault {
+            // A later selection can remove the native row. Retain this
+            // observation independently of any earlier distribution stop.
+            if let Err(error) = self.owner.mark_stopped().and_then(|()| self.owner.record_selected_fault(receipt)) {
                 self.owner.custody_loss.store(true, Ordering::Release);
                 return error;
             }
@@ -89,11 +89,12 @@ impl Veto<'_> {
 }
 
 impl Guard {
-    pub(super) fn veto(&self, fault: bool, check: impl FnOnce() -> io::Result<()>) -> Option<Veto<'_>> {
-        if !self.published.load(Ordering::Acquire) || (self.is_held() && !fault) {
+    pub(super) fn veto(&self, fault: Option<Gc2FaultReceipt>, check: impl FnOnce() -> io::Result<()>) -> Option<Veto<'_>> {
+        if !self.published.load(Ordering::Acquire) || (self.is_held() && fault.is_none()) {
             return None;
         }
-        let reason = if fault { unavailable("selected consensus fault suspends issuer publication") } else { check().err()? };
+        let reason =
+            if fault.is_some() { unavailable("selected consensus fault suspends issuer publication") } else { check().err()? };
         Some(Veto { owner: self, fault, reason })
     }
 }
@@ -105,7 +106,7 @@ impl VerifiedBootstrapV1 {
         params: &Params,
         row: Gc2VirtualSidecarV2,
         state: &PalwChainStateV2,
-        fault: bool,
+        fault: Option<Gc2FaultReceipt>,
         previous: impl FnOnce() -> Option<Gc2VirtualPublication>,
         accepted: impl Fn(Hash64, Hash64) -> io::Result<bool>,
     ) -> Option<Veto<'_>> {
@@ -179,7 +180,7 @@ fn a_selection_hold_survives_idle_without_inventing_a_custody_loss_or_reissuing_
         if publication {
             assert!(q.publish_writer(|| Err(io::ErrorKind::StorageFull.into())).is_err());
         } else {
-            drop(q.veto(false, || Err(io::ErrorKind::WouldBlock.into())).unwrap().withdraw());
+            drop(q.veto(None, || Err(io::ErrorKind::WouldBlock.into())).unwrap().withdraw());
         }
         reader.try_lock_shared().unwrap();
         for _ in 0..2 {
@@ -219,7 +220,7 @@ fn a_withdrawn_writer_still_retains_real_conflicts_and_detects_replaced_original
         let q = local(&active);
         q.seal(true).unwrap();
         q.publish_companion().unwrap();
-        drop(q.veto(false, || Err(io::ErrorKind::WouldBlock.into())).unwrap().withdraw());
+        drop(q.veto(None, || Err(io::ErrorKind::WouldBlock.into())).unwrap().withdraw());
         if cause == "conflict" {
             let rejected = ManifestV1 { expires_ms: q.manifest.expires_ms + 1, ..q.manifest };
             q.stop_conflict(q.manifest, rejected).unwrap();
@@ -252,7 +253,7 @@ fn selection_withdrawal_during_the_final_custody_read_cannot_grant_a_native_perm
     let guard = local(d.path());
     guard.seal(true).unwrap();
     guard.publish_companion().unwrap();
-    let veto = guard.veto(false, || Err(io::ErrorKind::WouldBlock.into())).unwrap();
+    let veto = guard.veto(None, || Err(io::ErrorKind::WouldBlock.into())).unwrap();
     std::thread::scope(|scope| {
         // Pause publication inspection after the signature lock is taken.
         // The commit sets the hold before it waits for this same gate.
@@ -282,7 +283,7 @@ fn first_notice_after_a_selection_hold_stops_the_marker_before_reserving_evidenc
     let guard = local(d.path());
     guard.seal(true).unwrap();
     guard.publish_companion().unwrap();
-    drop(guard.veto(false, || Err(io::ErrorKind::WouldBlock.into())).unwrap().withdraw());
+    drop(guard.veto(None, || Err(io::ErrorKind::WouldBlock.into())).unwrap().withdraw());
     assert!(guard.evidence.join(HEALTHY).is_file());
     let admission = guard.incident_inventory(Inventory::Notice).unwrap();
     assert!(!guard.evidence.join(HEALTHY).exists());
@@ -305,13 +306,14 @@ fn a_selected_consensus_fault_withdraws_the_ordinary_issuer_and_keeps_the_marker
     let d = kaspa_database::utils::get_kaspa_tempdir();
     let root = d.path().canonicalize().unwrap();
     let q = local(&root);
-    assert!(q.veto(true, || panic!()).is_none());
+    let fault = super::persistence::fault_fixture(q.manifest, 64);
+    assert!(q.veto(Some(fault), || panic!()).is_none());
     q.seal(true).unwrap();
     q.publish_companion().unwrap();
     let reader = File::open(root.join(companion::OWNER)).unwrap();
     assert!(reader.try_lock_shared().is_err());
-    assert!(q.veto(false, || Ok(())).is_none());
-    let rejected = q.veto(true, || panic!()).unwrap();
+    assert!(q.veto(None, || Ok(())).is_none());
+    let rejected = q.veto(Some(fault), || panic!()).unwrap();
     assert!(reader.try_lock_shared().is_err());
     drop(rejected.withdraw());
     reader.try_lock_shared().unwrap();

@@ -23,6 +23,7 @@ struct Remaining {
     admissible: bool,
     expired: bool,
     custody: bool,
+    consensus_fault: bool,
     missing_conflict: bool,
     conflict_pairs: usize,
 }
@@ -53,6 +54,7 @@ impl Remaining {
     fn local(&mut self, cause: LocalCause) {
         match cause {
             LocalCause::LostCustody => self.custody = true,
+            LocalCause::ConsensusFault => self.consensus_fault = true,
             LocalCause::LegacyConflict => self.missing_conflict = true,
             LocalCause::ConflictPair => self.conflict_pairs += 1,
         }
@@ -68,11 +70,14 @@ impl Remaining {
             && !self.admissible
             && !self.expired
             && !self.custody
+            && !self.consensus_fault
             && !self.missing_conflict
     }
 
     pub(super) fn reason(self, count: usize) -> Progress {
-        if self.credited {
+        if self.consensus_fault {
+            Progress::ConsensusFault
+        } else if self.credited {
             Progress::StillCredited
         } else if self.admissible {
             Progress::StillAdmissible
@@ -131,6 +136,7 @@ impl<'a> Assessment<'a> {
             remaining.admissible |= result.admissible;
             remaining.expired |= result.expired;
             remaining.custody |= result.custody;
+            remaining.consensus_fault |= result.consensus_fault;
             remaining.missing_conflict |= result.missing_conflict;
             // One successfully superseded pair cannot clear two originals.
             if result.resolved(1) {
@@ -219,7 +225,7 @@ fn complete_local(guard: &Guard, item: &Cause<'_>, path: &Path) -> io::Result<()
     super::super::mounted::same(&source, path)?;
     let bytes = item.original.check(path)?;
     match check_local_cause(guard.manifest, item.name, &bytes)? {
-        LocalCause::ConflictPair | LocalCause::LostCustody => (),
+        LocalCause::ConflictPair | LocalCause::LostCustody | LocalCause::ConsensusFault => (),
         LocalCause::LegacyConflict => return Err(invalid("incomplete legacy conflict")),
     }
     super::super::mounted::same(&source, path)?;
@@ -407,6 +413,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn independently_replaced_distribution_does_not_clear_a_selected_fault_after_reorg() {
+        use super::super::super::{
+            persistence::{FAULT, fault_fixture},
+            tests::local,
+        };
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let old = local(dir.path()).manifest;
+        let other = ManifestV1 { expires_ms: old.expires_ms + 1, ..old };
+        let fault = fault_fixture(old, 73);
+        let bytes = borsh::to_vec(&(old, fault)).unwrap();
+        let name = format!("{FAULT}{}", fault.accepting_block());
+        let pair = format!("conflicting-manifest-{}", other.digest().unwrap());
+        let pin = Original { sha256: "fixture", bytes: 1 };
+        let causes = [Cause { name: &pair, original: pin }, Cause { name: &name, original: pin }];
+        let cut = Publication { tip: Hash64::from_u64_word(74), generation: 3, import_epoch: 4 };
+        let assess = |items| {
+            Assessment::examine(cut, items, |item, result| {
+                let raw = if item.name == name.as_str() { bytes.clone() } else { borsh::to_vec(&(old, other))? };
+                result.local(check_local_cause(old, item.name, &raw)?);
+                Ok(())
+            })
+            .unwrap()
+            .conclude(items, cut)
+            .unwrap()
+        };
+        assert_eq!(assess(&causes[..1]), (true, Progress::IssuerSwitch));
+        assert_eq!(assess(&causes), (false, Progress::ConsensusFault));
+        assert!(check_local_cause(other, &name, &bytes).is_err());
+        assert!(check_local_cause(old, &format!("{FAULT}{}", cut.tip), &bytes).is_err());
+        let changed =
+            ManifestV1 { roots: kaspa_consensus_core::pq_accounts::trust_anchor::Roots { policy: cut.tip, ..old.roots }, ..old };
+        assert!(check_local_cause(changed, &name, &borsh::to_vec(&(changed, fault)).unwrap()).is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn cold_save_finishes_only_the_pinned_conflict_pair_with_its_original_intent() {
@@ -512,6 +553,7 @@ mod tests {
             Remaining { expired: true, ..Remaining::default() },
             Remaining { custody: true, ..Remaining::default() },
             Remaining { missing_conflict: true, ..Remaining::default() },
+            Remaining { consensus_fault: true, ..Remaining::default() },
         ] {
             assert!(!Remaining { conflict_pairs: 2, ..r }.resolved(2));
         }

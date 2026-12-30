@@ -1363,15 +1363,15 @@ fn a_committed_selection_veto_releases_the_recovered_companion_lease_and_never_r
     let reader = File::open(watch.path()).unwrap();
     // Abandoned preparation is not publication. Both original writer
     // classes remain live until the selected view is actually committed.
-    drop(q.veto(false, || Err(io::ErrorKind::WouldBlock.into())));
+    drop(q.veto(None, || Err(io::ErrorKind::WouldBlock.into())));
     assert!(reader.try_lock_shared().is_err());
     let in_flight = q.permit().unwrap();
-    let veto = q.veto(false, || Err(io::ErrorKind::WouldBlock.into())).unwrap();
+    let veto = q.veto(None, || Err(io::ErrorKind::WouldBlock.into())).unwrap();
     assert_eq!(veto.withdraw().kind(), io::ErrorKind::WouldBlock);
     reader.try_lock_shared().unwrap();
     drop(in_flight);
     assert!(q.permit().is_err());
-    assert!(q.veto(false, || panic!("a new selection cannot reissue the lease")).is_none());
+    assert!(q.veto(None, || panic!("a new selection cannot reissue the lease")).is_none());
     assert!(q.publish_checked_companion(|| Ok(())).is_err());
     // A read failure alone is neither lost custody nor a consensus fault.
     assert_eq!(q.observe_idle().unwrap().0, super::idle::Observation::Held);
@@ -1379,6 +1379,8 @@ fn a_committed_selection_veto_releases_the_recovered_companion_lease_and_never_r
     assert!(current.join(HEALTHY).exists());
     assert!(!current.join("lost-custody-v1").exists());
     // A later proven fault still has to persist its stop before restart.
-    drop(q.veto(true, || panic!()).unwrap().withdraw());
+    let fault = super::persistence::fault_fixture(q.manifest, 62);
+    drop(q.veto(Some(fault), || panic!()).unwrap().withdraw());
+    assert!(current.join(format!("{}{}", super::persistence::FAULT, fault.accepting_block())).is_file());
     assert!(q.same_marker(&current.join("stopped-v1")).unwrap());
 }
