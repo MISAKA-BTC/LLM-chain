@@ -178,8 +178,8 @@ impl<'a> Opening<'a> {
         cut: Publication,
         params: &Params,
         reader: Reader<'_>,
-    ) -> io::Result<(Inherited<'a>, Hash64)> {
-        let (_, _, _, prior_root) = self.read_anchors(guard, target, approved, cut, params, reader)?;
+    ) -> io::Result<(Inherited<'a>, Hash64, u64)> {
+        let (_, _, authenticated, prior_root) = self.read_anchors(guard, target, approved, cut, params, reader)?;
         guard.reviewing(Progress::PaidCommitment);
         let _ = self.require_verifier()?;
         guard.reviewing(Progress::Payments);
@@ -190,7 +190,7 @@ impl<'a> Opening<'a> {
             |edge| selected_edge(cut, edge, reader).map(drop),
             |block| reader.ancestor(block, cut.tip),
         )?;
-        Ok((prefix, prior_root))
+        Ok((prefix, prior_root, authenticated))
     }
 
     pub(in super::super) fn replay(

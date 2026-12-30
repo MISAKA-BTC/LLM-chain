@@ -55,6 +55,15 @@ fn time(props: &Properties, name: &[u8]) -> io::Result<u64> {
         .ok_or_else(|| invalid("missing retained recovery clock"))
 }
 
+// An interrupted or completed transfer must have been valid at the
+// recorded UTC, even if the target would be fresh now. A historical cut
+// cannot grant a new window. Ordinary successors keep their own window.
+pub(super) fn committed_time(props: &Properties, head: ManifestV1, original_end_ms: u64) -> io::Result<u64> {
+    let observed = time(props, OBSERVED)?;
+    head.bootstrap_until(time(props, PROTECTED)?, observed, observed, original_end_ms)?;
+    Ok(observed)
+}
+
 fn retire(props: &mut Properties, generation: u64) -> io::Result<()> {
     let name = key(generation);
     let head = successor::head(props)?;
@@ -210,6 +219,9 @@ impl Guard {
             return Err(invalid("recovered owner has another custody path"));
         }
         let input = active.old.review.as_ref().ok_or_else(|| invalid("missing prior recovery record"))?;
+        let head = successor::head(props)?;
+        let original_end = if head == active.target { active.original_end_ms } else { u64::MAX };
+        committed_time(props, head, original_end)?;
         active.verify_chain(self, props, input)?;
         self.verify_local_issuer(props, self.manifest)?;
         active.verify_originals(&self.evidence)?;
@@ -233,6 +245,34 @@ mod tests {
         props.insert(trust::key(head.generation), raw);
         props.insert(OBSERVED.to_vec(), observed.to_le_bytes().to_vec());
         props.insert(PROTECTED.to_vec(), 9u64.to_le_bytes().to_vec());
+    }
+
+    #[test]
+    fn recovered_head_must_have_been_fresh_at_its_saved_observation() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let target = next(local(dir.path()).manifest);
+        let mut props = Properties::new();
+        let deadline = target.issued_ms + 2;
+        for (observed, accepted) in [
+            (target.issued_ms - 1, false),
+            (target.issued_ms, true),
+            (deadline - 1, true),
+            (deadline, false),
+            (target.expires_ms, false),
+        ] {
+            set_head(&mut props, target, observed);
+            assert_eq!(committed_time(&props, target, deadline).is_ok(), accepted);
+        }
+        set_head(&mut props, target, target.issued_ms);
+        for protected in [0u64, target.issued_ms + 1] {
+            props.insert(PROTECTED.to_vec(), protected.to_le_bytes().to_vec());
+            assert!(committed_time(&props, target, deadline).is_err());
+        }
+        let later = next(target);
+        set_head(&mut props, later, deadline);
+        assert_eq!(committed_time(&props, later, u64::MAX).unwrap(), deadline);
+        props.remove(OBSERVED);
+        assert!(committed_time(&props, later, u64::MAX).is_err());
     }
 
     #[test]
@@ -387,15 +427,15 @@ mod tests {
             current.history[0].verify_link(stopped, &view, &old_request).unwrap();
         };
         verify(&current);
-        interrupted::check_pending(&request, c, d, &updated, &active, &active, 14).unwrap();
+        interrupted::check_pending(&request, c, d, &updated, &active, &active, d.expires_ms, 14).unwrap();
         let moved = second_dir.join("original");
         fs::rename(&active, &moved).unwrap();
         let mut stopped = local(&moved);
         stopped.manifest = c;
         verify(&stopped);
-        interrupted::check_pending(&request, c, d, &updated, &moved, &active, 14).unwrap();
+        interrupted::check_pending(&request, c, d, &updated, &moved, &active, d.expires_ms, 14).unwrap();
         install(&active, &second_dir, &staged, true, |original| {
-            interrupted::check_pending(&request, c, d, &updated, original, &active, 14)
+            interrupted::check_pending(&request, c, d, &updated, original, &active, d.expires_ms, 14)
         })
         .unwrap();
         verify(&stopped);

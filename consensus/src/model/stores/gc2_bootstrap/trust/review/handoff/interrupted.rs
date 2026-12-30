@@ -74,6 +74,7 @@ pub(super) fn check_pending(
     props: &Properties,
     old: &Path,
     destination: &Path,
+    original_end_ms: u64,
     now: u64,
 ) -> io::Result<()> {
     let archive = request.destination(destination)?;
@@ -93,15 +94,13 @@ pub(super) fn check_pending(
         return Err(invalid("unrecognized custody archive entry"));
     }
     check_staged(&staged, target)?;
-    let time = |key: &[u8]| props.get(key).and_then(|v| v.as_slice().try_into().ok()).map(u64::from_le_bytes);
     if !fs::symlink_metadata(old.join("stopped-v1"))?.is_file()
         || read(&old.join(companion::OWNER))? != from
         || target.transition(Some(&from))? != Decision::Update
         || trust::custody_entry(props)?.1 != destination.as_os_str().as_encoded_bytes()
         || props.get(HEAD) != Some(&borsh::to_vec(&target)?)
         || props.get(HANDOFF) != Some(&receipt(request, from, target, props, old, &staged)?)
-        || time(OBSERVED).is_none_or(|t| t == 0 || t > now)
-        || time(PROTECTED).is_none_or(|t| t == 0 || t > target.issued_ms)
+        || history::committed_time(props, target, original_end_ms)? > now
     {
         return Err(invalid("interrupted custody does not match the committed handoff"));
     }
@@ -140,6 +139,7 @@ impl Guard {
             props,
             &self.evidence,
             self.interrupted_destination.as_deref().unwrap_or(&self.evidence),
+            approved.original_end_ms,
             crate::model::stores::gc2_bootstrap::freshness::now_ms()?,
         )?;
         self.verify_local_issuer(props, self.manifest)?;
@@ -195,11 +195,19 @@ fn committed_handoff_can_resume_on_either_side_of_archival_without_replacing_a_n
             destination.clone()
         };
         assert_eq!(inventory.interrupted_reader().unwrap().map(|v| v.evidence), moved.then_some(old.clone()));
-        let check = |p: &Properties| check_pending(&request, from, target, p, &old, &destination, 12);
+        let check = |p: &Properties| check_pending(&request, from, target, p, &old, &destination, target.expires_ms, 12);
         assert!(check(&props).is_err());
         props.insert(HANDOFF.to_vec(), record);
         check(&props).unwrap();
-        for (key, value) in [(OBSERVED, 13u64.to_le_bytes().to_vec()), (VERIFIED, vec![0]), (HEAD, borsh::to_vec(&from).unwrap())] {
+        // A valid current time is not a substitute for a valid commit.
+        assert!(check_pending(&request, from, target, &props, &old, &destination, 11, 12).is_err());
+        for (key, value) in [
+            (OBSERVED, 9u64.to_le_bytes().to_vec()),
+            (OBSERVED, 13u64.to_le_bytes().to_vec()),
+            (PROTECTED, 11u64.to_le_bytes().to_vec()),
+            (VERIFIED, vec![0]),
+            (HEAD, borsh::to_vec(&from).unwrap()),
+        ] {
             let mut other = props.clone();
             other.insert(key.to_vec(), value);
             assert!(check(&other).is_err());
@@ -211,7 +219,7 @@ fn committed_handoff_can_resume_on_either_side_of_archival_without_replacing_a_n
             fs::remove_dir(&destination).unwrap();
         }
         install(&destination, &archive, &staged, moved, |original| {
-            check_pending(&request, from, target, &props, original, &destination, 12)
+            check_pending(&request, from, target, &props, original, &destination, target.expires_ms, 12)
         })
         .unwrap();
         assert_eq!(read(&archive.join("original").join(companion::OWNER)).unwrap(), from);

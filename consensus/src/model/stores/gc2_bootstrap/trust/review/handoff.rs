@@ -277,6 +277,19 @@ pub(crate) fn recovering(params: &Params) -> io::Result<bool> {
 }
 
 impl Guard {
+    // The clock loaded from management may look plausible without
+    // matching the exact selected header. A later ordinary successor
+    // has its own protected clock, independent of this retired origin.
+    fn confirm_recovered_time(&self, target: ManifestV1, authenticated: u64) -> io::Result<()> {
+        if self.manifest == target {
+            let clock = self.clock.lock().map_err(|_| trust::unavailable("recovery clock unavailable"))?;
+            if authenticated == 0 || clock.authenticated != Some(authenticated) {
+                return Err(invalid("selected recovery header differs from the protected issuer clock"));
+            }
+        }
+        Ok(())
+    }
+
     // A new independently approved cut cannot forget a lock or a paid
     // receipt inherited from a prior protected anchor. A newer publication
     // may include additional payments, including settlement of pending rows.
@@ -303,20 +316,25 @@ impl Guard {
             rows.extend([Selected(opening.prior_external, old.manifest.block), Selected(opening.corrected_external, target.block)]);
             // Keep the archived approval across reorgs, but never present
             // an orphaned export to the selected verifier as a live tip.
-            let prior_root = if export.block == cut.tip || reader.ancestor(export.block, cut.tip)? {
+            let (prior_root, authenticated) = if export.block == cut.tip || reader.ancestor(export.block, cut.tip)? {
                 let replay = opening.replay(old, target, approved, &export, cut, params, reader)?;
+                let clock = replay.authenticated;
                 let root = replay.prior_root;
                 replay.verify(publication(reader)?)?;
                 if let Some((_, external)) = opening.exported_external {
                     rows.push(Selected(external, export.block));
                 }
-                root
+                (root, clock)
             } else {
-                let (prefix, root) = opening.replay_protected_prefix(old, target, approved, export.block, cut, params, reader)?;
+                let (prefix, root, clock) =
+                    opening.replay_protected_prefix(old, target, approved, export.block, cut, params, reader)?;
                 rows.push(prefix);
                 confirm_publication(cut, publication(reader)?)?;
-                root
+                (root, clock)
             };
+            if self.archived.is_some() {
+                self.confirm_recovered_time(target, authenticated)?;
+            }
             settlements.bind_replay(opening.points(old.manifest, target, roots, export.daa)?, prior_root, opening.payments)?;
             archive.confirm()?;
         }
@@ -709,6 +727,22 @@ mod tests {
             paid: Hash64::from_u64_word(51),
             adopt: None,
         }
+    }
+
+    #[test]
+    fn payment_replay_requires_the_current_recovered_header_time_without_reusing_a_retired_clock() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let mut owner = local(dir.path());
+        let target = owner.manifest;
+        assert!(owner.confirm_recovered_time(target, 9).is_err());
+        owner.clock.lock().unwrap().authenticated = Some(9);
+        owner.confirm_recovered_time(target, 9).unwrap();
+        assert!(owner.confirm_recovered_time(target, 8).is_err());
+        assert_eq!(owner.clock.lock().unwrap().authenticated, Some(9));
+        owner.manifest = ManifestV1 { generation: target.generation + 1, previous: target.digest().unwrap(), ..target };
+        owner.clock.lock().unwrap().authenticated = Some(10);
+        owner.confirm_recovered_time(target, 9).unwrap();
+        assert_eq!(owner.clock.lock().unwrap().authenticated, Some(10));
     }
 
     #[test]
