@@ -52,13 +52,13 @@ impl<'a> Opening<'a> {
         read: impl FnMut(&Edge<'a>) -> io::Result<()>,
         selected: impl FnMut(Hash64) -> io::Result<bool>,
     ) -> io::Result<Inherited<'a>> {
-        let end = self.recompute(old, target, export)?;
+        let required = self.recompute(old, target, export)?;
+        let end = selected_prefix(self.payments, required, selected)?;
         let prefix = &self.payments[..end];
         let last = prefix.last().map_or(target.block, |edge| edge.block);
         check(old.block, last, prefix, read)?;
         let installed = self.corrected_external.installed(target.block, export, self.exported_external)?;
-        let selected = installed.selected_locks(self.payments, end, selected)?;
-        Ok(Inherited::Displaced { rows: installed, selected })
+        Ok(Inherited::Displaced { rows: installed, selected: installed.selected_locks(prefix) })
     }
 
     // Two exports of the same corrected release can diverge above the
@@ -279,6 +279,27 @@ pub(super) fn check<'a>(
         return Err(invalid("independent paid history does not reach the recovery point"));
     }
     Ok(())
+}
+
+// The caller has already established that the export tip is detached.
+// Mandatory receipts give a lower bound, not the end of shared history.
+// Search the authenticated direct path even if no pending lock names an
+// intermediate block. Each returned edge is then replayed on the live cut.
+fn selected_prefix(path: &[Edge<'_>], required: usize, mut selected: impl FnMut(Hash64) -> io::Result<bool>) -> io::Result<usize> {
+    if required >= path.len() {
+        return Err(super::super::unavailable("detached recovery export contains a mandatory payment point"));
+    }
+    let mut start = required;
+    let mut end = path.len() - 1;
+    while start < end {
+        let mid = start + (end - start) / 2;
+        if selected(path[mid].block)? {
+            start = mid + 1;
+        } else {
+            end = mid;
+        }
+    }
+    Ok(start)
 }
 
 fn anchor_boundary(prior: Hash64, anchor: Hash64, rows: &[Edge<'_>]) -> io::Result<usize> {
@@ -525,39 +546,14 @@ impl<'a> External<'a> {
         Ok(required)
     }
 
-    // The common chain can continue beyond the last mandatory payment.
-    // Locate only blocks which introduced outstanding locks. The retained
-    // direct path was checked above, so the selected positions form a prefix.
-    fn selected_locks(
-        self,
-        path: &[Edge<'_>],
-        required: usize,
-        mut selected: impl FnMut(Hash64) -> io::Result<bool>,
-    ) -> io::Result<BTreeSet<Hash64>> {
+    fn selected_locks(self, prefix: &[Edge<'_>]) -> BTreeSet<Hash64> {
         let pending: BTreeSet<_> = self
             .locks
             .iter()
             .map(|row| row.block)
             .chain(self.payouts.iter().filter(|row| row.paid.is_none()).map(|row| row.block))
             .collect();
-        let mut blocks = Vec::new();
-        blocks.try_reserve_exact(pending.len()).map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-        for (i, edge) in path.iter().enumerate() {
-            if pending.contains(&edge.block) {
-                blocks.push((i, edge.block));
-            }
-        }
-        let mut start = blocks.partition_point(|(i, _)| *i < required);
-        let mut end = blocks.len();
-        while start < end {
-            let mid = start + (end - start) / 2;
-            if selected(blocks[mid].1)? {
-                start = mid + 1;
-            } else {
-                end = mid;
-            }
-        }
-        Ok(blocks[..start].iter().map(|(_, block)| *block).collect())
+        prefix.iter().filter_map(|edge| pending.contains(&edge.block).then_some(edge.block)).collect()
     }
 
     pub(super) fn inherited(self, state: &PalwChainStateV2) -> io::Result<()> {
@@ -779,15 +775,15 @@ fn displaced_export_keeps_pending_locks_only_on_the_replayed_prefix_and_allows_l
     ];
     let later = [v2::LockRow { block: h(12), ..lock }, v2::LockRow { block: h(13), ..lock }];
     let mixed = External { locks: &[legacy], payouts: &later };
-    let kept = mixed
-        .selected_locks(&edges, 1, |block| {
-            assert_ne!(block, lock.block);
-            Ok(block == h(12))
-        })
-        .unwrap();
-    assert_eq!(kept, BTreeSet::from([lock.block, h(12)]));
-    assert!(mixed.selected_locks(&edges, 1, |_| Err(io::ErrorKind::WouldBlock.into())).is_err());
-    assert_eq!(rows.selected_locks(&edges, 1, |_| panic!()).unwrap(), BTreeSet::from([lock.block]));
+    let end = selected_prefix(&edges, 1, |block| {
+        assert_eq!(block, h(12));
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(mixed.selected_locks(&edges[..end]), BTreeSet::from([lock.block, h(12)]));
+    assert!(selected_prefix(&edges, 1, |_| Err(io::ErrorKind::WouldBlock.into())).is_err());
+    assert_eq!(rows.selected_locks(&edges[..end]), BTreeSet::from([lock.block]));
+    assert!(selected_prefix(&edges, edges.len(), |_| panic!()).is_err());
     let selected = BTreeSet::from([lock.block]);
     let check = |v1, v2| check_selected_locks(rows, &selected, |_| Ok(v1), |_| Ok(v2));
     assert!(check(None, Some(lock)).is_err());
@@ -956,7 +952,7 @@ fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_r
                 assert_eq!(edge.block, target.block);
                 Ok(())
             },
-            |_| panic!(),
+            |_| Ok(false),
         )
         .unwrap();
     unspent.inherited(&PalwChainStateV2::genesis()).unwrap();

@@ -154,8 +154,8 @@ impl<'a> Opening<'a> {
     }
 
     // A reorg above a confirmed origin can displace the later export.
-    // Replay through the last additional paid block, not the orphaned
-    // export. The native edge reader checks ancestry, the original body,
+    // Replay all common blocks, including any native payments after the
+    // last external receipt. The edge reader checks ancestry, the body,
     // exact delta, ordered drain and consensus faults on each parent.
     pub(in super::super) fn replay_protected_prefix(
         self,
@@ -316,6 +316,78 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
     let mut no_verifier = observed();
     no_verifier.opening.verifier = None;
     assert_eq!(no_verifier.verify(cut).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}
+
+#[cfg(test)]
+#[test]
+fn detached_export_replays_shared_native_drains_and_empty_edges_without_external_locks() {
+    use super::super::super::tests::local;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let old = local(dir.path()).manifest;
+    let h = Hash64::from_u64_word;
+    let target = ManifestV1 { generation: 2, previous: old.digest().unwrap(), block: h(3), ..old };
+    let cut = Publication { tip: h(9), generation: 5, import_epoch: 6 };
+    let drain = [(h(7), PalwPayoutV2 { payload: h(8), amount: 9 })];
+    let edges = [
+        Edge { parent: old.block, block: target.block, coinbase: h(10), drain: &[] },
+        Edge { parent: target.block, block: h(4), coinbase: h(11), drain: &drain },
+        Edge { parent: h(4), block: h(5), coinbase: h(12), drain: &[] },
+        Edge { parent: h(5), block: h(6), coinbase: h(13), drain: &drain },
+        Edge { parent: h(6), block: h(7), coinbase: h(14), drain: &[] },
+    ];
+    let empty = External { locks: &[], payouts: &[] };
+    let opening = Opening {
+        key: Binding {
+            old: old.digest().unwrap(),
+            corrected: target.digest().unwrap(),
+            record_sha256: "review",
+            generation_sha256: "export",
+            commitment: h(20),
+        },
+        verifier: Some(|_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(20))),
+        payments: &edges,
+        prior_external: empty,
+        corrected_external: empty,
+        exported_external: Some((h(7), empty)),
+    };
+    let replay = |changed| {
+        let mut visited = Vec::new();
+        opening.displaced(
+            old,
+            target,
+            h(7),
+            |edge| {
+                read_edge(cut, edge, |tip, block| {
+                    assert_ne!(block, h(6));
+                    assert_ne!(block, h(7));
+                    visited.push(block);
+                    let mut row = Gc2ReviewedPaymentEdgeV3 {
+                        tip,
+                        generation: cut.generation,
+                        parent: edge.parent,
+                        block,
+                        coinbase: edge.coinbase,
+                        drain: edge.drain.to_vec(),
+                    };
+                    if block == changed {
+                        if block == h(4) {
+                            row.drain.clear();
+                        } else {
+                            row.coinbase = h(40);
+                        }
+                    }
+                    Ok(row)
+                })
+                .map(drop)
+            },
+            |block| Ok(block == h(4) || block == h(5)),
+        )?;
+        Ok::<_, io::Error>(visited)
+    };
+    assert_eq!(replay(h(99)).unwrap(), [target.block, h(4), h(5)]);
+    for changed in [h(4), h(5)] {
+        assert_eq!(replay(changed).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
 }
 
 #[cfg(test)]
