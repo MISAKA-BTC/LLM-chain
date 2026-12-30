@@ -1712,3 +1712,34 @@ Wallet直接付与、旧Bond残高、native市場、D07のFalconの検証手順�
 ### 統合
 
 LLMarket Rust 27ファイル +988/−268、新規回帰6件と既存回帰の改名・拡張。Studio 3ファイル +38/−1、既存回帰2件を拡張。LLMarket統合先 `e18e8117c3`、Studio `44faee8`、復旧枝 `84193b6da2` と仕様枝を含む仮マージで競合なし。累積の構文確認はLLMarket Rust 879（関数内断片1件含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。構文確認と整形確認は別。既存のcharge_failureの整形差を維持した。[合成API](t13-recovery-closure-api.md)は必要予約額に届かず8件ともプレビューのみ。採用・課金なし。型検査、ビルド、回帰実行、実動検証、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、資金操作、配備、pushなし。
+
+<a id="handoff187"></a>
+## 第187回　J口の役務交代、C口の費用、GC2の保存下限、認可上限とWallet
+
+第186回 LLMarket `db9d58fd61`、Studio `690996f` からの差分。T13新規Genesis。[①の全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds187)。実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。5 RFCの780要件IDと99行の原IDを維持。静的確認だけで判定を引き上げていない。
+
+### R01・02・20〜25・30
+
+- `de65ed8707`。selected_workと保存行の復元で、署名済みJ加入の期限、試行数、作業量、送信量、保管量を同じ原契約で検査する。BindResult後の加入のみCaseの上限も検査。元の選択履歴で加入直前までの消費を引く。後の消費や終了状態を過去の加入に適用しない。回帰 `restored_join_cannot_raise_a_signed_work_limit_even_with_matching_role_and_funding`、`three_signed_handovers_restore_each_personal_lock_in_all_six_same_daa_orders`。同一DAAの全6順序、途中の差分、退任者の既得額とJ拘束、undo・redoを照合。履歴fixtureで、新しい加入権限を与えない。
+- `b0261b68df`。C口の支払前に選択された初回応答と実支出を一度照合し、既払・未払を分類。未提供は応答枠の既存走査で原単価、原資、開示長を検査。終端の未提供再走査と照会の全見積再走査を除去した。集計は再生中だけ保持。通信ヘッダーとjournalの付加分は料金から除外し、通信・保管・作業の予約は従来どおり。記録長と検査関係数は各上限を独立に照合。実UTXO、選択親、原支払位置、SDKの再計算を維持。新規DB、台帳、wire、鍵、署名なし。
+- 回帰 `selected_source_repricing_distinguishes_equal_totals_across_debit_and_reservation`、`reserved_source_price_excludes_each_native_header_and_all_journal_framing`、`equal_service_cost_cannot_exchange_record_and_relation_limits`、既存 `first_source_payment_and_unfilled_reservations_conserve_the_selected_union`。同額の費目入替え、支払済みの重複、未提供留保不足、上限超過を拒否。
+- RFC-0010 §11、RFC-0012 §13。r1の未指定の入場料・記録・関係検査の受取権を推定しない。交代の前任・順番・固定資料を認証する新受付の署名対象、登録済みRと実UTXOの消費、終了・不成功時の全提供者への支払、担保・返金・失権の一括確定は残る。旧契約のまま新受付や支払を許可しない。新しい署名対象の確定を伴う部分は従前見積8〜16人日を維持し、共通化の追加工数と分ける。
+
+### R07・09・10・13・14・26
+
+- `6f976a2bf5`。GC2の資料解放後、Originalと保存下限が一致し、G14・決定・入金が全て後続の場合は最古の保有子の逆差分で親を復元。ID・Blue・DAA・選択時計を検査する。時計欠落は再取得し、矛盾は拒否。下限以前の契約、境界上の決定、親時刻が必要な旧V1は対象外。保管約束や一部の提供だけで保管者別の全期間履行・失権を確定しない。
+- 回帰 `post_custody_boundary_keeps_the_first_receipt_and_decisions_above_the_anchor`、`payment_anchor_reopens_one_committed_parent_and_never_infers_a_missing_clock`。
+
+### R03・04・05・17
+
+- `2f9b5f582c`。履歴設置と再exportで同じ受付内の検証済み原本を照合。再exportの拘束には同じ選択点、Claim、Bond、実行鍵と署名済み原本の一回の借用が必要。再取得や異なる受付では再検証と計上。上限値は維持。回帰 `checked_exports_bind_the_exact_admission_bond_producer_and_signed_envelope`、`unpaired_reexport_shares_the_pledge_fallback_ceiling`、`four_role_history_with_prefix_use_fits_one_payer_and_reselects_after_excess`。旧CALL、SCHEDULEのVSS・苦情・再送・並行公開を含む全搬送元の上限と復元の突合を継続。
+- `553f183a9a`。停止中の配布競合確認・保存再試行を最終復旧審査と排他制御。審査中は日次確認を消費しない。回帰 `stopped_distribution_and_recovery_exclude_each_other_without_consuming_a_busy_daily_check`。独立確認済みの後継による競合解決以外の解除条件、全writerの承認と支払再開は未確認。未採択の解除や公開搬送は許可しない。
+
+### Wallet直接付与と市場
+
+- 仕様 `6261f0c428`。LLMarketの既存 `af8790a505`、`b2b8e6f792`、`595d5e845d` を再利用。原受付とFinalから登録済み受取先を確定し、購入・LP・原資消費と同時にWalletへ付与。売却可能量と過去の配分を区別。回帰 `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`direct_issuance_reports_maturity_before_purchase_and_expiry_without_credit`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell`。旧Bond、ML-DSA-87と独立したD07のFalcon認可に変更なし。
+- Studio `9bd839f`。保有照会と採掘結果の購入判定をWalletPurchaseに集約。CLIの採掘結果ではGC2のmatured、marketFilled、marketExpiredをSDKの購入状態、終端と数量に突合。旧表示の欠落から成熟を推定しない。回帰 position_balance_must_belong_to_the_registered_award_destination_even_after_sale、holdings_publication_counters_are_optional_canonical_decimal_strings。前者に状態違いと失効を追加。
+
+### 統合
+
+LLMarket Rust 23ファイル +803/−258、新規回帰10件と既存回帰の拡張。Studio 2ファイル +51/−18、既存回帰を拡張。LLMarket統合先 `e18e8117c3`、Studio `44faee8`、復旧枝 `84193b6da2` と仕様枝を含む仮マージで競合なし。累積の構文確認はLLMarket Rust 881（関数内断片1件含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。構文確認と整形確認は別。統合版と同じ作業中のAGENTS.mdはコミット対象外。[合成API](t13-recovery-closure-api.md)は必要予約額に届かず8件ともプレビューのみ。採用・課金なし。型検査、ビルド、回帰実行、実動検証、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、資金操作、配備、pushなし。
