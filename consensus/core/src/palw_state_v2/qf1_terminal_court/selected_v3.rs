@@ -32,6 +32,7 @@ mod liability;
 mod origin;
 mod payment;
 mod recovery;
+pub(in crate::palw_state_v2) use recovery::debits::check_recovery_prefix;
 pub(super) mod replay;
 pub(super) mod supply;
 pub(in crate::palw_state_v2) use replay::{check_child, validate_snapshot};

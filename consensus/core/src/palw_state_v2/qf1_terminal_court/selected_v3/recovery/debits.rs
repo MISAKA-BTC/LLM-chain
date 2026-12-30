@@ -8,6 +8,77 @@ use crate::{
     palw_state_v2::bmr1,
 };
 
+/// Called on the forward pre-slash state, including after undoing the bond
+/// on detach. Only look ahead within the supplied prefix. Edges::check
+/// separately requires the complete journal for every first ruling.
+pub(in crate::palw_state_v2) fn check_recovery_prefix(state: &State, rows: &[Entry]) -> Result<(), Error> {
+    use crate::palw_bmr1::duty_pointer;
+    use bmr1::Duty;
+    let [
+        Entry::Bond { key: bond, old: Some(_), new: Some(_) },
+        _,
+        _,
+        _,
+        Entry::ConsumedOffence { key: offence, old: None, new: Some(mark) },
+        Entry::KernelRouteRow { table: TABLE, key: receipt_key, old: None, new: Some(raw) },
+        ..,
+    ] = rows
+    else {
+        return Ok(());
+    };
+    if mark.collected == 0
+        || !matches!(mark.kind, Kind::ExecutorRefuted | Kind::PanelFalseValidV2)
+        || *receipt_key != qf1::recovery_key(*offence)
+        || !protected(state, mark.claim_id)
+    {
+        return Ok(());
+    }
+    const WRONG: Error = Error::DeltaMismatch("GC2CRT03 recovery exceeds its original duty or shared collateral");
+    let r: RecoveryReceipt = borsh::from_slice(raw).map_err(mismatch)?;
+    if r.claim != mark.claim_id || r.funding != *bond || r.principal_debit != mark.collected {
+        return Err(WRONG);
+    }
+    let backing = state.bond(bond).ok_or(WRONG)?;
+    let lot = state.bmr1_lot_checked_v1(*bond, r.lot)?.ok_or(WRONG)?;
+    let source = state.bmr1_source_checked_v1(*bond)?.ok_or(WRONG)?;
+    let available = source.collectible(lot, backing.collateral).map_err(|_| WRONG)?.min(r.cap);
+    if !lot.held || lot.sequence != r.opening_sequence || available < mark.collected {
+        return Err(WRONG);
+    }
+    let route = state.kernel_route.as_ref().ok_or(WRONG)?;
+    let id = (*bond, r.lot);
+    let owner = *route.duty_lot_owners.get(&id).ok_or(WRONG)?;
+    // A P2 position's resource slot is its own pointer, not the Claim's
+    // reservation. The signed position-to-lot link is checked in detail().
+    let (role, pointer) = match (mark.kind, lot.purpose) {
+        (Kind::ExecutorRefuted, Purpose::Mining) => (Duty::Qf1Miner, r.claim),
+        (Kind::PanelFalseValidV2, Purpose::Panel) => (Duty::Qf1Panel, r.claim),
+        (Kind::PanelFalseValidV2, Purpose::GateC) => (Duty::Gc2GateC, owner.1),
+        _ => return Err(WRONG),
+    };
+    let k = (TABLE, role.key(pointer, *bond));
+    let value = route.aux.get(&k).ok_or(WRONG)?;
+    if duty_pointer(&k.1, value).map_err(mismatch)? != (id, owner) {
+        return Err(WRONG);
+    }
+
+    // These five counters are journaled individually and form a lower
+    // bound on committed_at. No scan and no mid-edge use of accuser
+    // indices rebuilt only after replay. Source::collectible is a separate
+    // bound. Adding its reserved amount here would double count.
+    let committed = state
+        .reserved_exposure(bond)
+        .saturating_add(state.registration_exposure(bond))
+        .saturating_add(u128::from(state.tb1_holder_balance(*bond)?))
+        .saturating_add(u128::from(qf1::balance(state, *bond)?))
+        .saturating_add(u128::from(panel::balance(state, *bond)?));
+    let others = committed.saturating_sub(u128::from(lot.remaining));
+    if u128::from(backing.collateral).saturating_sub(others) < u128::from(mark.collected) {
+        return Err(WRONG);
+    }
+    Ok(())
+}
+
 struct Expected {
     claim: Hash64,
     filing: (Hash64, Hash64, u64),
@@ -254,6 +325,82 @@ mod tests {
         let mut edges = Edges::default();
         edges.expect(debit().claim, filing(), vec![c])?;
         edges.check(delta)
+    }
+
+    fn before_slash(rows: &[Entry], duty: bmr1::Duty, pointer: Hash64) -> State {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        let mut state = State::genesis();
+        let r = debit();
+        let mut route = Route::new(palw_kernel_route_policy_v1(r.claim, r.decision), None, Default::default());
+        let selected = Selected {
+            claim: r.claim,
+            reservation: r.evidence,
+            original: Observed { block: r.case, daa: 1, ms: 100 },
+            work: r.evidence_case,
+            g14: None,
+            certificate: None,
+            adverse: None,
+            missed: None,
+            locked: None,
+        };
+        route.aux.insert((TABLE, key(CLAIM, r.claim)), borsh::to_vec(&selected).unwrap());
+        let k = (TABLE, duty.key(pointer, r.funding));
+        let v = borsh::to_vec(&(r.funding, r.lot)).unwrap();
+        route.update_bmr1_indexes(&k, Some(&v)).unwrap();
+        route.aux.insert(k, v);
+        for entry in &rows[1..4] {
+            let Entry::KernelRouteRow { key, old: Some(raw), .. } = entry else { unreachable!() };
+            let k = (TABLE, key.clone());
+            route.update_bmr1_indexes(&k, Some(raw)).unwrap();
+            route.aux.insert(k, raw.clone());
+        }
+        let Entry::Bond { old: Some(old), .. } = &rows[0] else { unreachable!() };
+        state.bonds.insert(r.funding, old.clone());
+        state.kernel_route = Some(route);
+        state
+    }
+
+    #[test]
+    fn recovery_uses_journaled_exposure_at_the_slash_on_redo_and_undo() {
+        use crate::palw_state_v2::{apply_delta_entry, bmr1::Duty};
+        let c = observed(debit()).unwrap();
+        for (purpose, duty, pointer) in [
+            (Purpose::Mining, Duty::Qf1Miner, debit().claim),
+            (Purpose::Panel, Duty::Qf1Panel, debit().claim),
+            (Purpose::GateC, Duty::Gc2GateC, Hash64::from_u64_word(81)),
+        ] {
+            let delta = mixed(c, purpose, 43);
+            let rows = &delta.entries[1..7];
+            let mut state = before_slash(rows, duty, pointer);
+            state.reserved_exposure.insert(c.funding, 30);
+            let other = Entry::RegistrationExposure { key: c.funding, old: None, new: Some(1) };
+            apply_delta_entry(&mut state, &other, false).unwrap();
+            // The source still permits 13. An independent reservation
+            // preceding the debit leaves only 12, even if released later.
+            verify(c, &delta).unwrap();
+            assert!(check_recovery_prefix(&state, rows).is_err());
+            apply_delta_entry(&mut state, &other, true).unwrap();
+            check_recovery_prefix(&state, rows).unwrap();
+            apply_delta_entry(&mut state, &rows[0], false).unwrap();
+            apply_delta_entry(&mut state, &rows[0], true).unwrap();
+            check_recovery_prefix(&state, rows).unwrap();
+            apply_delta_entry(&mut state, &other, false).unwrap();
+            assert!(check_recovery_prefix(&state, rows).is_err());
+        }
+    }
+
+    #[test]
+    fn recovery_requires_the_claim_pointer_only_for_a_complete_registered_debit() {
+        let c = observed(debit()).unwrap();
+        let delta = mixed(c, Purpose::Mining, 43);
+        let rows = &delta.entries[1..7];
+        let mut state = before_slash(rows, bmr1::Duty::Qf1Miner, debit().evidence);
+        for end in 0..rows.len() {
+            check_recovery_prefix(&state, &rows[..end]).unwrap();
+        }
+        assert!(check_recovery_prefix(&state, rows).is_err());
+        state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key(CLAIM, debit().claim)));
+        check_recovery_prefix(&state, rows).unwrap();
     }
 
     #[test]
