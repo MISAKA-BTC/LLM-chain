@@ -538,6 +538,22 @@ pub trait ConsensusApi: Send + Sync {
         Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Unavailable)
     }
 
+    /// One page from the selected Open, independent of Case receipt status.
+    fn palw_assignment_open_page_v2(
+        &self,
+        _parent: crate::Hash64,
+        _generation: u64,
+        _epoch: u64,
+        _assignment: crate::Hash64,
+        _frame: crate::Hash64,
+        _offset: usize,
+    ) -> Result<
+        (u64, crate::palw_positive_source_read_v2::CaseRelayPageV2),
+        crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::UnsupportedSource)
+    }
+
     /// One page of existing originals for an unpaid Case. Operator read only.
     fn palw_positive_source_relay_page_v2(
         &self,

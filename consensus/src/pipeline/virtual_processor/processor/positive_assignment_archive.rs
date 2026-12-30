@@ -824,28 +824,54 @@ impl VirtualStateProcessor {
         a: &AssignmentRow,
         read: impl FnOnce(&AssignmentAdmissionMaterialV2) -> T,
     ) -> Option<T> {
-        let NativeRowBody::AssignmentJournalFrame(frame) =
-            PositiveRowsV2::new(state).read(NativeRowKey::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 }).ok()??.body
-        else {
-            return None;
-        };
-        if frame.header.kind != AssignmentJournalEventKindV2::Open || frame.header.origin != a.origin {
-            return None;
-        }
+        self.with_assignment_open_record_v2(state, a, None, |material, _| read(material)).ok()
+    }
+
+    /// Both the payment preflight and the operator read use frame zero
+    /// of the rooted Assignment. Never use the caller's digest as a DB key.
+    pub(super) fn with_assignment_open_record_v2<T>(
+        &self,
+        state: &PalwChainStateV2,
+        a: &AssignmentRow,
+        page_frame: Option<BlockHash>,
+        read: impl FnOnce(&AssignmentAdmissionMaterialV2, &[u8]) -> T,
+    ) -> Result<T, kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceReadErrorV2> {
         use kaspa_consensus_core::palw_positive_funding_relay_v2::CaseRelayOpenReplayQuoteV2;
-        let limit = CaseRelayOpenReplayQuoteV2::for_payload(frame.header.payload_bytes).ok()?.record_bytes;
-        // Both callers own scratch. Hold the exact additional record pin
-        // through the callback. Failure is local unavailability in both.
-        let pin = reserve_native_pending_requests_v1(limit).ok()??;
+        use kaspa_consensus_core::palw_positive_source_read_v2::{CASE_RELAY_READ_BYTES_V2, PositiveSourceReadErrorV2 as E};
+        let value = PositiveRowsV2::new(state)
+            .read(NativeRowKey::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 })
+            .map_err(|_| E::Binding)?
+            .ok_or(E::Missing)?;
+        let NativeRowBody::AssignmentJournalFrame(frame) = value.body else { return Err(E::Binding) };
+        if frame.header.kind != AssignmentJournalEventKindV2::Open
+            || frame.header.origin != a.origin
+            || page_frame.is_some_and(|id| id.as_bytes() != frame.header.id().0)
+        {
+            return Err(E::Binding);
+        }
+        let limit = CaseRelayOpenReplayQuoteV2::for_payload(frame.header.payload_bytes).map_err(|_| E::Binding)?.record_bytes;
+        if page_frame.is_some() && limit > CASE_RELAY_READ_BYTES_V2 as u64 {
+            return Err(E::Budget);
+        }
+        let pin = reserve_native_pending_requests_v1(limit).map_err(|_| E::Budget)?.ok_or(E::Budget)?;
         self.palw_state_v2_store
             .read()
             .with_positive_assignment_journal_record_v2(frame.header.id(), limit, |raw| {
                 pin.materialized_v1();
-                let r = AssignmentJournalRecordViewV2::decode(raw, limit).ok()?;
-                let (view, _) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(a, &frame, &r).ok()?;
-                Some(read(&view.material))
+                let r = AssignmentJournalRecordViewV2::decode(raw, limit).map_err(|_| E::Binding)?;
+                let (view, inventory) =
+                    AssignmentAdmissionMaterialViewV2::from_selected_open_v2(a, &frame, &r).map_err(|_| E::Binding)?;
+                if inventory.record_bytes != raw.len() as u64 {
+                    return Err(E::Binding);
+                }
+                Ok(read(&view.material, raw))
             })
-            .ok()?
+            .map_err(|e| match e {
+                StoreError::KeyNotFound(_) => E::Missing,
+                StoreError::DataInconsistency(_) | StoreError::DeserializationError(_) => E::Binding,
+                StoreError::LocalResourceUnavailable(_) => E::Budget,
+                _ => E::Unavailable,
+            })?
     }
 
     /// Called before the ordinary receipt paths. A missing selected

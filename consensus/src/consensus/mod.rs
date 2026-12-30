@@ -2119,6 +2119,21 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.positive_source_fee_coin_v2(parent, request, result, unit, point)
     }
 
+    fn palw_assignment_open_page_v2(
+        &self,
+        parent: kaspa_consensus_core::Hash64,
+        generation: u64,
+        epoch: u64,
+        assignment: kaspa_consensus_core::Hash64,
+        frame: kaspa_consensus_core::Hash64,
+        offset: usize,
+    ) -> Result<
+        (u64, kaspa_consensus_core::palw_positive_source_read_v2::CaseRelayPageV2),
+        kaspa_consensus_core::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        self.virtual_processor.positive_assignment_open_page_v2(parent, generation, epoch, assignment, frame, offset)
+    }
+
     /// One page of existing originals for an unpaid Case. Operator read only.
     fn palw_positive_source_relay_page_v2(
         &self,

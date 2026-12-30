@@ -101,25 +101,27 @@ pub fn append(
     let Ok(Selected { charge: Charge::Unpaid { .. }, original, current: Some(current), .. }) = report.status else {
         return Err(bad());
     };
-    if pending.is_some_and(|point| point == original || point == current)
-        || r.total > LIMIT
-        || r.total <= out.len()
-        || total.is_some_and(|n| n != r.total)
-        || total.is_none() != out.is_empty()
-    {
+    if pending.is_some_and(|point| point == original || point == current) {
         return Err(bad());
     }
-    let len = PAGE.min(r.total - out.len());
-    if r.data.len() != 4 * len.div_ceil(3) {
+    append_bytes(r.data, r.total, total, out)
+}
+
+pub(super) fn append_bytes(data: String, size: usize, total: Option<usize>, out: &mut Vec<u8>) -> io::Result<usize> {
+    if size > LIMIT || size <= out.len() || total.is_some_and(|n| n != size) || total.is_none() != out.is_empty() {
         return Err(bad());
     }
-    let bytes = STANDARD.decode(r.data).map_err(|_| bad())?;
+    let len = PAGE.min(size - out.len());
+    if data.len() != 4 * len.div_ceil(3) {
+        return Err(bad());
+    }
+    let bytes = STANDARD.decode(data).map_err(|_| bad())?;
     if bytes.len() != len {
         return Err(bad());
     }
     out.try_reserve(len).map_err(|_| io::ErrorKind::WouldBlock)?;
     out.extend_from_slice(&bytes);
-    Ok(r.total)
+    Ok(size)
 }
 
 #[cfg(test)]
