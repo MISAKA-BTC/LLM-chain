@@ -2463,3 +2463,30 @@ RFC-0010 §11.1では新規Openのwireとdomainが未割当。旧r1の部分支�
 ### 検査と統合
 
 `9b20693f1a` からRust 23ファイル +693/−132、新規回帰5件。新しい残高台帳、UTXO種別、署名形式、DB・wire変更なし。累積構文確認はLLMarket Rust 925、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。LLMarket `6172117cb8`、Studio `44faee8` への仮マージは競合なし。Studio専用枝は `0a3d95b`。AGENTS.mdの既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビューのみ。①は型検査・ビルド・対象回帰・実動、R19独立監査、R63資源実測、R66性能を別判定。EVM非搭載での全工程は未実証。公開操作・実資金操作・配備・pushなし。
+
+<a id="handoff215"></a>
+## 第215回　EVMなしでの完結範囲と未確定費用の照合
+
+99行は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。[全46行とTB1追加6群](t13-recovery-closure-drill.md#funds215)の実行は①。受理、実支払、独立承認、公開発効を別に判定する。
+
+### チェーンと市場
+
+M01〜04・S12・C03・R27は静的確認。moe3_orderのaccepted_for_marketが先頭入力のML-DSA-87と入金を照合。新契約のresolve_at_fillが登録済みpayout_payloadを使い、成熟・必要な責任解除・内部購入後にwallet_positionへ直接加算する。通常売買にEVM口座、ブリッジ、Gas、Falcon登録、中間Transferは不要。旧Bond残高と既存Account・EVM認可を維持。回帰 `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`。
+
+`8e76ebb6bf` でkaspadの非搭載版に起動条件の回帰 `native_only_build_requires_an_unscheduled_evm_lane_in_resolved_parameters` を追加。①はevm機能なしの対象で実施する。未予定の場合のみこの検査を通過、発効予定または有効な場合は起動を拒否。既定のkaspadはevm搭載、標準DevnetはDAA 0発効。T13基底は未発効を要求し、最終設定は初回発効表にも依存。Genesis、初回Falcon設定は未承認。自然受賞から再利用・両IBDまでの実証、非搭載での全工程とも未確認。起動検査だけで実証扱いしない。
+
+### R01系9件
+
+`0b0330e262`。op12は各受領に一出力、その後に継続出力を作る。既存の履歴照合はcheck_archived_case_debit_v2からintervalとretained_relayを使用。SDKのaccountingでも、元の預託位置を除き、前回・対象・現在の異なる取引が必要とする最小件数と既払件数を照合。元原資を直接消費した対象取引が現在の継続出力を作った場合は完全一致を要求。回帰 `distinct_payment_outputs_and_continuations_fit_the_selected_paid_unit_count`。
+
+元の料金表を同じ計算で受付、記録、関係検査に分ける。CLIのpalw positive-source-paymentに明示的な --service-costs を追加。Studio `867deae` は指定時のみ要求し、成功時に件数・合計と照合、欠落時の自動降格なし。旧出力を保全。3費目は受取人未割当の内訳で実支出に加算しない。回帰 `repricing_distinguishes_earned_pending_and_paid_units_across_a_payment_reorg` と `source_holds_do_not_emit_payment_amounts_or_take_signing_parameters`、Studioのpositive_source、positive-source.test.ts、ledger-browser.tsx。RFC-0010 §11の新版原本、交代と終了予約、J実支払・全額精算と両IBDは未完。旧署名の権限を拡張しない。
+
+### R06系5件とR05・R17
+
+`4a2014195b` でGC2支払の逆再生時に最初の預託まで保管署名と各資料の原取引を照合。回帰 `open_storage_rewind_preserves_both_signed_statements_even_for_a_zero_share` と `continuation_reopens_the_same_provider_terms_before_rewinding_the_delivery_credit`。同額の原本差替えも拒否。全期間の保管履行と失権の原本、個別解放は未完。
+
+`531375e10e` で再起動時に開いた既払記録と署名対象の内部ルート・DAAをwriterへ渡す。選択継続中の消失や差替えを拒否。撤回時は現行枝で再判定、選択不明は保留。回帰 `a_reopened_pending_payout_cannot_disappear_or_change_while_its_acceptance_remains_selected`、`reopened_receipts_sharing_a_block_repeat_the_ancestry_read_only_on_a_new_cut`、`a_different_payout_cannot_reinterpret_the_reopened_intermediate_root_or_clock`。再開後の新規支払は通常の選択履歴検査を使用。独立承認、既払原本、検査器、発効表、原因別解除と全writer復帰は未完。
+
+### ①への引継ぎ
+
+`f76f02f786` からRust 13ファイル +465/−71、新規回帰6件。Studioは6ファイル +179/−9。新規残高台帳、DB、署名形式、取引・RPC wire変更なし。累積構文検査はLLMarket Rust 925、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先はLLMarket `6172117cb8`、Studio `44faee8`。AGENTS.mdは既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。型検査、ビルド、回帰実行、実動検証、R19独立監査、R63資源実測、R66性能は①。公開操作・実資金操作・配備・pushなし。
