@@ -21,6 +21,26 @@ use rocksdb::WriteBatch;
 use std::mem::size_of;
 pub(crate) mod terminal;
 const ASSIGNMENT_JOURNAL_SUFFIX: u8 = 0x4b;
+// Read only the native typed envelope. This check runs before publication
+// and before the first visitor callback. It never certifies performance.
+fn metadata(view: &AssignmentJournalRecordViewV2<'_>) -> StoreResult<Option<AssignmentMetadataReceiptV2>> {
+    if view.header().kind != AssignmentJournalEventKindV2::MetadataReceipt {
+        return Ok(None);
+    }
+    kaspa_consensus_core::palw_state_v2::AssignmentControlBoundaryV2::metadata_from_record_data_v2(view, view.payload().len() as u64)
+        .map(|(_, receipt)| Some(receipt))
+        .map_err(|_| corrupt("invalid native metadata receipt boundary"))
+}
+
+fn admission_parent(child: &AssignmentJournalHeaderV2, prior: &AssignmentJournalHeaderV2) -> StoreResult<()> {
+    if !matches!(prior.kind, AssignmentJournalEventKindV2::Open | AssignmentJournalEventKindV2::JoinProver)
+        || !child.is_receipt_of(prior.origin)
+    {
+        return Err(corrupt("metadata admission differs from original Open or Join"));
+    }
+    Ok(())
+}
+
 fn key(id: Digest) -> [u8; 66] {
     let mut k = [0; 66];
     k[0] = u8::from(DatabaseStorePrefixes::PalwStateV2Tip);
@@ -246,12 +266,16 @@ impl DbPalwStateV2Store {
             let frame = view.frame();
             let header = view.header();
             let id = header.id();
+            let receipt = metadata(view)?;
+            let admission = receipt.is_some_and(|r| r.purpose == AssignmentMetadataPurposeV2::Admission);
             if views[..i]
                 .iter()
                 .any(|v| v.header().id() == id || (v.header().assignment == header.assignment && v.header().ordinal == header.ordinal))
             {
                 return Err(corrupt("duplicate immutable frame"));
             }
+            let mut metadata_prior = None;
+            let mut metadata_head = None;
             let mut matched_frame = false;
             let mut matched_head = false;
             let mut matched_assignment = false;
@@ -292,6 +316,19 @@ impl DbPalwStateV2Store {
                         return Err(corrupt("head differs from frame"));
                     }
                     if let Some(prior) = prior {
+                        if receipt.is_some() {
+                            metadata_head = Some(prior.origin);
+                        }
+                        if admission {
+                            // Opening the account and recording its admission
+                            // are one transaction. Orphan DB bytes cannot
+                            // supply the first half of this batch.
+                            let parent = views[..i].last().ok_or_else(|| corrupt("missing same-batch admission"))?.header();
+                            if parent.id() != prior.last_frame {
+                                return Err(corrupt("wrong same-batch admission"));
+                            }
+                            admission_parent(&header, &parent)?;
+                        }
                         if let Some(pre) = views.iter().find(|v| v.header().id() == prior.last_frame) {
                             if pre.header().assignment != prior.assignment
                                 || pre.header().ordinal + 1 != prior.next_ordinal
@@ -321,9 +358,26 @@ impl DbPalwStateV2Store {
                 {
                     let NativeRowBody::Assignment(a) = decode(key, bytes)? else { return Err(corrupt("assignment kind")) };
                     if a.last_event == header.origin {
+                        if let Some(r) = receipt {
+                            let previous = old.as_deref().ok_or_else(|| corrupt("metadata lacks prior Assignment"))?;
+                            let NativeRowBody::Assignment(mut before) = decode(key, previous)? else {
+                                return Err(corrupt("metadata predecessor kind"));
+                            };
+                            metadata_prior = Some(before.last_event);
+                            before.last_event = header.origin;
+                            if matched_assignment
+                                || before != a
+                                || r.provider != misaka_palw_positive_contract::identity::principal(&a.worker_key)
+                            {
+                                return Err(corrupt("metadata changed original Assignment or worker"));
+                            }
+                        }
                         matched_assignment = true;
                     }
                 }
+            }
+            if receipt.is_some() && (metadata_prior.is_none() || metadata_prior != metadata_head) {
+                return Err(corrupt("metadata predecessor differs from journal head"));
             }
             if !matched_frame || !matched_head || !matched_assignment {
                 return Err(corrupt("raw frame missing atomic frame/head/assignment transition"));
@@ -455,7 +509,8 @@ impl DbPalwStateV2Store {
                 _ => corrupt("current rooted Assignment frame chain invalid"),
             })?;
         let raw_bound = mul(extent.record_bytes, 2)?;
-        bound(mul(raw_bound, 2)?, limits.max_work)?;
+        let mut hash_work = bound(mul(raw_bound, 2)?, limits.max_work)?;
+        let mut worker = None;
         let index = mul(head.next_ordinal, size_of::<Digest>() as u64)?;
         bound(add(add(index, extent.largest_record_bytes)?, fixed_workspace)?, limits.max_heap_bytes)?;
         let count = usize::try_from(head.next_ordinal).map_err(|_| capacity("frame count address space"))?;
@@ -465,6 +520,7 @@ impl DbPalwStateV2Store {
             return Err(capacity("frame index capacity exceeds reservation"));
         }
         let mut expected = head.last_frame;
+        let mut admission = None;
         let mut raw_bytes = 0;
         for ordinal in (0..head.next_ordinal).rev() {
             let (previous, origin, kind) =
@@ -475,6 +531,21 @@ impl DbPalwStateV2Store {
                     let h = view.header();
                     if h.id() != expected || h.assignment != assignment || h.ordinal != ordinal {
                         return Err(corrupt("persisted frame chain identity"));
+                    }
+                    if let Some(child) = admission.take() {
+                        admission_parent(&child, &h)?;
+                    }
+                    if let Some(receipt) = metadata(&view)? {
+                        if worker.is_none() {
+                            hash_work = bound(add(hash_work, rows.assignment.worker_key.len() as u64)?, limits.max_work)?;
+                            worker = Some(misaka_palw_positive_contract::identity::principal(&rows.assignment.worker_key));
+                        }
+                        if Some(receipt.provider) != worker {
+                            return Err(corrupt("persisted metadata provider differs from original worker"));
+                        }
+                        if receipt.purpose == AssignmentMetadataPurposeV2::Admission {
+                            admission = Some(h);
+                        }
                     }
                     Ok((h.previous, h.origin, h.kind))
                 })??;
@@ -506,7 +577,7 @@ impl DbPalwStateV2Store {
         if raw_bytes != raw_bound {
             return Err(corrupt("literal history extent differs from rooted frames"));
         }
-        Ok(AssignmentJournalReadReportV2 { frames: head.next_ordinal, raw_bytes, hash_work: mul(raw_bytes, 2)? })
+        Ok(AssignmentJournalReadReportV2 { frames: head.next_ordinal, raw_bytes, hash_work })
     }
 }
 #[cfg(test)]

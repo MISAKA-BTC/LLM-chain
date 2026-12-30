@@ -5,7 +5,7 @@ use misaka_palw_positive_contract::assignment::{
     journal::{
         ASSIGNMENT_JOURNAL_HEADER_BYTES_V2, AssignmentJournalRecordViewV2, AssignmentMetadataPurposeV2, AssignmentMetadataReceiptV2,
     },
-    rows::AssignmentJournalFrameRow,
+    rows::{AssignmentJournalFrameRow, AssignmentJournalHeadRow},
 };
 
 fn selected(
@@ -20,10 +20,7 @@ fn selected(
     }
     // Do not route these bytes through the operation decoder. It rejects
     // this kind on purpose. Only the writer's typed, bounded DATA applies.
-    let (boundary, inner) = AssignmentControlBoundaryV2::checked_inner_v2(&record, max_payload).ok()?;
-    // The journal decoder already checked the fixed schema and revision.
-    let receipt = borsh::from_slice::<AssignmentMetadataReceiptV2>(inner).ok()?;
-    Some((boundary, receipt))
+    AssignmentControlBoundaryV2::metadata_from_record_data_v2(&record, max_payload).ok()
 }
 
 impl Metadata<'_> {
@@ -96,15 +93,12 @@ pub(super) fn check(
     let (purpose, checks) = match unit.purpose {
         0 => {
             let recorded = entry.admission_receipt?;
-            let at = recorded.accepted.origin;
-            let admission = m.admission.origin;
             if unit.proof != m.admission
                 || unit.position != m.admitted_position
                 || recorded.position <= unit.position
                 || recorded.position != frame.header.ordinal
                 || recorded.accepted != frame.payload
-                || at.event_ordinal <= admission.event_ordinal
-                || (AcceptedOrigin { event_ordinal: admission.event_ordinal, ..at }) != admission
+                || !frame.header.is_receipt_of(m.admission.origin)
             {
                 return None;
             }
@@ -134,6 +128,37 @@ pub(super) fn check(
     remaining_work.checked_sub(measured.work)
 }
 
+// Neither ordinal nor predecessor comes from the invoice. Build exactly
+// the frame that the writer would append to the executed prefix.
+fn writer_frame(
+    boundary: &AssignmentControlBoundaryV2,
+    head: &AssignmentJournalHeadRow,
+    receipt: &AssignmentMetadataReceiptV2,
+    max_payload: u64,
+) -> Option<AssignmentJournalFrameRow> {
+    use misaka_palw_positive_contract::assignment::{
+        control_material::encode_assignment_metadata_control_v2, journal::assignment_frame_v2,
+    };
+    let payload = encode_assignment_metadata_control_v2(&boundary.canonical_bytes().ok()?, receipt, max_payload).ok()?;
+    let frame = assignment_frame_v2(
+        boundary.assignment,
+        head.next_ordinal,
+        head.last_frame,
+        AssignmentJournalEventKindV2::MetadataReceipt,
+        boundary.origin,
+        &payload,
+        max_payload,
+    )
+    .ok()?;
+    if !crate::palw_positive_assignment_funds_v2::assignment_control_follows_v2(head.origin, &frame)
+        || (receipt.purpose == AssignmentMetadataPurposeV2::Admission && !frame.header.is_receipt_of(head.origin))
+    {
+        return None;
+    }
+    frame.append_to(Some(head), head.retention_until_daa).ok()?;
+    Some(frame)
+}
+
 // The selected row binds the envelope and the real pre-event head,
 // including its previous frame. A receipt alone never authorizes a fee.
 pub(super) fn retained(
@@ -156,8 +181,7 @@ pub(super) fn retained(
     let NativeRowBody::AssignmentJournalHead(head) = PositiveRowsV2::new(before).read(key).ok()??.body else {
         return None;
     };
-    frame.append_to(Some(&head), head.retention_until_daa).ok()?;
-    Some(receipt)
+    (writer_frame(&boundary, &head, &receipt, max_payload)? == *frame).then_some(receipt)
 }
 
 #[cfg(test)]
@@ -317,6 +341,22 @@ mod tests {
         .unwrap();
         let raw = encode_assignment_journal_record_v2(frame.header, &envelope, 4096).unwrap();
         assert_eq!(selected(&frame, &raw, envelope.len() as u64), Some((boundary, receipt)));
+        let parent = AssignmentJournalHeadRow {
+            assignment: f.assignment,
+            next_ordinal: 3,
+            last_frame: frame.header.previous,
+            origin: f.funding_origin,
+            retention_until_daa: w.refund_at,
+        };
+        let exact = envelope.len() as u64;
+        assert_eq!(writer_frame(&boundary, &parent, &receipt, exact), Some(frame));
+        assert!(writer_frame(&boundary, &parent, &receipt, exact - 1).is_none());
+        let replaced = AssignmentJournalHeadRow { last_frame: Digest([13; 64]), ..parent };
+        assert_ne!(writer_frame(&boundary, &replaced, &receipt, exact), Some(frame));
+        let changed = AssignmentControlBoundaryV2 { before_delta_end: 4, ..boundary };
+        assert_ne!(writer_frame(&changed, &parent, &receipt, exact), Some(frame));
+        let parsed = AssignmentJournalRecordViewV2::decode(&raw, raw.len() as u64).unwrap();
+        assert!(AssignmentControlBoundaryV2::native_body_from_record_data_v2(&parsed, exact).is_err());
         assert!(selected(&frame, &raw, envelope.len() as u64 - 1).is_none());
         assert!(selected(&frame, &raw[..raw.len() - 1], 4096).is_none());
         let mut stale = frame;
@@ -392,6 +432,11 @@ mod tests {
         )
         .unwrap();
         let raw = encode_assignment_journal_record_v2(event.header, &envelope, 4096).unwrap();
+        let head = AssignmentJournalHeadRow { next_ordinal: 1, last_frame: event.header.previous, ..parent };
+        assert_eq!(writer_frame(&boundary, &head, &registration, exact), Some(event));
+        let foreign =
+            AssignmentJournalHeadRow { origin: AcceptedOrigin { carrier_transaction: NativeHash64([43; 64]), ..head.origin }, ..head };
+        assert!(writer_frame(&boundary, &foreign, &registration, exact).is_none());
         assert_eq!(selected(&event, &raw, envelope.len() as u64), Some((boundary, registration)));
         assert!(check(&event, &registration, &entry, &admission, w, &RATES, 10).is_none());
         let paid_once = AdmissionReceipt { position: 1, accepted: event.payload, checks: checks(2) };

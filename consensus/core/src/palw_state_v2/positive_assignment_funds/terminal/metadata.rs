@@ -216,11 +216,26 @@ impl Originals<'_> {
                 AssignmentJournalEventKindV2::Settlement => payments = payments.checked_add(1)?,
                 AssignmentJournalEventKindV2::MetadataReceipt => {
                     let record = controls.get(index.checked_sub(1)?)?;
-                    let receipt = receipt::retained(&frame, record, max_payload)?;
                     let (position, service, entry) = due.next()?;
                     if position != ordinal {
                         return None;
                     }
+                    if service.purpose == 0 {
+                        // Admission DATA is another event of the actual Open
+                        // or Join, including its signature bytes and inputs.
+                        let admitted = match service.position {
+                            0 => open,
+                            n => controls.get(usize::try_from(n.checked_sub(1)?).ok()?)?.carriage(),
+                        };
+                        if admitted.transaction() != carrier.transaction()
+                            || admitted.entries() != carrier.entries()
+                            || admitted.fee() != carrier.fee()
+                            || admitted.selected_parent() != carrier.selected_parent()
+                        {
+                            return None;
+                        }
+                    }
+                    let receipt = receipt::retained(&frame, record, max_payload)?;
                     remaining_work = receipt::check(&frame, &receipt, entry, service, window, schedule, remaining_work)?;
                     if service.purpose == 1 {
                         selected.check(entry, Some((frame.payload, ordinal)))?;

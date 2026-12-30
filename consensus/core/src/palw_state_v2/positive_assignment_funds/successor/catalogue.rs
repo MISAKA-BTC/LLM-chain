@@ -56,31 +56,14 @@ fn contents(entries: &[Fixed<'_>]) -> Option<()> {
 // The actual Join extensions, Result, and partial spends still have to
 // pass the full frame and cumulative byte checks when supplied.
 fn journal_floor(first: u64, joins: u64, max_payload: u64) -> Option<(u64, u64)> {
-    use misaka_palw_positive_contract::{
-        assignment::{
-            control_material::ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2,
-            journal::{ASSIGNMENT_JOURNAL_HEADER_BYTES_V2, AssignmentMetadataPurposeV2, AssignmentMetadataReceiptV2},
-        },
-        identity::PrincipalId,
+    use misaka_palw_positive_contract::assignment::{
+        control_material::{ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2, ASSIGNMENT_METADATA_CONTROL_BYTES_V2},
+        journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2,
     };
 
     let header = ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
     let control = ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2 as u64;
-    let zero = Digest([0; 64]);
-    // All fields are fixed width. Measure the retained codec only.
-    let receipt = AssignmentMetadataReceiptV2 {
-        version: 2,
-        revision: 1,
-        assignment: AssignmentId(zero),
-        purpose: AssignmentMetadataPurposeV2::Admission,
-        provider: PrincipalId(zero),
-        bytes: 0,
-        work: 0,
-        fee: 0,
-        schedule: zero,
-    };
-    let receipt = u64::try_from(borsh::object_length(&receipt).ok()?).ok()?;
-    let receipt = control.checked_add(receipt)?;
+    let receipt = ASSIGNMENT_METADATA_CONTROL_BYTES_V2 as u64;
     // The shortest closing operation is Expire. A Join also needs at
     // least the new prover's signature. Do not guess a future wire size.
     let expire = control.checked_add(5 + 64)?;

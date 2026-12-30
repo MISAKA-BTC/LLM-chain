@@ -73,6 +73,14 @@ pub struct AssignmentJournalHeaderV2 {
     pub payload_bytes: u32,
 }
 impl AssignmentJournalHeaderV2 {
+    /// A secondary writer event may change only the event number. The
+    /// selected acceptance, full carrier identity and both clocks stay fixed.
+    pub fn is_receipt_of(&self, earlier: AcceptedOrigin) -> bool {
+        self.kind == AssignmentJournalEventKindV2::MetadataReceipt
+            && self.origin.event_ordinal > earlier.event_ordinal
+            && (AcceptedOrigin { event_ordinal: earlier.event_ordinal, ..self.origin }) == earlier
+    }
+
     pub fn id(&self) -> Digest {
         hash(ASSIGNMENT_JOURNAL_FRAME_DOMAIN_V2, self)
     }

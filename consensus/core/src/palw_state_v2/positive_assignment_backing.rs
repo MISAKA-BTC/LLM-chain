@@ -372,6 +372,29 @@ impl AssignmentControlBoundaryV2 {
         Ok((boundary, envelope.inner()))
     }
 
+    /// Typed writer DATA only. This is not a lifecycle operation or proof
+    /// of service. The retained transaction and measured counters are
+    /// independently checked by the native reader.
+    pub fn metadata_from_record_data_v2(
+        record: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalRecordViewV2<'_>,
+        maximum_payload: u64,
+    ) -> Result<
+        (Self, misaka_palw_positive_contract::assignment::journal::AssignmentMetadataReceiptV2),
+        misaka_palw_positive_contract::ContractError,
+    > {
+        use misaka_palw_positive_contract::{
+            ContractError,
+            assignment::journal::{AssignmentJournalEventKindV2, AssignmentMetadataReceiptV2},
+        };
+        if record.header().kind != AssignmentJournalEventKindV2::MetadataReceipt {
+            return Err(ContractError::Scope);
+        }
+        let (boundary, inner) = Self::checked_inner_v2(record, maximum_payload)?;
+        let receipt = borsh::from_slice::<AssignmentMetadataReceiptV2>(inner).map_err(|_| ContractError::NonCanonical)?;
+        receipt.check_shape(boundary.assignment)?;
+        Ok((boundary, receipt))
+    }
+
     /// Borrow only the literal body from a checked control journal frame.
     /// This checks framing/subject/origin/op kind, not body semantics, original
     /// acceptance, signatures, custody, or the original policy's body budgets.

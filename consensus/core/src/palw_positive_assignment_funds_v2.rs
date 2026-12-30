@@ -84,15 +84,7 @@ pub(crate) fn assignment_control_follows_v2(
     earlier: misaka_palw_positive_contract::rows::AcceptedOrigin,
     next: &AssignmentJournalFrameRow,
 ) -> bool {
-    let at = next.header.origin;
-    if next.header.kind == AssignmentJournalEventKindV2::MetadataReceipt
-        && at.accepting_block == earlier.accepting_block
-        && at.accepted_tx_ordinal == earlier.accepted_tx_ordinal
-    {
-        return at.event_ordinal > earlier.event_ordinal
-            && (misaka_palw_positive_contract::rows::AcceptedOrigin { event_ordinal: earlier.event_ordinal, ..at }) == earlier;
-    }
-    assignment_tx_precedes_v2(earlier, at)
+    next.header.is_receipt_of(earlier) || assignment_tx_precedes_v2(earlier, next.header.origin)
 }
 
 fn earlier_tx_position(

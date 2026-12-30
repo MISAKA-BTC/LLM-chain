@@ -35,6 +35,44 @@ impl<'a> AssignmentControlViewV2<'a> {
         self.inner
     }
 }
+fn control_prefix(
+    boundary: &[u8; ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2],
+    inner_len: usize,
+) -> [u8; ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2] {
+    let mut prefix = [0; ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2];
+    let end = 12 + ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2;
+    prefix[..8].copy_from_slice(&ASSIGNMENT_CONTROL_MAGIC_V2);
+    prefix[8..12].copy_from_slice(&[2, 0, 1, 0]);
+    prefix[12..end].copy_from_slice(boundary);
+    prefix[end..].copy_from_slice(&(inner_len as u64).to_le_bytes());
+    prefix
+}
+
+/// Fixed Borsh DATA: version, revision, assignment, purpose, provider,
+/// bytes, work, fee and the original fee schedule. No vector or operation.
+pub const ASSIGNMENT_METADATA_CONTROL_BYTES_V2: usize = ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2 + 2 + 2 + 64 + 1 + 64 + 3 * 8 + 64;
+
+/// Replay and reservation use the same extent as the writer. Fail closed
+/// on any change in the retained schema before computing the frame id.
+pub fn encode_assignment_metadata_control_v2(
+    boundary: &[u8; ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2],
+    receipt: &super::journal::AssignmentMetadataReceiptV2,
+    max_payload: u64,
+) -> Result<[u8; ASSIGNMENT_METADATA_CONTROL_BYTES_V2], ContractError> {
+    if max_payload == u64::MAX || max_payload < ASSIGNMENT_METADATA_CONTROL_BYTES_V2 as u64 {
+        return Err(ContractError::Budget);
+    }
+    receipt.check_shape(receipt.assignment)?;
+    let mut raw = [0; ASSIGNMENT_METADATA_CONTROL_BYTES_V2];
+    let (prefix, mut inner) = raw.split_at_mut(ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2);
+    prefix.copy_from_slice(&control_prefix(boundary, inner.len()));
+    borsh::to_writer(&mut inner, receipt).map_err(|_| ContractError::NonCanonical)?;
+    if !inner.is_empty() {
+        return Err(ContractError::NonCanonical);
+    }
+    Ok(raw)
+}
+
 /// Allocation must be admitted by the concrete native owner before calling.
 pub fn encode_assignment_control_v2(
     boundary: &[u8; ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2],
@@ -47,10 +85,7 @@ pub fn encode_assignment_control_v2(
     }
     let mut out = Vec::new();
     out.try_reserve_exact(len).map_err(|_| ContractError::Budget)?;
-    out.extend_from_slice(&ASSIGNMENT_CONTROL_MAGIC_V2);
-    out.extend_from_slice(&[2, 0, 1, 0]);
-    out.extend_from_slice(boundary);
-    out.extend_from_slice(&(inner.len() as u64).to_le_bytes());
+    out.extend_from_slice(&control_prefix(boundary, inner.len()));
     out.extend_from_slice(inner);
     Ok(out)
 }

@@ -191,6 +191,121 @@ fn fixture() -> (AssignmentJournalFrameRow, Vec<u8>, PalwStateDeltaV2) {
     (frame, raw, delta)
 }
 #[test]
+fn retained_admission_must_reopen_the_identical_open_or_join_carrier() {
+    use AssignmentJournalEventKindV2 as Kind;
+    let (frame, _, _) = fixture();
+    let mut parent = frame.header;
+    let event = AcceptedOrigin { event_ordinal: 1, ..parent.origin };
+    let child = AssignmentJournalHeaderV2 { kind: Kind::MetadataReceipt, origin: event, ordinal: 1, previous: parent.id(), ..parent };
+    admission_parent(&child, &parent).unwrap();
+    parent.kind = Kind::JoinProver;
+    admission_parent(&child, &parent).unwrap();
+    for origin in [
+        parent.origin,
+        AcceptedOrigin { carrier_block: NativeHash64([88; 64]), ..event },
+        AcceptedOrigin { carrier_transaction: NativeHash64([89; 64]), ..event },
+        AcceptedOrigin { accepted_tx_ordinal: event.accepted_tx_ordinal + 1, ..event },
+        AcceptedOrigin { accepted_daa: event.accepted_daa + 1, ..event },
+    ] {
+        assert!(admission_parent(&AssignmentJournalHeaderV2 { origin, ..child }, &parent).is_err());
+    }
+    for kind in [Kind::Settlement, Kind::MetadataReceipt, Kind::BindResult, Kind::Cancel, Kind::Expire] {
+        assert!(admission_parent(&child, &AssignmentJournalHeaderV2 { kind, ..parent }).is_err());
+    }
+}
+
+#[test]
+fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_batch() {
+    use kaspa_consensus_core::palw_state_v2::AssignmentControlBoundaryV2;
+    use misaka_palw_positive_contract::assignment::control_material::{
+        ASSIGNMENT_METADATA_CONTROL_BYTES_V2, encode_assignment_control_v2, encode_assignment_metadata_control_v2,
+    };
+
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let mut store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(4));
+    let (open, first, _) = fixture();
+    let head = open.append_to(None, 500).unwrap();
+    let at = AcceptedOrigin { event_ordinal: 1, ..head.origin };
+    let boundary = AssignmentControlBoundaryV2 {
+        version: 2,
+        revision: 1,
+        assignment: head.assignment,
+        origin: at,
+        selected_parent: NativeHash64([88; 64]),
+        pre_event_root: d(51),
+        before_delta_end: 3,
+        populated_inputs: d(52),
+        input_count: 1,
+        fee: 1,
+    }
+    .canonical_bytes()
+    .unwrap();
+    let a = assignment();
+    let worker = principal(&a.worker_key);
+    let attempt = |store: &mut DbPalwStateV2Store, provider, change: bool, reverse: bool| {
+        let receipt = AssignmentMetadataReceiptV2 {
+            version: 2,
+            revision: 1,
+            assignment: head.assignment,
+            purpose: AssignmentMetadataPurposeV2::Admission,
+            provider,
+            bytes: 42,
+            work: 100,
+            fee: 10,
+            schedule: d(53),
+        };
+        let max = ASSIGNMENT_METADATA_CONTROL_BYTES_V2 as u64;
+        let payload = encode_assignment_metadata_control_v2(&boundary, &receipt, max).unwrap();
+        assert!(encode_assignment_metadata_control_v2(&boundary, &receipt, max - 1).is_err());
+        let ordinary = encode_assignment_control_v2(&boundary, &borsh::to_vec(&receipt).unwrap(), max).unwrap();
+        assert_eq!(payload.as_slice(), ordinary.as_slice());
+        let frame =
+            assignment_frame_v2(head.assignment, 1, head.last_frame, AssignmentJournalEventKindV2::MetadataReceipt, at, &payload, max)
+                .unwrap();
+        let raw = encode_assignment_journal_record_v2(frame.header, &payload, 4096).unwrap();
+        assert_eq!(raw.len(), ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 + ASSIGNMENT_METADATA_CONTROL_BYTES_V2);
+        let mut updated = a.clone();
+        updated.last_event = at;
+        if change {
+            updated.worker_key[0] ^= 1;
+        }
+        let replace = |old, new| {
+            let (key, bytes) = row(new);
+            PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(row(old).1), new: Some(bytes) }
+        };
+        let (_, _, mut delta) = fixture();
+        delta.entries.extend([
+            replace(NativeRowBody::Assignment(a.clone()), NativeRowBody::Assignment(updated)),
+            entry(NativeRowBody::AssignmentJournalFrame(frame)),
+            replace(
+                NativeRowBody::AssignmentJournalHead(head),
+                NativeRowBody::AssignmentJournalHead(frame.append_to(Some(&head), 500).unwrap()),
+            ),
+        ]);
+        let mut records = [first.as_slice(), raw.as_slice()];
+        if reverse {
+            records.reverse();
+        }
+        let mut batch = WriteBatch::default();
+        batch.put(b"keep", b"unchanged");
+        let before = batch.size_in_bytes();
+        let result = store.stage_positive_assignment_journal_batch_v2(&mut batch, &delta, &records, limits());
+        if result.is_err() {
+            assert_eq!(batch.size_in_bytes(), before);
+            return false;
+        }
+        assert!(batch.size_in_bytes() > before);
+        true
+    };
+    assert!(!attempt(&mut store, PrincipalId(d(61)), false, false));
+    assert!(!attempt(&mut store, worker, false, true));
+    let mut replaced = a.worker_key;
+    replaced[0] ^= 1;
+    assert!(!attempt(&mut store, principal(&replaced), true, false));
+    assert!(attempt(&mut store, worker, false, false));
+}
+
+#[test]
 fn assignment_material_survives_actual_database_close_reopen_and_raw_tamper_fails() {
     let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
     let path = db.path().to_path_buf();
