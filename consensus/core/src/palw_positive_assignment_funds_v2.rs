@@ -403,6 +403,11 @@ enum Through {
     All,
 }
 
+pub(crate) fn foreign_funding_lock_v2(state: &crate::palw_state_v2::PalwChainStateV2, point: TransactionOutpoint) -> bool {
+    state.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some()
+        || state.funded_escrows_v1().values().any(|row| row.settled_by.is_none() && row.funding_outpoint == point)
+}
+
 impl SelectedFundingV2 {
     pub fn read(state: &crate::palw_state_v2::PalwChainStateV2) -> Result<Self, AssignmentFundsErrorV2> {
         Self::scan(state, Through::All)
@@ -410,9 +415,14 @@ impl SelectedFundingV2 {
 
     fn scan(state: &crate::palw_state_v2::PalwChainStateV2, through: Through) -> Result<Self, AssignmentFundsErrorV2> {
         let mut locks = Self::default();
+        let mut spent = std::collections::HashSet::new();
         for row in Self::rows(state, through) {
-            locks.record(row?, through, |point| {
-                state.funded_escrows_v1().values().any(|old| old.settled_by.is_none() && old.funding_outpoint == point)
+            locks.record(row?, through, &mut spent, |point| {
+                if through == Through::All {
+                    foreign_funding_lock_v2(state, point)
+                } else {
+                    state.funded_escrows_v1().values().any(|old| old.settled_by.is_none() && old.funding_outpoint == point)
+                }
             })?;
         }
         Ok(locks)
@@ -467,30 +477,44 @@ impl SelectedFundingV2 {
         Ok(row.body)
     }
 
+    fn contains_live(&self, point: &TransactionOutpoint) -> bool {
+        self.assignment.contains_key(point) || self.positive_case.contains_key(point) || self.assignment_prover.contains_key(point)
+    }
+
     fn record(
         &mut self,
         row: NativeRowBody,
         through: Through,
-        escrow: impl FnOnce(TransactionOutpoint) -> bool,
+        spent: &mut std::collections::HashSet<TransactionOutpoint>,
+        foreign: impl Fn(TransactionOutpoint) -> bool,
     ) -> Result<(), AssignmentFundsErrorV2> {
-        let point = match &row {
-            NativeRowBody::AssignmentFunding(f) if through == Through::All => {
-                f.validate_shape()?;
-                f.current_outpoint
-            }
-            NativeRowBody::AssignmentProverFunding(f) if through != Through::Case => {
-                f.validate_shape()?;
-                f.current_outpoint
-            }
-            NativeRowBody::Funding(f) => f.current_outpoint,
+        match &row {
+            NativeRowBody::AssignmentFunding(f) if through == Through::All => f.validate_shape()?,
+            NativeRowBody::AssignmentProverFunding(f) if through != Through::Case => f.validate_shape()?,
+            NativeRowBody::Funding(_) => {}
             _ => return Ok(()),
+        }
+        let current = if through == Through::All {
+            let cursor = restore::funding_cursor(&row)?.ok_or(AssignmentFundsErrorV2::CurrentUtxo)?;
+            // Retired originals still identify their owner's debits. They
+            // must not shadow live coins, regardless of row order.
+            if cursor.current != Some(cursor.original) {
+                spent.try_reserve(1).map_err(|_| ContractError::Budget)?;
+                if self.contains_live(&cursor.original) || foreign(cursor.original) || !spent.insert(cursor.original) {
+                    return Err(AssignmentFundsErrorV2::DuplicateLock);
+                }
+            }
+            cursor.current
+        } else {
+            match &row {
+                NativeRowBody::AssignmentProverFunding(f) => f.current_outpoint,
+                NativeRowBody::Funding(f) => f.current_outpoint,
+                _ => return Ok(()),
+            }
+            .map(native_assignment_outpoint_v2)
         };
-        let Some(point) = point.map(native_assignment_outpoint_v2) else { return Ok(()) };
-        if self.assignment.contains_key(&point)
-            || self.positive_case.contains_key(&point)
-            || self.assignment_prover.contains_key(&point)
-            || escrow(point)
-        {
+        let Some(point) = current else { return Ok(()) };
+        if self.contains_live(&point) || spent.contains(&point) || foreign(point) {
             return Err(AssignmentFundsErrorV2::DuplicateLock);
         }
         match row {
@@ -509,18 +533,61 @@ impl SelectedFundingV2 {
     }
 }
 
+#[cfg(test)]
+fn partial_assignment_cursor() -> AssignmentFundingRow {
+    let (mut row, ..) = tentative_tests::fixture(&[2; PUBKEY_BYTES]);
+    let mut payment = row.reservation;
+    payment.origin.carrier_transaction = NativeHash64([13; 64]);
+    payment.origin.accepted_tx_ordinal += 1;
+    row.last_settlement = Some(payment);
+    row.current_outpoint = Some(NativeOutpoint { transaction: payment.origin.carrier_transaction, index: 1 });
+    row.fee.remaining -= 5;
+    row.fee.paid += 5;
+    row.earned_service_due = 0;
+    row
+}
+
+#[test]
+fn selected_locks_reject_spent_original_reuse_in_either_order() {
+    let (fresh, ..) = tentative_tests::fixture(&[2; PUBKEY_BYTES]);
+    let paid = partial_assignment_cursor();
+    let first = native_assignment_outpoint_v2(fresh.original_outpoint);
+    let next = native_assignment_outpoint_v2(paid.current_outpoint.unwrap());
+    let scan = |rows: &[&AssignmentFundingRow], other| {
+        let mut locks = SelectedFundingV2::default();
+        let mut spent = std::collections::HashSet::new();
+        for &row in rows {
+            locks.record(NativeRowBody::AssignmentFunding(row.clone()), Through::All, &mut spent, |p| Some(p) == other)?;
+        }
+        Ok::<_, AssignmentFundsErrorV2>(locks)
+    };
+    let locks = scan(&[&paid], None).unwrap();
+    assert!(!locks.contains_live(&first));
+    assert!(locks.contains_live(&next));
+    for rows in [[&paid, &fresh], [&fresh, &paid], [&paid, &paid]] {
+        assert_eq!(scan(&rows, None).err(), Some(AssignmentFundsErrorV2::DuplicateLock));
+    }
+    for other in [first, next] {
+        assert_eq!(scan(&[&paid], Some(other)).err(), Some(AssignmentFundsErrorV2::DuplicateLock));
+    }
+    let mut backdated = paid;
+    backdated.last_settlement.as_mut().unwrap().origin.accepted_tx_ordinal = backdated.funding_origin.accepted_tx_ordinal;
+    assert_eq!(scan(&[&backdated], None).err(), Some(AssignmentFundsErrorV2::CurrentUtxo));
+}
+
 #[test]
 fn selected_assignment_cursor_cannot_shadow_an_escrow_or_an_earlier_lock() {
     let (row, ..) = tentative_tests::fixture(&[2; PUBKEY_BYTES]);
     let p = native_assignment_outpoint_v2(row.original_outpoint);
     let mut locked = SelectedFundingV2::default();
+    let mut spent = std::collections::HashSet::new();
     let item = || NativeRowBody::AssignmentFunding(row.clone());
-    locked.record(item(), Through::Join, |_| panic!()).unwrap();
+    locked.record(item(), Through::Join, &mut spent, |_| panic!()).unwrap();
     assert!(locked.assignment.is_empty());
-    assert_eq!(locked.record(item(), Through::All, |point| point == p), Err(AssignmentFundsErrorV2::DuplicateLock));
+    assert_eq!(locked.record(item(), Through::All, &mut spent, |point| point == p), Err(AssignmentFundsErrorV2::DuplicateLock));
     assert!(locked.assignment.is_empty());
-    locked.record(item(), Through::All, |_| false).unwrap();
-    assert_eq!(locked.record(item(), Through::All, |_| false), Err(AssignmentFundsErrorV2::DuplicateLock));
+    locked.record(item(), Through::All, &mut spent, |_| false).unwrap();
+    assert_eq!(locked.record(item(), Through::All, &mut spent, |_| false), Err(AssignmentFundsErrorV2::DuplicateLock));
     let (source, auth) = locked.assignment.get(&p).unwrap();
     assert_eq!(source, &row);
     assert!(auth.is_none());

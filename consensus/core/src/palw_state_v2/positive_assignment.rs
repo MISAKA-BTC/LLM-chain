@@ -468,9 +468,7 @@ impl TransitionBuilder<'_> {
     /// output cannot simultaneously back a bond, legacy escrow, A or C.
     pub(super) fn require_assignment_output_unlocked_v2(&self, point: NativeOutpoint) -> Result<(), PalwStateV2Error> {
         let native = native_bond(point).0;
-        if self.state.bonds.contains_key(&PalwBondKeyV2(native))
-            || self.state.funded_escrows.values().any(|row| row.settled_by.is_none() && row.funding_outpoint == native)
-        {
+        if crate::palw_positive_assignment_funds_v2::foreign_funding_lock_v2(&self.state, native) {
             return Err(refusal("funding collides with another native lock"));
         }
         let route = self.state.kernel_route.as_ref().ok_or_else(|| refusal("missing kernel route"))?;

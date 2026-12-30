@@ -10,8 +10,7 @@ use std::io;
 // intermediate inputs are checked while streaming the existing once rows.
 enum Cursor {
     Live,
-    NeedsDebit,
-    Spent,
+    Original { earliest: u64, latest: u64, available: u64, spent_at: Option<u64> },
 }
 
 fn invalid(why: &'static str) -> io::Error {
@@ -50,8 +49,21 @@ impl SelectedFundingV2 {
             // Several legs can legitimately spend the same input together.
             match seen.get_mut(&outpoint) {
                 Some(Cursor::Live) => return Err(invalid("live Assignment cursor was already debited")),
-                Some(Cursor::Spent) => continue,
-                Some(slot) => *slot = Cursor::Spent,
+                Some(Cursor::Original { earliest, latest, available, spent_at }) => {
+                    if marker.settled_daa < *earliest || marker.settled_daa > *latest {
+                        return Err(invalid("original Assignment debit outside the funding history"));
+                    }
+                    // Later payments can use a continuation. The first input
+                    // cannot account for more than the cumulative reduction.
+                    *available = available.checked_sub(amount).ok_or_else(|| invalid("Assignment original overdrawn"))?;
+                    if let Some(first) = spent_at {
+                        if *first != marker.settled_daa {
+                            return Err(invalid("one Assignment input debited at different scores"));
+                        }
+                        continue;
+                    }
+                    *spent_at = Some(marker.settled_daa);
+                }
                 None => {}
             }
             if previous != Some(outpoint) && selected(&outpoint)?.is_some() {
@@ -59,19 +71,27 @@ impl SelectedFundingV2 {
             }
             previous = Some(outpoint);
         }
-        if seen.values().any(|s| matches!(s, Cursor::NeedsDebit)) {
+        if seen.values().any(|s| matches!(s, Cursor::Original { spent_at: None, .. })) {
             return Err(invalid("spent Assignment original lacks its native debit"));
         }
         Ok(())
     }
 }
 
-fn check_row(
-    row: &NativeRowBody,
-    seen: &mut HashMap<TransactionOutpoint, Cursor>,
-    state: &PalwChainStateV2,
-    selected: &mut impl FnMut(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
-) -> io::Result<()> {
+pub(super) struct FundingCursor<'a> {
+    pub(super) original: TransactionOutpoint,
+    pub(super) current: Option<TransactionOutpoint>,
+    opened_daa: u64,
+    at: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    initial: u64,
+    amount: u64,
+    payer: &'a [u8; PUBKEY_BYTES],
+    refund: Option<Digest>,
+}
+
+// Reuse the accepted row on both paths. The in-block preview does not
+// yet have a committed tip or a populated UTXO for every continuation.
+pub(super) fn funding_cursor(row: &NativeRowBody) -> Result<Option<FundingCursor<'_>>, AssignmentFundsErrorV2> {
     let (original, current, opened, last, initial, remaining, payer, refund) = match row {
         NativeRowBody::AssignmentFunding(a) => (
             a.original_outpoint,
@@ -103,23 +123,53 @@ fn check_row(
             &j.payer_key,
             None,
         ),
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
-    let amount = remaining.map_err(|_| invalid("Assignment funding balance overflow"))?;
-    let owner = kaspa_hashes::blake2b_512_address_payload(payer).as_bytes();
+    let amount = remaining?;
     let at = last.map_or(opened, |payment| payment.origin);
-    if refund.is_some_and(|p| p.0 != owner)
-        || initial == 0
+    if initial == 0
         || amount > initial
         || (amount != 0) != current.is_some()
         || opened.carrier_transaction != original.transaction
+        || current.is_some_and(|p| p.transaction != at.carrier_transaction)
+        || match last {
+            None => amount != initial || current != Some(original),
+            Some(_) => amount == initial || at.carrier_transaction == original.transaction || !relay_origin_precedes_v2(opened, at),
+        }
+    {
+        return Err(AssignmentFundsErrorV2::CurrentUtxo);
+    }
+    Ok(Some(FundingCursor {
+        original: native_assignment_outpoint_v2(original),
+        current: current.map(native_assignment_outpoint_v2),
+        opened_daa: opened.accepted_daa,
+        at,
+        initial,
+        amount,
+        payer,
+        refund,
+    }))
+}
+
+fn check_row(
+    row: &NativeRowBody,
+    seen: &mut HashMap<TransactionOutpoint, Cursor>,
+    state: &PalwChainStateV2,
+    selected: &mut impl FnMut(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
+) -> io::Result<()> {
+    let Some(FundingCursor { original, current, opened_daa, at, initial, amount, payer, refund }) =
+        funding_cursor(row).map_err(|_| invalid("Assignment movement differs from its payment origin or balance"))?
+    else {
+        return Ok(());
+    };
+    let owner = kaspa_hashes::blake2b_512_address_payload(payer).as_bytes();
+    if refund.is_some_and(|p| p.0 != owner)
         || state.last_point().is_none_or(|tip| {
             at.accepted_daa > tip.daa_score
                 || at.accepted_blue_score > tip.blue_score
                 || (at.accepted_blue_score == tip.blue_score
                     && (at.accepting_block.0 != tip.block.as_bytes() || at.accepted_daa != tip.daa_score))
         })
-        || current.is_some_and(|p| p.transaction != at.carrier_transaction)
     {
         return Err(invalid("Assignment funding differs from its accepted payer, position or balance"));
     }
@@ -132,23 +182,14 @@ fn check_row(
         }
         Ok(())
     };
-    let first = native_assignment_outpoint_v2(original);
-    match last {
-        None if amount == initial && current == Some(original) => claim(first, Cursor::Live)?,
-        Some(payment)
-            if amount < initial
-                && payment.origin.carrier_transaction != original.transaction
-                && relay_origin_precedes_v2(opened, payment.origin) =>
-        {
-            claim(first, Cursor::NeedsDebit)?
-        }
-        _ => return Err(invalid("Assignment movement lacks the matching payment origin")),
+    if current != Some(original) {
+        claim(
+            original,
+            Cursor::Original { earliest: opened_daa, latest: at.accepted_daa, available: initial - amount, spent_at: None },
+        )?;
     }
-    if let Some(cursor) = current {
-        let point = native_assignment_outpoint_v2(cursor);
-        if point != first {
-            claim(point, Cursor::Live)?;
-        }
+    if let Some(point) = current {
+        claim(point, Cursor::Live)?;
         let coin = selected(&point)?.ok_or_else(|| invalid("selected Assignment lock missing from UTXOs"))?;
         if !conditional::locked_coin(&coin, point, at, amount, &owner) {
             return Err(invalid("Assignment lock differs from its selected UTXO"));

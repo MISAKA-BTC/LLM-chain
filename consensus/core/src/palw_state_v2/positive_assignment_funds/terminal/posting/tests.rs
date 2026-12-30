@@ -526,6 +526,8 @@ fn selected_at(state: &PalwChainStateV2, origin: AcceptedOrigin) -> PalwChainSta
 fn check_original(state: &PalwChainStateV2, origin: AcceptedOrigin, account: &Account<'_>, live: bool) {
     let restored = selected_at(state, origin);
     let point = native_assignment_outpoint_v2(account.original);
+    let locks = SelectedFundingV2::read(&restored).unwrap();
+    assert_eq!(locks.positive_case.contains_key(&point) || locks.assignment_prover.contains_key(&point), live);
     let entry = UtxoEntry::new(account.initial, p2pkh_mldsa87_spk(&account.refund.0), origin.accepted_daa, false);
     for present in [false, true] {
         let result = SelectedFundingV2::check_restored_utxos_v2(&restored, |p| {
@@ -609,6 +611,40 @@ fn selected_assignment_coin_requires_the_original_or_exact_paid_continuation_at_
     b.write_assignment_once_v2(obligation, a.original_outpoint, due.amount, event.accepted_daa).unwrap();
     let after = selected_at(&b.state, event);
     read(&after, false).unwrap();
+    assert!(SelectedFundingV2::read(&after).unwrap().assignment.contains_key(&next));
+    // The selected tip may advance while this contract stays untouched.
+    // Split the five-unit payment into independently keyed legs. Their
+    // total and debit score must still describe one spend of the original.
+    {
+        use crate::palw_settlement_once_v1::{PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementDebitV1, PalwSettlementOnceRowV1};
+        let split = |first_amount, first_daa, second_amount, second_daa| {
+            let mut s = after.clone();
+            let tip = s.last_point.as_mut().unwrap();
+            tip.blue_score += 1;
+            tip.daa_score += 1;
+            tip.block = Hash64::from_u64_word(91);
+            let aux = &mut s.kernel_route.as_mut().unwrap().aux;
+            let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, obligation.id_v1().to_vec());
+            let mut marker: PalwSettlementOnceRowV1 = borsh::from_slice(&aux[&key]).unwrap();
+            let refund =
+                PalwSettlementObligationV1::assignment_return_v2(a.assignment, a.original_outpoint, 3, a.authorization.payer, 0);
+            assert_ne!(obligation.id_v1(), refund.id_v1());
+            for (id, amount, daa) in [(obligation, first_amount, first_daa), (refund, second_amount, second_daa)] {
+                marker.obligation = id;
+                marker.amount = amount;
+                marker.debit = PalwSettlementDebitV1::NativeUtxo { outpoint: original, amount };
+                marker.settled_daa = daa;
+                marker.validate_v1(&id.id_v1()).unwrap();
+                aux.insert((PALW_SETTLEMENT_ONCE_TABLE_V1, id.id_v1().to_vec()), borsh::to_vec(&marker).unwrap());
+            }
+            read(&s, false)
+        };
+        split(2, 20, 3, 20).unwrap();
+        assert!(split(2, 20, 4, 20).is_err());
+        assert!(split(2, 19, 3, 20).is_err());
+        assert!(split(2, 9, 3, 9).is_err());
+        assert!(split(2, 21, 3, 21).is_err());
+    }
     assert!(read(&after, true).is_err());
     assert!(check(&after, None).is_err());
 

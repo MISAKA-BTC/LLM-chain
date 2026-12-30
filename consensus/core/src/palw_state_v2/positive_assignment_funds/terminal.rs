@@ -1201,10 +1201,7 @@ fn foreign_locks(state: &PalwChainStateV2, tx: &Transaction) -> std::collections
     tx.inputs
         .iter()
         .map(|input| input.previous_outpoint)
-        .filter(|p| {
-            state.bond(&PalwBondKeyV2(*p)).is_some()
-                || state.funded_escrows_v1().values().any(|row| row.settled_by.is_none() && row.funding_outpoint == *p)
-        })
+        .filter(|p| crate::palw_positive_assignment_funds_v2::foreign_funding_lock_v2(state, *p))
         .collect()
 }
 
