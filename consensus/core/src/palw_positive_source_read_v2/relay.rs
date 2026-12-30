@@ -36,6 +36,9 @@ pub struct CaseRelayInputsV2 {
     pub open_raw: Vec<u8>,
     pub bound: CaseRelayPairV2,
     pub pending: Option<CaseRelayPairV2>,
+    /// Both CaseC rows absent for this exact point in the same selected
+    /// read. Neither a missing page nor an unqueried point sets this.
+    pub vacant: Option<TransactionOutpoint>,
     pub spends: Vec<AcceptedOrigin>,
 }
 
@@ -91,6 +94,33 @@ fn variable(
     Ok((copy, spends))
 }
 
+// Preserve the two Borsh Option encodings. An older reader rejects tag
+// 2 as an invalid Option instead of silently treating it as unqueried.
+const VACANT: u8 = 2;
+
+fn lookup(
+    input: &mut &[u8],
+    queried: Option<TransactionOutpoint>,
+) -> io::Result<(Option<CaseRelayPairV2>, Option<TransactionOutpoint>)> {
+    match (u8::deserialize_reader(input)?, queried) {
+        (0, None) => Ok((None, None)),
+        (1, Some(point)) => {
+            let pending = pair(input)?;
+            if native_assignment_outpoint_v2(pending.0.terms.funding_outpoint) != point {
+                return Err(bad());
+            }
+            Ok((Some(pending), None))
+        }
+        (VACANT, Some(point)) if point.index == 1 && point.transaction_id != crate::Hash64::default() => {
+            if TransactionOutpoint::deserialize_reader(input)? != point {
+                return Err(bad());
+            }
+            Ok((None, Some(point)))
+        }
+        _ => Err(bad()),
+    }
+}
+
 impl CaseRelayInputsV2 {
     pub fn decode(mut input: &[u8], pending_point: Option<TransactionOutpoint>, paid_units: u64) -> io::Result<Self> {
         if input.len() > CASE_RELAY_READ_BYTES_V2 {
@@ -100,14 +130,17 @@ impl CaseRelayInputsV2 {
         let case = CaseRow::deserialize_reader(&mut input)?;
         let funding = FundingRow::deserialize_reader(&mut input)?;
         let bound = pair(&mut input)?;
-        let pending = if bool::deserialize_reader(&mut input)? { Some(pair(&mut input)?) } else { None };
+        let (pending, vacant) = lookup(&mut input, pending_point)?;
         let last = case_service_position_v2(&funding).map_err(|_| bad())?;
         if bound.0.terms.assignment != assignment.id()
             || Some(bound.0.terms.funding_outpoint) != funding.current_outpoint
             || bound.1.binding.is_none_or(|b| {
                 b.origin != last || b.original_funding != funding.original_outpoint || b.original_contract != funding.consent.id().0
             })
-            || pending.as_ref().map(|p| native_assignment_outpoint_v2(p.0.terms.funding_outpoint)) != pending_point
+            || vacant.is_some_and(|p| {
+                p == native_assignment_outpoint_v2(funding.original_outpoint)
+                    || p == native_assignment_outpoint_v2(bound.0.terms.funding_outpoint)
+            })
         {
             return Err(bad());
         }
@@ -118,7 +151,7 @@ impl CaseRelayInputsV2 {
             check_case_relay_continuation_account_v2(&auth.terms, &assignment, &funding, auth.origin).map_err(|_| bad())?;
         }
         let (open_raw, spends) = variable(input, funding.funding_origin, last, paid_units)?;
-        Ok(Self { assignment, case, funding, bound, pending, open_raw, spends })
+        Ok(Self { assignment, case, funding, bound, pending, vacant, open_raw, spends })
     }
 }
 
@@ -131,6 +164,21 @@ pub struct CaseRelayPageV2 {
     _lease: NativeDemandLeaseV1,
 }
 impl CaseRelayPageV2 {
+    /// Only the owner of the selected read can supply an explicit vacancy.
+    pub fn write_lookup(
+        out: &mut impl Write,
+        pending: Option<&CaseRelayPairV2>,
+        vacant: Option<TransactionOutpoint>,
+    ) -> io::Result<()> {
+        match (pending, vacant) {
+            (value, None) => borsh::to_writer(out, &value),
+            (None, Some(point)) if point.index == 1 && point.transaction_id != crate::Hash64::default() => {
+                borsh::to_writer(out, &(VACANT, point))
+            }
+            _ => Err(bad()),
+        }
+    }
+
     pub fn project(offset: usize, emit: impl FnOnce(&mut Self) -> io::Result<()>) -> Result<Self, E> {
         if offset >= CASE_RELAY_READ_BYTES_V2 || offset % CASE_RELAY_PAGE_BYTES_V2 != 0 {
             return Err(E::Range);
@@ -179,6 +227,29 @@ impl Write for CaseRelayPageV2 {
 mod tests {
     use super::*;
     use misaka_palw_positive_contract::rows::NativeHash64;
+    #[test]
+    fn relay_vacancy_requires_an_explicit_lookup_of_the_exact_continuation() {
+        let p = TransactionOutpoint::new(crate::Hash64::from_u64_word(12), 1);
+        let other = TransactionOutpoint::new(crate::Hash64::from_u64_word(13), 1);
+        let mut raw = Vec::new();
+        CaseRelayPageV2::write_lookup(&mut raw, None, None).unwrap();
+        assert_eq!(raw, [0]);
+        assert!(lookup(&mut raw.as_slice(), None).unwrap().1.is_none());
+        assert!(lookup(&mut raw.as_slice(), Some(p)).is_err());
+        raw.clear();
+        CaseRelayPageV2::write_lookup(&mut raw, None, Some(p)).unwrap();
+        assert!(bool::deserialize_reader(&mut raw.as_slice()).is_err());
+        assert!(lookup(&mut raw.as_slice(), Some(other)).is_err());
+        assert!(lookup(&mut raw.as_slice(), None).is_err());
+        assert!(lookup(&mut &raw[..raw.len() - 1], Some(p)).is_err());
+        let mut bytes = raw.as_slice();
+        let (pair, vacant) = lookup(&mut bytes, Some(p)).unwrap();
+        assert!(pair.is_none());
+        assert_eq!(vacant, Some(p));
+        assert!(bytes.is_empty());
+        assert!(CaseRelayPageV2::write_lookup(&mut raw, None, Some(TransactionOutpoint::new(p.transaction_id, 0))).is_err());
+    }
+
     #[test]
     fn relay_pages_keep_the_exact_crossing_and_refuse_oversized_open_lengths() {
         let mut bytes = vec![];

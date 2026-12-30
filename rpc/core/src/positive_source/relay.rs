@@ -1,5 +1,5 @@
 //! Operator-only pages on op227. No page is an admission, a spend or
-//! evidence of an absent registration. Every page embeds the same exact
+//! evidence of an absent registration on its own. Every page embeds the same exact
 //! selected accounting observation, including import epoch and generation.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -98,7 +98,10 @@ pub fn append(
     if r.observation != *report {
         return Err(io::Error::new(io::ErrorKind::WouldBlock, "selected Case relay publication changed"));
     }
-    if !matches!(report.status, Ok(Selected { charge: Charge::Unpaid { .. }, .. }))
+    let Ok(Selected { charge: Charge::Unpaid { .. }, original, current: Some(current), .. }) = report.status else {
+        return Err(bad());
+    };
+    if pending.is_some_and(|point| point == original || point == current)
         || r.total > LIMIT
         || r.total <= out.len()
         || total.is_some_and(|n| n != r.total)
@@ -127,6 +130,7 @@ mod tests {
     #[test]
     fn relay_pages_require_the_same_publication_pending_coin_and_exact_suffix() {
         let mut s = priced();
+        s.original.index = 1;
         let Charge::Paid { duty, response, .. } = s.charge else { unreachable!() };
         s.charge = Charge::Unpaid { duty, response };
         s.basis.as_mut().unwrap().unit_opening_bytes = 5;
@@ -161,6 +165,15 @@ mod tests {
             data: STANDARD.encode(vec![7; PAGE]),
         };
         let mut buf = Vec::new();
+        r.pending = Some(s.original);
+        assert!(append(&wire(&r), &o, r.pending, None, &mut buf).is_err());
+        r.pending = pending;
+        r.total = 0;
+        let data = std::mem::take(&mut r.data);
+        assert!(append(&wire(&r), &o, pending, None, &mut buf).is_err());
+        assert!(buf.is_empty());
+        r.total = PAGE + 2;
+        r.data = data;
         let total = Some(append(&wire(&r), &o, pending, None, &mut buf).unwrap());
         assert_eq!(buf.len(), PAGE);
         assert!(append(&wire(&r), &o, pending, total, &mut buf).is_err());

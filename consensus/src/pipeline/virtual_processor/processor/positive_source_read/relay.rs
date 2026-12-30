@@ -13,6 +13,16 @@ use misaka_palw_positive_contract::{
     rows::{NativeHash64, NativeOutpoint, NativeRowValue},
 };
 
+// Only two successful optional reads can establish vacancy. In particular
+// absence of the bound predecessor, or of either half alone, is a hold.
+fn vacant_pair(pending: bool, authorization: bool, custody: bool) -> Result<bool, E> {
+    match (pending, authorization, custody) {
+        (true, false, false) => Ok(true),
+        (_, true, true) => Ok(false),
+        _ => Err(E::Missing),
+    }
+}
+
 impl VirtualStateProcessor {
     fn source_relay_pair_v2(
         &self,
@@ -21,17 +31,16 @@ impl VirtualStateProcessor {
         parent: Hash64,
         now: u64,
         pending: bool,
-    ) -> Result<CaseRelayPairV2, E> {
+    ) -> Result<Option<CaseRelayPairV2>, E> {
         let rows = PositiveRowsV2::new(state);
         let purpose = RelayFundingPurposeV2::CaseC;
-        let get = |key| rows.read(key).map_err(|_| E::Binding)?.map(|r| r.body).ok_or(E::Missing);
-        let NativeRowBody::FundingRelayAuthorization(auth) = get(NativeRowKey::FundingRelayAuthorization { funding: point, purpose })?
-        else {
-            return Err(E::Binding);
-        };
-        let NativeRowBody::FundingRelayCustody(custody) = get(NativeRowKey::FundingRelayCustody { funding: point, purpose })? else {
-            return Err(E::Binding);
-        };
+        let auth = rows.read(NativeRowKey::FundingRelayAuthorization { funding: point, purpose }).map_err(|_| E::Binding)?;
+        let custody = rows.read(NativeRowKey::FundingRelayCustody { funding: point, purpose }).map_err(|_| E::Binding)?;
+        if vacant_pair(pending, auth.is_some(), custody.is_some())? {
+            return Ok(None);
+        }
+        let NativeRowBody::FundingRelayAuthorization(auth) = auth.ok_or(E::Missing)?.body else { return Err(E::Binding) };
+        let NativeRowBody::FundingRelayCustody(custody) = custody.ok_or(E::Missing)?.body else { return Err(E::Binding) };
         custody.check_pair(&auth).map_err(|_| E::Binding)?;
         if custody.binding.is_none() != pending || auth.origin.accepted_daa > now {
             return Err(E::Binding);
@@ -59,7 +68,7 @@ impl VirtualStateProcessor {
                 .check_funding_relay_archive_v2(&auth, |payload| funding_relay_carrier_matches_v2(&body, payload))
                 .map_err(|_| E::Unavailable)?
         };
-        Ok((auth, custody, fees))
+        Ok(Some((auth, custody, fees)))
     }
 
     pub(super) fn source_relay_page_v2(
@@ -92,24 +101,30 @@ impl VirtualStateProcessor {
         };
         let (open, _) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(a, &frame, &record).map_err(|_| E::Binding)?;
         let relay = open.relay_open().ok_or(E::UnsupportedSource)?;
-        let bound = self.source_relay_pair_v2(state, current, backing.parent(), now, false)?;
+        let bound = self.source_relay_pair_v2(state, current, backing.parent(), now, false)?.ok_or(E::Missing)?;
         relay.check_case_predecessor_v2(a, &case, &funding, &bound.0, &bound.1).map_err(|_| E::Binding)?;
-        let pending = if let Some(point) = pending {
-            if point.index != 1 || Some(point) == p.current || point == p.original {
+        let (pending, vacant) = if let Some(point) = pending {
+            if point.transaction_id == Hash64::default() || point.index != 1 || Some(point) == p.current || point == p.original {
                 return Err(E::Binding);
             }
             let native = NativeOutpoint { transaction: NativeHash64(point.transaction_id.as_bytes()), index: point.index };
-            let pair = self.source_relay_pair_v2(state, native, backing.parent(), now, true)?;
-            check_case_relay_continuation_account_v2(&pair.0.terms, a, &funding, pair.0.origin).map_err(|_| E::Binding)?;
-            Some(pair)
+            match self.source_relay_pair_v2(state, native, backing.parent(), now, true)? {
+                Some(pair) => {
+                    check_case_relay_continuation_account_v2(&pair.0.terms, a, &funding, pair.0.origin).map_err(|_| E::Binding)?;
+                    (Some(pair), None)
+                }
+                None => (None, Some(point)),
+            }
         } else {
-            None
+            (None, None)
         };
         if backing.records().first().is_none_or(|r| r.carriage().origin() != funding.funding_origin) {
             return Err(E::Binding);
         }
         CaseRelayPageV2::project(offset, |out| {
-            borsh::to_writer(&mut *out, &(a, &case, &funding, &bound, &pending, raw))?;
+            borsh::to_writer(&mut *out, &(a, &case, &funding, &bound))?;
+            CaseRelayPageV2::write_lookup(out, pending.as_ref(), vacant)?;
+            borsh::to_writer(&mut *out, &raw)?;
             // The same op12 discriminator as replay_assigned_court_and_sources_v2.
             for r in backing.records().iter().skip(1) {
                 let c = r.carriage();
@@ -119,5 +134,21 @@ impl VirtualStateProcessor {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_two_absent_rows_at_the_requested_pending_point_mean_vacant() {
+        assert_eq!(vacant_pair(true, false, false), Ok(true));
+        assert_eq!(vacant_pair(false, false, false), Err(E::Missing));
+        for pending in [true, false] {
+            assert_eq!(vacant_pair(pending, true, false), Err(E::Missing));
+            assert_eq!(vacant_pair(pending, false, true), Err(E::Missing));
+            assert_eq!(vacant_pair(pending, true, true), Ok(false));
+        }
     }
 }
