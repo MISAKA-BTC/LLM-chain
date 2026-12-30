@@ -42,6 +42,24 @@ pub async fn selected_next_source_payment(
     NextObservation::decode(&reply, genesis, query)
 }
 
+// Older op227 dispatchers reject the view name before reading state.
+// Do not classify an unrelated RPC failure as a missing original.
+fn unknown_open_view(error: &kaspa_rpc_core::error::RpcError) -> bool {
+    use kaspa_rpc_core::{error::RpcError, positive_source::open::VIEW_OPEN};
+    matches!(error, RpcError::General(text) | RpcError::RpcSubsystem(text)
+        if text.contains(&format!("unknown view '{VIEW_OPEN}' (fence-schedule,")))
+}
+
+#[test]
+fn only_the_original_open_view_dispatch_error_signals_an_old_reader() {
+    use kaspa_rpc_core::{error::RpcError, positive_source::open::VIEW_OPEN};
+    let old = format!("unknown view '{VIEW_OPEN}' (fence-schedule, claim-lifecycle)");
+    assert!(unknown_open_view(&RpcError::General(old.clone())));
+    assert!(unknown_open_view(&RpcError::RpcSubsystem(old)));
+    assert!(!unknown_open_view(&RpcError::General("unknown view 'other' (fence-schedule, claim-lifecycle)".into())));
+    assert!(!unknown_open_view(&RpcError::General(format!("unavailable view '{VIEW_OPEN}'"))));
+}
+
 async fn protected_read(
     client: &(impl RpcApi + ?Sized),
     genesis: Hash64,
@@ -51,11 +69,16 @@ async fn protected_read(
     let protection = || kaspa_rpc_core::gc2_protection::selected(client, parent, Some(genesis));
     let held = |_| io::Error::new(io::ErrorKind::WouldBlock, "selected source publication unavailable");
     let before = protection().await.map_err(held)?;
-    let reply = client.get_palw_fence_schedule(request).await.map_err(|e| io::Error::other(e.to_string()))?;
+    let open = request.view == kaspa_rpc_core::positive_source::open::VIEW_OPEN;
+    let reply = match client.get_palw_fence_schedule(request).await {
+        Ok(response) => Ok(response),
+        Err(e) if open && unknown_open_view(&e) => Err(io::Error::from(io::ErrorKind::Unsupported)),
+        Err(e) => return Err(io::Error::other(e.to_string())),
+    };
     if before != protection().await.map_err(held)? {
         return Err(io::Error::new(io::ErrorKind::WouldBlock, "selected source publication changed"));
     }
-    Ok(reply)
+    reply
 }
 
 // Only the candidate verifier consumes these bytes. No individual page

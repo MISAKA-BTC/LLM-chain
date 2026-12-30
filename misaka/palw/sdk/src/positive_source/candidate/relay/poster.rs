@@ -3,6 +3,7 @@
 //! registration carrier or fee replay. No signatures are produced here.
 pub(super) mod close;
 mod join;
+mod open;
 use super::*;
 use crate::positive_source::assignment::{
     VirtualCoins, committed_assignment_refund_quote, expected_refund_entry, observed_virtual_coins,
@@ -32,6 +33,9 @@ pub struct AssignmentRefundFees {
 
 pub struct AssignmentRefundDraft {
     pub quote: UnusedAssignmentRefundQuoteV2,
+    /// Terminal refund horizon in the original Open, not the earlier
+    /// journal cutoff used by this partial return.
+    pub original_refund_before_daa: Option<u64>,
     pub virtual_daa: u64,
     pub debit_entry: UtxoEntry,
     pub fee_entry: UtxoEntry,
@@ -257,14 +261,14 @@ pub(super) async fn rebuild(
         return Err(unavailable());
     }
     let close = close::selected(view, &rooted.journal, q.receipt, None)?.close;
-    reopen(client, params, publication, a.origin, |tx| {
-        tx.payload.starts_with(&[1, 0, 176, 2, 0, 1, 0, 8])
-            && tx
-                .outputs
-                .get(q.debit.index as usize)
-                .is_some_and(|out| out.value == entries[0].amount && out.script_public_key == entries[0].script_public_key)
-    })
+    let open_raw = Box::pin(open::selected(client, params, publication, &open)).await?;
+    let original = Box::pin(open::accepted(client, params, publication, a, &open, open_raw.as_deref(), |tx| {
+        tx.outputs
+            .get(q.debit.index as usize)
+            .is_some_and(|out| out.value == entries[0].amount && out.script_public_key == entries[0].script_public_key)
+    }))
     .await?;
+    drop(open_raw);
     reopen(client, params, publication, close.header.origin, |tx| {
         tx.payload.strip_prefix(&[1, 0, 176]).is_some_and(|raw| {
             close::inner_extent(&close, raw)
@@ -282,7 +286,7 @@ pub(super) async fn rebuild(
     })
     .await?;
     let reserve = a.bundle.terms.reserve_until_daa;
-    let (successor, metadata, registration) = match (
+    let (successor, metadata, registration, margin) = match (
         read(NativeRowKey::FundingRelayAuthorization { funding: next, purpose })?,
         read(NativeRowKey::FundingRelayCustody { funding: next, purpose })?,
     ) {
@@ -306,7 +310,7 @@ pub(super) async fn rebuild(
             check_case_relay_minimum_replay_v2(&terms, &fence.physical, open.header.payload_bytes).map_err(|_| unavailable())?;
             view.state.check_poster_registration_room_v2(now, &terms, fence).map_err(|_| unavailable())?;
             let cost = fence.fees.registration_quote(p, &fence.physical, &terms, now).map_err(|_| unavailable())?;
-            (terms, cost, None)
+            (terms, cost, None, p.rollback_margin_daa)
         }
         (Some(NativeRowBody::FundingRelayAuthorization(auth)), Some(NativeRowBody::FundingRelayCustody(custody))) => {
             let t = auth.terms;
@@ -338,10 +342,13 @@ pub(super) async fn rebuild(
                     }
                 }
             }
-            (t, auth.quote, Some(Hash64::from_bytes(auth.origin.carrier_transaction.0)))
+            (t, auth.quote, Some(Hash64::from_bytes(auth.origin.carrier_transaction.0)), auth.policy.rollback_margin_daa)
         }
         _ => return Err(unavailable()),
     };
+    if let Some(original) = original {
+        original.check_poster_predecessor_v2(a, f, &successor, margin, &old, &prior).map_err(|_| unavailable())?;
+    }
     check_predecessor_package_v2(&successor, &old, &prior, &f.payer_key, f.funding_origin, f.initial_locked)
         .map_err(|_| unavailable())?;
     if &crate::resident_job::live_publication(client, params, publication.selected_block()).await? != publication {
@@ -349,7 +356,17 @@ pub(super) async fn rebuild(
     }
     let [debit_entry, fee_entry] = entries;
     Ok((
-        AssignmentRefundDraft { quote: q, virtual_daa: now, debit_entry, fee_entry, spend, successor, metadata, registration },
+        AssignmentRefundDraft {
+            quote: q,
+            original_refund_before_daa: original.map(|r| r.refund_before_daa()),
+            virtual_daa: now,
+            debit_entry,
+            fee_entry,
+            spend,
+            successor,
+            metadata,
+            registration,
+        },
         f.payer_key,
     ))
 }

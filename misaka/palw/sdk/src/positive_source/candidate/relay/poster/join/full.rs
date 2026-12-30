@@ -20,8 +20,8 @@ pub struct AssignmentJoinFull {
     pub surplus_refund: u64,
     pub returned: u64,
     pub external_fee: u64,
-    /// Only available if the selected C projection exposed the original
-    /// Open and its accepted op8 could also be retrieved.
+    /// Available only after verifying the original selected Open
+    /// against its accepted op8 carrier and the committed frame.
     pub original_refund_before_daa: Option<u64>,
     pub within_original_refund_window: Option<bool>,
     pub within_relay_service_window: bool,
@@ -60,9 +60,8 @@ fn funding(view: &PalwStateCarriageVerifiedV1, f: &AssignmentProverFundingRow) -
     Ok(Box::new(row))
 }
 
-// op227 can expose Open while a Case has an unpaid first delivery. An
-// unused assignment or an empty queue gives no deadline evidence. Do
-// not substitute a current policy, custody duration or reserve horizon.
+// Prefer frame zero even on unused, fully paid or retired accounts.
+// Only an absent first page or pre-view operator may use the older C path.
 async fn deadline(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
@@ -70,11 +69,41 @@ async fn deadline(
     view: &PalwStateCarriageVerifiedV1,
     a: &PositiveAssignmentRowsV2,
 ) -> io::Result<Option<u64>> {
-    use crate::positive_source::{NextQuery, selected_next_source_payment, selected_relay_inputs};
+    let rows = PositiveRowsV2::new(&view.state);
+    let key = NativeRowKey::AssignmentJournalFrame { assignment: a.assignment.id(), ordinal: 0 };
+    let Some(NativeRowBody::AssignmentJournalFrame(frame)) = rows.read(key).map_err(|_| missing())?.map(|r| r.body) else {
+        return Err(missing());
+    };
+    let bytes = match Box::pin(open::selected(client, params, publication, &frame)).await? {
+        Some(raw) => raw,
+        None => match Box::pin(case_open(client, params, publication, a)).await? {
+            Some(raw) => raw,
+            None => return Ok(None),
+        },
+    };
+    let original = Box::pin(open::accepted(client, params, publication, &a.assignment, &frame, Some(&bytes), |_| true)).await?;
+    Ok(Some(original.ok_or_else(missing)?.refund_before_daa()))
+}
+
+async fn case_open(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    publication: &PositionPublication,
+    a: &PositiveAssignmentRowsV2,
+) -> io::Result<Option<Vec<u8>>> {
+    use crate::positive_source::{Hold, NextQuery, selected_next_source_payment, selected_relay_inputs};
     let Some(used) = a.use_row.as_ref() else { return Ok(None) };
     let query = NextQuery { selected_parent: publication.selected_block(), result: Hash64::from_bytes(used.result.0.0) };
-    let Ok(next) = Box::pin(selected_next_source_payment(client, params.genesis.hash, query)).await else { return Ok(None) };
-    let Ok(Some(report)) = next.status else { return Ok(None) };
+    let next = match Box::pin(selected_next_source_payment(client, params.genesis.hash, query)).await {
+        Ok(next) => next,
+        Err(e) if matches!(e.kind(), io::ErrorKind::Other | io::ErrorKind::Unsupported | io::ErrorKind::NotFound) => return Ok(None),
+        Err(_) => return Err(missing()),
+    };
+    let report = match next.status {
+        Ok(Some(report)) => report,
+        Err(Hold::Mismatch | Hold::Changed | Hold::OutOfRange) => return Err(missing()),
+        Ok(None) | Err(_) => return Ok(None),
+    };
     let selected = report.status.as_ref().map_err(|_| missing())?;
     if Some(selected.generation) != publication.virtual_generation()
         || Some(selected.import_epoch) != publication.import_epoch()
@@ -83,22 +112,13 @@ async fn deadline(
     {
         return Err(missing());
     }
-    let Ok(input) = Box::pin(selected_relay_inputs(client, &report, None)).await else { return Ok(None) };
+    // Once an old projection did supply a selected unpaid item, require
+    // its complete matching original. A changed page cannot erase it.
+    let input = Box::pin(selected_relay_inputs(client, &report, None)).await.map_err(|_| missing())?;
     if input.assignment != a.assignment || input.case.result != used.result || input.case.case != used.case {
         return Err(missing());
     }
-    let rows = PositiveRowsV2::new(&view.state);
-    let key = NativeRowKey::AssignmentJournalFrame { assignment: a.assignment.id(), ordinal: 0 };
-    let Some(NativeRowBody::AssignmentJournalFrame(frame)) = rows.read(key).map_err(|_| missing())?.map(|r| r.body) else {
-        return Err(missing());
-    };
-    let record = AssignmentJournalRecordViewV2::decode(&input.open_raw, input.open_raw.len() as u64).map_err(|_| missing())?;
-    let (open, _) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(&a.assignment, &frame, &record).map_err(|_| missing())?;
-    let end = open.relay_open().ok_or_else(missing)?.refund_before_daa();
-    let body = open.open.native_body();
-    Box::pin(reopen(client, params, publication, a.assignment.origin, |tx| tx.payload.strip_prefix(&[1, 0, 176]) == Some(body)))
-        .await?;
-    Ok(Some(end))
+    Ok(Some(input.open_raw))
 }
 
 fn payments(

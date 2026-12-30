@@ -18,6 +18,7 @@ use misaka_palw_positive_contract::{
 /// or allow the selected amounts to become a new approval.
 pub struct AssignmentRefundReceipt {
     pub quote: UnusedAssignmentRefundQuoteV2,
+    pub original_refund_before_daa: Option<u64>,
     pub payment: AcceptedOrigin,
     pub registration: AcceptedOrigin,
     pub spend_fee: u64,
@@ -233,6 +234,7 @@ async fn selected(
         poster::RegistrationSource::Historical { origin: registration, registration: &registered, payment: &signed },
     ))
     .await?;
+    let original_refund_before_daa = draft.original_refund_before_daa;
     let spend = restored_spend(&before, draft, payer, fees, saved)?;
     let predecessor_root = before.committed_root;
     drop(before);
@@ -255,6 +257,7 @@ async fn selected(
     }
     Ok(AssignmentRefundReceipt {
         quote: q,
+        original_refund_before_daa,
         payment,
         registration,
         spend_fee,
