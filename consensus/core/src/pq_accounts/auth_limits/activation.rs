@@ -187,7 +187,8 @@ fn common_joint_capacity(roles: Option<u64>, recovery: Option<u64>) -> Result<()
     Ok(())
 }
 
-// The first child authenticates the four seat/channel pairs once.
+// Creation cannot assume a scored anchor, a retained T13 inventory or
+// the selection of a funded parent. Price the full fallback here.
 // Nine Ready records suffice for a quorum, but a legal four-dealer cut
 // can include every holder for every dealer. checked_opening requires
 // max_ready >= 16. The entire cut must fit one operation even before VSS.
@@ -416,7 +417,13 @@ mod tests {
         assert!(roster.add_checked(ready).unwrap().fits(TX_MAX));
         // The old double-read would reject even the smallest quorum.
         assert!(!roster.add_checked(roster).unwrap().add_checked(ready).unwrap().fits(TX_MAX));
-        let cut = roster.add_checked(signature.times(16).unwrap()).unwrap();
+        // A T13 parent authenticated on funding leaves room for the full
+        // Ready cut but does not promise that all VSS histories will fit.
+        let qualified = signature.times(16).unwrap();
+        assert!(qualified.fits(TX_MAX));
+        assert!(qualified.add_checked(signature.times(2).unwrap()).unwrap().fits(TX_MAX));
+        assert!(!qualified.add_checked(signature.times(3).unwrap()).unwrap().fits(TX_MAX));
+        let cut = roster.add_checked(qualified).unwrap();
         assert_eq!(cut, signature.times(SCHEDULE_CUT_REQUIRED_CAPACITY).unwrap());
         assert!(cut.fits(BLOCK_MAX));
         assert!(cut.checks <= TX_MAX.checks && cut.units <= TX_MAX.units && cut.auth_bytes > TX_MAX.auth_bytes);

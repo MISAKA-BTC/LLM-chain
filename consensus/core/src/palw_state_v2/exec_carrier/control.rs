@@ -133,7 +133,11 @@ impl ReserveOpening {
         let assignment = self.validate_plan(native, parent, blue, state, plan)?;
         if let Some(start) = before {
             let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
-            if !plan.first_child_may_fit(native, parent, point.blue_score, blue, start.since()?)? {
+            // The payer and all enrollment attempts remain on the opening.
+            // The child needs a new scan only without the pinned source.
+            let read = start.since()?;
+            let repeated = (!plan.has_selected_enrollment_source(state, parent)?).then_some(read);
+            if !plan.first_child_may_fit(native, parent, point.blue_score, blue, repeated)? {
                 return Ok(None);
             }
         }

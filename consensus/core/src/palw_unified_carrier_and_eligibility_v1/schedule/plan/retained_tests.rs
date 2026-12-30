@@ -179,6 +179,25 @@ fn scan_bound_charges_omitted_rows_and_retransmissions_keep_all_votes() {
 }
 
 #[test]
+fn enrollment_reuse_binds_the_entire_selected_packet_sequence() {
+    let (policy, body) = fixture();
+    let mut rows = projection(4, &[&body, &body]);
+    let plans = SchedulePlan::from_projection(projection(4, &[&body, &body]), &policy, BLUE, mass()).unwrap();
+    let plan = &plans[0];
+    assert!(plan.matches_retained_votes(&rows).unwrap());
+    rows.rows.swap(0, 1);
+    assert!(!plan.matches_retained_votes(&rows).unwrap());
+    rows.rows.swap(0, 1);
+    *rows.rows[1].3.last_mut().unwrap() ^= 1;
+    assert!(!plan.matches_retained_votes(&rows).unwrap());
+    rows.rows.pop();
+    assert!(!plan.matches_retained_votes(&rows).unwrap());
+    let mut other = body.clone();
+    other.cohort_authority = Hash64::from_u64_word(88);
+    assert!(!plan.matches_retained_votes(&projection(4, &[&other, &other])).unwrap());
+}
+
+#[test]
 fn native_and_retained_readers_agree_on_scan_cost_and_repeated_plans() {
     struct Native(SchedulePlanBody, u64, stage_capacity::Policy);
     impl ConsensusApi for Native {

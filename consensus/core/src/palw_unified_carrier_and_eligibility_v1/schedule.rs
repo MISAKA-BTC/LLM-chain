@@ -281,12 +281,13 @@ impl SchedulePlan {
     /// signature, or a VSS outcome. A missing history is a retry, not zero.
     pub(crate) fn first_child_may_fit(
         &self, native: &dyn crate::api::ConsensusApi, parent: Hash64, parent_blue: u64, blue: u64,
-        roster: crate::pq_accounts::auth_limits::ReadCost,
+        repeated: Option<crate::pq_accounts::auth_limits::ReadCost>,
     ) -> std::io::Result<bool> {
         use std::io::{Error, ErrorKind};
         let timing = self.timing();
         let limits = self.limits();
-        if !roster.schedule_ready_fits(9) { return Ok(false); }
+        let fits = |rows| crate::pq_accounts::auth_limits::ReadCost::schedule_ready_fits(repeated, rows);
+        if !fits(9) { return Ok(false); }
         let header = native.get_header(parent).map_err(Error::other)?;
         if header.hash != parent || header.blue_score != parent_blue || parent_blue >= blue {
             return Err(ErrorKind::WouldBlock.into());
@@ -307,7 +308,7 @@ impl SchedulePlan {
         missing.sort_unstable();
         let needed = missing[..3].iter().sum::<u64>();
         if blue > timing.ready_through && needed != 0 { return Ok(false); }
-        Ok(rows + needed <= u64::from(limits.max_ready) && roster.schedule_ready_fits(rows + needed))
+        Ok(rows + needed <= u64::from(limits.max_ready) && fits(rows + needed))
     }
 }
 
@@ -1089,17 +1090,19 @@ mod tests {
                 }
             }
         }
-        let quote = |history: &History, index: usize, blue, attempts| {
+        let quote_with = |history: &History, index: usize, blue, attempts, repeat: bool| {
             let mut block = AuthBlock::default();
             let result = with_source_preparation(Some(&mut block), || {
                 signatures(1).unwrap(); // opening payer belongs to the earlier operation
                 let mark = ReadMark::current().unwrap();
                 signatures(attempts).unwrap();
-                plans[index].first_child_may_fit(history, h(195), 195, blue, mark.since().unwrap())
+                plans[index].first_child_may_fit(history, h(195), 195, blue, repeat.then_some(mark.since().unwrap()))
             }).unwrap().unwrap();
             assert_eq!(block.used(), Scheme::MlDsa87.cost().times(1 + attempts as u64).unwrap());
             result
         };
+        let quote = |history: &History, index, blue, attempts| quote_with(history, index, blue, attempts, true);
+        assert!(quote_with(&history, 0, 197, 8, false)); // retained enrollment leaves room for all 16
         assert_eq!((0..2).find(|&i| quote(&history, i, 197, 8)), Some(1));
         assert!(!quote(&history, 1, 197, 10));
         history.0.push((h(8), 1, h(501), packet(&plans[1], 1, 1)));

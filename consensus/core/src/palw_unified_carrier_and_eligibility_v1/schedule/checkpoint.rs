@@ -123,12 +123,12 @@ impl SchedulePlan {
         let bytes = round_ref.as_bytes();
         let coordinates = Tb1BootstrapPlan::coordinates();
         // Build the borrowed roster from the four immutable duty bindings.
-        // prepare_on_branch authenticates these same keys, enrollments,
-        // anchor and roster root against this state before reading Ready.
+        // Reopen the exact paid enrollment when the immutable selected
+        // projection survives. Legacy and unscored plans verify in full.
         let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
         let keys = self.retained_keys(state)?;
         let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 };
-        let verified = self.prepare_on_branch(native, block, state, roster, &bytes)?;
+        let verified = self.prepare_branch(native, block, state, roster, &bytes, true)?;
         let freeze = &verified.freeze;
         let inventory = state.frozen_exec_inventory(freeze, block)?.ok_or_else(|| invalid("missing SCHEDULE cut inventory"))?;
         for (&work, &purpose) in &inventory.credits {
