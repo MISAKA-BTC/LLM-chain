@@ -951,6 +951,37 @@ fn duplicate_join_payload_gc_reopens_the_terminal_refund_and_every_predecessor()
     let clocks = Some((final_at, c.retention_until_daa.max(custody.retention_until_daa), clocks.2));
     assert_eq!(snapshot.drained_join_relay_v2(&auth, &custody), clocks);
     assert_eq!(snapshot.drained_join_relay_v2(&r, &c), clocks);
+    // Reopen the same closed J through the selected UTXO restore gate.
+    // The poster still owns its initial coin. Neither J input remains.
+    let reopen = |snapshot: &PalwStateCarriageV2| {
+        use crate::palw_positive_assignment_funds_v2::{SelectedFundingV2, native_assignment_outpoint_v2};
+        let mut selected = installed.clone();
+        selected.kernel_route.as_mut().unwrap().aux = snapshot.kernel_route.as_ref().unwrap().aux.clone();
+        selected.last_point = Some(point(final_at));
+        let locks = SelectedFundingV2::read(&selected).unwrap();
+        SelectedFundingV2::check_restored_utxos_v2(&selected, |p| {
+            Ok(locks.assignment.get(p).map(|(poster, _)| {
+                assert_eq!(*p, native_assignment_outpoint_v2(poster.original_outpoint));
+                crate::tx::UtxoEntry::new(
+                    poster.initial_locked,
+                    crate::mldsa87_primitives::p2pkh_mldsa87_spk(&poster.authorization.refund_payload.0),
+                    poster.funding_origin.accepted_daa,
+                    false,
+                )
+            }))
+        })
+    };
+    reopen(&snapshot).unwrap();
+    // Total 20 and latest score 490 are unchanged. R2 requires the
+    // first spend to be exactly 2 at its bound position, then 18.
+    mark(&mut snapshot, service, original, 3, spend);
+    mark(&mut snapshot, refund(1), input, 2, final_at);
+    assert!(reopen(&snapshot).is_err());
+    mark(&mut snapshot, service, original, 2, spend);
+    mark(&mut snapshot, refund(1), input, 3, AcceptedOrigin { accepted_daa: 489, ..final_at });
+    assert!(reopen(&snapshot).is_err());
+    mark(&mut snapshot, refund(1), input, 3, final_at);
+    reopen(&snapshot).unwrap();
     mark(&mut snapshot, refund(1), original, 3, final_at);
     assert!(snapshot.drained_join_relay_v2(&r, &c).is_none());
     mark(&mut snapshot, refund(1), input, 3, final_at);

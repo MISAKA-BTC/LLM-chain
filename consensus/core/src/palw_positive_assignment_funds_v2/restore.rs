@@ -6,11 +6,113 @@ use crate::palw_settlement_once_v1::{PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettleme
 use crate::palw_state_v2::{PalwBondKeyV2, PalwChainStateV2};
 use std::io;
 
-// Scratch records only for retained original/current cursors. Older
-// intermediate inputs are checked while streaming the existing once rows.
 enum Cursor {
-    Live,
-    Original { earliest: u64, latest: u64, available: u64, spent_at: Option<u64> },
+    Live { original: TransactionOutpoint, amount: u64 },
+    Original { earliest: u64, latest: u64, initial: u64, available: u64, spent_at: Option<u64>, last_known: u64 },
+}
+
+// Only retained, bound R2 rows add scratch here. Pending alternatives
+// describe no payment. Each edge fixes the coin consumed by one event
+// and the signed amount left at its successor. Either adjacent package
+// may already have been collected under the original retention policy.
+struct Rotation {
+    original: TransactionOutpoint,
+    incoming: Option<(u64, u64)>, // creation DAA and amount
+    outgoing: Option<(u64, u64)>, // spend DAA and continuation amount
+    debit: Option<(u64, u64)>,    // all once lines at this input
+}
+
+type Rotations = HashMap<TransactionOutpoint, Rotation>;
+
+impl Rotation {
+    fn record(
+        all: &mut Rotations,
+        state: &PalwChainStateV2,
+        custody: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,
+    ) -> io::Result<()> {
+        use misaka_palw_positive_contract::native::NativeRowKey;
+        let Some(binding) = custody.binding else { return Ok(()) };
+        let Some(previous) = binding.predecessor else { return Ok(()) };
+        let funding = custody.funding_outpoint;
+        let key = NativeRowKey::FundingRelayAuthorization { funding, purpose: custody.purpose };
+        let auth = crate::palw_positive_rows_v2::PositiveRowsV2::new(state)
+            .read(key)
+            .map_err(|_| invalid("invalid restored R2 authorization"))?;
+        let Some(NativeRowBody::FundingRelayAuthorization(auth)) = auth.map(|row| row.body) else {
+            return Err(invalid("missing restored R2 authorization"));
+        };
+        custody.check_pair(&auth).map_err(|_| invalid("mismatched restored R2 pair"))?;
+        let original = native_assignment_outpoint_v2(binding.original_funding);
+        let edge = (binding.origin.accepted_daa, auth.terms.expected_amount);
+        if previous == funding || binding.original_funding == funding || edge.1 == 0 {
+            return Err(invalid("invalid restored R2 cursor"));
+        }
+        all.try_reserve(2).map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "Assignment rotation restore capacity"))?;
+        for (point, incoming) in [(previous, false), (funding, true)] {
+            let slot = all.entry(native_assignment_outpoint_v2(point)).or_insert(Self {
+                original,
+                incoming: None,
+                outgoing: None,
+                debit: None,
+            });
+            let side = if incoming { &mut slot.incoming } else { &mut slot.outgoing };
+            if slot.original != original || side.replace(edge).is_some() {
+                return Err(invalid("restored R2 has competing sources or successors"));
+            }
+        }
+        Ok(())
+    }
+
+    fn charge(&mut self, at: u64, amount: u64) -> io::Result<()> {
+        let (daa, total) = self.debit.get_or_insert((at, 0));
+        if *daa != at {
+            return Err(invalid("one R2 input debited at different scores"));
+        }
+        *total = total.checked_add(amount).ok_or_else(|| invalid("restored R2 debit overflow"))?;
+        Ok(())
+    }
+
+    fn reconcile(self, point: TransactionOutpoint, seen: &mut HashMap<TransactionOutpoint, Cursor>) -> io::Result<()> {
+        let bad = || invalid("restored R2 debit differs from its original source");
+        let live = match seen.get(&point) {
+            Some(Cursor::Live { original, amount }) if *original == self.original => Some(*amount),
+            Some(Cursor::Original { .. }) if point == self.original => None,
+            None => None,
+            _ => return Err(bad()),
+        };
+        let Some(Cursor::Original { earliest, latest, initial, available, last_known, .. }) = seen.get_mut(&self.original) else {
+            return Err(bad());
+        };
+        if let Some(amount) = live {
+            return if self.incoming == Some((*latest, amount)) && self.debit.is_none() && self.outgoing.is_none() {
+                Ok(())
+            } else {
+                Err(bad())
+            };
+        }
+        let (daa, paid) = self.debit.ok_or_else(bad)?;
+        if daa < *earliest || daa > *latest {
+            return Err(bad());
+        }
+        let input = if point == self.original {
+            // The marker walk has already charged the original.
+            Some((*earliest, *initial))
+        } else {
+            *available = available.checked_sub(paid).ok_or_else(bad)?;
+            *last_known = (*last_known).max(daa);
+            self.incoming
+        };
+        if self.outgoing.is_some_and(|(at, _)| at != daa) {
+            return Err(bad());
+        }
+        if let Some((created, locked)) = input {
+            let left = locked.checked_sub(paid).ok_or_else(bad)?;
+            if created > daa || self.outgoing.is_some_and(|(_, remaining)| remaining != left) || (left == 0 && daa != *latest) {
+                return Err(bad());
+            }
+        }
+        Ok(())
+    }
 }
 
 fn invalid(why: &'static str) -> io::Error {
@@ -23,21 +125,23 @@ impl SelectedFundingV2 {
         mut selected: impl FnMut(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
     ) -> io::Result<()> {
         let mut seen = HashMap::new();
+        let mut rotations = Rotations::new();
         for row in Self::rows(state, Through::All) {
             let row = row.map_err(|_| invalid("invalid selected Assignment account or role"))?;
+            if let NativeRowBody::FundingRelayCustody(custody) = &row {
+                Rotation::record(&mut rotations, state, custody)?;
+            }
             check_row(&row, &mut seen, state, &mut selected)?;
         }
-        if seen.is_empty() {
+        if seen.is_empty() && rotations.is_empty() {
             return Ok(());
         }
-        if escrow_overlaps(state, |p| seen.contains_key(p)) {
+        let route = state.kernel_route_state_v1().ok_or_else(|| invalid("missing Assignment route"))?;
+        if escrow_overlaps(state, |p| seen.contains_key(p) || rotations.contains_key(p)) {
             return Err(invalid("Assignment funding overlaps an escrow"));
         }
-        let route = state.kernel_route_state_v1().ok_or_else(|| invalid("missing Assignment route"))?;
-        // At this selected cut original inputs already have individual
-        // budgets. Account for the remaining native debits (spent
-        // continuations) without retaining a second outpoint index.
-        // The journal walk still binds every leg to its particular owner.
+        // Only debits outside retained R2 edges use the legacy aggregate
+        // cross-check. Their exact ownership still requires journal replay.
         let mut continuations = 0u128;
         let mut last_debit = None;
         let mut previous = None;
@@ -54,9 +158,14 @@ impl SelectedFundingV2 {
             }
             last_debit = last_debit.max(Some(marker.settled_daa));
             // Several legs can legitimately spend the same input together.
+            let rotation = rotations.get_mut(&outpoint);
+            let retained = rotation.is_some();
+            if let Some(edge) = rotation {
+                edge.charge(marker.settled_daa, amount)?;
+            }
             match seen.get_mut(&outpoint) {
-                Some(Cursor::Live) => return Err(invalid("live Assignment cursor was already debited")),
-                Some(Cursor::Original { earliest, latest, available, spent_at }) => {
+                Some(Cursor::Live { .. }) => return Err(invalid("live Assignment cursor was already debited")),
+                Some(Cursor::Original { earliest, latest, available, spent_at, last_known, .. }) => {
                     if marker.settled_daa < *earliest || marker.settled_daa > *latest {
                         return Err(invalid("original Assignment debit outside the funding history"));
                     }
@@ -70,13 +179,16 @@ impl SelectedFundingV2 {
                         continue;
                     }
                     *spent_at = Some(marker.settled_daa);
+                    *last_known = marker.settled_daa;
                 }
                 None => {
                     if state.bond(&PalwBondKeyV2(outpoint)).is_some() {
                         return Err(invalid("spent Assignment continuation overlaps a bond"));
                     }
-                    continuations =
-                        continuations.checked_add(u128::from(amount)).ok_or_else(|| invalid("Assignment debit overflow"))?;
+                    if !retained {
+                        continuations =
+                            continuations.checked_add(u128::from(amount)).ok_or_else(|| invalid("Assignment debit overflow"))?;
+                    }
                 }
             }
             if previous != Some(outpoint) && selected(&outpoint)?.is_some() {
@@ -84,12 +196,15 @@ impl SelectedFundingV2 {
             }
             previous = Some(outpoint);
         }
+        for (point, rotation) in rotations {
+            rotation.reconcile(point, &mut seen)?;
+        }
         let mut last_payment = None;
         for cursor in seen.values() {
-            let Cursor::Original { latest, available, spent_at, .. } = cursor else { continue };
-            let first = spent_at.ok_or_else(|| invalid("spent Assignment original lacks its native debit"))?;
-            if *available == 0 && first != *latest {
-                return Err(invalid("single Assignment debit differs from its last payment"));
+            let Cursor::Original { latest, available, spent_at, last_known, .. } = cursor else { continue };
+            spent_at.ok_or_else(|| invalid("spent Assignment original lacks its native debit"))?;
+            if *available == 0 && last_known != latest {
+                return Err(invalid("Assignment debits differ from its last payment"));
             }
             last_payment = last_payment.max(Some(*latest));
             continuations =
@@ -209,15 +324,51 @@ fn check_row(
     if current != Some(original) {
         claim(
             original,
-            Cursor::Original { earliest: opened_daa, latest: at.accepted_daa, available: initial - amount, spent_at: None },
+            Cursor::Original {
+                earliest: opened_daa,
+                latest: at.accepted_daa,
+                initial,
+                available: initial - amount,
+                spent_at: None,
+                last_known: 0,
+            },
         )?;
     }
     if let Some(point) = current {
-        claim(point, Cursor::Live)?;
+        claim(point, Cursor::Live { original, amount })?;
         let coin = selected(&point)?.ok_or_else(|| invalid("selected Assignment lock missing from UTXOs"))?;
         if !conditional::locked_coin(&coin, point, at, amount, &owner) {
             return Err(invalid("Assignment lock differs from its selected UTXO"));
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_rotations_cannot_offset_another_sources_missing_debit() {
+        let original = |n| TransactionOutpoint::new(Hash64::from_u64_word(n), 0);
+        let cursor =
+            |available| Cursor::Original { earliest: 10, latest: 30, initial: 20, available, spent_at: Some(15), last_known: 15 };
+        let mut owners = HashMap::from([(original(1), cursor(18)), (original(2), cursor(17))]);
+        let spend = |source, left, amount: u64| {
+            let mut slot = Rotation { original: original(source), incoming: Some((15, left)), outgoing: None, debit: None };
+            slot.charge(30, 2).unwrap();
+            slot.charge(30, amount - 2).unwrap();
+            slot
+        };
+        // Both cuts total 35 and both payment scores are unchanged.
+        // Even without the previous package, only 17 belongs to source 2.
+        let mut mixed = spend(2, 18, 18);
+        mixed.incoming = None;
+        mixed.outgoing = Some((30, 1));
+        assert!(mixed.reconcile(original(4), &mut owners).is_err());
+        assert!(spend(2, 17, 17).reconcile(original(1), &mut owners).is_err());
+        spend(1, 18, 18).reconcile(original(3), &mut owners).unwrap();
+        spend(2, 17, 17).reconcile(original(4), &mut owners).unwrap();
+        assert!(owners.values().all(|v| matches!(v, Cursor::Original { available: 0, last_known: 30, .. })));
+    }
 }
