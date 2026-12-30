@@ -1855,3 +1855,27 @@ T13新規Genesis、仕様枝 `6261f0c428`。LLMarket `5394abe057` からコー�
 ### 統合
 
 LLMarket Rust 26ファイル +1596/−109。Studio変更なし。原資・役務の検査と既存journalの再生を共用し、UTXO種別、署名、DB、wire、残高台帳の追加なし。統合先LLMarket `e18e8117c3`、Studio `44faee8`、復旧枝 `84193b6da2` と仕様枝を含めた仮マージは競合なし。累積構文確認はLLMarket Rust 892（関数内断片1件を含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合版と同じ作業中のAGENTS.mdは対象外。[合成API](t13-recovery-closure-api.md)は予算予約不足で送信・採用・課金なし。型検査、ビルド、試験実行、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、実資金操作、配備、pushなし。
+
+<a id="handoff193"></a>
+## 第193回　個人原資の継続登録と、提供点からの履歴照合
+
+T13新規Genesis、仕様枝 `6261f0c428`。LLMarket `e6a0b3198a` からコード `75041ad2d8`、Studio `0a3d95b`。99行の実装確認80、要修正16、検証のみ1、承認・外部入力待ち2は据え置き。新規回帰11件と[全46項目](t13-recovery-closure-drill.md#funds193)は未実行。
+
+### R01・02・20〜25・30
+
+- `75041ad2d8`。従来の受付では、初回のJ登録と既存のJの継続候補を一緒に拒否していた。通常のnative入力準備から install_initial_assignment_relay_v2 まで、後者だけを元のOpenと現在のJに照合する。check_join_predecessor_v2 を保管原本の再読と共用。旧役務の鍵、本人の同意と元原資、現outpoint、残高、全額を維持する責任資本、先行R、期限を照合する。元の2署名、実手数料と2行の一括登録を再利用。再送は同一の未拘束原本が必要。差分の適用・撤回時は登録位置の口と照合する。本人別の未決数は期限で解放でき、口別の累計継続数と保存行数は独立に検査する。
+- 新規 `personal_r2_raw_preview_and_fold_observe_the_same_charge_and_require_both_signatures`、`personal_rotation_selects_only_the_signed_previous_lock_and_never_installs_another_role`、`personal_rotation_limits_count_pending_by_prover_and_keep_expired_continuations_charged`。既存 `personal_relay_restore_links_the_signed_join_and_exact_partial_successor` の署名済みデータを共用。入力scriptと祖先の検査は外側の通常経路で別途必要。単体の登録試験を実支払の実証に含めない。
+- `9e50560693`。通常のC支払と原本付き終了枠で消込印、対象入力、初回応答、支払前後の票を同じ paid_pair で確認。新規 `case_source_replay_rejects_reused_response_or_unit_even_at_equal_totals`、`full_case_refund_after_partial_spend_preserves_all_prior_service_fees`。既存 `full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_receipts` を拡張。
+- R2の登録だけではJの新規就任も実支出も発生しない。RFC-0010 §11.1で未割当の番号・署名domainは追加していない。r1にない固定目録、上限、前任と交代順を署名する新版の入口、Jの実部分支出、Cの受付・関係検査等の役務原本、全提供者の終端精算が残る。通常の差分だけでFullを推定しない。原本を再照合する redo_payment と undo_payment を全ブロックの再生に接続する必要がある。既存の版追加を伴う残件見積8〜16人日と共通化分を区別する。
+
+### R09・10・13・14・26
+
+`2d748c7c7b`。前回の下限説明を補正。実際の履歴下限は提供点とbootstrapの早い方で、発効点はbootstrapより後。通常の新規観測で対象になるのは提供点を跨ぐ再生。gc2_material_turns の後続の特定辺でUTXO差分が欠落し、未確認観測すべてが提供点以前と確認できる場合に限り、同一選択枝にある提供中の表を再読する。表全体のヘッダ照合と世代確認後、残る消費履歴を提供点から再開。異常や資源不足を支払済み扱いにしない。欠落差分のDBへの書戻し、全期間の提供者別履行・失権・保管料精算は未完。新規 `supplier_checkpoint_only_reopens_the_missing_post_turn_delta`、`supplier_checkpoint_reopens_live_coins_then_resumes_the_earlier_paid_leg`、`supplier_checkpoint_never_accepts_an_uncommitted_prefix_or_a_changed_epoch`。
+
+### R05・17
+
+`98bf8c9306`。隔離の読取専用 --print-paid-devnet-genesis におけるv1の export.trust.manifest と export.trust.operatorDigest を、独立リリース・最終設定・四DB・保護点・時刻と照合。候補生成は稼働中のVERIFIEDを必要とせず、署名・払出しの権限を与えない。正規リリース表は空で、独立承認と既払原本を伴う全writer復帰は未完。新規 `a_candidate_needs_both_pins_and_the_same_unexpired_original_through_export`、`pinned_candidate_inventory_needs_both_inputs_and_cannot_imply_adoption`、`candidate_output_must_be_outside_the_audited_journals_and_databases`。
+
+### 統合
+
+LLMarket Rust 17ファイル +1263/−139。Studio変更なし。Jの先行拘束検査とCの消込確認を共用し、UTXO種別、署名、DB、wire、残高台帳の追加なし。統合先LLMarket `e18e8117c3`、Studio `44faee8`、復旧枝 `84193b6da2` と仕様枝を含めた仮マージは競合なし。累積構文確認はLLMarket Rust 895（関数内断片1件を含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合版と同じ作業中のAGENTS.mdは対象外。[合成API](t13-recovery-closure-api.md)は予算予約不足で送信・採用・課金なし。型検査、ビルド、試験実行、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開発効、実資金操作、配備、pushなし。
