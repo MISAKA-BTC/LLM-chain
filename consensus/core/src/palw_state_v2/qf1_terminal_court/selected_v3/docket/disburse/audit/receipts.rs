@@ -686,6 +686,33 @@ mod tests {
     }
 
     #[test]
+    fn a_first_on_the_checkpoint_must_still_cover_its_delivery_and_never_exposes_full_totals() {
+        let (first, part, records) = reserved_filing();
+        let balances = money::derive(&first).unwrap();
+        let block = first.entries[&part.case].origin.block;
+        let recipient = first.entries[&part.case].parts[0].fee_recipient;
+        let key = palw_panel_payout_key_v1(&recipient);
+        let start = |amount| {
+            let mut audit = CourtPaymentAuditV3::after_funded_checkpoint();
+            audit.register(first.times.claim, &balances, |_| Ok(amount)).unwrap();
+            audit.legs.get_or_insert_with(legs::Audit::default).include(&first, false, &mut audit.receipts).unwrap();
+            audit.receipts.bind_storage(&first, &records, &balances, &audit.sources).unwrap();
+            audit
+        };
+        assert!(start(0).pinned_book(&first, &records, block).is_err());
+        assert!(start(4).pinned_book(&first, &records, block).is_err());
+        let mut covered = start(13);
+        covered.pinned_book(&first, &records, block).unwrap();
+        assert_eq!(covered.recipients[&key].1.remaining, 8);
+        assert!(covered.finish().is_err());
+        // An earlier First has no attributable payment at this point.
+        let mut older = start(0);
+        older.pinned_book(&first, &records, Hash64::from_u64_word(92)).unwrap();
+        assert_eq!((older.completed, older.paid, older.queued), (0, 0, 0));
+        older.complete().unwrap();
+    }
+
+    #[test]
     fn pinned_refund_reopens_the_old_deposit_without_counting_its_delivery_drain() {
         use crate::palw_state_v2::PalwPayoutV2;
         let h = Hash64::from_u64_word;
@@ -730,26 +757,28 @@ mod tests {
             audit.rewind(&point, &[drain.clone(), refund_row.clone(), close.clone()], Some((h(88), Some(1)))).unwrap();
             audit
         };
-        assert!(setup().pinned_book(&first, &records).is_err());
+        let first_block = entry.origin.block;
+        assert!(setup().pinned_book(&first, &records, first_block).is_err());
         assert!(setup().rewind(&point, &[drain.clone(), close.clone()], Some((h(88), Some(1)))).is_err());
         let mut changed = records.clone();
         changed[2].tx = h(99);
-        assert!(rewind().pinned_book(&first, &changed).is_err());
+        assert!(rewind().pinned_book(&first, &changed, first_block).is_err());
         let mut audit = rewind();
         let s = &audit.sources[&source];
         assert_eq!((s.paid, s.queued), (0, 15));
         assert_eq!(audit.recipients[&palw_panel_payout_key_v1(&recipient)].1.remaining, 5);
         assert_eq!(audit.completed, 0);
-        audit.pinned_book(&first, &records).unwrap();
+        audit.pinned_book(&first, &records, first_block).unwrap();
+        assert_eq!(audit.recipients[&palw_panel_payout_key_v1(&recipient)].1.remaining, 0);
         assert!(audit.finish().is_err()); // Never treat the interval as a full ledger.
         let mut restored = rewind();
-        restored.pinned_book(&first, &records).unwrap();
+        restored.pinned_book(&first, &records, first_block).unwrap();
         restored.complete().unwrap();
         let mut at_floor = setup();
         assert!(at_floor.receipts.reserves.pop_first().is_some());
-        assert!(at_floor.pinned_book(&end, &records).is_err());
+        assert!(at_floor.pinned_book(&end, &records, at.block).is_err());
         let mut unchanged = setup();
-        unchanged.pinned_book(&end, &records).unwrap();
+        unchanged.pinned_book(&end, &records, at.block).unwrap();
         unchanged.complete().unwrap();
     }
 

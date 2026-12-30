@@ -67,10 +67,15 @@ impl Audit {
         Ok(())
     }
 
-    // Match the unmatched instructions to the selected checkpoint.
-    // A terminal added later does not change earlier delivery IDs.
-    // Do not pass these through observe(): their drain is unknown.
-    pub(super) fn pinned(&mut self, book: &Book) -> io::Result<()> {
+    // Only credits created on the checkpoint itself must still be in
+    // its post-state queue. A later terminal leaves older delivery IDs
+    // intact and cannot establish when an older credit drained.
+    pub(super) fn pinned(
+        &mut self,
+        book: &Book,
+        block: Hash64,
+        mut created: impl FnMut(ServiceCredit) -> io::Result<()>,
+    ) -> io::Result<()> {
         if self.report.is_some() {
             return Err(invalid());
         }
@@ -78,6 +83,9 @@ impl Audit {
             let (current, expected, _) = self.due.remove(&(credit.source, credit.purpose)).ok_or_else(invalid)?;
             if current.deposit != ids.deposit || ids.terminal.is_some() && ids.terminal != current.terminal || id != expected {
                 return Err(invalid());
+            }
+            if credit.block == block {
+                created(credit)?;
             }
             Ok(())
         })

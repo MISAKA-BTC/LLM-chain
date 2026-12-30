@@ -1070,6 +1070,15 @@ impl<'a> History<'a> {
             account.check_funded_response_allowance_v3(grant, daa, |paid| paid_before_empty_turn(turn, paid, || score(paid)))?;
         }
         let Released::Published(book, records, contract) = history else { return Ok(()) };
+        // The exact checkpoint has no incoming delta or later drain.
+        // Its own newly admitted credits must still be on the queue.
+        if self.tip == floor.0 && !book.entries.is_empty() {
+            let ms = state.selected_rate_clock_ms()?.ok_or_else(|| missing_history_v1("funded checkpoint lacks its clock"))?;
+            let point = CourtPointV3 { block: floor.0, daa: floor.1, ms };
+            if self.anchor_service(floor, point)? {
+                self.payments.funded_boundary(point)?.include(state, book, records, contract, None)?;
+            }
+        }
         let vp = self.vp;
         let header = |id| -> io::Result<(u64, u64)> {
             let h = vp.headers_store.get_header(id).map_err(reader_store_io_error)?;

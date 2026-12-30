@@ -195,10 +195,17 @@ impl Cursor<'_> {
     }
 
     pub(super) fn finish(self) -> io::Result<()> {
-        if self.first.is_some() || self.anchor.is_some() || self.funded.is_some() {
-            return Err(missing_history_v1("Court payment history ends before its earliest required cut"));
+        match (self.first, self.anchor, self.funded) {
+            (None, None, None) => Ok(()),
+            (None, Some(anchor), Some(funded)) if self.current.is_none() => {
+                let point = self.tip.last_point().ok_or_else(|| invalid("funded Court tip lacks a checkpoint"))?;
+                if !anchor.reached(point, || self.tip.selected_rate_clock_ms())? {
+                    return Err(missing_history_v1("Court payment history lacks its retained suffix"));
+                }
+                funded.finish_at_funded_checkpoint(self.tip, point.block)
+            }
+            _ => Err(missing_history_v1("Court payment history ends before its earliest required cut")),
         }
-        Ok(())
     }
 }
 
