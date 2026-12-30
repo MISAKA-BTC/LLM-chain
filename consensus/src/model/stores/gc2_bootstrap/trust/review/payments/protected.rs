@@ -134,25 +134,72 @@ impl<'a> Settlements<'a> {
         if self.replayed.iter().filter(|path| !path.is_empty()).take(2).count() < 2 {
             return Ok(());
         }
-        // One pointer per reviewed edge, no copies of drains or pairwise
-        // history walks. Each individual path has already passed through_export.
+        // Retain the terminal snapshot of each path alongside the edge.
+        // Compare different exports even when no selected reader can
+        // reopen their common block. Identical export tips already share
+        // the exact full snapshot checked in bind().
         let count = self
             .replayed
             .iter()
             .try_fold(0usize, |n, path| n.checked_add(path.len()))
             .ok_or_else(|| invalid("recovery edge inventory overflow"))?;
-        let mut edges: Vec<&Edge<'_>> = Vec::new();
+        let mut edges: Vec<(&Edge<'_>, &Hash64)> = Vec::new();
         edges.try_reserve_exact(count).map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))?;
-        edges.extend(self.replayed.iter().flat_map(|path| path.iter()));
-        edges.sort_unstable_by_key(|edge| edge.block);
-        if edges.windows(2).any(|pair| pair[0].block == pair[1].block && pair[0] != pair[1]) {
-            return Err(invalid("retained recovery histories disagree on the same payment block"));
+        for path in &self.replayed {
+            if let Some(end) = path.last() {
+                edges.extend(path.iter().map(|edge| (edge, &end.block)));
+            }
+        }
+        edges.sort_unstable_by(|(a, left), (b, right)| a.block.cmp(&b.block).then_with(|| left.cmp(right)));
+        let mut shared = BTreeSet::new();
+        for pair in edges.windows(2) {
+            let [(a, left), (b, right)] = [pair[0], pair[1]];
+            if a.block != b.block {
+                continue;
+            }
+            if a != b {
+                return Err(invalid("retained recovery histories disagree on the same payment block"));
+            }
+            if left != right {
+                shared.extend([*left, *right]);
+            }
+        }
+        // Keep just one occurrence per endpoint. Scan each participating
+        // inventory once. Store changes only for nonempty shared blocks.
+        edges.dedup_by(|a, b| a.0.block == b.0.block && a.1 == b.1);
+        let mut seen = BTreeMap::<Hash64, (usize, recompute::Changes<'_>)>::new();
+        for end in shared {
+            let point = self.snapshots.get(&end).ok_or_else(|| invalid("missing reviewed payment export"))?;
+            let rows = External { locks: point.locks, payouts: point.rows };
+            let events = recompute::Changes::at_blocks(rows, |block| {
+                let at = edges.binary_search_by(|(edge, tip)| edge.block.cmp(&block).then_with(|| (*tip).cmp(&end))).ok()?;
+                let shared =
+                    (at > 0 && edges[at - 1].0.block == block) || edges.get(at + 1).is_some_and(|(edge, _)| edge.block == block);
+                shared.then_some(block)
+            });
+            for (block, current) in events {
+                if let Some((count, previous)) = seen.get_mut(&block) {
+                    if !current.agrees(previous) {
+                        return Err(invalid("retained recovery histories disagree on shared reservations or settlements"));
+                    }
+                    *count += 1;
+                } else {
+                    seen.insert(block, (1, current));
+                }
+            }
+        }
+        // A missing batch is a statement of absence. A later settlement
+        // cannot be projected back onto its reservation's accepting block.
+        for group in edges.chunk_by(|a, b| a.0.block == b.0.block) {
+            if seen.get(&group[0].0.block).is_some_and(|(count, _)| *count != group.len()) {
+                return Err(invalid("retained recovery history omits a shared reservation or settlement"));
+            }
         }
         // Different children can have different coinbases. The ordered
         // drain, including an empty drain, is fixed by their common parent.
-        edges.dedup_by_key(|edge| edge.block);
-        edges.sort_unstable_by_key(|edge| edge.parent);
-        if edges.windows(2).any(|pair| pair[0].parent == pair[1].parent && pair[0].drain != pair[1].drain) {
+        edges.dedup_by_key(|(edge, _)| edge.block);
+        edges.sort_unstable_by_key(|(edge, _)| edge.parent);
+        if edges.windows(2).any(|pair| pair[0].0.parent == pair[1].0.parent && pair[0].0.drain != pair[1].0.drain) {
             return Err(invalid("retained recovery histories disagree on a shared parent's payment drain"));
         }
         Ok(())
@@ -636,6 +683,63 @@ mod tests {
         check_paths(&[Edge { drain: &[], ..sibling }], false);
         let changed = [(queue[0].0, PalwPayoutV2 { amount: 18, ..queue[0].1 })];
         check_paths(&[Edge { drain: &changed, ..sibling }], false);
+    }
+
+    #[test]
+    fn overlapping_exports_replay_the_same_reservations_and_receipts_at_each_shared_block() {
+        struct NoHistory;
+        impl ConsensusApi for NoHistory {}
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let owner = local(temp.path());
+        let h = Hash64::from_u64_word;
+        let cut = Publication { tip: h(80), generation: 5, import_epoch: 4 };
+        let (lock, receipt) = payout_fixture();
+        let legacy = legacy_fixture(lock);
+        let paid = v2::LockRow { paid: Some(receipt), ..lock };
+        let edge = |parent, block| Edge { parent, block, coinbase: h(28), drain: &[] };
+        let before = edge(h(1), h(2));
+        let shared = edge(before.block, lock.block);
+        let signed = edge(lock.block, receipt.prefix.block);
+        let settled = edge(signed.block, receipt.block);
+        let earlier = [before, shared, edge(lock.block, h(24))];
+        let later = [shared, signed, settled, edge(settled.block, h(25))];
+        let paid_branch = [before, shared, signed, settled, edge(settled.block, h(26))];
+        let pending = External { locks: &[legacy], payouts: &[lock] };
+        let complete = External { locks: &[legacy], payouts: &[paid] };
+        let check = |first: &[Edge<'_>], left: External<'_>, right: External<'_>, valid| {
+            for order in [[(first, left), (&later[..], right)], [(&later[..], right), (first, left)]] {
+                let mut ledger = Settlements::default();
+                for (path, rows) in order {
+                    let prior = Snapshot { block: path[0].parent, daa: 10, locks: &[], rows: &[] };
+                    let export = Snapshot { block: path.last().unwrap().block, daa: 16, locks: rows.locks, rows: rows.payouts };
+                    let roots = ReviewedRoots {
+                        anchor: v2::Prefix { block: prior.block, root: h(50) },
+                        export: v2::Prefix { block: export.block, root: h(51) },
+                    };
+                    let points = ReviewedPoints { roots, snapshots: [prior, prior, export] };
+                    ledger.bind_replay(points, roots.anchor.root, path).unwrap();
+                }
+                let result = ledger.open_payment_points(&owner, Reader::Online(&NoHistory), cut, &[]);
+                if valid {
+                    assert!(result.unwrap().is_empty());
+                } else {
+                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+                    assert_eq!(*owner.review_progress.lock().unwrap(), Progress::PhysicalPayments);
+                }
+            }
+        };
+        // Only the lock is common, so a payment on the longer suffix is valid.
+        check(&earlier, pending, complete, true);
+        check(&earlier, pending, External { locks: &[], ..complete }, false);
+        check(&earlier, pending, External { payouts: &[], ..complete }, false);
+        check(&earlier, pending, External { locks: &[v1::LockRow { intent_tx: h(60), ..legacy }], ..complete }, false);
+        check(&earlier, pending, External { payouts: &[v2::LockRow { fee: lock.fee + 1, ..paid }], ..complete }, false);
+        check(&earlier, External { locks: &[], payouts: &[] }, complete, false);
+        // Both paths now contain the accepting edge. Its receipt must agree.
+        check(&paid_branch, complete, complete, true);
+        check(&paid_branch, pending, complete, false);
+        let changed = v2::LockRow { paid: Some(v2::Payment { fee_index: receipt.fee_index + 1, ..receipt }), ..lock };
+        check(&paid_branch, complete, External { payouts: &[changed], ..complete }, false);
     }
 
     #[test]

@@ -24,6 +24,38 @@ impl Reservation<'_> {
     }
 }
 
+impl<'a> Changes<'a> {
+    // Use the same event projection in the per-release replay and across
+    // overlapping archives. The source inventories are in native key order.
+    pub(super) fn at_blocks<K: Ord>(installed: External<'a>, position: impl Fn(Hash64) -> Option<K>) -> BTreeMap<K, Self> {
+        let mut changes = BTreeMap::<K, Self>::new();
+        for row in installed.locks {
+            if let Some(at) = position(row.block) {
+                changes.entry(at).or_default().legacy.push(row);
+            }
+        }
+        for row in installed.payouts {
+            if let Some(at) = position(row.block) {
+                changes.entry(at).or_default().reservations.push(Reservation(row));
+            }
+            if let Some(at) = row.paid.and_then(|r| position(r.block)) {
+                changes.entry(at).or_default().settlements.push(row);
+            }
+        }
+        changes
+    }
+
+    pub(super) fn agrees(&self, other: &Self) -> bool {
+        self.legacy == other.legacy
+            && self.settlements == other.settlements
+            && self.reservations.iter().copied().map(Reservation::unpaid).eq(other
+                .reservations
+                .iter()
+                .copied()
+                .map(Reservation::unpaid))
+    }
+}
+
 pub(super) struct History<'a> {
     // From the old native state, not the manifest's wrapped commitment.
     pub(super) prior: v2::Prefix,
@@ -137,21 +169,7 @@ impl<'a> History<'a> {
                 book.settle(row)?;
             }
         }
-        let mut changes = BTreeMap::<usize, Changes<'a>>::new();
-        let position = |block| path.get(&block).copied().filter(|&p| p != 0);
-        for row in installed.locks {
-            if let Some(at) = position(row.block) {
-                changes.entry(at).or_default().legacy.push(row);
-            }
-        }
-        for row in installed.payouts {
-            if let Some(at) = position(row.block) {
-                changes.entry(at).or_default().reservations.push(Reservation(row));
-            }
-            if let Some(at) = row.paid.and_then(|r| position(r.block)) {
-                changes.entry(at).or_default().settlements.push(row);
-            }
-        }
+        let changes = Changes::at_blocks(installed, |block| path.get(&block).copied().filter(|&p| p != 0));
         let boundary = *path.get(&anchor).ok_or_else(|| invalid("missing recovery anchor in direct payment history"))?;
         if boundary == 0 {
             book.compare(corrected)?;
