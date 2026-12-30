@@ -2,6 +2,7 @@
 //! The original validator owns script authority and lock eligibility.
 //! Here, price only literal openings and keep ordinary change outside C.
 use super::*;
+mod duties;
 use kaspa_consensus_core::{
     constants::MAX_SOMPI,
     dns_finality::coinbase_spend_settled,
@@ -84,6 +85,8 @@ pub(super) struct History {
     recipient: Hash64,
     opening_bytes_left: u64,
     history_bytes_left: u64,
+    catalog: u64,
+    duties: Vec<duties::Due>,
 }
 
 impl History {
@@ -107,6 +110,8 @@ impl History {
             recipient: s.recipient,
             opening_bytes_left: basis.paid.opening_bytes,
             history_bytes_left: policy.max_history_bytes,
+            catalog: basis.catalog.units,
+            duties: Vec::new(),
             policy,
             tariff,
         })
@@ -149,11 +154,12 @@ impl History {
         params: &Params,
         pin: (Hash64, u64, u64),
         room: &mut Room,
-        paid: &Transaction,
+        (paid, payment): (&Transaction, AcceptedOrigin),
         receipts: &[AcceptedMaterial],
     ) -> io::Result<()> {
         let scratch = std::mem::size_of_val(receipts) as u64;
         for (index, receipt) in receipts.iter().enumerate() {
+            let (request, unit) = duties::original(&self.duties, *receipt, payment)?;
             let at = receipt.origin;
             let position = Position {
                 transaction: Hash64::from_bytes(at.carrier_transaction.0),
@@ -182,9 +188,20 @@ impl History {
                         controls: 1,
                     })
                     .map_err(|_| capacity())?;
-                room.reserve(0, scratch.checked_add(heap).ok_or_else(capacity)?, bytes, work, 0)?;
+                let scratch =
+                    scratch.checked_add(heap).and_then(|n| n.checked_add(response.payload.len() as u64)).ok_or_else(capacity)?;
+                room.reserve(0, scratch, bytes, work, 0)?;
                 let (length, amount) = response_amount(self.case, response, self.policy.max_native_body_bytes, &self.tariff)?;
-                if expected != amount {
+                if expected != amount
+                    || !PositiveSourcePaymentV2::source_delivery_matches_unit_v2(
+                        &request,
+                        response,
+                        unit,
+                        self.catalog,
+                        length,
+                        params.palw_prompt_ids_form_v1(),
+                    )
+                {
                     return Err(held());
                 }
                 self.opening_bytes_left = self.opening_bytes_left.checked_sub(length).ok_or_else(held)?;

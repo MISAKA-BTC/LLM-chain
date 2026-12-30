@@ -149,16 +149,7 @@ pub(super) async fn confirm(
     let s = report.status.as_ref().map_err(|_| held())?;
     let Charge::Paid { settlement, debit, .. } = s.charge else { return Err(held()) };
     let event = material(settlement, carrier);
-    let path = client.get_virtual_chain_from_block(settlement.accepting_block, false, Some(0)).await.map_err(|_| held())?;
-    if !path.removed_chain_block_hashes.is_empty() {
-        return Err(held());
-    }
-    let child = path.added_chain_block_hashes.first().copied().ok_or_else(held)?;
-    drop(path);
-    let (after, _) = Box::pin(checkpoint(client, params, child)).await?;
-    if after.parent != settlement.accepting_block || after.parent_daa != settlement.accepted_daa {
-        return Err(held());
-    }
+    let after = Box::pin(after_settlement(client, params, settlement.accepting_block, settlement.accepted_daa)).await?;
     let rows = PositiveRowsV2::new(&after.state);
     let read = |key| rows.read(key).map_err(|_| held())?.map(|row| row.body).ok_or_else(held);
     let original = &prior.receipt;

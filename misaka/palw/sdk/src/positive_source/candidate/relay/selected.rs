@@ -13,7 +13,7 @@ use kaspa_consensus_core::{
     palw_positive_court_v2::coordinator::assignment_body::scan_assignment_body_v2,
     palw_positive_source_read_v2::CaseRelayInputsV2,
 };
-use misaka_palw_positive_contract::rows::AcceptedOrigin;
+use misaka_palw_positive_contract::{identity::Digest, rows::AcceptedOrigin};
 
 fn capacity() -> io::Error {
     io::Error::new(io::ErrorKind::WouldBlock, "Case relay archive exceeds the original replay or continuation budget")
@@ -134,7 +134,7 @@ fn checked_position(prior: AcceptedOrigin, origin: AcceptedOrigin, now: u64) -> 
     })
 }
 
-fn check_deposit(input: &CaseRelayInputsV2, tx: &Transaction, limits: AssignmentBodyLimitsV2) -> io::Result<()> {
+fn check_deposit(input: &CaseRelayInputsV2, tx: &Transaction, limits: AssignmentBodyLimitsV2) -> io::Result<(Digest, Digest)> {
     let f = &input.funding;
     let body = decode_assignment_body_v2(tx.payload.get(3..).ok_or_else(held)?, limits).map_err(|_| held())?;
     let PositiveAssignmentNativeOperationV2::AdmitAssignedResult { assignment, payload } = body.operation else {
@@ -163,7 +163,7 @@ fn check_deposit(input: &CaseRelayInputsV2, tx: &Transaction, limits: Assignment
             &payload.payer_signature,
         )
         .map_err(|_| held())?;
-    Ok(())
+    Ok((payload.result.artifact, payload.result.input))
 }
 
 // Use the original exclusive refund deadline. Limit registration and
@@ -447,6 +447,7 @@ impl PaymentCandidate {
         let Charge::Unpaid { response, .. } = s.charge else { return Err(held()) };
         let mut paid_responses = PaidResponses::new(&mut room, response.digest)?;
         let mut deposit = None;
+        let mut roots = None;
         let mut prior = input.assignment.origin;
         for (i, origin) in std::iter::once(f.funding_origin).chain(input.spends.iter().copied()).enumerate() {
             let location = checked_position(prior, origin, s.close.now_daa)?;
@@ -457,7 +458,7 @@ impl PaymentCandidate {
                 }
                 room.retain(tx, limits, &schedule, i == 0)?;
                 if i == 0 {
-                    check_deposit(&input, tx, limits)?;
+                    roots = Some(check_deposit(&input, tx, limits)?);
                     return Ok((tx.clone(), Vec::new()));
                 }
                 let body = decode_assignment_body_v2(tx.payload.get(3..).ok_or_else(held)?, limits).map_err(|_| held())?;
@@ -486,8 +487,11 @@ impl PaymentCandidate {
             .await?;
             if i == 0 {
                 deposit = Some(tx);
+                if count != 0 {
+                    Box::pin(history.load_duties(client, params, pin, &mut room, &input, roots.take().ok_or_else(held)?)).await?;
+                }
             } else {
-                Box::pin(history.responses(client, params, pin, &mut room, &tx, &receipts)).await?;
+                Box::pin(history.responses(client, params, pin, &mut room, (&tx, origin), &receipts)).await?;
                 prior_spends.push(tx);
             }
             prior = origin;

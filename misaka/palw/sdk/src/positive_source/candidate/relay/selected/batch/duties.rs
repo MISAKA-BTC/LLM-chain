@@ -1,0 +1,264 @@
+//! op4 commits to the request ID, not its accepted position. Recover
+//! the original op3 from the paid rows committed immediately after the
+//! last debit. A later overlapping request is not a substitute.
+use super::*;
+use kaspa_consensus_core::{palw_positive_rows_v2::PositiveRowsV2, palw_state_v2::PalwChainStateV2};
+use misaka_palw_positive_contract::{
+    identity::principal,
+    messages::{SourceKind, SourceRequest},
+    native::{KERNEL_AUX_TABLE, NativeRowKey},
+    rows::{NativeRowBody, NativeRowValue, ServiceReceiptRow},
+};
+
+pub(super) struct Due {
+    row: ServiceReceiptRow,
+    request: Option<SourceRequest>,
+}
+
+fn literal(m: AcceptedMaterial) -> bool {
+    m.origin.event_ordinal == 0
+        && m.origin.accepted_tx_ordinal != 0
+        && m.origin.carrier_block != m.origin.accepting_block
+        && m.digest.0 == m.origin.carrier_transaction.0
+}
+
+fn covers(request: SourceRequest, row: &ServiceReceiptRow, contract: Digest, max_units: u64) -> bool {
+    request.case == row.case
+        && request.contract == contract
+        && request.kind == row.kind
+        && request.source == row.source
+        && (request.first..request.end).contains(&row.unit)
+        && request.end - request.first <= max_units
+}
+
+pub(super) fn original(dues: &[Due], response: AcceptedMaterial, payment: AcceptedOrigin) -> io::Result<(SourceRequest, u64)> {
+    let index = dues.binary_search_by_key(&response.digest.0, |d| d.row.response.digest.0).map_err(|_| held())?;
+    let due = &dues[index];
+    if due.row.response != response || due.row.settlement.ok_or_else(held)?.origin != payment {
+        return Err(held());
+    }
+    Ok((due.request.ok_or_else(held)?, due.row.unit))
+}
+
+impl History {
+    fn index(
+        &mut self,
+        state: &PalwChainStateV2,
+        room: &mut Room,
+        input: &CaseRelayInputsV2,
+        (artifact, prompt): (Digest, Digest),
+    ) -> io::Result<()> {
+        let case = input.case.case;
+        let f = &input.funding;
+        let actual = PositiveRowsV2::new(state).read(NativeRowKey::Funding(case)).map_err(|_| held())?.ok_or_else(held)?;
+        if !matches!(actual.body, NativeRowBody::Funding(ref found) if found == f) {
+            return Err(held());
+        }
+        let mut left = self.catalog.min(self.policy.max_responses);
+        if room.units > left {
+            return Err(held());
+        }
+        let heap = room.units.checked_mul(size_of::<Due>() as u64).ok_or_else(capacity)?;
+        room.reserve(heap, 0, 0, 0, 0)?;
+        self.duties.try_reserve_exact(usize::try_from(room.units).map_err(|_| capacity())?).map_err(|_| capacity())?;
+        let provider = principal(&input.assignment.worker_key);
+        let aux = &state.kernel_route_state_v1().ok_or_else(held)?.aux;
+        // Match the native Case prefix, excluding kind, source and unit.
+        let mut prefix =
+            NativeRowKey::ServiceReceipt { case, kind: SourceKind::ArtifactInventory, source: Digest([0; 64]), unit: 0 }.encode();
+        prefix.truncate(prefix.len() - 73);
+        for ((table, key), raw) in aux.range((KERNEL_AUX_TABLE, prefix.clone())..) {
+            if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
+                break;
+            }
+            left = left.checked_sub(1).ok_or_else(capacity)?;
+            let bytes = key.len().checked_add(raw.len()).ok_or_else(capacity)? as u64;
+            room.reserve(0, 0, bytes, self.policy.work.source_preparation_read_work_v2(bytes).map_err(|_| capacity())?, 0)?;
+            let NativeRowBody::ServiceReceipt(row) = NativeRowValue::decode(key, raw).map_err(|_| held())?.body else {
+                return Err(held());
+            };
+            let Some(paid) = row.settlement else { continue };
+            let root = match row.kind {
+                SourceKind::ArtifactInventory => artifact,
+                SourceKind::Input => prompt,
+            };
+            if self.duties.len() as u64 >= room.units
+                || row.case != case
+                || row.result != input.case.result
+                || row.provider != provider
+                || row.source != root
+                || !literal(row.duty)
+                || !literal(row.response)
+                || !literal(paid)
+                || !assignment_tx_precedes_v2(f.funding_origin, row.duty.origin)
+                || !assignment_tx_precedes_v2(row.duty.origin, row.response.origin)
+                || !assignment_tx_precedes_v2(row.response.origin, paid.origin)
+            {
+                return Err(held());
+            }
+            self.duties.push(Due { row, request: None });
+        }
+        if self.duties.len() as u64 != room.units {
+            return Err(held());
+        }
+        Ok(())
+    }
+
+    pub(in super::super) async fn load_duties(
+        &mut self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        pin: (Hash64, u64, u64),
+        room: &mut Room,
+        input: &CaseRelayInputsV2,
+        roots: (Digest, Digest),
+    ) -> io::Result<()> {
+        let f = &input.funding;
+        let at = f.last_settlement.ok_or_else(held)?.origin;
+        let after =
+            Box::pin(registration::after_settlement(client, params, Hash64::from_bytes(at.accepting_block.0), at.accepted_daa))
+                .await?;
+        self.index(&after.state, room, input, roots)?;
+        drop(after);
+
+        // Fetch each literal request once. The original role signature and
+        // eligibility still come from selected native replay, never today's key.
+        self.duties.sort_unstable_by_key(|d| d.row.duty.digest.0);
+        let mut left = self.policy.max_requests.min(self.policy.max_history_events.checked_sub(room.units).ok_or_else(capacity)?);
+        let contract = input.case.service.id();
+        for group in self.duties.chunk_by_mut(|a, b| a.row.duty.digest == b.row.duty.digest) {
+            left = left.checked_sub(1).ok_or_else(capacity)?;
+            let duty = group[0].row.duty;
+            let unit = group[0].row.unit;
+            let pos = checked_position(f.funding_origin, duty.origin, at.accepted_daa)?;
+            let (_, _, request) = accepted_at(client, params, pin, &pos, |carrier, tx| {
+                let body = tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(held)?.len() as u64;
+                if carrier.as_bytes() != duty.origin.carrier_block.0 || body > self.policy.max_native_body_bytes {
+                    return Err(held());
+                }
+                self.history_bytes_left = self.history_bytes_left.checked_sub(body).ok_or_else(capacity)?;
+                let bytes = transaction_estimated_serialized_size(tx);
+                let heap = tx.native_heap_v1("historical op3").bytes().ok_or_else(capacity)?;
+                let work = self.policy.work.source_preparation_read_work_v2(bytes).map_err(|_| capacity())?;
+                room.reserve(0, heap, bytes, work, 0)?;
+                PositiveSourcePaymentV2::source_scope_for_unit_v2(self.case, tx, unit, self.catalog)
+                    .map(|(req, _)| req)
+                    .ok_or_else(held)
+            })
+            .await?;
+            for due in group {
+                if due.row.duty != duty || !covers(request, &due.row, contract, self.policy.max_units_per_request) {
+                    return Err(held());
+                }
+                due.request = Some(request);
+            }
+        }
+        self.duties.sort_unstable_by_key(|d| d.row.response.digest.0);
+        if self.duties.windows(2).any(|pair| pair[0].row.response.digest == pair[1].row.response.digest) {
+            return Err(held());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::{
+        palw_artifact::{PalwArtifactOperandV1, artifact_leaf_v1, artifact_root_v1, open_artifact_leaf_v1},
+        palw_positive_court_v2::coordinator::native_body::{PositiveNativeBodyV2, PositiveNativeOperationV2},
+        palw_prompt_ids_v1::PalwPromptIdsFormV1::MerkleV1,
+    };
+    use misaka_palw_positive_contract::identity::{CaseId, PrincipalId, ResultId};
+
+    fn event(i: u8) -> AcceptedMaterial {
+        AcceptedMaterial {
+            digest: Digest([i; 64]),
+            origin: AcceptedOrigin {
+                accepting_block: NativeHash64([40; 64]),
+                carrier_block: NativeHash64([39; 64]),
+                carrier_transaction: NativeHash64([i; 64]),
+                accepted_tx_ordinal: i.into(),
+                event_ordinal: 0,
+                accepted_daa: 12,
+                accepted_blue_score: 17,
+            },
+        }
+    }
+    fn due() -> Due {
+        let request = SourceRequest {
+            version: 2,
+            revision: 1,
+            case: CaseId(Digest([7; 64])),
+            contract: Digest([8; 64]),
+            kind: SourceKind::ArtifactInventory,
+            source: Digest([9; 64]),
+            first: 0,
+            end: 2,
+        };
+        Due {
+            row: ServiceReceiptRow {
+                case: request.case,
+                kind: request.kind,
+                source: request.source,
+                unit: 1,
+                result: ResultId(Digest([10; 64])),
+                duty: event(1),
+                response: event(2),
+                provider: PrincipalId(Digest([11; 64])),
+                bytes: 2,
+                additional_work: 1,
+                settlement: Some(event(3)),
+            },
+            request: Some(request),
+        }
+    }
+
+    #[test]
+    fn prior_batch_requires_the_paid_row_and_both_original_positions() {
+        let get = |dues: &[Due], response: AcceptedMaterial, paid: AcceptedOrigin| original(dues, response, paid);
+        let paid = event(3).origin;
+        let response = event(2);
+        assert_eq!(get(&[due()], response, paid).unwrap().1, 1);
+        assert_eq!(get(&[], response, paid).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(get(&[Due { request: None, ..due() }], response, paid).is_err());
+        let mut fork = response;
+        fork.origin.carrier_block = NativeHash64([38; 64]);
+        assert!(get(&[due()], fork, paid).is_err());
+        assert!(get(&[due()], response, event(4).origin).is_err());
+        let mut malformed = event(1);
+        assert!(literal(malformed));
+        malformed.origin.event_ordinal = 1;
+        assert!(!literal(malformed));
+    }
+
+    #[test]
+    fn prior_batch_reopens_the_original_leaf_and_rejects_an_overlapping_duty() {
+        let operands =
+            [0, 2].map(|row_start| PalwArtifactOperandV1 { tensor_name: "weight".into(), layer: None, row_start, bytes: vec![3, 5] });
+        let root = artifact_root_v1(&operands.iter().map(artifact_leaf_v1).collect::<Vec<_>>()).unwrap();
+        let mut d = due();
+        d.row.source = Digest(root.as_bytes());
+        let req = SourceRequest { source: d.row.source, ..d.request.unwrap() };
+        d.request = Some(req);
+        let overlap = SourceRequest { first: 1, ..req };
+        assert!(covers(req, &d.row, req.contract, 2));
+        assert!(covers(overlap, &d.row, req.contract, 2));
+        assert!(!covers(req, &d.row, Digest([33; 64]), 2));
+        assert!(!covers(req, &d.row, req.contract, 1));
+        assert!(!covers(SourceRequest { kind: SourceKind::Input, ..req }, &d.row, req.contract, 2));
+        let raw = borsh::to_vec(&open_artifact_leaf_v1(&operands, 1).unwrap()).unwrap();
+        let len = raw.len() as u64;
+        let op = PositiveNativeOperationV2::SourceResponse { case: req.case, request: req.id(), response: raw };
+        let mut payload = vec![1, 0, 176];
+        borsh::to_writer(&mut payload, &PositiveNativeBodyV2 { version: 2, revision: 1, operation: op }).unwrap();
+        let tx = Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
+        let (original_request, unit) = original(&[d], event(2), event(3).origin).unwrap();
+        let matches =
+            |request, unit, length| PositiveSourcePaymentV2::source_delivery_matches_unit_v2(request, &tx, unit, 2, length, MerkleV1);
+        assert!(matches(&original_request, unit, len));
+        assert!(!matches(&overlap, unit, len));
+        assert!(!matches(&original_request, 0, len));
+        assert!(!matches(&original_request, unit, len - 1));
+    }
+}
