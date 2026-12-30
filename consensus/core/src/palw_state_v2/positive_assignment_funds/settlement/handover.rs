@@ -85,7 +85,34 @@ impl<'a> Handover<'a> {
     }
 
     #[inline(never)]
-    pub(super) fn finish(self, frame: &AssignmentJournalFrameRow) -> Result<AcceptedOrigin, PalwStateV2Error> {
+    pub(super) fn finish(
+        self,
+        frame: &AssignmentJournalFrameRow,
+        prefix: &[PalwDeltaEntryV2],
+    ) -> Result<(AcceptedOrigin, usize), PalwStateV2Error> {
+        // The archive opens four adjacent writes, then the optional R
+        // binding checked by binding_span, followed by the frame and head.
+        // Preserve their actual order, including legacy unbound images.
+        let binding = match prefix.last() {
+            Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, .. }) => {
+                matches!(
+                    key_kind(key)?,
+                    NativeRowKey::FundingRelayCustody {
+                        purpose: misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin,
+                        ..
+                    }
+                )
+            }
+            _ => false,
+        };
+        let end = prefix.len().checked_sub(usize::from(binding)).ok_or_else(mismatch)?;
+        let start = end.checked_sub(4).ok_or_else(mismatch)?;
+        for member in [self.assignment, self.retired, self.successor, self.account] {
+            let entry = member.ok_or_else(mismatch)?;
+            if !prefix[start..end].iter().any(|item| std::ptr::eq(item, entry)) {
+                return Err(mismatch());
+            }
+        }
         let event = frame.header.origin;
         let (old, new) = change(self.assignment)?;
         let NativeRowBody::Assignment(mut a) = old else { return Err(mismatch()) };
@@ -125,8 +152,34 @@ impl<'a> Handover<'a> {
         if new != NativeRowBody::Assignment(a) {
             return Err(mismatch());
         }
-        Ok(previous)
+        Ok((previous, start))
     }
+}
+
+// Compare the op13 payload with the newly installed account. The actual
+// output is available at native emission. At staging the ordered write
+// commitment binds this same account, even if the total is unchanged.
+pub(in crate::palw_state_v2) fn check_join_material(
+    entries: &[PalwDeltaEntryV2],
+    body: &[u8],
+    tx: Option<&Transaction>,
+) -> Result<(), PalwStateV2Error> {
+    use crate::palw_positive_assignment_funds_v2::{matches_join_funding_body_v2, matches_join_funding_tx_v2};
+    if !matches!(entries.len(), 6 | 7) {
+        return Err(mismatch());
+    }
+    for entry in &entries[..4] {
+        let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, .. } = entry else { return Err(mismatch()) };
+        if matches!(key_kind(key)?, NativeRowKey::AssignmentProverFunding { .. }) {
+            let NativeRowBody::AssignmentProverFunding(f) = fresh(Some(entry))? else { return Err(mismatch()) };
+            return if tx.map_or_else(|| matches_join_funding_body_v2(&f, body), |tx| matches_join_funding_tx_v2(&f, tx)) {
+                Ok(())
+            } else {
+                Err(mismatch())
+            };
+        }
+    }
+    Err(mismatch())
 }
 
 fn fresh(entry: Option<&PalwDeltaEntryV2>) -> Result<NativeRowBody, PalwStateV2Error> {

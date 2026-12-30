@@ -446,6 +446,95 @@ fn join_replay_preserves_retired_duties_and_requires_the_entire_signed_transitio
 }
 
 #[test]
+fn join_batch_binds_the_signed_carrier_retirement_and_personal_lock_without_a_debit() {
+    let (_, a, prior, head) = open();
+    let mut entries = handover(&a, &prior, head, 31);
+    let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(raw), .. } = &entries[3] else { panic!() };
+    let Body::AssignmentProverFunding(f) = native(key, raw).unwrap() else { panic!() };
+    let (_, _, mut tx, _) = journal_fixture();
+    tx.payload = vec![1, 0, 176];
+    tx.payload.extend(borsh::to_vec(&(2u16, 1u16, 13u8, &f.consent, &f.payer_signature)).unwrap());
+    let payer = kaspa_hashes::blake2b_512_address_payload(&f.payer_key);
+    tx.outputs[0] =
+        crate::tx::TransactionOutput::new(f.initial_locked, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&payer.as_bytes()));
+    tx.finalize();
+    let origin = AcceptedOrigin { carrier_transaction: NativeHash64(tx.id().as_bytes()), ..f.funding_origin };
+    mutate(&mut entries[0], |body| {
+        let Body::Assignment(row) = body else { panic!() };
+        row.last_event = origin;
+    });
+    mutate(&mut entries[2], |body| {
+        let Body::AssignmentRole(row) = body else { panic!() };
+        row.origin = origin;
+        row.lease.origin = origin;
+        row.admission.origin = origin;
+        row.funding.as_mut().unwrap().origin = origin;
+    });
+    mutate(&mut entries[3], |body| {
+        let Body::AssignmentProverFunding(row) = body else { panic!() };
+        row.funding_origin = origin;
+        row.original_outpoint.transaction = origin.carrier_transaction;
+        row.current_outpoint = Some(row.original_outpoint);
+        row.liability.origin = origin;
+        row.reservation.origin = origin;
+    });
+    let boundary = AssignmentControlBoundaryV2::from_actual_data_v2(
+        a.id(),
+        origin,
+        crate::BlockHash::from_u64_word(31),
+        crate::Hash64::from_u64_word(8),
+        0,
+        &[UtxoEntry::new(30, tx.outputs[0].script_public_key.clone(), 5, false)],
+        10,
+    )
+    .unwrap();
+    let body = &tx.payload[3..];
+    let payload = encode_assignment_control_v2(&boundary.canonical_bytes().unwrap(), body, 16384).unwrap();
+    let frame = assignment_frame_v2(
+        a.id(),
+        head.next_ordinal,
+        head.last_frame,
+        AssignmentJournalEventKindV2::JoinProver,
+        origin,
+        &payload,
+        16384,
+    )
+    .unwrap();
+    let tail = frame.append_to(Some(&head), head.retention_until_daa).unwrap();
+    entries[4] = write(None, Body::AssignmentJournalFrame(frame));
+    entries[5] = write(Some(Body::AssignmentJournalHead(head)), Body::AssignmentJournalHead(tail));
+    check_join_material(&entries, body, Some(&tx)).unwrap();
+    check_join_material(&entries, body, None).unwrap();
+    assert!(check_join_material(&entries, &body[..body.len() - 1], None).is_err());
+    let mut other = tx.clone();
+    other.outputs[0].value -= 1;
+    assert!(check_join_material(&entries, body, Some(&other)).is_err());
+
+    let delta = PalwStateDeltaV2 { point: point(origin), entries };
+    let mut changed = delta.clone();
+    mutate(&mut changed.entries[3], |body| {
+        let Body::AssignmentProverFunding(row) = body else { panic!() };
+        row.earned_service_due -= 1;
+    });
+    check_delta(&changed).unwrap();
+    PositiveAssignmentMaterialOutcomeV2::check_join_batch_fixture(&tx, frame, &payload, &delta, &changed);
+
+    let unrelated = PalwDeltaEntryV2::KernelRouteRow { table: 1, key: vec![0], old: None, new: Some(vec![1]) };
+    let mut separated = delta.clone();
+    separated.entries.insert(1, unrelated.clone());
+    assert!(check_delta(&separated).is_err());
+    let mut adjacent = delta;
+    adjacent.entries.insert(0, unrelated);
+    let mut spans = Vec::new();
+    visit_financial_controls(&adjacent, |first, end| {
+        spans.push((first, end));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(spans, [(1, 7)]);
+}
+
+#[test]
 fn personal_coin_reopens_the_literal_join_body_output_and_registered_payer() {
     use crate::palw_positive_assignment_funds_v2::matches_join_funding_tx_v2 as matches;
     let (_, a, prior, head) = open();
@@ -805,6 +894,13 @@ fn personal_relay_prefix() -> PersonalRelay {
         assert_eq!(&next.kernel_route.as_ref().unwrap().aux, &rows);
         let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(raw), .. } = &delta.entries[5] else { panic!() };
         let Body::AssignmentJournalFrame(frame) = native(key, raw).unwrap() else { panic!() };
+        let mut spans = Vec::new();
+        visit_financial_controls(&delta, |first, end| {
+            spans.push((first, end));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(spans, [(0, 7)]);
         let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
         let image = |open| archive::join_image((&state, &next), &delta, 0, frame, open);
         assert_eq!(image(Some(open)).unwrap(), f);

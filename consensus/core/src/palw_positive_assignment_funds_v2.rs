@@ -319,7 +319,14 @@ pub(crate) fn matches_join_funding_tx_v2(
     coin.transaction.0 == tx.id().as_bytes()
         && output.value == funds.initial_locked
         && payload(output) == Some(Digest(kaspa_hashes::blake2b_512_address_payload(&funds.payer_key).as_bytes()))
-        && crate::palw_positive_funding_relay_v2::canonical_equal(&(2u16, 1u16, 13u8, &funds.consent, &funds.payer_signature), body)
+        && matches_join_funding_body_v2(funds, body)
+}
+
+pub(crate) fn matches_join_funding_body_v2(
+    funds: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
+    body: &[u8],
+) -> bool {
+    crate::palw_positive_funding_relay_v2::canonical_equal(&(2u16, 1u16, 13u8, &funds.consent, &funds.payer_signature), body)
 }
 
 /// Common to the close census, live Case and cold restore. A separate payer

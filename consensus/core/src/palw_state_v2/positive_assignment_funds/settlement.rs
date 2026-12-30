@@ -4,6 +4,7 @@
 use super::*;
 pub(in crate::palw_state_v2) mod archive;
 mod handover;
+pub(in crate::palw_state_v2) use handover::check_join_material;
 mod open;
 pub(super) mod personal;
 pub(in crate::palw_state_v2) mod receipts;
@@ -656,9 +657,9 @@ pub(in crate::palw_state_v2) fn check_delta(delta: &PalwStateDeltaV2) -> Result<
     visit_financial_controls(delta, |_, _| Ok(()))
 }
 
-/// Visit the complete close and debit intervals on native execution,
-/// persistence, attach and detach. The two indices are the start of the
-/// Assignment close or first once marker and the exclusive end after the new journal head.
+/// Visit each complete handover, close or debit on native execution,
+/// persistence, attach and detach. The interval includes the first
+/// control write or once marker through the replacement journal head.
 /// Scratch space is independent of the number of dues.
 pub(in crate::palw_state_v2) fn visit_financial_controls(
     delta: &PalwStateDeltaV2,
@@ -1044,27 +1045,25 @@ fn visit_entries(
                     AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire => {
                         observe(frame.header.origin)?;
                         let from = i.checked_sub(1).ok_or_else(mismatch)?;
-                        (group.close(&frame, &entries[from])?, Some(from))
+                        (group.close(&frame, &entries[from])?, from)
                     }
                     AssignmentJournalEventKindV2::JoinProver => {
                         observe(frame.header.origin)?;
-                        (group.finish(&frame)?, None)
+                        group.finish(&frame, &entries[..i])?
                     }
                     AssignmentJournalEventKindV2::Settlement => {
                         let (id, event, previous, at, from) = pending.take().ok_or_else(mismatch)?;
                         if (assignment, frame.payload, i) != (id, event, at) {
                             return Err(mismatch());
                         }
-                        (previous, Some(from))
+                        (previous, from)
                     }
                     _ => continue,
                 };
                 if prior != Some(previous) {
                     return Err(mismatch());
                 }
-                if let Some(from) = interval {
-                    visit(from, i.checked_add(2).ok_or_else(mismatch)?)?;
-                }
+                visit(interval, i.checked_add(2).ok_or_else(mismatch)?)?;
             }
             _ => {}
         }

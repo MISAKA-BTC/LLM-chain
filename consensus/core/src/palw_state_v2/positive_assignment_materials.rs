@@ -13,11 +13,11 @@ use misaka_palw_positive_contract::{
     rows::{NativeRowBody, NativeRowValue},
 };
 
-// Cancel and Expire establish a later refund right. Bind their exact
+// Join locks capital, Cancel and Expire establish refund rights. Bind their exact
 // writes to the batch too, without consuming a UTXO spend plan.
 fn financial_control(kind: AssignmentJournalEventKindV2) -> bool {
     use AssignmentJournalEventKindV2 as Kind;
-    matches!(kind, Kind::Cancel | Kind::Expire | Kind::Settlement)
+    matches!(kind, Kind::JoinProver | Kind::Cancel | Kind::Expire | Kind::Settlement)
 }
 
 /// Compare the literal control group at the native checkpoint and immediately
@@ -77,6 +77,9 @@ impl PositiveAssignmentAcceptedMaterialV2 {
         if matches!(self.header.kind, AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire) && event.len() != 3 {
             return Err(mismatch());
         }
+        if self.header.kind == AssignmentJournalEventKindV2::JoinProver {
+            super::positive_assignment_funds::settlement::check_join_material(event, body, None)?;
+        }
         if self.header.kind == AssignmentJournalEventKindV2::Settlement {
             super::positive_assignment_funds::settlement::receipts::posted(body, event, |_, _| Ok(()))?;
         }
@@ -99,6 +102,30 @@ pub struct PositiveAssignmentMaterialOutcomeV2 {
     pub(super) case_records: Vec<PositiveCaseAcceptedMaterialV2>,
 }
 impl PositiveAssignmentMaterialOutcomeV2 {
+    #[cfg(test)]
+    pub(super) fn check_join_batch_fixture(
+        tx: &crate::tx::Transaction,
+        frame: AssignmentJournalFrameRow,
+        payload: &[u8],
+        delta: &PalwStateDeltaV2,
+        repriced: &PalwStateDeltaV2,
+    ) {
+        let cap = ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64 + payload.len() as u64;
+        let record = PositiveAssignmentAcceptedMaterialV2 {
+            header: frame.header,
+            raw: encode_assignment_journal_record_v2(frame.header, payload, cap).unwrap(),
+            max_record_bytes: cap,
+            projection: Some(AcceptedControl::project(tx, &delta.entries).unwrap()),
+            delta_end: delta.entries.len(),
+        };
+        let material = Self { records: vec![record], case_records: vec![] };
+        material.validate_v2(&delta.entries).unwrap();
+        material.check_utxo_settlements_v2(&delta.entries, &[]).unwrap();
+        material.check_assignment_payment_batch_v2(delta).unwrap();
+        assert!(Self::default().check_assignment_payment_batch_v2(delta).is_err());
+        assert!(material.check_assignment_payment_batch_v2(repriced).is_err());
+    }
+
     pub fn is_empty(&self) -> bool {
         self.records.is_empty() && self.case_records.is_empty()
     }
@@ -394,6 +421,9 @@ impl TransitionBuilder<'_> {
         let projection = if financial_control(frame.header.kind) {
             let start = usize::try_from(boundary.before_delta_end).map_err(|_| failure("Assignment payment start overflow"))?;
             let event = self.entries.get(start..).ok_or_else(|| failure("Assignment payment interval absent"))?;
+            if frame.header.kind == AssignmentJournalEventKindV2::JoinProver {
+                super::positive_assignment_funds::settlement::check_join_material(event, inner, Some(action.transaction()))?;
+            }
             Some(AcceptedControl::project(action.transaction(), event)?)
         } else {
             None
