@@ -56,14 +56,14 @@ impl Live<'_> {
             Some(_) => selected_prefix(self.suffix, 0, selected)?,
         };
         let through = self.suffix[..count].last().map_or(self.mandatory, |edge| edge.block);
-        check_paid(self.rows.payouts, &mut payout)?;
         let mut later = Settlements::default();
+        later.check_paid(self.rows.payouts, &mut payout)?;
         check_required_locks(
             self.rows,
             |block| self.index.get(&block).is_none_or(|&i| i < count),
             lock,
             payout,
-            |receipt| later.record(through, receipt),
+            |locked, receipt| later.record(through, locked, receipt),
         )?;
         Ok(later)
     }
@@ -189,7 +189,8 @@ fn later_payout_must_follow_the_last_shared_unpaid_block_even_on_a_detached_expo
             if b == h(99) {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            Ok((a, b) == (h(shared), h(23)) || (a, b) == (h(23), h(24)))
+            Ok([(h(shared), h(23)), (h(23), h(24)), (lock.block, receipt.prefix.block), (receipt.prefix.block, h(23))]
+                .contains(&(a, b)))
         })
     };
     for through in [20, 21, 22] {
@@ -200,4 +201,56 @@ fn later_payout_must_follow_the_last_shared_unpaid_block_even_on_a_detached_expo
         assert!(check(through, 23, 25).is_err());
         assert_eq!(check(through, 23, 99).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn one_accepting_block_does_not_merge_distinct_signed_payout_prefixes() {
+    let h = Hash64::from_u64_word;
+    let (one, receipt) = payout_fixture();
+    let two = v2::LockRow {
+        request: v2::Request { nonce: 2, source: h(44), ..one.request },
+        block: h(30),
+        intent_tx: h(31),
+        source_tx: h(32),
+        fee_tx: h(33),
+        ..one
+    };
+    let other = v2::Payment { tx: h(34), fee_tx: h(35), prefix: v2::Prefix { block: h(36), root: h(37) }, ..receipt };
+    let live = Live {
+        rows: External { locks: &[], payouts: &[one, two] },
+        last_paid: None,
+        mandatory: h(40),
+        suffix: &[],
+        index: BTreeMap::new(),
+    };
+    let read = || {
+        live.verify(
+            |_| panic!(),
+            |_| panic!(),
+            |id| {
+                if id == one.request.id()? {
+                    Ok(Some(v2::LockRow { paid: Some(receipt), ..one }))
+                } else {
+                    assert_eq!(id, two.request.id()?);
+                    Ok(Some(v2::LockRow { paid: Some(other), ..two }))
+                }
+            },
+        )
+    };
+    let links = [
+        (h(40), receipt.block),
+        (one.block, receipt.prefix.block),
+        (receipt.prefix.block, receipt.block),
+        (two.block, other.prefix.block),
+        (other.prefix.block, other.block),
+    ];
+    read().unwrap().confirm(receipt.block, |a, b| Ok(links.contains(&(a, b)))).unwrap();
+    for missing in links {
+        assert!(read().unwrap().confirm(receipt.block, |a, b| Ok((a, b) != missing)).is_err());
+    }
+    let held = read().unwrap().confirm(receipt.block, |a, b| {
+        if (a, b) == (two.block, other.prefix.block) { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(true) }
+    });
+    assert_eq!(held.unwrap_err().kind(), io::ErrorKind::WouldBlock);
 }

@@ -582,15 +582,46 @@ impl<'a> External<'a> {
 // still belong to this tip. Do the ancestry reads after the schedule
 // callback releases the state reader. Multiple payments may share a block.
 #[derive(Default)]
-pub(super) struct Settlements(BTreeSet<(Hash64, Hash64)>);
+pub(super) struct Settlements {
+    later: BTreeSet<(Hash64, Hash64)>,
+    signed: BTreeSet<(Hash64, Hash64)>,
+    roots: BTreeMap<Hash64, Hash64>,
+}
 
 impl Settlements {
-    fn record(&mut self, through: Hash64, receipt: v2::Payment) {
-        self.0.insert((through, receipt.block));
+    // One accepting block can settle several requests with different
+    // protected openings. A signed prefix may precede or follow the last
+    // reviewed unpaid cut, but must lie strictly between lock and payout.
+    fn record(&mut self, through: Hash64, locked: Hash64, receipt: v2::Payment) -> io::Result<()> {
+        self.observe(receipt.prefix)?;
+        self.later.insert((through, receipt.block));
+        self.signed.insert((locked, receipt.prefix.block));
+        self.signed.insert((receipt.prefix.block, receipt.block));
+        Ok(())
+    }
+
+    fn observe(&mut self, prefix: v2::Prefix) -> io::Result<()> {
+        if [prefix.block, prefix.root].contains(&Hash64::default())
+            || *self.roots.entry(prefix.block).or_insert(prefix.root) != prefix.root
+        {
+            return Err(invalid("recovery receipts disagree on the signed protected state"));
+        }
+        Ok(())
+    }
+
+    fn check_paid(&mut self, rows: &[v2::LockRow], mut read: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>) -> io::Result<()> {
+        for row in rows {
+            let Some(receipt) = row.paid else { continue };
+            if read(row.request.id()?)?.as_ref() != Some(row) {
+                return Err(super::super::unavailable("selected history lost or replaced a previously approved payout"));
+            }
+            self.observe(receipt.prefix)?;
+        }
+        Ok(())
     }
 
     pub(super) fn confirm(self, tip: Hash64, mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>) -> io::Result<()> {
-        for (through, paid) in self.0 {
+        for (through, paid) in self.later {
             if [through, paid, tip].contains(&Hash64::default())
                 || through == tip
                 || through == paid
@@ -598,6 +629,11 @@ impl Settlements {
                 || (paid != tip && !accepted(paid, tip)?)
             {
                 return Err(invalid("later payment does not follow the selected unpaid recovery prefix"));
+            }
+        }
+        for (from, to) in self.signed {
+            if from == Hash64::default() || from == to || !accepted(from, to)? {
+                return Err(invalid("recovered payout no longer follows its original lock and signed prefix"));
             }
         }
         Ok(())
@@ -627,13 +663,13 @@ impl Inherited<'_> {
             Self::Selected(rows, through) => (*rows, *through, None),
             Self::Displaced { rows, selected, through } => (*rows, *through, Some(selected)),
         };
-        check_paid(rows.payouts, &mut payout)?;
+        later.check_paid(rows.payouts, &mut payout)?;
         check_required_locks(
             rows,
             |block| selected.is_none_or(|blocks| blocks.contains(&block)),
             lock,
             payout,
-            |receipt| later.record(through, receipt),
+            |locked, receipt| later.record(through, locked, receipt),
         )
     }
 }
@@ -657,7 +693,7 @@ fn check_required_locks(
     selected: impl Fn(Hash64) -> bool,
     mut lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
     mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
-    mut settled: impl FnMut(v2::Payment),
+    mut settled: impl FnMut(Hash64, v2::Payment) -> io::Result<()>,
 ) -> io::Result<()> {
     for prior in rows.locks.iter().filter(|row| selected(row.block)) {
         if lock(prior.request.id()?)?.as_ref() != Some(prior) {
@@ -669,16 +705,7 @@ fn check_required_locks(
             .filter(|row| preserved(prior, row))
             .ok_or_else(|| invalid("selected recovery prefix lost or changed a pending payout"))?;
         if let Some(receipt) = current.paid {
-            settled(receipt);
-        }
-    }
-    Ok(())
-}
-
-fn check_paid(rows: &[v2::LockRow], mut read: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>) -> io::Result<()> {
-    for row in rows.iter().filter(|r| r.paid.is_some()) {
-        if read(row.request.id()?)?.as_ref() != Some(row) {
-            return Err(super::super::unavailable("selected history lost or replaced a previously approved payout"));
+            settled(prior.block, receipt)?;
         }
     }
     Ok(())
@@ -882,8 +909,11 @@ fn reopening_never_applies_a_later_receipt_to_the_same_unpaid_publication() {
         [Inherited::Selected(rows, h(40)), Inherited::Displaced { rows, selected: BTreeSet::from([lock.block]), through: h(40) }]
     {
         assert!(inspect(&previous).confirm(h(40), |_, _| panic!("same unpaid cut")).is_err());
-        inspect(&previous).confirm(receipt.block, |a, b| Ok((a, b) == (h(40), receipt.block))).unwrap();
-        assert!(inspect(&previous).confirm(h(41), |a, b| Ok((a, b) == (h(40), receipt.block))).is_err());
+        let selected = |a, b| {
+            Ok([(h(40), receipt.block), (lock.block, receipt.prefix.block), (receipt.prefix.block, receipt.block)].contains(&(a, b)))
+        };
+        inspect(&previous).confirm(receipt.block, selected).unwrap();
+        assert!(inspect(&previous).confirm(h(41), selected).is_err());
     }
 }
 
@@ -1025,17 +1055,19 @@ fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_r
     assert!(original.paid_suffix(installed, &path, 3, 5).is_err());
     assert_eq!(installed.paid_suffix(installed, &path, 5, 5).unwrap(), 5);
     assert_eq!(original.paid_suffix(original, &path, 1, 5).unwrap(), 1);
-    check_paid(&earlier, |_| panic!("pending requests do not authorize payment")).unwrap();
-    check_paid(&rows, |id| Ok(rows.iter().find(|r| r.request.id().unwrap() == id).copied())).unwrap();
+    Settlements::default().check_paid(&earlier, |_| panic!("pending requests do not authorize payment")).unwrap();
+    Settlements::default().check_paid(&rows, |id| Ok(rows.iter().find(|r| r.request.id().unwrap() == id).copied())).unwrap();
     for changed in [
         None,
         Some(lock),
         Some(v2::LockRow { fee: 5, ..paid }),
         Some(v2::LockRow { paid: Some(v2::Payment { prefix: v2::Prefix { root: h(42), ..receipt.prefix }, ..receipt }), ..paid }),
     ] {
-        assert!(check_paid(&rows, |id| Ok(if id == paid.request.id()? { changed } else { Some(other) })).is_err());
+        assert!(
+            Settlements::default().check_paid(&rows, |id| Ok(if id == paid.request.id()? { changed } else { Some(other) })).is_err()
+        );
     }
-    assert!(check_paid(&rows, |_| Err(io::ErrorKind::NotFound.into())).is_err());
+    assert!(Settlements::default().check_paid(&rows, |_| Err(io::ErrorKind::NotFound.into())).is_err());
     let unchanged = Opening { exported_external: Some((h(24), original)), ..opening };
     let unspent = unchanged
         .displaced(
@@ -1182,5 +1214,47 @@ fn recovery_exports_compare_shared_locks_before_later_settlement_and_keep_shared
     for conflicting in [early, External { payouts: &altered, ..settled }] {
         let bad = Opening { exported_external: Some((h(17), conflicting)), ..third };
         assert!(lookup(&[second, bad], bad.key, h(10)).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn later_settlement_cannot_reinterpret_a_prefix_retained_by_an_approved_receipt() {
+    let h = Hash64::from_u64_word;
+    let (one, receipt) = payout_fixture();
+    let paid = v2::LockRow { paid: Some(receipt), ..one };
+    let two = v2::LockRow {
+        request: v2::Request { nonce: 2, source: h(44), ..one.request },
+        intent_tx: h(31),
+        source_tx: h(32),
+        fee_tx: h(33),
+        ..one
+    };
+    let approved_rows = [paid];
+    let pending_rows = [two];
+    let prior = Inherited::Selected(External { locks: &[], payouts: &approved_rows }, h(40));
+    let pending = Inherited::Selected(External { locks: &[], payouts: &pending_rows }, h(40));
+    for first in [true, false] {
+        for root in [receipt.prefix.root, h(99), Hash64::default()] {
+            let later =
+                v2::Payment { tx: h(41), fee_tx: h(42), block: h(43), prefix: v2::Prefix { root, ..receipt.prefix }, ..receipt };
+            let mut observed = Settlements::default();
+            let mut inspect = |snapshot: &Inherited<'_>| {
+                snapshot.inspect(
+                    |_| panic!(),
+                    |id| {
+                        if id == paid.request.id()? {
+                            Ok(Some(paid))
+                        } else {
+                            assert_eq!(id, two.request.id()?);
+                            Ok(Some(v2::LockRow { paid: Some(later), ..two }))
+                        }
+                    },
+                    &mut observed,
+                )
+            };
+            let snapshots = if first { [&prior, &pending] } else { [&pending, &prior] };
+            assert_eq!(snapshots.into_iter().try_for_each(&mut inspect).is_ok(), root == receipt.prefix.root);
+        }
     }
 }
