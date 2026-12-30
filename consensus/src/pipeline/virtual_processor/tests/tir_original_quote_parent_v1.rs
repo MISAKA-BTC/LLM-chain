@@ -177,6 +177,25 @@ async fn tir_original_quote_rejects_virtual_generation_change_during_cold_prepar
 }
 
 #[tokio::test]
+async fn assignment_signed_anchor_reopens_the_selected_parent_and_waits_during_import() {
+    use crate::model::stores::headers::HeaderStoreReader;
+    let ctx = quote_parent_fixture().await;
+    let vp = ctx.consensus.virtual_processor().clone();
+    let tip = vp.lkg_virtual_state.load().ghostdag_data.selected_parent;
+    let parent = vp.gc2_security_parent_checked_v1(tip).unwrap();
+    let daa = vp.headers_store.get_daa_score(parent).unwrap();
+    assert_eq!(vp.selected_assignment_anchor_v2(parent, tip).unwrap(), Some(daa));
+    assert_eq!(vp.selected_assignment_anchor_v2(parent, parent).unwrap(), Some(daa));
+    assert_eq!(vp.selected_assignment_anchor_v2(tip, parent).unwrap(), None);
+    let pruning = vp.pruning_point_store.read().pruning_point().unwrap();
+    vp.begin_pruning_point_import(pruning).unwrap();
+    for anchor in [parent, tip] {
+        let error = vp.selected_assignment_anchor_v2(anchor, tip).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+}
+
+#[tokio::test]
 async fn tir_original_quote_refuses_stale_lkg_reader_and_active_import() {
     let ctx = quote_parent_fixture().await;
     let vp = ctx.consensus.virtual_processor().clone();

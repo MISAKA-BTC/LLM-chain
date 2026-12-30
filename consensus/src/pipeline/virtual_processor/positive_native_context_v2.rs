@@ -5,7 +5,7 @@
 //! The second phase must independently resolve notice/origin, current roles,
 //! policy, funding, resource leases and the canonical TransitionBuilder rows.
 use super::{BondSpendFilter, PaymentBacking};
-use crate::model::{services::reachability::ReachabilityService, stores::headers::HeaderStoreReader};
+use crate::model::stores::headers::HeaderStoreReader;
 use crate::{
     pipeline::virtual_processor::VirtualStateProcessor,
     processes::transaction_validator::tx_validation_in_utxo_context::TxValidationFlags,
@@ -542,6 +542,7 @@ pub(in crate::pipeline::virtual_processor) enum AssignmentIngressPrerequisiteV2 
     InvalidNativePreimages,
     WrongNativeRuleScope,
     SignedAnchorNotAncestor,
+    SignedAnchorHistoryUnavailable,
     MissingActualCertificationPolicy,
     PendingFraudReservationOwner,
     NativeAssignmentCheckpointOwner,
@@ -698,7 +699,6 @@ impl VirtualStateProcessor {
         exact_retry_payload: Option<&[u8]>,
         workspace: u64,
     ) -> Result<kaspa_consensus_core::palw_state_v2::NativePendingRelayReplayV2, NativeCoverageV1> {
-        use crate::model::stores::ghostdag::GhostdagStoreReader;
         use kaspa_consensus_core::{
             config::params::AssignmentFundingRelayProfileV2,
             palw_positive_funding_relay_v2::{
@@ -762,8 +762,7 @@ impl VirtualStateProcessor {
         let accepting = BlockHash::from_bytes(origin.accepting_block.0);
         if origin.event_ordinal != 0
             || !self
-                .reachability_service
-                .try_is_chain_ancestor_of(accepting, parent)
+                .gc2_is_chain_ancestor_checked_v1(accepting, parent)
                 .map_err(|_| fault("original relay reachability unavailable"))?
         {
             return Err(fault("original relay origin is outside selected-parent lineage"));
@@ -773,11 +772,10 @@ impl VirtualStateProcessor {
             return Err(fault("original relay accepting header clock differs"));
         }
         let original_parent =
-            self.ghostdag_store.get_selected_parent(accepting).map_err(|_| fault("original relay selected parent unavailable"))?;
+            self.gc2_security_parent_checked_v1(accepting).map_err(|_| fault("original relay selected parent unavailable"))?;
         let anchor = BlockHash::from_bytes(auth.terms.contract_anchor.0);
         if !self
-            .reachability_service
-            .try_is_chain_ancestor_of(anchor, original_parent)
+            .gc2_is_chain_ancestor_checked_v1(anchor, original_parent)
             .map_err(|_| fault("original relay signed anchor reachability unavailable"))?
         {
             return Err(fault("original relay signed anchor is outside the original selected chain"));
@@ -914,10 +912,10 @@ impl PositiveCarrierPhaseTwoV2 {
                         return Err(AssignmentIngressPrerequisiteV2::WrongNativeRuleScope);
                     }
                     let anchor = BlockHash::from_bytes(bundle.terms.branch_anchor.0);
-                    if !processor
-                        .reachability_service
-                        .try_is_chain_ancestor_of(anchor, carrier.prefix.selected_parent)
-                        .unwrap_or(false)
+                    if processor
+                        .selected_assignment_anchor_v2(anchor, carrier.prefix.selected_parent)
+                        .map_err(|_| AssignmentIngressPrerequisiteV2::SignedAnchorHistoryUnavailable)?
+                        .is_none()
                     {
                         return Err(AssignmentIngressPrerequisiteV2::SignedAnchorNotAncestor);
                     }
@@ -1155,16 +1153,11 @@ impl PositiveCarrierPhaseTwoV2 {
                 }
                 if pending_relay.is_none() {
                     let anchor = BlockHash::from_bytes(body.terms.contract_anchor.0);
-                    if !processor
-                        .reachability_service
-                        .try_is_chain_ancestor_of(anchor, carrier.prefix.selected_parent)
-                        .unwrap_or(false)
-                    {
+                    let Some(daa) = processor.selected_assignment_anchor_v2(anchor, carrier.prefix.selected_parent).map_err(|_| {
+                        NativeCoverageV1::unsupported::<Self>("funding relay signed ancestor", "selected anchor history unavailable")
+                    })? else {
                         continue;
-                    }
-                    let daa = processor.headers_store.get_daa_score(anchor).map_err(|_| {
-                        NativeCoverageV1::unsupported::<Self>("funding relay signed ancestor", "verified ancestor header unavailable")
-                    })?;
+                    };
                     signed_anchor = Some((anchor, daa));
                     if matches!(body.terms.target, RelayTargetV2::InitialCase { .. } | RelayTargetV2::Continuation { .. })
                         && let Some(state) = selected_parent_state
@@ -1207,16 +1200,11 @@ impl PositiveCarrierPhaseTwoV2 {
                             continue;
                         }
                         let anchor = BlockHash::from_bytes(bundle.terms.branch_anchor.0);
-                        if !processor
-                            .reachability_service
-                            .try_is_chain_ancestor_of(anchor, carrier.prefix.selected_parent)
-                            .unwrap_or(false)
-                        {
+                        let Some(anchor_daa) = processor.selected_assignment_anchor_v2(anchor, carrier.prefix.selected_parent).map_err(|_| {
+                            NativeCoverageV1::unsupported::<Self>("Assignment signed ancestor", "selected anchor history unavailable")
+                        })? else {
                             continue;
-                        }
-                        let anchor_daa = processor.headers_store.get_daa_score(anchor).map_err(|_| {
-                            NativeCoverageV1::unsupported::<Self>("Assignment signed ancestor", "verified ancestor header unavailable")
-                        })?;
+                        };
                         signed_anchor = Some((anchor, anchor_daa));
                         if let Some((state, preimages)) = selected_parent_state.zip(rules.native_preimages()) {
                             let heap = policy.max_heap_bytes.min(preimages.physical.max_heap_bytes).saturating_sub(bytes);

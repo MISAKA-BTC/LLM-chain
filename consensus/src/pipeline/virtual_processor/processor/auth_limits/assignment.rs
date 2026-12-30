@@ -4,7 +4,7 @@
 use super::{
     AuthBlock, PalwChainStateV2, RuleError, SUBNETWORK_ID_PALW_LIFECYCLE, Transaction, TxRuleError, VirtualStateProcessor, unavailable,
 };
-use crate::model::{services::reachability::ReachabilityService, stores::headers::HeaderStoreReader};
+use crate::model::stores::headers::HeaderStoreReader;
 use kaspa_consensus_core::{
     BlockHash,
     header::Header,
@@ -89,7 +89,7 @@ fn archived_inputs(
     let parent = state.last_point().ok_or_else(unavailable)?.block;
     let header = processor.headers_store.get_header(accepting).map_err(|_| unavailable())?;
     if !accepting_point(at, &header)
-        || !processor.reachability_service.try_is_chain_ancestor_of(accepting, parent).map_err(|_| unavailable())?
+        || !processor.gc2_is_chain_ancestor_checked_v1(accepting, parent).map_err(|_| unavailable())?
     {
         return Err(unavailable());
     }

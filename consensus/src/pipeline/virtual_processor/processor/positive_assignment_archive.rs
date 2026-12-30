@@ -11,7 +11,7 @@ use crate::model::stores::{
     acceptance_data::AcceptanceArchiveViewV2, block_transactions::ArchivedTransactionV2, utxo_diffs::UtxoArchiveViewV2,
 };
 use crate::{
-    model::stores::{ghostdag::GhostdagStoreReader, headers::HeaderStoreReader},
+    model::stores::headers::HeaderStoreReader,
     processes::transaction_validator::tx_validation_in_utxo_context::TxValidationFlags,
 };
 use kaspa_consensus_core::{
@@ -678,7 +678,48 @@ fn exact_case_boundary_v2(record: CaseJournalRecordView<'_>) -> Result<Assignmen
     found.ok_or(E::Invalid("missing actual Case boundary"))
 }
 
+// Only a fresh Open or relay may cite an arbitrary id. A rooted row
+// already names a real block and must never take the unknown-id path.
+// Missing indexed headers and incomplete accepted routes stay retryable.
+fn fresh_anchor_v2(
+    anchor: BlockHash,
+    parent: BlockHash,
+    header_daa: Option<u64>,
+    indexed: impl FnOnce(BlockHash) -> std::io::Result<bool>,
+    selected: impl FnOnce(BlockHash, BlockHash) -> std::io::Result<bool>,
+) -> std::io::Result<Option<u64>> {
+    let Some(daa) = header_daa else {
+        if anchor == parent || indexed(anchor)? {
+            return Err(super::palw_historical_state_v1::missing_history_v1("indexed Assignment anchor lacks its header"));
+        }
+        return Ok(None);
+    };
+    Ok(selected(anchor, parent)?.then_some(daa))
+}
+
 impl VirtualStateProcessor {
+    pub(in crate::pipeline::virtual_processor) fn selected_assignment_anchor_v2(
+        &self, anchor: BlockHash, parent: BlockHash,
+    ) -> std::io::Result<Option<u64>> {
+        use crate::consensus::reader_store_io_error;
+        use super::gc2_history_checked_v1::{check_history_header_v1, reachability_error};
+        self.gc2_checked_history_read_v1(|| {
+            let daa = match self.headers_store.get_header(anchor) {
+                Ok(header) => {
+                    check_history_header_v1(&header, anchor)?;
+                    Some(header.daa_score)
+                }
+                Err(StoreError::KeyNotFound(_)) => None,
+                Err(e) => return Err(reader_store_io_error(e)),
+            };
+            fresh_anchor_v2(
+                anchor, parent, daa,
+                |id| self.reachability_service.try_has_reachability_data(id).map_err(reachability_error),
+                |low, high| self.gc2_is_chain_ancestor_inner_checked_v1(low, high),
+            )
+        })
+    }
+
     /// Read the same bounded original for authorization pricing and
     /// terminal preflight. Does not replay signatures or authorize a debit.
     pub(super) fn with_assignment_open_v2<T>(
@@ -1380,8 +1421,7 @@ impl VirtualStateProcessor {
         }
         let anchor = BlockHash::from_bytes(row.bundle.terms.branch_anchor.0);
         if !self
-            .reachability_service
-            .try_is_chain_ancestor_of(anchor, accepted.carriage.selected_parent())
+            .gc2_is_chain_ancestor_checked_v1(anchor, accepted.carriage.selected_parent())
             .map_err(|_| E::Unavailable("original signed ancestor reachability"))?
         {
             return Err(E::Invalid("signed Assignment anchor is outside original selected chain"));
@@ -1475,8 +1515,7 @@ impl VirtualStateProcessor {
             return Ok(None);
         }
         if !self
-            .reachability_service
-            .try_is_chain_ancestor_of(BlockHash::from_bytes(row.origin.accepting_block.0), parent)
+            .gc2_is_chain_ancestor_checked_v1(BlockHash::from_bytes(row.origin.accepting_block.0), parent)
             .map_err(|_| E::Unavailable("Case relay Assignment reachability"))?
         {
             return Err(E::Invalid("Case relay Assignment is outside the selected lineage"));
@@ -1753,8 +1792,7 @@ impl VirtualStateProcessor {
         let (block, origin) = history.native_closing_point_v2();
         if block.as_bytes() != origin.accepting_block.0
             || !self
-                .reachability_service
-                .try_is_chain_ancestor_of(block, parent)
+                .gc2_is_chain_ancestor_checked_v1(block, parent)
                 .map_err(|_| E::Unavailable("terminal close reachability"))?
         {
             return Err(E::Invalid("terminal close detached from selected history"));
@@ -1769,7 +1807,7 @@ impl VirtualStateProcessor {
             retention_parent_v2(
                 &mut limits.work,
                 child,
-                |hash| self.ghostdag_store.get_selected_parent(hash).ok(),
+                |hash| self.gc2_security_parent_checked_v1(hash).ok(),
                 |hash| self.headers_store.get_compact_header_data(hash).ok().map(|h| (h.daa_score, h.blue_score)),
             )
             .map_err(|e| failure = Some(e))
@@ -1963,15 +2001,14 @@ impl VirtualStateProcessor {
         let accepting = BlockHash::from_bytes(origin.accepting_block.0);
         let carrier_block = BlockHash::from_bytes(origin.carrier_block.0);
         if !self
-            .reachability_service
-            .try_is_chain_ancestor_of(accepting, current_selected_parent)
+            .gc2_is_chain_ancestor_checked_v1(accepting, current_selected_parent)
             .map_err(|_| E::Unavailable("accepted lineage reachability"))?
         {
             return Err(E::Invalid("original accepting block is not on current selected chain"));
         }
         let actual_header = self.headers_store.get_header(accepting).map_err(|_| E::Unavailable("original accepting header"))?;
         let selected_parent =
-            self.ghostdag_store.get_selected_parent(accepting).map_err(|_| E::Unavailable("original selected parent"))?;
+            self.gc2_security_parent_checked_v1(accepting).map_err(|_| E::Unavailable("original selected parent"))?;
         if actual_header.daa_score != origin.accepted_daa
             || actual_header.blue_score != origin.accepted_blue_score
             || selected_parent.as_bytes() != expected_parent
@@ -2238,7 +2275,7 @@ impl VirtualStateProcessor {
             if delta.point.block != cursor || state.last_point() != Some(&delta.point) {
                 return Err(E::Invalid("archive parent walk state and delta differ"));
             }
-            let previous = self.ghostdag_store.get_selected_parent(cursor).map_err(|_| E::Unavailable("archive parent walk link"))?;
+            let previous = self.gc2_security_parent_checked_v1(cursor).map_err(|_| E::Unavailable("archive parent walk link"))?;
             if previous == cursor {
                 return Err(E::Invalid("archive parent walk did not advance"));
             }
@@ -2335,7 +2372,7 @@ impl VirtualStateProcessor {
         let populated = PopulatedTransaction::new(tx, entries);
         let original_parent =
             if self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| replay.origin.accepted_daa >= p.activation_daa) {
-                let parent = self.ghostdag_store.get_selected_parent(accepting).map_err(|_| E::Unavailable("relay PQ parent"))?;
+                let parent = self.gc2_security_parent_checked_v1(accepting).map_err(|_| E::Unavailable("relay PQ parent"))?;
                 let params = self.palw_state_params_v2.as_ref().ok_or(E::Unavailable("native state parameters"))?;
                 let workspace = input_heap.checked_sub(retained_heap).ok_or(E::Unavailable("relay PQ parent heap cap"))?;
                 Some(
@@ -2694,8 +2731,7 @@ impl VirtualStateProcessor {
             }
             replay.charge(1, 64)?;
             cursor = self
-                .ghostdag_store
-                .get_selected_parent(cursor)
+                .gc2_security_parent_checked_v1(cursor)
                 .map_err(|_| E::Unavailable("relay payer historical selected parent"))?;
         }
     }
@@ -2728,8 +2764,7 @@ impl VirtualStateProcessor {
         }
         let accepting = BlockHash::from_bytes(rooted.block.as_bytes());
         if !self
-            .reachability_service
-            .try_is_chain_ancestor_of(accepting, parent)
+            .gc2_is_chain_ancestor_checked_v1(accepting, parent)
             .map_err(|_| E::Unavailable("TIR registration selected ancestry"))?
         {
             return Err(E::Invalid("rooted TIR registration outside selected ancestry"));
@@ -2857,8 +2892,7 @@ impl VirtualStateProcessor {
                 return Err(E::Invalid("registration did not precede the Open"));
             }
         } else if !self
-            .reachability_service
-            .try_is_chain_ancestor_of(accepting, BlockHash::from_bytes(before.accepting_block.0))
+            .gc2_is_chain_ancestor_checked_v1(accepting, BlockHash::from_bytes(before.accepting_block.0))
             .map_err(|_| E::Unavailable("original TIR registration reachability"))?
         {
             return Err(E::Invalid("registration is outside the original selected chain"));
@@ -3057,6 +3091,39 @@ mod archive_fault_tests {
             Err(NativeAssignmentArchiveErrorV2::Unavailable(_))
         ));
         reserve_archive_replay_v2(None, &entries).unwrap();
+    }
+
+    #[test]
+    fn fresh_assignment_and_relay_require_the_selected_anchor_even_with_equal_clocks() {
+        use std::io::{Error, ErrorKind};
+        let h = BlockHash::from_u64_word;
+        let read = |anchor, parent, selected| {
+            fresh_anchor_v2(anchor, parent, Some(42), |_| panic!("header present"), |low, high| {
+                assert_eq!((low, high), (anchor, parent));
+                selected
+            })
+        };
+        assert_eq!(read(h(1), h(3), Ok(true)).unwrap(), Some(42));
+        assert_eq!(read(h(2), h(3), Ok(false)).unwrap(), None);
+        // A fork can keep the clock and change the parent. Even equality
+        // must check the high endpoint and wait for an accepted link.
+        assert_eq!(read(h(1), h(4), Ok(false)).unwrap(), None);
+        assert_eq!(read(h(3), h(3), Err(Error::from(ErrorKind::WouldBlock))).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(read(h(3), h(3), Ok(true)).unwrap(), Some(42));
+    }
+
+    #[test]
+    fn untrusted_anchor_absence_does_not_mask_a_missing_indexed_header_or_store_fault() {
+        use std::io::{Error, ErrorKind};
+        let h = BlockHash::from_u64_word;
+        let read = |anchor, exists| {
+            fresh_anchor_v2(anchor, h(7), None, |_| exists, |_, _| panic!("absent header"))
+        };
+        assert_eq!(read(h(2), Ok(false)).unwrap(), None);
+        assert_eq!(read(h(2), Ok(true)).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(read(h(7), Ok(false)).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(read(h(2), Err(Error::from(ErrorKind::Interrupted))).unwrap_err().kind(), ErrorKind::Interrupted);
+        assert_eq!(fresh_anchor_v2(h(2), h(7), Some(3), |_| unreachable!(), |_, _| Ok(true)).unwrap(), Some(3));
     }
 
     #[test]
