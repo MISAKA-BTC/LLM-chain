@@ -267,6 +267,9 @@ impl Cursor<'_> {
         if self.first.is_some() {
             cash.check_cut_child(state)?;
         }
+        if let Some(funded) = &mut self.funded {
+            funded.check_cut_child(state)?;
+        }
         let prior =
             rewind(self.tip, self.current.take(), &delta, params, parent, header.palw_state_root, |s| vp.palw_committed_root_v1(s))?;
         vp.check_falcon_edge_v1(&prior, parent, &delta)?;

@@ -993,6 +993,7 @@ impl<'a> History<'a> {
         book: &Book,
         records: &[Carrier],
         contract: &Contract,
+        failure: Option<FailureRecord>,
         through: u64,
     ) -> io::Result<Option<PinnedBook>> {
         let floor = self.selected.court_history_floor_v3();
@@ -1032,7 +1033,7 @@ impl<'a> History<'a> {
                     if self.anchor_service(floor, point)? {
                         let retained = &records[prefix.len()..];
                         funded_boundary(point, prefix[prefix.len() - 1].position(), retained.first().map(Carrier::position))?;
-                        self.payments.funded_boundary(point)?.include(tip, book, records, terms, None)?;
+                        self.payments.funded_boundary(point)?.include_funded_suffix(tip, book, records, terms, &prior, failure)?;
                         if !retained.is_empty() {
                             self.carrier_debits(retained, floor.2, floor.1, through)?.finish_after_funded_prefix(prefix)?;
                         }
@@ -1164,7 +1165,7 @@ impl<'a> History<'a> {
             let approval = if at == start { ServiceOrder::At(floor.2) } else { ServiceOrder::BeforeFloor };
             (start, floor.2, approval, count)
         } else if let Some((start, blue)) = retained_publication(row, floor, publication, header, || {
-            pinned = self.published_by_floor(state, row, book, records, contract, through)?;
+            pinned = self.published_by_floor(state, row, book, records, contract, account.failure, through)?;
             Ok(pinned.is_some())
         })? {
             (start, blue, ServiceOrder::BeforeFloor, 0)
@@ -1192,7 +1193,7 @@ impl<'a> History<'a> {
             // can also end the full-ledger search before it opens the
             // snapshot. In both cases check the retained suffix once.
             if pinned.is_none() && !book.entries.is_empty() && self.tip != floor.0 {
-                let present = self.published_by_floor(state, row, book, records, contract, through)?;
+                let present = self.published_by_floor(state, row, book, records, contract, account.failure, through)?;
                 if present.is_none()
                     && (publication.block == floor.0 || book.entries.values().any(|entry| entry.origin.block == floor.0))
                 {

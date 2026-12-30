@@ -108,6 +108,7 @@ impl Closing {
         deposits: &BTreeMap<Hash64, DepositHistory>,
         fixed: court::FailureRecord,
         carriers: (Hash64, Hash64),
+        prior_miss: bool,
     ) -> io::Result<()> {
         let limits = book.times.limits;
         let claim = book.times.claim;
@@ -118,7 +119,7 @@ impl Closing {
             }
             Ok(())
         };
-        if fixed.lock != Some(fixed.fixed) {
+        if !prior_miss && fixed.lock != Some(fixed.fixed) {
             retain(fixed.fixed, limits.publication_ms, false)?;
         }
         if let Some(lock) = fixed.lock {
@@ -231,7 +232,7 @@ mod tests {
         let (book, later, fixed, _) = sample(94);
         let claim = book.times.claim;
         let mut closing = Closing::default();
-        closing.retain_cuts(&book, &BTreeMap::new(), fixed, (h(1), h(1))).unwrap();
+        closing.retain_cuts(&book, &BTreeMap::new(), fixed, (h(1), h(1)), false).unwrap();
         let wrong = money::derive(&later).unwrap();
         for at in [fixed.fixed, fixed.lock.unwrap()] {
             let inventory = &closing.edges[&at.block].inventories[&claim];
@@ -246,7 +247,7 @@ mod tests {
     fn a_later_first_requires_the_empty_selected_miss_even_on_a_tied_clock() {
         let (early, tip, fixed, deposits) = sample(94);
         let mut closing = Closing::default();
-        closing.retain_cuts(&tip, &deposits, fixed, (h(1), h(2))).unwrap();
+        closing.retain_cuts(&tip, &deposits, fixed, (h(1), h(2)), false).unwrap();
         let cut = &closing.edges[&fixed.fixed.block].inventories[&tip.times.claim];
         let lock = &closing.edges[&fixed.lock.unwrap().block].inventories[&tip.times.claim];
         assert_eq!(cut.publication.as_ref().unwrap().1, h(1));
@@ -257,6 +258,47 @@ mod tests {
         assert_ne!(tip.service_inventory_id(None).unwrap(), prefix);
         let (sibling, _, _, _) = sample(93);
         assert!(cut.check(fixed.fixed, &sibling, &money::derive(&sibling).unwrap()).is_err());
+        assert!(closing.finish().is_err());
+    }
+
+    #[test]
+    fn funded_floor_keeps_only_the_later_lock_and_its_provider_inventory() {
+        let (early, tip, fixed, deposits) = sample(93);
+        let prior = Selected {
+            claim: tip.times.claim,
+            reservation: h(70),
+            original: Observed { block: tip.times.original, daa: 1, ms: 1 },
+            work: h(71),
+            g14: None,
+            certificate: None,
+            adverse: None,
+            missed: Some((fixed.fixed, fixed.terminal)),
+            locked: None,
+        };
+        let lock = fixed.lock.unwrap();
+        let pending = court::FailureRecord { lock: None, ..fixed };
+        assert_eq!(retained_failure(&prior, Some(pending)).unwrap(), None);
+        assert_eq!(retained_failure(&prior, Some(fixed)).unwrap(), Some(fixed));
+        assert!(retained_failure(&prior, None).is_err());
+        assert!(retained_failure(&prior, Some(court::FailureRecord { terminal: Failure::NotCertified, ..fixed })).is_err());
+        assert_eq!(retained_failure(&Selected { locked: Some(lock), ..prior }, Some(fixed)).unwrap(), None);
+        let combined = court::FailureRecord { fixed: lock, pending_at_cut: fixed.inconclusive_at_lock, ..fixed };
+        let before = Selected { missed: None, ..prior };
+        assert_eq!(retained_failure(&before, Some(combined)).unwrap(), Some(combined));
+        let split = Selected { missed: Some((lock, fixed.terminal)), ..before };
+        assert!(retained_failure(&split, Some(combined)).is_err());
+        assert_eq!(retained_failure(&Selected { locked: Some(lock), ..split }, Some(combined)).unwrap(), None);
+
+        let mut closing = Closing::default();
+        closing.retain_cuts(&tip, &deposits, fixed, (h(1), h(2)), prior.missed.is_some()).unwrap();
+        assert_eq!(closing.edges.len(), 1);
+        assert!(closing.plans.is_empty());
+        let edge = &closing.edges[&lock.block];
+        assert!(edge.locks.is_empty() && edge.batches.is_empty());
+        let end = &edge.inventories[&prior.claim];
+        assert_eq!(end.publication.as_ref().unwrap().1, h(2));
+        end.check(lock, &tip, &money::derive(&tip).unwrap()).unwrap();
+        assert!(end.check(lock, &tip, &money::derive(&early).unwrap()).is_err());
         assert!(closing.finish().is_err());
     }
 

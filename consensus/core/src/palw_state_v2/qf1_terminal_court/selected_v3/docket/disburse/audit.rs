@@ -107,9 +107,42 @@ impl CourtPaymentAuditV3 {
         contract: &Contract,
         failure: Option<court::FailureRecord>,
     ) -> io::Result<()> {
+        if self.pinned && failure.is_some() {
+            return Err(invalid());
+        }
+        self.include_window(tip, book, records, contract, failure, false)
+    }
+
+    /// A funded checkpoint supplies a verified prefix, never the paid
+    /// portion of an earlier First. Only reopen cuts in the suffix.
+    pub fn include_funded_suffix(
+        &mut self,
+        tip: &State,
+        book: &Book,
+        records: &[Carrier],
+        contract: &Contract,
+        prior: &Selected,
+        failure: Option<court::FailureRecord>,
+    ) -> io::Result<()> {
+        if !self.pinned || prior.claim != book.times.claim {
+            return Err(invalid());
+        }
+        let later = closing::retained_failure(prior, failure)?;
+        self.include_window(tip, book, records, contract, later, prior.missed.is_some())
+    }
+
+    fn include_window(
+        &mut self,
+        tip: &State,
+        book: &Book,
+        records: &[Carrier],
+        contract: &Contract,
+        failure: Option<court::FailureRecord>,
+        prior_miss: bool,
+    ) -> io::Result<()> {
         if self.unpublished.contains_key(&book.times.claim)
             || self.requested.is_some_and(|claim| claim != book.times.claim)
-            || self.pinned && (book.entries.is_empty() || failure.is_some())
+            || self.pinned && book.entries.is_empty()
         {
             return Err(invalid());
         }
@@ -121,7 +154,7 @@ impl CourtPaymentAuditV3 {
                 let held = reserve_native_pending_requests_v1(closing::empty_cut_bytes(fixed))
                     .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
                 book.check_delivery_carriers(records)?;
-                self.prepare_cuts(book, records, contract, fixed)?;
+                self.prepare_cuts(book, records, contract, fixed, prior_miss)?;
                 if let Some(lease) = held {
                     lease.materialized_v1();
                     self.leases.push(lease);
@@ -176,7 +209,7 @@ impl CourtPaymentAuditV3 {
         })?;
         self.receipts.bind_storage(book, records, &balances, &self.sources)?;
         if let Some(fixed) = failure {
-            self.prepare_cuts(book, records, contract, fixed)?;
+            self.prepare_cuts(book, records, contract, fixed, prior_miss)?;
         }
         if self.requested.is_some() {
             self.inventory =

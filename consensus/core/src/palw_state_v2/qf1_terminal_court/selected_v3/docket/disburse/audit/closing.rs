@@ -164,6 +164,30 @@ fn empty(block: Hash64) -> CourtServiceCutV3 {
     CourtServiceCutV3 { block, sources: 0, paid: 0, queued: 0, visible: Vec::new() }
 }
 
+// A missed publication can predate the checkpoint and still acquire
+// a later lock. Distinguish the two observations by selected identity,
+// including the case where a single block crossed both deadlines.
+pub(super) fn retained_failure(prior: &Selected, failure: Option<court::FailureRecord>) -> io::Result<Option<court::FailureRecord>> {
+    if prior.missed.is_some_and(|miss| failure.is_none_or(|f| (f.fixed, f.terminal) != miss))
+        || prior.locked.is_some() && failure.is_some_and(|f| f.lock != prior.locked)
+    {
+        return Err(invalid());
+    }
+    if prior.locked.is_some() {
+        return Ok(None);
+    }
+    if prior.missed.is_some() {
+        let f = failure.ok_or_else(invalid)?;
+        if f.lock == Some(f.fixed) {
+            return Err(invalid());
+        }
+        if f.lock.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(failure)
+}
+
 impl CourtPaymentAuditV3 {
     pub(super) fn prepare_cuts(
         &mut self,
@@ -171,6 +195,7 @@ impl CourtPaymentAuditV3 {
         records: &[Carrier],
         contract: &Contract,
         fixed: court::FailureRecord,
+        prior_miss: bool,
     ) -> io::Result<()> {
         let claim = book.times.claim;
         let at_lock = fixed.terminal == Failure::Inconclusive;
@@ -190,7 +215,13 @@ impl CourtPaymentAuditV3 {
         let _temporary = reserve_native_pending_requests_v1(scratch).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
         let mut deposits = book.failure_deposits(&contract.sources, &contract.failure, fixed)?;
         let carriers = receipts::cut_carriers(book, records, &deposits)?;
-        self.closing.retain_cuts(book, &deposits, fixed, carriers)?;
+        self.closing.retain_cuts(book, &deposits, fixed, carriers, prior_miss)?;
+        // The retained walk verifies actual child balances, carrier
+        // prefixes and funding cuts. It cannot classify pre-floor debt
+        // as paid or pending, or produce a complete settlement batch.
+        if self.pinned {
+            return Ok(());
+        }
         let limits = book.times.limits;
         let mut booked = BTreeSet::new();
         let last_before_lock = limits.lock_ms.checked_sub(1).ok_or_else(invalid)?;
