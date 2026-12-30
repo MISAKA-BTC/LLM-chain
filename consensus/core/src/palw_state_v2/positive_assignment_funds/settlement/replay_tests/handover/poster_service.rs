@@ -207,8 +207,15 @@ fn poster_writer_counts_only_its_own_earned_units_before_and_during_a_spend() {
     let original = rows.clone();
     builder.state.kernel_route.as_mut().unwrap().aux = original.clone();
     assert_eq!(check(&mut builder, &funds, &retention).unwrap(), 0);
-    let first =
-        AssignmentSettlementRow { amount: 2, once: AcceptedMaterial { origin: paid.origin, digest: Digest([11; 64]) }, ..paid };
+    let obligation = PalwSettlementObligationV1::assignment_service_v2(paid.assignment, paid.receipt.digest, paid.party);
+    let first = AssignmentSettlementRow {
+        amount: 2,
+        once: AcceptedMaterial { origin: paid.origin, digest: Digest(obligation.id_v1()) },
+        ..paid
+    };
+    let marker = assignment_marker(obligation, first.debit, first.amount, first.origin.accepted_daa);
+    let once_key = (PALW_SETTLEMENT_ONCE_TABLE_V1, first.once.digest.0.to_vec());
+    let once_value = borsh::to_vec(&marker).unwrap();
     insert(&mut rows, Body::AssignmentSettlement(first));
     let other = AssignmentSettlementRow {
         ordinal: 1,
@@ -224,12 +231,28 @@ fn poster_writer_counts_only_its_own_earned_units_before_and_during_a_spend() {
     funds.fee.paid = 2;
     funds.fee.remaining -= 2;
     funds.earned_service_due -= 2;
+    funds.last_settlement = Some(AcceptedMaterial { origin: first.origin, digest: Digest([13; 64]) });
+    funds.current_outpoint = Some(NativeOutpoint { transaction: first.origin.carrier_transaction, index: 1 });
+    // Matching accounting totals do not establish a payment. Recover
+    // only after the exact consumed input and original amount reappear.
+    assert!(check(&mut builder, &funds, &retention).is_err());
+    for wrong in [
+        assignment_marker(obligation, funds.current_outpoint.unwrap(), first.amount, first.origin.accepted_daa),
+        assignment_marker(obligation, first.debit, first.amount + 1, first.origin.accepted_daa),
+    ] {
+        builder.state.kernel_route.as_mut().unwrap().aux.insert(once_key.clone(), borsh::to_vec(&wrong).unwrap());
+        assert!(check(&mut builder, &funds, &retention).is_err());
+    }
+    builder.state.kernel_route.as_mut().unwrap().aux.insert(once_key.clone(), once_value.clone());
     assert_eq!(check(&mut builder, &funds, &retention).unwrap(), 2);
+    let redirected = AssignmentAuthorizedDueV2 { recipient: Digest([76; 64]), ..retention.clone() };
+    assert!(check(&mut builder, &funds, &redirected).is_err());
     let again = AssignmentAuthorizedDueV2 { receipt: first.receipt, ..retention.clone() };
     assert!(check(&mut builder, &funds, &again).is_err());
     let over = AssignmentAuthorizedDueV2 { amount: 4, ..retention.clone() };
     assert!(check(&mut builder, &funds, &over).is_err());
     let mut same = original.clone();
+    same.insert(once_key, once_value);
     insert(
         &mut same,
         Body::AssignmentSettlement(AssignmentSettlementRow {

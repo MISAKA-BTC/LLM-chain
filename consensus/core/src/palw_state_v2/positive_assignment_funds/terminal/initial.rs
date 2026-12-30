@@ -229,13 +229,15 @@ impl<'a> History<'a, ()> {
         {
             return None;
         }
-        extension.check_open(&rooted.assignment, &PositiveRowsV2::new(self.prefix)).ok()?;
+        // Restore the allowance at the last accepted Join. A later
+        // cancellation or failure cannot legitimize consuming reservations
+        // that were still needed at admission. The poster is not a Join.
+        let rows = PositiveRowsV2::new(self.prefix);
+        let limits = extension.check_open(&rooted.assignment, &rows, entries.len().checked_sub(1)?).ok()?;
         // Do not allocate or project a closing archive when the selected
         // Open/Join is missing its own native service event. The same
         // pair is checked again on the actual closing prefix.
-        let rows = PositiveRowsV2::new(self.prefix);
-        // Only the accepted prefix is billed. The unused suffix was
-        // already validated as part of the original Open reservation.
+        // Only the accepted prefix is billed.
         for (ordinal, (fixed, accepted)) in extension.fixed.get(..entries.len())?.iter().zip(entries).enumerate() {
             accepted.check_admission_slot(self.journal, &rows, self.open.assignment)?;
             if ordinal > 0 {
@@ -249,7 +251,7 @@ impl<'a> History<'a, ()> {
         // Only the accepted Open supplies the catalogue order, aggregate
         // allowance and terminal reservation. Entries are checked against
         // the selected physical admissions in the closing fold below.
-        let fixed = metadata::Originals { entries, catalogues: extension.catalogues, limits: extension.limits };
+        let fixed = metadata::Originals { entries, catalogues: extension.catalogues, limits };
         let reserved = extension.terminal_bytes;
         let history = History {
             prefix: self.prefix,

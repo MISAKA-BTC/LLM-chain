@@ -237,6 +237,9 @@ impl Originals<'_> {
             Some(())
         };
         let mut payments = 0usize;
+        let mut prefix_bytes = 0u64;
+        let mut joins = 0usize;
+        let mut decision_pending = true;
         let carriers = std::iter::once(open).chain(controls.iter().map(|r| r.carriage()));
         for (index, carrier) in carriers.enumerate() {
             let ordinal = u64::try_from(index).ok()?;
@@ -246,7 +249,23 @@ impl Originals<'_> {
                 return None;
             }
             match frame.header.kind {
-                AssignmentJournalEventKindV2::Open | AssignmentJournalEventKindV2::JoinProver => check(ordinal, carrier)?,
+                AssignmentJournalEventKindV2::Open => check(ordinal, carrier)?,
+                AssignmentJournalEventKindV2::JoinProver => {
+                    joins = joins.checked_add(1)?;
+                    let before = super::super::successor::catalogue::before_join(
+                        history.open,
+                        self.catalogues.len(),
+                        joins,
+                        decision_pending,
+                        ordinal,
+                        u64::from(frame.header.payload_bytes),
+                    )?;
+                    if prefix_bytes > before {
+                        return None;
+                    }
+                    check(ordinal, carrier)?;
+                }
+                AssignmentJournalEventKindV2::BindResult => decision_pending = false,
                 AssignmentJournalEventKindV2::Settlement => payments = payments.checked_add(1)?,
                 AssignmentJournalEventKindV2::MetadataReceipt => {
                     let record = controls.get(index.checked_sub(1)?)?;
@@ -265,6 +284,9 @@ impl Originals<'_> {
                 }
                 _ => {}
             }
+            prefix_bytes = prefix_bytes
+                .checked_add(misaka_palw_positive_contract::assignment::journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64)?
+                .checked_add(u64::from(frame.header.payload_bytes))?;
         }
         if originals.next().is_some() || due.next().is_some() {
             return None;

@@ -1567,6 +1567,26 @@ mod ordinal_tests {
     }
 
     #[test]
+    fn a_second_debit_cannot_relocate_the_first_carrier_or_increment_its_event() {
+        let first = item(1, 11);
+        let aux = BTreeMap::from([encode(first)]);
+        let mut next = item(2, 12);
+        next.funding = AssignmentSettlementFundingV2::Prover(first.debit);
+        check_payment_tail(&aux, &next).unwrap();
+        let mut repeated = next;
+        repeated.origin.carrier_transaction = first.origin.carrier_transaction;
+        repeated.once.origin = repeated.origin;
+        assert!(check_payment_tail(&aux, &repeated).is_err());
+        for carrier in [first.origin.carrier_transaction, next.origin.carrier_transaction] {
+            repeated.origin = first.origin;
+            repeated.origin.event_ordinal += 1;
+            repeated.origin.carrier_transaction = carrier;
+            repeated.once.origin = repeated.origin;
+            assert!(check_payment_tail(&aux, &repeated).is_err());
+        }
+    }
+
+    #[test]
     fn tranches_at_one_event_require_one_input_and_distinct_once_records() {
         let first = item(0, 11);
         let (key, value) = encode(first);

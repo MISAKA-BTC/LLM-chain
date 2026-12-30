@@ -24,17 +24,18 @@ pub(super) fn check_prefix(
     if row.ordinal / 2 >= head.next_ordinal || head.next_ordinal >= u64::from(u32::MAX) {
         return Err(mismatch());
     }
-    let mut seen = [false; 2];
-    let unit = |seen: &mut [bool; 2], s: &AssignmentSettlementRow| {
-        record_fixed_service_v2(seen, f.original_outpoint, s.receipt.origin.carrier_transaction)
-    };
-    let (mut paid, mut paying) = (0u64, row.amount);
+    let mut checked = Paid::default();
+    let mut paying = 0u64;
+    let mut proposed = row.amount;
     let first = staged.unwrap_or(row);
     if let Some(prior) = staged {
-        if prior.origin != row.origin || !assignment_payment_follows_v2(prior, row) || !unit(&mut seen, prior) {
+        if prior.origin != row.origin
+            || !assignment_payment_follows_v2(prior, row)
+            || !record_fixed_service_v2(&mut checked.fixed_units, f.original_outpoint, prior.receipt.origin.carrier_transaction)
+        {
             return Err(mismatch());
         }
-        plus(&mut paying, prior.amount)?;
+        plus(&mut proposed, prior.amount)?;
     }
 
     // Canonical keys are unique, but LE suffixes are not sorted numerically.
@@ -58,31 +59,69 @@ pub(super) fn check_prefix(
             return Err(mismatch());
         }
         count += 1;
-        if prior.funding != AssignmentSettlementFundingV2::Poster {
-            continue;
-        }
-        if prior.recipient != row.recipient || !unit(&mut seen, &prior) {
-            return Err(mismatch());
-        }
-        validate_assignment_once_reference_v2(aux, &prior).map_err(|_| mismatch())?;
-        if prior.origin == row.origin {
-            if prior.debit != row.debit {
-                return Err(mismatch());
-            }
-            plus(&mut paying, prior.amount)?;
-        } else {
-            let last = f.last_settlement.ok_or_else(mismatch)?;
-            if prior.debit == row.debit
-                || (prior.origin != last.origin && !assignment_tx_precedes_v2(prior.origin, last.origin))
-                || !assignment_tx_precedes_v2(last.origin, row.origin)
-            {
-                return Err(mismatch());
-            }
-            plus(&mut paid, prior.amount)?;
-        }
+        checked.prior_service(aux, &f, prior, row.origin, row.recipient, &mut paying)?;
     }
-    if count != first.ordinal || paid != f.fee.paid || paying > f.earned_service_due || !unit(&mut seen, row) {
+    if count != first.ordinal {
         return Err(mismatch());
     }
-    Ok(())
+    checked.proposed(&f, row.receipt, proposed, paying)
+}
+
+// Share the two fixed units and the pre-debit balance between native
+// ordinal allocation, archive staging and both directions of the CAS.
+// The selected row already has its once record. An unposted output
+// must instead be checked by its own enclosing checkpoint.
+impl Paid {
+    pub(in super::super) fn prior_service(
+        &mut self,
+        aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>,
+        f: &AssignmentFundingRow,
+        prior: AssignmentSettlementRow,
+        at: AcceptedOrigin,
+        recipient: Digest,
+        paying: &mut u64,
+    ) -> Result<(), PalwStateV2Error> {
+        if prior.funding != AssignmentSettlementFundingV2::Poster {
+            return Ok(());
+        }
+        if prior.recipient != recipient || prior.once.origin != prior.origin || prior.leg != AssignmentSettlementLegV2::ServiceFee {
+            return Err(mismatch());
+        }
+        let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, prior.once.digest.0.to_vec());
+        let marker = marker_data(&key.1, aux.get(&key).ok_or_else(mismatch)?, &prior)?;
+        self.record(f, prior, marker)?;
+        if prior.origin == at {
+            if Some(prior.debit) != f.current_outpoint {
+                return Err(mismatch());
+            }
+            // A prior output of the same transaction has not yet reduced
+            // the selected fee balance. Count it against this payment.
+            return plus(paying, prior.amount);
+        }
+        let last = f.last_settlement.ok_or_else(mismatch)?;
+        if Some(prior.debit) == f.current_outpoint
+            || (prior.origin != last.origin && !assignment_tx_precedes_v2(prior.origin, last.origin))
+            || !assignment_tx_precedes_v2(last.origin, at)
+        {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
+
+    pub(in super::super) fn proposed(
+        &mut self,
+        f: &AssignmentFundingRow,
+        receipt: AcceptedMaterial,
+        amount: u64,
+        paying: u64,
+    ) -> Result<(), PalwStateV2Error> {
+        if amount == 0
+            || self.paid[1].checked_sub(paying) != Some(f.fee.paid)
+            || paying.checked_add(amount).is_none_or(|n| n > f.earned_service_due)
+            || !record_fixed_service_v2(&mut self.fixed_units, f.original_outpoint, receipt.origin.carrier_transaction)
+        {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
 }

@@ -439,7 +439,11 @@ pub(crate) fn service_belongs_to_interval_v2(
     receipt: misaka_palw_positive_contract::rows::AcceptedOrigin,
     debit: misaka_palw_positive_contract::rows::AcceptedOrigin,
 ) -> bool {
-    (receipt == funded || relay_origin_precedes_v2(funded, receipt)) && relay_origin_precedes_v2(receipt, debit)
+    // Admission is the funding operation itself. A later fixed-service
+    // proof and its payment each require a separate native transaction.
+    assignment_tx_precedes_v2(funded, debit)
+        && (receipt == funded || assignment_tx_precedes_v2(funded, receipt))
+        && assignment_tx_precedes_v2(receipt, debit)
 }
 
 /// Structural floor for assigned r1 Cases. Only a first response can
@@ -466,7 +470,7 @@ pub fn assignment_payment_follows_v2(
         && if prev.origin == row.origin {
             prev.funding == row.funding && prev.debit == row.debit
         } else {
-            prev.debit != row.debit && relay_origin_precedes_v2(prev.origin, row.origin)
+            prev.debit != row.debit && assignment_tx_precedes_v2(prev.origin, row.origin)
         }
 }
 
@@ -747,6 +751,12 @@ mod join_tests {
         assert!(paid(at(1), at(2), at(3)));
         assert!(!paid(at(2), at(1), at(3)));
         assert!(!paid(at(1), at(2), at(2)));
+        assert!(!paid(at(1), AcceptedOrigin { event_ordinal: 1, ..at(1) }, at(3)));
+        assert!(!paid(at(1), at(2), AcceptedOrigin { event_ordinal: 1, ..at(2) }));
+        assert!(!paid(at(1), AcceptedOrigin { carrier_transaction: at(1).carrier_transaction, ..at(2) }, at(3)));
+        for carrier_transaction in [at(1).carrier_transaction, at(2).carrier_transaction] {
+            assert!(!paid(at(1), at(2), AcceptedOrigin { carrier_transaction, ..at(3) }));
+        }
         assert!(!paid(at(1), AcceptedOrigin { accepting_block: NativeHash64([2; 64]), ..at(2) }, at(3)));
     }
 

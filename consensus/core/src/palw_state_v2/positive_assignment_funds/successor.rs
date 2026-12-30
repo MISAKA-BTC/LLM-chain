@@ -4,7 +4,7 @@
 //! The native fold supplies bounded projections of its selected prefix; none
 //! of the types below are wire inputs, persisted flags or spend authorities.
 
-mod catalogue;
+pub(super) mod catalogue;
 use super::super::positive_assignment::CheckedInitialFundingRelayV2;
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
@@ -378,7 +378,8 @@ impl OriginalJoin<'_> {
         &self,
         row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
         rows: &PositiveRowsV2<'_>,
-    ) -> Result<(), PalwStateV2Error> {
+        accepted_joins: usize,
+    ) -> Result<Addition, PalwStateV2Error> {
         let m = self.material;
         if !m.funding_relay.requires_relay()
             || row.admission_material != self.open
@@ -416,13 +417,12 @@ impl OriginalJoin<'_> {
         )?;
         if frame.header.kind != AssignmentJournalEventKindV2::Open
             || frame.header.origin != row.origin
-            || self.check_reserved_suffix(first, row.source_consent.budget.retention_until).is_none()
             || allocation.ordinary_retained_bytes < m.custody.retained_bytes
             || allocation.ordinary_replay_bytes < m.custody.replay_bytes
         {
             return Err(bad());
         }
-        Ok(())
+        self.check_reserved_suffix(first, row.source_consent.budget.retention_until, accepted_joins).ok_or_else(bad)
     }
 }
 pub(super) struct SignedJoin<'a> {
@@ -1030,7 +1030,6 @@ impl TransitionBuilder<'_> {
         let rooted = rows.assignment(join.assignment).map_err(refused)?;
         let row = &rooted.assignment;
         let (_, joins) = self.assignment_role_accounts_v2(row, policy.max_role_candidates, policy.max_prover_joins)?;
-        open.check_open(row, &rows)?;
         if row.assignment_policy != policy.id()
             || prefix.seats.len() != usize::try_from(joins).ok().and_then(|n| n.checked_add(1)).ok_or_else(bad)?
             || prefix.earlier.len() != joins as usize
@@ -1039,13 +1038,30 @@ impl TransitionBuilder<'_> {
         {
             return Err(bad());
         }
-        if rows.check_assignment_projection_v2(
-            &rooted,
-            policy,
-            rules.original_history_storage_limit_v2().ok_or_else(bad)?,
-            prefix.seats.iter().skip(1).map(|s| Some(s.admission.origin)),
+        let body = action.transaction().payload.strip_prefix(&[1, 0, 176]).ok_or_else(bad)?;
+        let payload = u64::try_from(body.len())
+            .map_err(refused)?
+            .checked_add(misaka_palw_positive_contract::assignment::control_material::ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2 as u64)
+            .ok_or_else(bad)?;
+        let before = catalogue::before_join(
+            open.material,
+            open.catalogues.len(),
+            prefix.seats.len(),
+            rooted.use_row.is_none(),
+            rooted.journal.next_ordinal,
+            payload,
         )
-        .map_err(refused)?.is_some() {
+        .ok_or_else(bad)?;
+        if rows
+            .check_assignment_projection_v2(
+                &rooted,
+                policy,
+                before.min(rules.original_history_storage_limit_v2().ok_or_else(bad)?),
+                prefix.seats.iter().skip(1).map(|s| Some(s.admission.origin)),
+            )
+            .map_err(refused)?
+            .is_some()
+        {
             return Err(bad());
         }
         let head = *prefix.seats.last().ok_or_else(bad)?;
@@ -1075,7 +1091,9 @@ impl TransitionBuilder<'_> {
         )
         .ok_or_else(bad)?;
         let check_at = window.check_at;
-        let mut left = open.limits;
+        // Include this admission in the measured prefix. Later signed
+        // catalogues must still fit after all live and retired charges.
+        let mut left = open.check_open(row, &rows, next.ordinal as usize)?;
         let mut last = None;
         let mut current = None;
         for (i, s) in prefix.seats.iter().enumerate() {
@@ -1156,7 +1174,6 @@ impl TransitionBuilder<'_> {
         let ordinal = next.ordinal as usize;
         let presented = signed.presented;
         open.incremental(ordinal, signed.catalogue, prefix.measured).ok_or_else(bad)?;
-        let admission = action.transaction().payload.strip_prefix(&[1, 0, 176]).ok_or_else(bad)?;
         if *catalogue != signed.catalogue
             || signed.catalogue != prefix.catalogue
             || !open.fixed.get(ordinal).ok_or_else(bad)?.matches(
@@ -1165,7 +1182,7 @@ impl TransitionBuilder<'_> {
                 presented.split,
                 presented.retained_bytes,
             )
-            || prefix.measured.bytes != u64::try_from(admission.len()).map_err(refused)?
+            || prefix.measured.bytes != u64::try_from(body.len()).map_err(refused)?
         {
             return Err(bad());
         }

@@ -288,13 +288,15 @@ impl TransitionBuilder<'_> {
         due: &AssignmentAuthorizedDueV2,
         origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
     ) -> Result<u64, PalwStateV2Error> {
-        use crate::palw_positive_assignment_funds_v2::record_fixed_service_v2;
         let (id, leg, party) = (funds.assignment, due.kind, due.party);
-        let mut units = [false; 2];
-        let (mut previous, mut paying) = (0u64, due.amount);
+        let mut checked = settlement::Paid::default();
+        let mut paying = 0;
         if self.native_writers_tracking_v1() {
             let mut quote = native_writers::NativeWriteQuoteV1::new("Assignment settlement ordinal prefix keys");
             quote.exact::<u8>(2 * 142)?;
+            if leg == AssignmentSettlementLegV2::ServiceFee {
+                quote.exact::<u8>(64)?; // The prior unit's once key.
+            }
             self.admit_native_write_v1(quote)?;
         }
         let mut prefix = NativeRowKey::AssignmentSettlement { assignment: id, leg, party, ordinal: 0 }.encode();
@@ -315,12 +317,8 @@ impl TransitionBuilder<'_> {
             }
             // The ordinal spans A and all J. Reuse this scan to reconcile
             // A alone, including earlier outputs of the current carrier.
-            if leg == AssignmentSettlementLegV2::ServiceFee && row.funding == AssignmentSettlementFundingV2::Poster {
-                if !record_fixed_service_v2(&mut units, funds.original_outpoint, row.receipt.origin.carrier_transaction) {
-                    return Err(refused("repeated fixed service in poster history"));
-                }
-                let total = if row.origin == origin { &mut paying } else { &mut previous };
-                *total = total.checked_add(row.amount).ok_or_else(|| refused("poster service sum overflow"))?;
+            if leg == AssignmentSettlementLegV2::ServiceFee {
+                checked.prior_service(&route.aux, funds, row, origin, due.recipient, &mut paying)?;
             }
             next = next.max(row.ordinal.checked_add(1).ok_or_else(|| refused("settlement ordinal exhausted"))?);
             count = count.checked_add(1).ok_or_else(|| refused("settlement count exhausted"))?;
@@ -330,12 +328,8 @@ impl TransitionBuilder<'_> {
         if count != next {
             return Err(refused("missing settlement predecessor"));
         }
-        if leg == AssignmentSettlementLegV2::ServiceFee
-            && (previous != funds.fee.paid
-                || paying > funds.earned_service_due
-                || !record_fixed_service_v2(&mut units, funds.original_outpoint, due.receipt.origin.carrier_transaction))
-        {
-            return Err(refused("poster service already paid or inconsistent with the selected fee balance"));
+        if leg == AssignmentSettlementLegV2::ServiceFee {
+            checked.proposed(funds, due.receipt, due.amount, paying)?;
         }
         Ok(next)
     }
