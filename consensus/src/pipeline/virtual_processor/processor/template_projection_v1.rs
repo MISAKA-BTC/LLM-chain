@@ -21,6 +21,11 @@ impl VirtualStateProcessor {
     ) -> Result<PalwTemplateProjectionResultV1, RuleError> {
         use PalwTemplateProjectionResultV1::{NeedsSignedWork, Ready};
         let daa = template.block.header.daa_score;
+        let control = template.block.header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1;
+        if control && (self.native_redemption_params_v33.palw_tb1_carriage.is_none()
+            || self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_none()) {
+            return Err(RuleError::InvalidGc2Header("TB1 control requires its Genesis and GC2 profile".into()));
+        }
         if self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_none()
             && self.native_redemption_params_v33.isolated_maturity_rules_at(daa).is_none()
         {
@@ -62,6 +67,16 @@ impl VirtualStateProcessor {
             let (hash, state) = prepared.state.as_ref().ok_or_else(|| unavailable("authenticated PALW parent absent"))?;
             (hash, state)
         };
+        if control {
+            use kaspa_consensus_core::palw_tb1::carriage_block;
+            carriage_block::projected_control(&self.native_redemption_params_v33, parent,
+                &template.block.header, &template.block.transactions).map_err(|e| RuleError::InvalidGc2Header(e.to_string()))?;
+            if template.block.header.palw_commitment.is_empty() {
+                return Ok(NeedsSignedWork(template));
+            }
+            carriage_block::decode(&template.block.header.palw_commitment)
+                .map_err(|e| RuleError::InvalidGc2Header(e.to_string()))?;
+        }
         let virtual_read = self.virtual_stores.read();
         let observed = virtual_read.state.get().map_err(|why| unavailable(&why.to_string()))?;
         if !Arc::ptr_eq(&warm, &observed) || *parent_hash != template.selected_parent_hash {

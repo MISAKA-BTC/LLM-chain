@@ -1,0 +1,271 @@
+"""Bounded carriage diagnostics using only synthetic public observations."""
+from copy import deepcopy
+from hashlib import sha3_512
+import importlib.util
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import Mock,patch
+
+from devnet_genesis_service import native_digest
+from test_tb1_direct_preflight import fixture,h
+from testnet12_tb1_edge_worker import direct_preflight as preflight, direct_carriage as c
+
+
+def provision(native,origin=123):
+    native['tb1DirectService']['openDaa']=0
+    r = dict(version=1,genesis=native['genesis'],activationDaa=0,originMs=origin,intervalMs=1_000,slotLimit=50_000,
+             operators=[h(i) for i in range(1,5)],order=[1,2,0,3],faults=1,quorum=3,skewMs=10,signatureMs=50,
+             propagationMs=100,verificationMs=50,**c.POLICIES)
+    native['tb1CarriageRulesId'] = r['rulesId'] = c.rules_id(r,1000)
+    native.update(directRegistration=dict(version=2),directSupply=dict(activationDaa=0,originMs=origin,market1=True,
+        roundCarriesPosition=False,closeLeadMs=30000,execEndMs=30000,panelStartMs=240000,panelEndMs=270000,
+        recovery=dict(idle_ms=120000,interval_ms=120000,burst_limit=4,cooldown_ms=180000,max_inactivity_ms=240000),
+        carriage=r))
+    return r
+
+
+class Rules(TestCase):
+    def setUp(self):
+        self.native,self.plan = fixture()
+        self.r = provision(self.native)
+
+    def test_exact_little_endian_rules_and_both_intervals(self):
+        # u16 version + three u64 + four seats + faults/quorum + four u64
+        wire = bytes.fromhex('0100'+'7b00000000000000'+'e803000000000000'+'50c3000000000000'
+                             +'010200030103'+'0a00000000000000'+'3200000000000000'
+                             +'6400000000000000'+'3200000000000000')
+        self.assertEqual(len(wire),64)
+        self.assertEqual(self.r['rulesId'],sha3_512(b'MISAKA/TB1/carriage/rules/v1'+wire).hexdigest())
+        one,two = c.comparison(c.rules(self.native),self.r['originMs']+4*c.PERIOD)
+        self.assertTrue(one['configured'])
+        self.assertFalse(two['configured'])
+        self.assertNotEqual(one['rulesId'],two['rulesId'])
+        self.assertEqual(one['requiredWidthMs'],521)
+        for bound,n,worst in ((one,30,22),(two,15,11)):
+            self.assertEqual(bound['windows']['exec']['intersectingSlots'],n+1)
+            self.assertEqual(bound['windows']['freeze']['intersectingSlots'],n)
+            for data in bound['windows'].values():
+                self.assertEqual(data['stampOpportunities'],n)
+                self.assertEqual(data['worstOneStopped'],worst)
+                self.assertEqual(data['selectedPositionsCredited'],0)
+
+    def test_outage_at_last_legal_slot_and_unusable_interval(self):
+        self.r.update(intervalMs=2_000,slotLimit=1201,signatureMs=300)
+        self.native['tb1CarriageRulesId']=self.r['rulesId']=c.rules_id(self.r,2000)
+        one,two = c.comparison(c.rules(self.native),self.r['originMs']+4*c.PERIOD)
+        self.assertEqual(one['windows']['freeze']['stampOpportunities'],0)
+        self.assertEqual(two['windows']['exec']['stampOpportunities'],1)
+        self.assertEqual(two['windows']['exec']['worstOneStopped'],0)
+        self.assertEqual(two['windows']['panel']['minimumShortfall'],2)
+
+    def test_calendar_separate_from_schedule(self):
+        self.r.update(originMs=self.r['originMs']+500)
+        self.native['tb1CarriageRulesId']=self.r['rulesId']=c.rules_id(self.r,1000)
+        one,_ = c.comparison(c.rules(self.native),self.plan['originMs']+4*c.PERIOD)
+        self.assertEqual(one['windows']['freeze']['intersectingSlots'],31)
+        self.assertEqual(one['windows']['freeze']['completeByCut'],29)
+
+    def test_rule_tampering_and_invalid_calendar(self):
+        for update in (dict(order=[0,2,0,3]),dict(intervalMs=500),dict(genesis=h(2)),dict(rulesId=h(888)),
+                       dict(quorum=True),dict(signatureMs=290),dict(skewMs=250),dict(activationDaa=9),
+                       dict(slotLimit=1<<63),dict(operators=[h(1)]*4),dict(operatorReady=True),
+                       dict(parentStallPolicy='wall'),dict(selectionPolicy='override')):
+            with self.subTest(update=update),patch.dict(self.r,update),self.assertRaises(ValueError):
+                c.rules(self.native)
+
+    def test_positive_plan_never_unblocks_legacy_or_new_supply(self):
+        self.plan.update(sufficient=True,carriageAccepted=True)
+        for _ in range(2):
+            self.assertFalse(preflight.initial_supply(self.native,self.plan)['sufficient'])
+            with self.assertRaisesRegex(ValueError,'uncovered pre-Final'):
+                preflight.require_supply(self.native,self.plan)
+            self.native['directSupply'].pop('carriage',None)
+            self.native.pop('tb1CarriageRulesId',None)
+
+    def test_legacy_genesis_cannot_acquire_rules_by_summary_only(self):
+        del self.native['tb1CarriageRulesId']
+        with self.assertRaises(ValueError):
+            preflight.initial_supply(self.native,self.plan)
+
+    def test_valid_body_but_different_genesis_rule_id(self):
+        self.native['tb1CarriageRulesId']=h(55)
+        with self.assertRaises(ValueError):
+            preflight.initial_supply(self.native,self.plan)
+
+
+def read_pair():
+    path = Path(__file__).resolve().parents[1]/'drills/tests/test_tb1_selected_series.py'
+    spec = importlib.util.spec_from_file_location('synthetic_series',path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.direct_history(dict(genesis=h(5),ledgerSha256='1'*64,launchSha256='2'*64))
+
+
+class History(TestCase):
+    def setUp(self):
+        self.start,self.resident,self.history = read_pair()
+        body = self.history['selected']
+        self.native = dict(network='devnet-1',genesis=h(5),consensusParamsId='1'*64,consensusScheduleId='2'*64,
+                           isolatedGc2=dict(activationDaa=0,profileId=h(91)),minimalGc2Activation=dict(activationDaa=0),
+                           tb1Generation=dict(rules=dict(activation_daa=0)),
+                           build=dict(sourceCommit='5'*40),tb1DirectService=dict(configuration=h(51),assignment=h(1)))
+        self.rule = provision(self.native,1_000_000)
+        floor = dict(edge=1,daa=0,blue=0,work=0,clockMs=1,realMs=0)
+        duty = dict(seats=self.rule['operators'],serviceUntilDaa=120)
+        candidate = dict(openDaa=0,startUntilDaa=10,stableRegistration=floor,terms=[duty])
+        contract = dict(deadlineMs=6_000_000,deadlineDaa=100,stable=floor,inference=floor,replay=floor,finality=floor)
+        self.plan = dict(launch=dict(clock=dict(mode='wall'),session='run'),peers=self.history['scope']['peers'],
+                         sourceCommit='5'*40,firstModel=h(92),models={h(92):dict(decision=h(93))},genesis=h(5),
+                         configuration=h(51),pairContracts=[contract,contract],originMs=1_000_000,candidates=[candidate])
+        self.rows = []
+        def insert(clock,stage=None,ident=None,seat=None,n=None,at=None):
+            i = len(self.rows)
+            block = h(1000+at) if at is not None else (h(5000+i) if i else h(5))
+            parent = self.rows[-1] if i else dict(block=h(0),stateRoot=h(0),daa=0,blue=0)
+            effects = [] if stage is None else [dict(stage=stage,id=ident or h(6000+i),seat=seat,sequence=n)]
+            carrier = dict(original=h(7000+i),fees=h(8000+i),reservation=h(9000+i),authority=h(91),
+                           validationReceipt=h(10000+i),transactions=[h(11000+i)],
+                           available=dict.fromkeys(c.BUDGET,100),spent=dict.fromkeys(c.BUDGET,5))
+            if stage in c.CONTROL:
+                slot = (clock-1_000_000)//1_000
+                who = self.rule['order'][slot%4]
+                carrier.update(slot=slot,firstSlot=0,endSlot=50_000,stampMs=clock+10,activeMask=15,seat=who,
+                               operator=self.rule['operators'][who],deadlineMs=9_000_000,deadlineDaa=120,
+                               purpose=stage,round=h(9500+n) if n else None,measurement=dict.fromkeys(c.DELAYS,1),
+                               timeVotes=[dict(seat=q,timeMs=clock+11) for q in range(3)])
+                if stage=='execFreeze':
+                    carrier['transactions'].append(h(13000+i))
+                carrier['childAcceptance']=[dict(transactionId=tx,index=k+1)
+                                            for k,tx in enumerate(carrier['transactions'])]
+            self.rows.append(dict(edge=i,block=block,parent=parent['block'],stateRoot=h(12000+i),
+                parentStateRoot=parent['stateRoot'],palwCommitment=h(500+at) if at is not None else h(700+i),
+                clockMs=clock,work=0,daa=at if at is not None else parent['daa'],blue=10*at if at is not None else parent['blue'],
+                lane='control' if stage in c.CONTROL else 'ordinary',effects=effects,carrier=carrier))
+            if stage in c.CONTROL:
+                self.rows[-1]['palwCommitment']=parent['stateRoot']
+                self.rows[-1].update(securityParent=parent['block'],gc2Profile=h(91))
+        insert(1_000_000)
+        for i in range(4):
+            insert(1_010_000+i*10000,'registration',h(81+i),seat=i)
+        insert(1_090_000)
+        insert(1_100_000,'start',h(57),at=0)
+        insert(1_200_000,at=1)
+        insert(1_300_000,'lease',h(90),at=2)
+        for i in range(5,8):
+            insert(1_400_000+i*10_000,'operator',seat=i)
+        for i,cycle in enumerate(body['cycles']):
+            b = 3+8*i
+            s = 4_000_000+600_000*i
+            n = i+5
+            tag = lambda v:h(200+100*i+v)
+            cycle['ready']['accepted']['clockMs']=str(s-200_000)
+            insert(s-200_000,'jointReady',tag(9),n=n,at=b)
+            insert(s-50_000,'job',tag(2),n=n,at=b+1)
+            insert(s-30_000,'queueFreeze',n=n)
+            insert(s-20_000,'execFreeze',tag(6),n=n,at=b+2)
+            insert(s-10_000,'execStable',n=n)
+            insert(s,'execShares',n=n)
+            insert(s+10_000,'execCertificate',n=n,at=b+3)
+            insert(s+215_000,'claim',tag(10),n=n,at=b+4)
+            insert(s+220_000,'panelFreeze',tag(8),n=n)
+            insert(s+225_000,'panelStable',n=n)
+            insert(s+245_000,'panelShares',n=n)
+            insert(s+250_000,'panelCertificate',n=n,at=b+5)
+            insert(s+300_000,'g14',tag(18),n=n,at=b+6)
+            insert(s+330_000,'final',tag(21),n=n,at=b+7)
+        insert(5_000_000,at=19)
+        body['blocks'] = [row['block'] for row in self.rows[6:]]
+        records = {row['block']:row for row in self.rows}
+        for item in body['points']:
+            item['parent'] = records[item['block']]['parent']
+            item['palwCommitment'] = records[item['block']]['palwCommitment']
+        for item in self.history['observers'].values():
+            item['selectedSha256'] = native_digest(body)
+        self.peers = []
+        for peer in self.plan['peers']:
+            def call(kind,params=None,*,peer=peer):
+                if kind=='getInfo': return dict(isSynced=True,p2pId=peer)
+                if kind=='getPalwNodeStatus': return dict(importSessionAvailable=True,pruningImportStable=True,
+                        importSessionPhase='idle',importSessionEpoch=1,consensusParamsId='1'*64,
+                        consensusScheduleId='2'*64,genesisHash=h(5))
+                if kind=='getBlockDagInfo': return dict(sink=h(1019))
+                self.assertEqual(kind,'getBlock')
+                r=records[params['hash']]
+                return dict(block=dict(verboseData=dict(isChainBlock=True,hash=r['block'],selectedParentHash=r['parent']),
+                    header=dict(hash=r['block'],daaScore=r['daa'],blueScore=r['blue'],palwStateRoot=r['palwCommitment'],
+                                utxoCommitment=h(3))))
+            self.peers.append(Mock(peer=peer,call=call))
+
+    def read(self,peer,tip,rule):
+        return dict(peer=peer.peer,session='run',launchSha256='2'*64,ledgerSha256='1'*64,
+                    rulesId=rule,genesis=h(5),tip=tip,selected=self.rows,
+                    monotonicNs=[i*100_000_000+int(peer.peer) for i in range(len(self.rows))])
+
+    def measure(self,reader=True):
+        return c.measure(self.native,self.plan,0,history=self.history,start=self.start,resident=self.resident,
+                         peers=self.peers,guard=lambda:None,read_native=self.read if reader is True else reader)
+
+    def test_trace_requires_eight_readers_and_remains_diagnostic(self):
+        result = self.measure()
+        self.assertIn('positions',result,result['firstShortage'])
+        self.assertEqual(len(result['observedNs']),8)
+        self.assertEqual(len(result['positions']),37)
+        self.assertEqual(result['measuredFeesSompi'],185)
+        self.assertEqual(result['positions'][0]['remaining']['stock'],95)
+        self.assertFalse(result['sufficient'] or result['signingAuthorized'] or result['launchAuthorized'])
+        self.assertNotIn('positions',self.measure(None))
+        self.peers.pop()
+        self.assertNotIn('positions',self.measure())
+
+    def test_one_divergent_reader_or_incomplete_replay_cannot_count(self):
+        def divergent(peer,*args):
+            data = deepcopy(self.read(peer,*args))
+            if peer.peer=='6': data['selected'][1]['stateRoot']=h(8888)
+            return data
+        self.assertNotIn('positions',self.measure(divergent))
+        self.history['selected']['claims'][h(210)]['reviews'][0]['acceptedReplayRowPresent']=False
+        for observer in self.history['observers'].values():
+            observer['selectedSha256']=native_digest(self.history['selected'])
+        self.assertNotIn('positions',self.measure())
+
+    def test_forged_header_slot_and_empty_derived_freezes(self):
+        row = self.rows[1]
+        carrier = row['carrier']
+        for delta in (dict(operator=h(600)),dict(activeMask=0),dict(deadlineDaa=0),
+                      dict(purpose='panelFreeze'),dict(purpose='queueFreeze'),dict(timeVotes=[]),
+                      dict(transactions=[]),dict(childAcceptance=[]),dict(original=self.rows[2]['carrier']['original']),
+                      dict(stampMs=carrier['stampMs']+470),dict(available=dict.fromkeys(c.BUDGET,2))):
+            with self.subTest(delta=delta),patch.dict(carrier,delta),self.assertRaises(ValueError):
+                c._route(self.rows,self.rule,h(1019))
+        with patch.dict(row,work=1),self.assertRaises(ValueError):
+            c._route(self.rows,self.rule,h(1019))
+        with patch.dict(row,parent=h(20)),self.assertRaises(ValueError):
+            c._route(self.rows,self.rule,h(1019))
+
+    def test_exec_group_is_one_position_and_job_uses_ordinary_carrier(self):
+        freeze = next(r for r in self.rows if r['carrier'].get('purpose')=='execFreeze')
+        with patch.dict(freeze['carrier'],transactions=[h(123)]),self.assertRaises(ValueError):
+            c._route(self.rows,self.rule,h(1019))
+        with patch.dict(freeze['effects'][0],stage='job'),self.assertRaises(ValueError):
+            c._route(self.rows,self.rule,h(1019))
+
+    def test_axes_remain_independent(self):
+        floor = self.plan['pairContracts'][0]['stable']
+        for axis in ('blue','work','daa','realMs','clockMs','edge'):
+            with self.subTest(axis=axis),patch.dict(floor,{axis:999999}):
+                report = self.measure()
+                self.assertNotIn('positions',report)
+                self.assertIn(axis if axis!='realMs' else 'elapsed',report['firstShortage']['reason'])
+
+    def test_first_capacity_deficit_reports_required_remaining_and_original_cut(self):
+        self.rows[1]['carrier']['available']['stock']=3
+        gap = self.measure()['firstShortage']
+        self.assertEqual(gap['stage'],self.rows[1]['carrier']['original'])
+        self.assertEqual((gap['reason'],gap['required'],gap['remaining']),('stock',5,3))
+        self.assertEqual(gap['deadline']['deadlineDaa'],120)
+
+    def test_late_gc2_cut_or_different_security_parent(self):
+        with patch.dict(self.native['isolatedGc2'],activationDaa=1):
+            self.assertNotIn('positions',self.measure())
+        with patch.dict(self.rows[1],securityParent=h(900)):
+            self.assertNotIn('positions',self.measure())

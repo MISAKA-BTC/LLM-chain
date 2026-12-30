@@ -21,6 +21,7 @@ from pathlib import Path
 import stat
 from struct import pack
 
+from paid_direct_genesis import MAX_WIRE, direct_wire
 from paid_direct_genesis import JOB_SIGNERS, PAID_SIGNERS, MANIFEST, base
 from paid_model_admission_fleet import BASE
 from protected_claim_observation import hash64, require, unsigned
@@ -336,7 +337,7 @@ def _build(network, plan, config):
     private_directory(network)
     service = resident._document(resident._pin(network/'direct-service-plan.json',plan['servicePlanSha256']))
     native = resident._document(_file(network/'after.json',8<<20))
-    wire = _file(network/MANIFEST,102246)
+    wire = _file(network/MANIFEST,MAX_WIRE)
     fixed = direct_readback.readback(native,wire)
     require(fixed['registrationVersion'] == 2 and native['genesis'] == service['genesis']
             and native['build']['sourceCommit'] == service['sourceCommit']

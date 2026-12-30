@@ -1,0 +1,420 @@
+"""Prospective and retrospective checks for bounded TB1 control carriage.
+
+Counts are opportunities, never a permission or a selected edge. A selected
+read must be supplied by the pinned native history reader, independently
+of any plan. The old W10 bootstrap has no such authority. Even a complete
+retrospective comparison cannot grant a future slot or a public activation.
+"""
+from hashlib import sha3_512
+from paid_direct_genesis import CARRIAGE, CARRIAGE_DOMAIN, carriage_wire
+
+from protected_claim_observation import hash64, require, unsigned
+
+INTERVALS = (1_000,2_000)
+POLICIES = dict(clockPolicy='tb1-time-quorum-v1',parentStallPolicy='next-certified-slot-v1',
+                selectionPolicy='gc2-security-parent-v1')
+DELAYS = ('skewMs','signatureMs','propagationMs','verificationMs')
+PERIOD = 600_000
+WINDOWS = {'freeze':(-30_000,-1),'exec':(0,30_000),'panel':(240_000,270_000)}
+# A derived cut may coincide with a real operation but cannot supply a
+# carrier. The FFEXE002 transaction and all disclosures share ONE edge.
+ORDINARY = ('job','claim','g14','final')
+DERIVED = ('queueFreeze','panelFreeze')
+CONTROL = ('registration','start','lease','vss','jointReady','execFreeze','execStable',
+           'execShares','execCertificate','panelStable','panelShares','panelCertificate')
+STAGES = ('jointReady','job','queueFreeze','execFreeze','execStable','execShares','execCertificate',
+          'claim','panelFreeze','panelStable','panelShares','panelCertificate','g14','final')
+BUDGET = ('computeMass','transientMass','verification','io','transport','retained','signatures','stock','feeSompi')
+
+
+def rules_id(rule,interval):
+    raw = CARRIAGE.pack(rule['version'],rule['originMs'],interval,rule['slotLimit'],*rule['order'],
+                        rule['faults'],rule['quorum'],*(rule[k] for k in DELAYS))
+    return sha3_512(CARRIAGE_DOMAIN+raw).hexdigest()
+
+
+def _latency(rule):
+    return unsigned(2*rule['signatureMs']+3*rule['propagationMs']+2*rule['verificationMs'])
+
+
+def rules(native):
+    data = native['directSupply']
+    r = data['carriage']
+    require(type(r) is dict and set(r)=={'version','rulesId','genesis','activationDaa','originMs',
+            'intervalMs','slotLimit','operators','order','faults','quorum',*POLICIES,*DELAYS}
+            and all(r[k]==v for k,v in POLICIES.items()) and native['network']=='devnet-1'
+            and unsigned(r['version'])==1 and hash64(r['genesis'])==native['genesis']
+            and unsigned(native['directRegistration']['version'])==2
+            and unsigned(r['activationDaa'])==unsigned(native['tb1DirectService']['openDaa'])
+            and unsigned(r['originMs'])>0
+            and unsigned(r['intervalMs']) in INTERVALS and unsigned(r['slotLimit'])>0
+            and type(r['order']) is list and sorted(map(unsigned,r['order']))==list(range(4))
+            and type(r['operators']) is list and len(r['operators'])==len(set(map(hash64,r['operators'])))==4
+            and unsigned(r['faults'])==1 and unsigned(r['quorum'])==3
+            and all(unsigned(r[k])>0 for k in DELAYS[1:]), 'unknown control carriage rules or roster')
+    raw = carriage_wire({k:r[k] for k in ('version','originMs','intervalMs','slotLimit','order','faults','quorum',*DELAYS)})
+    require(sha3_512(CARRIAGE_DOMAIN+raw).hexdigest()==hash64(r['rulesId'])==native.get('tb1CarriageRulesId'),
+            'no certified slot time or different control carriage rules ID')
+    return r
+
+
+def _bounds(rule,step,start,name):
+    """Inclusive clock cuts intersect half-open physical slots.
+
+    A slot can certify a stamp in [open+skew, close-skew-latency).
+    For the conservative count the last verification must also fit
+    before the original cut. A stopped seat never donates its own slot.
+    """
+    lo,hi = [unsigned(start+delta) for delta in WINDOWS[name]]
+    origin,limit,skew = rule['originMs'],rule['slotLimit'],rule['skewMs']
+    delay = _latency(rule)
+    first = max(0,(lo-origin)//step)
+    end = min(limit,1+(hi-origin)//step)
+    possible,complete = [],[]
+    if 2*skew+delay<step:
+        for k in range(first,end):
+            begin = origin+k*step
+            stamp = max(lo,begin+skew)
+            if stamp<begin+step-skew-delay and stamp<=hi:
+                possible.append(k)
+                if stamp+delay<=hi:
+                    complete.append(k)
+    # The rotation starts at the first unused authority slot. Rotating
+    # the list permutes seats without changing the minimum over outages.
+    remaining = [sum(1 for k in complete if k%4!=i) for i in range(4)]
+    worst = min(remaining)
+    return dict(fromMs=lo,throughMs=hi,intersectingSlots=max(0,end-first),
+                stampOpportunities=len(possible),completeByCut=len(complete),
+                worstOneStopped=worst,maximumLost=len(complete)-worst,
+                minimumPositions=2,minimumShortfall=max(0,2-worst),
+                minimumDerivedPositions=int(name=='freeze'),selectedPositionsCredited=0)
+
+
+def comparison(rule,start):
+    candidates = []
+    for step in INTERVALS:
+        finite = rule['originMs']+step*rule['slotLimit'] < 1<<64
+        turn = _latency(rule)+2*rule['skewMs']
+        candidates.append(dict(intervalMs=step,rulesId=rules_id(rule,step),configured=rule['intervalMs']==step,
+                          validCalendar=finite and step>turn,
+                          slotRangeFinite=finite,requiredWidthMs=turn+1,slackMs=step-turn-1,
+                          windows={name:_bounds(rule,step,start,name) for name in WINDOWS} if finite else {},
+                          reservedDraws=0,guaranteedHeartbeats=0,signingAuthorized=False))
+    return candidates
+
+
+def shortage(stage,reason,*,required=1,remaining=0,deadline=None):
+    return dict(stage=stage,reason=reason,required=required,remaining=remaining,deadline=deadline,
+                resume='re-read the same native selected history, authority, unspent inputs and reservations before expiry')
+
+
+def diagnostic(native,plan=None,candidate=None,report=None):
+    rule = rules(native)
+    # All ordinary positions remain necessary. The two automatic freezes
+    # require existing authenticated activity even with perfect attendance.
+    result = dict(rulesId=rule['rulesId'],intervalMs=rule['intervalMs'],faults=rule['faults'],
+                  roster=rule['operators'],order=rule['order'],quorum=rule['quorum'],
+                  ordinaryPerJob=list(ORDINARY),derivedCuts=list(DERIVED),jobs=[],
+                  illustrativeWindows=comparison(rule,unsigned(native['directSupply']['originMs']+PERIOD)),
+                  firstShortage=shortage('registration','no native selected registration and child',
+                      deadline={'daaExclusive':candidate['startUntilDaa']} if candidate else None),
+                  sufficient=False,qualification=False,launchAuthorized=False,signingAuthorized=False)
+    if report and report.get('pair'):
+        require(unsigned(candidate['openDaa'])==rule['activationDaa'] and candidate['terms'][0]['seats']==rule['operators'],'carriage operator order differs from Genesis')
+        for job in report['pair']:
+            seq = unsigned(job['sequence'])
+            start = unsigned(plan['originMs']+seq*PERIOD)
+            result['jobs'].append(dict(sequence=seq,startMs=start,comparison=comparison(rule,start),
+                                       originalDeadline={k:plan['pairContracts'][len(result['jobs'])][k]
+                                           for k in ('deadlineDaa','deadlineMs')}))
+    return result
+
+
+
+def _slot(rule,carrier,parent,point,prior):
+    """Recompute the non-signature part of carriage::prepare on a checked original."""
+    k = unsigned(carrier['slot'])
+    first = unsigned(carrier['firstSlot'])
+    end = unsigned(carrier['endSlot'])
+    stamp = unsigned(carrier['stampMs'])
+    mask = unsigned(carrier['activeMask'],4)
+    begin = rule['originMs']+k*rule['intervalMs']
+    seat = rule['order'][(k-first)%4]
+    require(prior<k and first<=k<end<=rule['slotLimit'] and mask.bit_count()>=rule['quorum']
+            and mask&(1<<seat) and seat==unsigned(carrier['seat'])
+            and carrier['operator']==rule['operators'][seat]
+            and begin+rule['skewMs']<=stamp<begin+rule['intervalMs']-rule['skewMs']-_latency(rule)
+            and rule['originMs']<=parent['clockMs']<stamp<unsigned(carrier['deadlineMs'])<(1<<64)-1
+            and point['clockMs']<carrier['deadlineMs']
+            and rule['activationDaa']<=point['daa']<unsigned(carrier['deadlineDaa'])<(1<<64)-1
+            and point['work']==parent['work'], 'expired, repeated, overweight or unassigned control slot')
+    voters = carrier['timeVotes']
+    require(len(voters)==rule['quorum'] and [v['seat'] for v in voters]==sorted({v['seat'] for v in voters}),
+            'repeated or unordered control votes')
+    for vote in voters:
+        at = unsigned(vote['timeMs'])
+        require(mask&(1<<unsigned(vote['seat'],2)) and begin<=at<begin+rule['intervalMs']
+                and parent['clockMs']<at<carrier['deadlineMs']
+                and stamp-rule['skewMs']<=at<=stamp+rule['skewMs']+rule['propagationMs'],
+                'control vote outside the native slot')
+    require(all(unsigned(carrier['measurement'][k])<=rule[k] for k in DELAYS),
+            'measured control latency exceeds original bounds')
+    return k
+
+
+class Deficit(ValueError):
+    def __init__(self,stage,reason,**fields):
+        super().__init__(reason)
+        self.details = shortage(stage,reason,**fields)
+
+
+def _stock(carrier):
+    # Available is from the native reservation AFTER protected Court,
+    # market and other work. Do not sum capacity snapshots across edges.
+    resources = {}
+    for name in BUDGET:
+        before,cost = (unsigned(carrier[k][name]) for k in ('available','spent'))
+        if cost>before:
+            raise Deficit(carrier['original'],name,required=cost,remaining=before,
+                          deadline={k:carrier[k] for k in ('deadlineMs','deadlineDaa') if k in carrier})
+        resources[name] = before-cost
+    return resources
+
+
+def _route(rows,rule,tip):
+    """Every record is a selected point. Effects reference one real carrier.
+
+    The native reader must verify original bytes, signatures, payment,
+    reservation and the parent under normal candidate and fork choice
+    rules. This local pass cannot replace that verification.
+    """
+    require(type(rows) is list and rows and rows[0]['block']==rule['genesis'] and rows[-1]['block']==tip,
+            'missing Genesis or selected tip')
+    seen = set()
+    slots = -1
+    effects = {}
+    used,fees,reservations,txs = set(),set(),set(),set()
+    positions = []
+    for i,row in enumerate(rows):
+        require(unsigned(row['edge'])==i and hash64(row['block']) not in seen and hash64(row['stateRoot']),
+                'duplicate or skipped selected edge')
+        seen.add(row['block'])
+        for key in ('daa','blue','work','clockMs'):
+            unsigned(row[key],512 if key=='work' else 64)
+        if not i:
+            continue
+        parent = rows[i-1]
+        require(row['parent']==parent['block'] and row['parentStateRoot']==parent['stateRoot']
+                and hash64(row['palwCommitment']) and all(row[k]>=parent[k] for k in ('daa','blue','work','clockMs')),
+                'unselected sibling, missing parent state or clock rollback')
+        if i==len(rows)-1:
+            require(not row.get('effects'), 'selected acceptance lacks a committing child')
+            break
+        dedicated = row['lane']=='control'
+        require(dedicated or row['lane']=='ordinary','unknown or non-position carrier')
+        carrier = row['carrier']
+        if dedicated or row['effects']:
+            original = hash64(carrier['original'])
+            packet = set(map(hash64,carrier['transactions']))
+            require(original not in used and hash64(carrier['fees']) not in fees
+                    and hash64(carrier['reservation']) not in reservations and hash64(carrier['authority'])
+                    and hash64(carrier['validationReceipt']) and packet
+                    and len(packet)==len(carrier['transactions']) and packet.isdisjoint(txs),
+                    'missing, empty or reused native original')
+            txs.update(packet)
+            used.add(original)
+            fees.add(carrier['fees'])
+            reservations.add(carrier['reservation'])
+            remaining = _stock(carrier)
+            if dedicated:
+                purpose = carrier['purpose']
+                require(purpose in CONTROL and carrier['spent']['feeSompi']>0 and carrier['spent']['signatures']>=4
+                        and len(packet)==(2 if purpose=='execFreeze' else 1)
+                        and row['palwCommitment']==parent['stateRoot']
+                        and unsigned(rows[i+1]['daa'])<unsigned(carrier['deadlineDaa'])
+                        and carrier['childAcceptance']==[dict(transactionId=tx,index=k+1)
+                            for k,tx in enumerate(carrier['transactions'])],
+                        'empty or ineligible control carrier')
+                slots = _slot(rule,carrier,parent,row,slots)
+                require((carrier['round'] is None if purpose in ('registration','start','lease')
+                         else hash64(carrier['round'])), 'wrong control round scope')
+            positions.append(dict(edge=i,parent=parent['block'],block=row['block'],child=rows[i+1]['block'],
+                    stateRoot=row['stateRoot'],original=original,lane=row['lane'],slot=slots if dedicated else None,
+                    blue=row['blue'],daa=row['daa'],work=row['work'],clockMs=row['clockMs'],
+                    remaining=remaining,feeSompi=carrier['spent']['feeSompi'],measurement=carrier.get('measurement')))
+        for effect in row['effects']:
+            stage = effect['stage']
+            n = effect.get('sequence')
+            if n is not None:
+                unsigned(n)
+            key = (stage,n,effect.get('seat'))
+            require(key not in effects and hash64(effect['id'])
+                    and (not dedicated or stage in DERIVED or stage==carrier['purpose']),
+                    'duplicate effect or ordinary acceptance on control-only carriage')
+            effects[key] = (row,effect['id'])
+    return effects,positions
+
+
+def _check_pair(rows,events,plan,candidate,head,history,finals,observed):
+    """Join the existing full Minimal replay observations to the checked trace."""
+    def locate(stage,sequence=None,seat=None,*,block=None,identity=None):
+        item = events.get((stage,sequence,seat))
+        if item is None:
+            raise Deficit(stage,f'missing selected original for sequence {sequence} seat {seat}',
+                          deadline={'serviceUntilDaa':first['serviceUntilDaa']})
+        row,key = item
+        require((block is None or row['block']==block) and (identity is None or key==identity),
+                f'wrong native original or selected block for {stage}')
+        return row
+
+    def reaches(previous,current,minimum,stage):
+        for axis,value in minimum.items():
+            if axis=='realMs':
+                for times in observed.values():
+                    gap = times[current['edge']]-times[previous['edge']]
+                    if gap<unsigned(value)*1_000_000:
+                        raise Deficit(stage,'not enough measured elapsed time',required=value,remaining=gap//1_000_000)
+                continue
+            actual = current[axis]-previous[axis]
+            if actual<unsigned(value,512 if axis=='work' else 64):
+                raise Deficit(stage,axis,required=value,remaining=actual)
+
+    first = candidate['terms'][0]
+    service = locate('start',block=head['parent'],identity=head['startTransaction'])
+    require(service['daa']<candidate['startUntilDaa'] and head['child']==rows[service['edge']+1]['block'],
+            'late start or missing committing child')
+    for i,original in enumerate(head['registrations']):
+        reg = locate('registration',seat=i,identity=original)
+        require(candidate['openDaa']<=reg['daa'] and reg['edge']<service['edge'],'out-of-window registration')
+        reaches(reg,rows[service['edge']-1],candidate['stableRegistration'],'registration')
+    selected = history['selected']
+    cycles = {int(c['sequence']):c for c in selected['cycles']}
+    lease = locate('lease',block=selected['cycles'][0]['lease']['acceptedBlock'],identity=finals[0]['lease'])
+    require(lease['edge']>service['edge'],'lease before selected start')
+    enrollment = [locate('operator',seat=i)['edge'] for i in (5,6,7)]
+    require(len(set(enrollment))==3 and min(enrollment)>service['edge']
+            and max(enrollment)+1<locate('job',finals[0]['sequence'])['edge'],
+            'three ordinary Panel enrollments and committing child required')
+    for result,contract in zip(finals,plan['pairContracts'],strict=True):
+        n = result['sequence']
+        cycle = cycles[n]
+        start = unsigned(plan['originMs']+PERIOD*n)
+        require(str(start)==cycle['cycleStartMs'],'different SCHEDULE origin')
+        claim = selected['claims'][result['claim']]
+        points = {stage:locate(stage,n) for stage in STAGES}
+        sequence = [lease['edge']]+[p['edge'] for p in points.values()]
+        require(sequence==sorted(set(sequence)), 'insufficient distinct authenticated positions')
+        for name,anchor,ident in (
+            ('jointReady',cycle['ready']['accepted']['block'],cycle['ready']['id']),
+            ('job',result['jobBlock'],result['job']),
+            ('execFreeze',cycle['exec']['accepted']['block'],result['execFreeze']),
+            ('execCertificate',result['execRelease'],None),('claim',claim['original']['block'],result['claim']),
+            ('panelFreeze',None,result['panelFreeze']),('panelCertificate',result['panelRelease'],None),
+            ('g14',claim['dualApproval']['accepted']['block'],claim['dualApproval']['id']),
+            ('final',result['finalBlock'],claim['nativeFinal']['id'])):
+            locate(name,n,block=anchor,identity=ident)
+        for name,(lo,hi) in WINDOWS.items():
+            stages = {'freeze':('queueFreeze','execFreeze'),'exec':('execShares','execCertificate'),
+                      'panel':('panelShares','panelCertificate')}[name]
+            require(all(start+lo<=points[stage]['clockMs']<=start+hi for stage in stages),
+                    f'{name} missed its original publication window')
+        require(str(points['job']['clockMs'])==cycle['offers'][0]['acceptedClockMs']
+                and str(points['jointReady']['clockMs'])==cycle['ready']['accepted']['clockMs']
+                and points['job']['clockMs']<start-30_000 and start+210_000<=points['claim']['clockMs']<=start+240_000
+                and points['panelFreeze']['clockMs']<start+270_000
+                and points['final']['daa']<min(first['serviceUntilDaa'],contract['deadlineDaa'])
+                and points['final']['clockMs']<contract['deadlineMs'],'original Job, service or Final deadline missed')
+        for old,new,key in (('execFreeze','execStable','stable'),('panelFreeze','panelStable','stable'),
+                             ('execCertificate','claim','inference'),('panelCertificate','g14','replay'),
+                             ('g14','final','finality')):
+            reaches(points[old],points[new],contract[key],new)
+
+
+
+def measure(native,plan,index,*,history,start,resident,peers,read_native,guard):
+    """Diagnostic replay against eight pinned readers, never launch input.
+
+    read_native(peer, tip, rules_id) must read authenticated originals from
+    ordinary candidate validation and their locally recorded monotonic
+    observation times. No reader is installed by a plan or by this helper.
+    A reader digest, a timing projection and a replay result cannot lift
+    require_supply. Checkpoint, import and block headers are independently
+    re-read via the ordinary RPC.
+    """
+    from devnet_genesis_service import native_series,bound_observers,native_digest
+    from palw_fleet_pin import identity,selected
+    rule = rules(native)
+    candidate = plan['candidates'][unsigned(index)]
+    report = diagnostic(native,plan,candidate)
+    stage = 'registered native reader'
+    try:
+        require(callable(read_native) and callable(guard) and len(peers)==8,'missing native reader or peer')
+        guard()
+        pins = [identity(p) for p in peers]
+        labels = [p['peer'] for p in pins]
+        scope = history['scope']
+        heads = bound_observers(start,labels,plan['peers'],live=True)
+        head = heads[labels[0]]
+        require(scope['genesis']==rule['genesis']==plan['genesis']
+                and scope['model']==plan['firstModel'] and scope['decision']==plan['models'][scope['model']]['decision']
+                and scope['params']==native['consensusParamsId'] and scope['schedule']==native['consensusScheduleId']
+                and plan['sourceCommit']==native['build']['sourceCommit']
+                and head['assignment']==native['tb1DirectService']['assignment']
+                and head['configuration']==plan['configuration']==native['tb1DirectService']['configuration']
+                and rule['operators']==candidate['terms'][0]['seats'] and plan['launch']['clock']=={'mode':'wall'},
+                'different candidate, assignment, profile or observer binding')
+        stage = 'selected series'
+        finals = native_series(history,start,resident,scope,labels,2)
+        tip = history['selected']['tip']['block']
+        observed = {}
+        common = None
+        for peer,pin in zip(peers,pins,strict=True):
+            stage = 'native selection'
+            guard()
+            require(all(pin[k]==scope[k] for k in ('params','schedule','genesis'))
+                    and pin['importEpoch']==history['observers'][pin['peer']]['importEpoch'],
+                    'foreign observer or changed import')
+            evidence = read_native(peer,tip,rule['rulesId'])
+            require(all(evidence[k]==scope[k] for k in ('launchSha256','ledgerSha256','genesis'))
+                    and evidence['rulesId']==rule['rulesId'] and evidence['tip']==tip and evidence['peer']==pin['peer']
+                    and evidence['session']==plan['launch']['session'], 'different selected original scope')
+            rows = evidence['selected']
+            digest = native_digest(rows)
+            require(common is None or digest==common,'divergent eight-node selected history')
+            common = digest
+            times = list(map(unsigned,evidence['monotonicNs']))
+            require(len(times)==len(rows) and times==sorted(times) and times[-1]>times[0],
+                    'missing or rolled back monotonic observation')
+            observed[pin['peer']] = times
+            for row in rows[1:]:
+                guard()
+                check = selected(peer,row['block'])
+                require(all(row[k]==check[k] for k in ('block','parent','daa','blue','palwCommitment')),
+                        'native selection differs from independent selected header')
+            require(identity(peer)==pin and peer.call('getBlockDagInfo')['sink']==tip,
+                    'selected tip or import changed during replay')
+        stage = 'authenticated edges'
+        events,positions = _route(rows,rule,tip)
+        first_allowed = max(rule['activationDaa'],unsigned(native['isolatedGc2']['activationDaa']),
+                            unsigned(native['minimalGc2Activation']['activationDaa']),
+                            unsigned(native['tb1Generation']['rules']['activation_daa']))
+        for position in positions:
+            if position['lane']=='control':
+                row = rows[position['edge']]
+                require(row['daa']>=first_allowed and row['securityParent']==row['parent']
+                        and row['gc2Profile']==hash64(native['isolatedGc2']['profileId']),
+                        'control before activation or different GC2 SecurityParent')
+        blocks = [r['block'] for r in rows]
+        require(blocks[blocks.index(head['parent']):]==history['selected']['blocks'],
+                'different selected start or Final ancestry')
+        stage = 'first-term original'
+        _check_pair(rows,events,plan,candidate,head,history,finals,observed)
+        guard()
+        report.update(positions=positions,observedNs=observed,selectedSha256=common,
+                      measuredFeesSompi=unsigned(sum(p['feeSompi'] for p in positions)),
+                      firstShortage=shortage('authorization','historical replay cannot authorize future supply'))
+    except Deficit as error:
+        report['firstShortage'] = error.details
+    except (KeyError,ValueError,IndexError,TypeError) as error:
+        report['firstShortage'] = shortage(stage,str(error))
+    return report

@@ -59,6 +59,14 @@ impl VirtualStateProcessor {
         }
         parent.check_gc2_configured_state(&self.native_redemption_params_v33)
             .map_err(|e| RuleError::LocalNativeCapacityUnavailable(pending(e.to_string())))?;
+        if header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1 {
+            use kaspa_consensus_core::palw_tb1::carriage_block;
+            let txs = self.block_transactions_store.get(header.hash)
+                .map_err(|e| RuleError::LocalNativeCapacityUnavailable(pending(e.to_string())))?;
+            carriage_block::projected_control(&self.native_redemption_params_v33, parent, header, &txs)
+                .and_then(|_| carriage_block::decode(&header.palw_commitment))
+                .map_err(|e| RuleError::InvalidGc2Header(e.to_string()))?;
+        }
         let pinned = PinnedGc2Header::read(profile, header, header.hash).map_err(|e| RuleError::InvalidGc2Header(format!("{e:?}")))?;
         let link = pinned.bind_accepted_fold(&SecurityParentFold {
             order, parent_palw_commitment: self.palw_committed_root_v1(parent),

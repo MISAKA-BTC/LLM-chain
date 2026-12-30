@@ -300,12 +300,14 @@ impl<T: HeaderStoreReader, U: GhostdagStoreReader> SampledDifficultyManager<T, U
         palw_lane_advances_daa_v1(pow_algo_id, daa_score, self.anchor_clock, self.single_lottery, self.receipt_rows_activation)
     }
 
-    /// **ADR-0125: is `hash` a round block?** Its lane's id where the lane is open at its own DAA
-    /// score. No header is read on a network that has not configured the lane.
-    pub fn is_round_block(&self, hash: BlockHash) -> bool {
+    /// Both EXEC annexes and dedicated control blocks are outside the
+    /// difficulty sample. Only the latter can be regular selected parents.
+    /// W11 requires the active EXEC schedule in addition to its own gate.
+    pub fn outside_daa_window(&self, hash: BlockHash) -> bool {
         let Some(fence) = self.round_lane else { return false };
         self.headers_store.get_header(hash).is_ok_and(|header| {
-            header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1 && fence.is_active(header.daa_score)
+            use kaspa_consensus_core::pow_layer0::{POW_ALGO_ID_PALW_ROUND_V1, POW_ALGO_ID_TB1_CONTROL_V1};
+            matches!(header.pow_algo_id, POW_ALGO_ID_PALW_ROUND_V1 | POW_ALGO_ID_TB1_CONTROL_V1) && fence.is_active(header.daa_score)
         })
     }
 
@@ -345,7 +347,7 @@ impl<T: HeaderStoreReader, U: GhostdagStoreReader> SampledDifficultyManager<T, U
         // ADR-0125: a round block is outside the DAA set whatever its blue score.
         let mergeset_non_daa: BlockHashSet = ghostdag_data
             .unordered_mergeset()
-            .filter(|hash| store.get_blue_score(*hash).unwrap() < lowest_daa_blue_score || self.is_round_block(*hash))
+            .filter(|hash| store.get_blue_score(*hash).unwrap() < lowest_daa_blue_score || self.outside_daa_window(*hash))
             .collect();
         let (daa_score, clock) = self.internal_calc_daa_score(ghostdag_data, &mergeset_non_daa, window);
         (daa_score, mergeset_non_daa, clock)
@@ -751,6 +753,9 @@ pub fn palw_lane_advances_daa_v1(
     single_lottery: Option<ForkActivation>,
     receipt_rows_activation: ForkActivation,
 ) -> bool {
+    if pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1 {
+        return false;
+    }
     if !anchor_clock.is_some_and(|fence| fence.is_active(daa_score)) {
         return true;
     }

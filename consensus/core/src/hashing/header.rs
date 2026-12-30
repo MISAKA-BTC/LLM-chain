@@ -7,7 +7,7 @@ pub(crate) fn committed_palw_parent_root(header: &Header) -> Option<Hash64> {
     ((crate::pow_layer0::is_palw_v2_algo_id(header.pow_algo_id)
         || header.pow_algo_id == crate::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID
         || (header.version == crate::header::GC2_HEADER_VERSION
-            && header.pow_algo_id == crate::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1))
+            && matches!(header.pow_algo_id, crate::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1 | crate::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1)))
         && header.palw_state_root != kaspa_hashes::ZERO_HASH64)
         .then_some(header.palw_state_root)
 }

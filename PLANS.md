@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+## 2026-12-30　新規GenesisのTB1専用搬送
+
+[採択2d81ecbd3bと実装・検証の対応](docs/maintenance/t12-devnet-succession-progress.md#w11-25)。W11の初代権限と選択履歴、1秒と2秒の候補、署名と供給を確認する。公開網は変更しない。
+
 ## 2026-12-30　W10統合前の9項目
 
 [実装、回帰と残件](docs/maintenance/t12-devnet-succession-progress.md#w10-cross24)・[初回Finalの搬送条件](docs/maintenance/w10-first-final-carriage.md)。新規Genesisの登録と常駐処理、同じ初代の連続Finalを検査する。初回前の選択辺の供給根拠が不足するため実動を保留している。

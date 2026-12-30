@@ -344,7 +344,7 @@ impl<T: GhostdagStoreReader, U: BlockWindowCacheReader + BlockWindowCacheWriter,
                 let blue_score = self.ghostdag_store.get_blue_score(block.hash).unwrap();
                 // ADR-0125: a round block is outside the DAA set — not counted, not sampled, and not
                 // advancing the sample index, so the chain's own blocks sample exactly as before.
-                if blue_score < blue_score_threshold || self.difficulty_manager.is_round_block(block.hash) {
+                if blue_score < blue_score_threshold || self.difficulty_manager.outside_daa_window(block.hash) {
                     Some(SampledBlock::NonDaa(block.hash))
                 } else {
                     index += 1;

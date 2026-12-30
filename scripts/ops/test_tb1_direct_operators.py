@@ -68,6 +68,7 @@ class Operators(TestCase):
         self.seats = [dict(seat=i,controlGroup=h(10+i),abilityCommitment=h(20+i),
                            fee=dict(point(2,41+i),availableSompi=1000,capSompi=30,matureDaa=4)) for i in o.SEATS]
         job = bytearray(4399)
+        job[256:320] = bytes.fromhex(h(13))
         job[320:384] = job[3477:3541] = bytes.fromhex(h(3))
         job[-448:-384] = bytes.fromhex(h(7))
         fee,review = bytearray(2716),bytearray(482)
@@ -103,7 +104,7 @@ class Operators(TestCase):
             bond = args['bond']
             row = self.rows[int(bond.split(':')[1])-5]
             detail = dict(kind='palwBondDetail',bond=bond,status='active',operatorId=row['operator'],
-                          capableClasses=[h(3)] if self.capability else [])
+                          capableClasses=list(self.service['models']) if self.capability else [])
             return dict(available=True,found=True,viewJson=json.dumps(detail))
         self.assertEqual(method,'getPalwAcceptanceReads')
         coins = []
@@ -168,6 +169,81 @@ class Operators(TestCase):
                 purposeReceipt=dict(registration=intent['registration'],operator=intent['operator'],generation='1',
                                     active=True,effectiveFromDaa=str(intent['effectiveFromDaa'])))
         return item
+
+    def long_session(self):
+        # The input order is deliberately different from Rust's Hash64::cmp.
+        models = [8,1,6,2,5,3]
+        for n in models:
+            self.service['models'].setdefault(h(n),dict(inputs=[point(800+n)]))
+        roots = {h(n):h(n+10) for n in models}
+        self.service['pin'] = dict(fleetRoots={o.BASE:h(20),**roots})
+        self.service['launch']['longRunLimits'] = dict(budgetSompi=self.service['budgetSompi'])
+        self.plan['gateways'] = dict(version=2)
+        for seat in self.seats:
+            del seat['abilityCommitment']
+            seat['abilities'] = {h(n):dict(executionRule=h(n+4),abilityCommitment=h(100*seat['seat']+n))
+                                 for n in reversed(models)}
+        self.rows = self.validate()
+
+    def test_six_model_wire_and_same_three_fee_grants(self):
+        self.long_session()
+        for row in self.rows:
+            raw = o._body(row,h(100),5)
+            self.assertEqual(raw[5718:5722],o.pack('<I',6))
+            self.assertEqual(raw[5722:-34].hex(),''.join(h(n)+h(n+4)+h(row['seat']*100+n)
+                                                        for n in (1,2,3,5,6,8)))
+            self.assertEqual(raw[-34:],o.pack('<BQQQQ?',3,12,13,33,28,True))
+        for edge in range(4):
+            self.assertFalse(self.advance(edge))
+            self.assertFalse(self.advance(edge))
+        self.assertTrue(self.advance(4))
+        self.assertEqual(self.sent,[5,6,7])
+        with patch.dict(self.seats[2]['fee'],capSompi=31),self.assertRaises(ValueError):
+            self.validate()
+
+    def test_all_seats_must_agree_with_paid_models_and_opening(self):
+        self.long_session()
+        last = self.seats[2]
+        rows = last['abilities']
+        roots = self.service['pin']['fleetRoots']
+        for where,change in ((self.plan['gateways'],dict(version=1)),
+                             (roots,{h(3):h(44)}),(roots,{h(7):h(43)}),
+                             (last,dict(abilityCommitment=h(9))),
+                             (last,dict(abilities={k:v for k,v in rows.items() if k!=h(1)})),
+                             (rows,{o.BASE:rows[h(1)]}),
+                             (rows[h(1)],dict(executionRule=h(33))),
+                             (rows[h(2)],dict(abilityCommitment=h(0))),
+                             (rows,{h(2):dict(abilityCommitment=h(17))})):
+            with self.subTest(change=change),patch.dict(where,change),self.assertRaises(ValueError):
+                self.advance(0)
+        for row in self.seats:
+            row['abilities'][h(3)]['executionRule']=h(34)
+        with self.assertRaises(ValueError):
+            self.advance(0)
+        self.assertFalse(self.sent)
+
+    def test_sixth_model_capability_required_on_last_bond_before_first_signature(self):
+        self.long_session()
+        def missing(i,kind,params):
+            doc = self.read(i,kind,params)
+            if kind=='getPalwBondDetail' and params['bond'].endswith(':7'):
+                detail = json.loads(doc['viewJson'])
+                detail['capableClasses'].remove(h(8))
+                detail['capableClasses'].append(o.BASE)
+                doc['viewJson'] = json.dumps(detail)
+            return doc
+        self.cli.rpc.side_effect = missing
+        with self.assertRaises(ValueError):
+            self.advance(0)
+        self.assertFalse(self.sent)
+
+    def test_six_model_enrollment_cannot_change_after_submission(self):
+        self.long_session()
+        self.assertFalse(self.advance(0))
+        self.seats[0]['abilities'][h(8)]['abilityCommitment'] = h(12)
+        with self.assertRaises(ValueError):
+            self.advance(1)
+        self.assertEqual(self.sent,[5])
 
     def test_wire_matches_native_registration(self):
         row = self.rows[0]

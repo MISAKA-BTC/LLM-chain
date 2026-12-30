@@ -36,6 +36,7 @@ mod gc2_panel_gateway;
 mod minimal_review_gateway;
 mod minimal_miner_gateway;
 mod managed_gc;
+mod carriage_signing;
 mod direct_gateway;
 mod direct_pending;
 mod claim_scan;

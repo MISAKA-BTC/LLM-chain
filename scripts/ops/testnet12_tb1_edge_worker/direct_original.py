@@ -6,6 +6,7 @@ offer, copied private key, new spending authority or additional Job slot.
 """
 from hashlib import blake2b
 
+from paid_direct_genesis import MAX_WIRE, direct_wire
 from paid_direct_genesis import MANIFEST, PAID_SIGNERS, base
 from protected_claim_observation import hash64, require, unsigned
 from testnet12_mad2_payments import canonical, retained
@@ -74,7 +75,7 @@ def validate(network,native,plan,service):
     executable = base.check_genesis_openssl()
     public = [direct_gateways._public(path,executable) for path in paths]
     wire = r._pin(network/MANIFEST,native['manifestSha256'])
-    require(len(set(public))==3 and public[0]==job[704:3296] and len(wire)==102246
+    require(len(set(public))==3 and public[0]==job[704:3296] and direct_wire(wire)
             and all(key==wire[13236+i*5184:15828+i*5184] for key,i in zip(public[1:],(miner,supplier))),
             'Original key differs from Job or registered Bond')
     for name,kind in ((SETTINGS,'settings'),(POLICY,'original-policy.signed'),(TEMPLATE,'original-template.signed')):

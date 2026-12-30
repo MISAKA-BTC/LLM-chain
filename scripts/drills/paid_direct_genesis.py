@@ -157,6 +157,33 @@ def seat_bytes(index, owner, operator, duty, payer, cap):
             + b"".join(keys) + address + struct.pack("<Q", cap))
 
 
+# W11 appends the bounded control contract. Never interpret a W10 suffix
+# or a launch option as new rights. Keep the original session filename.
+CARRIAGE = struct.Struct("<HQQQ4B2BQQQQ")
+WIRE_SIZE = 102246
+MAX_WIRE = WIRE_SIZE + CARRIAGE.size
+CARRIAGE_DOMAIN = b"MISAKA/TB1/carriage/rules/v1"
+
+
+def direct_wire(raw):
+    return (raw[:8],len(raw)) in ((b"MSKPDW10", WIRE_SIZE), (b"MSKPDW11", MAX_WIRE))
+
+
+def carriage_wire(r):
+    fields = ("version","originMs","intervalMs","slotLimit","order","faults","quorum",
+              "skewMs","signatureMs","propagationMs","verificationMs")
+    require(type(r) is dict and set(r)==set(fields) and type(r['order']) is list and len(r['order'])==4
+            and all(type(n) is int and 0<=n<=MAX for n in r['order']+[r[k] for k in fields if k!='order']),
+            "invalid TB1 carriage terms")
+    cost = 2*r['skewMs'] + 2*r['signatureMs'] + 3*r['propagationMs'] + 2*r['verificationMs']
+    require(r['version']==1 and r['intervalMs'] in (1000,2000)
+            and sorted(r['order'])==list(range(4)) and (r['faults'],r['quorum'])==(1,3)
+            and min(r['originMs'],r['slotLimit'],r['signatureMs'],r['propagationMs'],r['verificationMs'])>0
+            and cost < r['intervalMs'] and r['originMs']+r['intervalMs']*r['slotLimit']<=MAX,
+            "invalid TB1 carriage calendar, duty order or response bounds")
+    return CARRIAGE.pack(*(r[k] for k in fields[:4]), *r['order'], *(r[k] for k in fields[5:]))
+
+
 def prepare_w10(state, plan_path):
     with Path(plan_path).open("rb") as source:
         raw = source.read(16_385)
@@ -167,6 +194,10 @@ def prepare_w10(state, plan_path):
     version = plan.pop("registrationVersion", 2)
     require(type(version) is int and version in (1,2), "unknown direct registration profile")
     rules = RULES if version == 1 else AUTH_RULES
+    extension = b""
+    if "carriage" in plan:
+        require(version == 2 and plan["faultBound"] == 1, "carriage requires authenticated four-seat registration")
+        extension = carriage_wire(plan.pop("carriage"))
     suffix = terms(plan)
     opening = base.smollm2_opening()
     base.check_smollm2_opening(opening)
@@ -208,14 +239,16 @@ def prepare_w10(state, plan_path):
     config = struct.pack("<HQ", version, 1) + bytes(seats) + suffix
     configuration = hashlib.sha3_512(b"MISAKA/TB1/direct/genesis/v1" + rules + config).hexdigest()
     # The original fixed manifest prefix retains only the independent MAD2 assignment.
-    prefix = (struct.pack("<8sIQQ", b"MSKPDW10", 1, plan["fullDaa"], plan["openDaa"])
+    prefix = (struct.pack("<8sIQQ", b"MSKPDW11" if extension else b"MSKPDW10", 1, plan["fullDaa"], plan["openDaa"])
               + bytes.fromhex(base.RELEASE_PROFILE_SHA256) + nonce + base.mad2_assignment(ballots, stops)
               + bytes(4*2592 + 11*8) + treasury + b"".join(bonds + ballots + stops + resumes))
     require(len(prefix) == 85812 and len(config) == 2432, "unexpected W10 wire extent")
-    manifest = prefix + opening + config
+    manifest = prefix + opening + config + extension
     pin = hashlib.sha256(manifest).hexdigest()
     metadata = dict(network="devnet-1", manifestSha256=pin, planSha256=hashlib.sha256(raw).hexdigest(),
                     tb1DirectService=dict(configuration=configuration, rulesId=rules.hex(), openDaa=plan["openDaa"]))
+    if extension:
+        metadata["tb1CarriageRulesId"] = hashlib.sha3_512(CARRIAGE_DOMAIN + extension).hexdigest()
     create(state / SUMMARY, (json.dumps(metadata, sort_keys=True)+"\n").encode())
     create(state / MANIFEST, manifest)
     return pin

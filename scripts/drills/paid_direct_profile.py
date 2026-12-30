@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
+from paid_direct_genesis import MAX_WIRE, direct_wire
 from devnet_verification import unique
 from protected_claim_observation import hash64, require, unsigned
 from t12_paid_profiles import _file, pinned_json
@@ -66,7 +67,7 @@ class Profile:
 def direct_profile(launch, topology):
     network, wire, digest, economics = topology['profile']
     with Path(wire).open('rb') as stream:
-        direct = stream.read(8) == b'MSKPDW10'
+        direct = stream.read(8) in (b'MSKPDW10', b'MSKPDW11')
     requested = 'directService' in launch or any(k in obj for k, _, _ in SELECTORS for obj in (launch, topology))
     if not direct:
         require(not requested, 'direct paid selectors require W10 Genesis')
@@ -92,8 +93,8 @@ def direct_profile(launch, topology):
                 and all([a for a in argv if a.split('=', 1)[0] == flag] == [flag]
                         for flag in ('--devnet', '--archival', '--utxoindex')),
                 'W10 needs the corresponding indexed archival P2 prefix store')
-    raw = _file(wire, 102246)
-    require(len(raw) == 102246 and sha256(raw).hexdigest() == digest and not any(raw[188:10644])
+    raw = _file(wire, MAX_WIRE)
+    require(direct_wire(raw) and sha256(raw).hexdigest() == digest and not any(raw[188:10644])
             and sha256(_file(economics,16384)).hexdigest() == raw[28:60].hex() == RELEASE_PROFILE_SHA256,
             'different W10 Genesis, legacy recovery rights or economics')
     node, reader, records = [], [], {}

@@ -115,6 +115,39 @@ class Gateways(TestCase):
     def validate(self):
         g.validate(self.root,self.manifest,self.topology,self.native)
 
+    def test_fleet_catalog_bound_to_all_workers_and_aggregate_duties(self):
+        from paid_model_admission_fleet import BASE
+        assets = {h(i): store(self.root/f"paid-{i}.tir",bytes([i])) for i in range(1,7)}
+        counts = {k:3 if k==self.plan['model'] else 1 for k in assets}
+        roots = {BASE:h(50),**{k:h(i+51) for i,k in enumerate(assets)}}
+        service = dict(pin=dict(fleetRoots=roots,modelJobCounts=counts), models={k:{} for k in assets},
+                       firstModel=self.plan['model'],launch=dict(longRunLimits=dict(modelJobCounts=counts)))
+        raw = dict(self.plan,gateways=dict(version=2,limits=self.plan['gateways']['limits']))
+        for data, carry in ((assets,False),(None,True)):
+            with self.assertRaises(ValueError):
+                g.launch._model_inventory(self.root,self.native,service,raw,data,carry)
+        with self.assertRaises(ValueError):
+            g.launch._model_inventory(self.root,self.native,dict(launch={}),self.plan,assets,True)
+        plan = g.launch._model_inventory(self.root,self.native,service,raw,assets,True)
+        plan['continuationSha256'] = 'd'*64
+        plan['job']['original_fee_inputs'] = [{}]*3
+        def check(staged=False):
+            return g._records(self.root,self.native,self.topology,plan,staged=staged,service=service)
+        with self.assertRaisesRegex(ValueError,'envelope'):
+            check()
+        for limit in plan['gateways']['limits']:
+            limit.update(maximum_duties=8,maximum_signed_bytes=100_000,maximum_retry_bytes=2_000_000)
+        with patch.dict(plan['gateways'],version=1),self.assertRaises(ValueError):
+            check()
+        g.stage(self.root,self.paid,self.native,self.topology,plan=plan,service=service)
+        pin,rows = check(True)
+        self.assertEqual([r[5]['model'] for r in rows],[plan['gateways']['model']['path']]*4)
+        with patch.dict(roots,{h(2):h(300)}),self.assertRaises(ValueError):
+            check(True)
+        Path(assets[h(1)]['path']).write_bytes(b'other')
+        with self.assertRaises(ValueError):
+            check(True)
+
     def test_owner_and_review_install_after_pinned_lease(self):
         self.seal()
         self.validate()

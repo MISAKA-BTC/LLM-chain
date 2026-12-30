@@ -5,18 +5,29 @@ Only reads public bytes. No path from a projection to a signature or a grant.
 from hashlib import sha256, sha3_512
 import struct
 
+from paid_direct_genesis import MAX_WIRE, direct_wire
 from paid_direct_genesis import RULES, AUTH_RULES, AUTH_DEPTH, STAGE, operator_id
 from protected_claim_observation import hash64, require, unsigned
 
 
 def readback(native, wire):
-    require(len(wire) == 102246 and wire[:8] == b'MSKPDW10'
+    require(direct_wire(wire)
             and sha256(wire).hexdigest() == native['manifestSha256']
             and native['network'] == 'devnet-1' and native['bondCount'] == 8
             and 'recoveryDaa' not in native and 'predecessorPlan' not in native
             and not any(wire[188:10644]), 'expected the pinned W10 manifest without legacy rights')
     direct = native['tb1DirectService']
-    config = wire[99814:]
+    from paid_direct_genesis import WIRE_SIZE, CARRIAGE_DOMAIN
+    config = wire[99814:WIRE_SIZE]
+    if len(wire) == MAX_WIRE:
+        require(config[:2]==b'\x02\x00' and native.get('tb1CarriageRulesId')==
+                sha3_512(CARRIAGE_DOMAIN+wire[WIRE_SIZE:]).hexdigest(), 'changed W11 carriage rules')
+        if 'directSupply' in native:
+            require(native['directSupply']['carriage']['rulesId']==native['tb1CarriageRulesId'],
+                    'different installed carriage rules')
+    else:
+        require('tb1CarriageRulesId' not in native and 'carriage' not in native.get('directSupply',{}),
+                'legacy Genesis cannot acquire carriage rights')
     version, generation = struct.unpack_from('<HQ',config)
     require(version in (1,2) and generation == 1, 'invalid direct Genesis version')
     rules = RULES if version == 1 else AUTH_RULES

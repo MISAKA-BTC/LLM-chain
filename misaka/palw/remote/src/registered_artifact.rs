@@ -2,6 +2,7 @@
 //! MISAKA_PAID_ARTIFACT_FETCH_CONFIG (helper = absolute palw-evidence binary, providers = provider
 //! list or list file, cache_dir = absolute path, max_file_bytes, max_memory_bytes, timeout_seconds).
 //! The request and the chain cannot select an executable, provider or cache destination.
+mod resident;
 use crate::delivery::DeliveryRun;
 use kaspa_consensus_core::Hash64;
 use misaka_palw_tir_exec::node::TirArtifactV1;
@@ -95,6 +96,16 @@ fn open_for_delivery(
         meter.check_asset(network, class, root)?;
     }
     if let Some(path) = path
+        && let Some((catalog, _)) = resident::Catalog::read(path)?
+    {
+        let source = catalog.resolve(network, class, root)?;
+        let artifact = TirArtifactV1::open(&source)?;
+        if artifact.inventory_root()?.0 != root || artifact.class()?.class_id(&root) != class {
+            return Err("resident artifact differs from the selected class or inventory".into());
+        }
+        return Ok((artifact, false));
+    }
+    if let Some(path) = path
         && let Some(artifact) = local(path)?
     {
         return Ok((artifact, false));
@@ -156,18 +167,25 @@ pub(crate) fn open_selected_with_delivery(
 pub(crate) struct LocalSelection {
     configured: PathBuf,
     cache: Option<(Policy, Hash64)>,
+    catalog: Option<(resident::Catalog, Hash64)>,
 }
 impl LocalSelection {
     pub(crate) fn read(path: &Path) -> Option<Self> {
+        if let Some(catalog) = resident::Catalog::read(path).ok()? {
+            return Some(Self { configured: path.to_owned(), cache: None, catalog: Some(catalog) });
+        }
         let cache = match fs::symlink_metadata(path) {
             Ok(meta) if meta.is_file() => None,
             Err(error) if error.kind() == ErrorKind::NotFound => Some(read_policy(true).ok()?),
             _ => return None,
         };
-        Some(Self { configured: path.to_owned(), cache })
+        Some(Self { configured: path.to_owned(), cache, catalog: None })
     }
 
     pub(crate) fn resolve(&self, network: Hash64, class: Hash64, root: Hash64) -> Option<(PathBuf, Option<Hash64>)> {
+        if let Some((catalog, identity)) = &self.catalog {
+            return Some((catalog.resolve(network, class, root).ok()?, Some(*identity)));
+        }
         let Some((policy, identity)) = &self.cache else { return Some((self.configured.clone(), None)) };
         let (dir, name, _) = policy.destination(network, class, root).ok()?;
         let target = dir.join(name);
@@ -399,7 +417,7 @@ printf '%s' "$MISAKA_ARTIFACT_FETCH_STAGE" > "$dest/observed"
             timeout_seconds: 1,
         };
         let h = Hash64::from_u64_word;
-        let mut lookup = LocalSelection { configured: configured.clone(), cache: Some((policy, h(5))) };
+        let mut lookup = LocalSelection { configured: configured.clone(), cache: Some((policy, h(5))), catalog: None };
         assert!(lookup.resolve(h(1), h(2), h(3)).is_none());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
         let target = dir.path().join(h(1).to_string()).join(h(2).to_string()).join(format!("{}.palwtir", h(3)));

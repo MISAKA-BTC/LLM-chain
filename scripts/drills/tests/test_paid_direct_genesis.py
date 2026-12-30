@@ -125,6 +125,38 @@ class DirectGenesis(unittest.TestCase):
         fees = [self.keys(i)/name for i in range(4) for name in ("direct-payer.seed","ready-fee.seed")]
         self.assertEqual(len({p.read_bytes() for p in fees}),8)
 
+    def carriage(self):
+        return dict(version=1, originMs=10000, intervalMs=1000, slotLimit=48000,
+                    order=[2,0,1,3], faults=1, quorum=3, skewMs=10,
+                    signatureMs=35, propagationMs=50, verificationMs=20)
+
+    def test_explicit_carriage_rebinds_only_new_genesis(self):
+        rules = self.carriage()
+        self.input.write_text(json.dumps(dict(plan(),carriage=rules)))
+        pin = self.generate()
+        raw = (self.root/direct.MANIFEST).read_bytes()
+        summary = json.loads((self.root/direct.SUMMARY).read_bytes())
+        self.assertEqual(raw[:8],b'MSKPDW11')
+        self.assertTrue(direct.direct_wire(raw))
+        self.assertFalse(direct.direct_wire(raw[:-64]))
+        self.assertFalse(direct.direct_wire(b'MSKPDW10'+raw[8:]))
+        self.assertEqual(raw[102246:],direct.carriage_wire(rules))
+        self.assertNotEqual(raw[102246:],direct.carriage_wire(dict(rules,intervalMs=2000)))
+        self.assertEqual(summary['tb1CarriageRulesId'],'1d13c704b34fc451267d193b5e484e4f43a4cd1ba8db8d9bf667b3bde1f39f0d2eca59ccdf3e5020f9e83b7070155f7b0a4c7f90fa96675babbd088ed23f15f9')
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),pin)
+
+    def test_invalid_carriage_rejected_before_creating_keys(self):
+        for change in (dict(version=True),dict(faults=0),dict(quorum=2),dict(intervalMs=1500),
+                       dict(slotLimit=2**64-1),dict(order=[2,2,0,1]),dict(skewMs=400),dict(unbounded=True)):
+            self.input.write_text(json.dumps(dict(plan(),carriage=dict(self.carriage(),**change))))
+            with self.assertRaises(ValueError):
+                self.generate()
+            self.assertFalse(any(self.root.iterdir()))
+        self.input.write_text(json.dumps(dict(plan(),carriage=self.carriage(),registrationVersion=1)))
+        with self.assertRaises(ValueError):
+            self.generate()
+        self.assertFalse(any(self.root.iterdir()))
+
     def test_unsupported_registration_profile_never_opens_custody(self):
         for version in (0,True,3,"2"):
             self.input.write_text(json.dumps(dict(plan(),registrationVersion=version)))

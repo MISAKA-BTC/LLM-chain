@@ -277,7 +277,7 @@ pub fn algo_id_carries_no_chain_position(algo_id: u8) -> bool {
 /// anything and a collapsed chain cannot pick a tip.
 #[inline]
 pub fn algo_id_derives_no_block_level(algo_id: u8) -> bool {
-    algo_id_carries_no_chain_position(algo_id) || algo_id == POW_ALGO_ID_HEARTBEAT_V1
+    algo_id_carries_no_chain_position(algo_id) || algo_id == POW_ALGO_ID_HEARTBEAT_V1 || algo_id == POW_ALGO_ID_TB1_CONTROL_V1
 }
 
 /// **Is a header of this algorithm priced by `header.bits`?** — the difficulty window's question
@@ -308,7 +308,7 @@ pub fn algo_id_derives_no_block_level(algo_id: u8) -> bool {
 pub fn algo_id_is_priced_by_bits(algo_id: u8) -> bool {
     // ADR-0125: a round block never enters a window at all (it is outside the DAA set), and its
     // target is a constant besides — no algo-10 header predates the id, so this moves no history.
-    algo_id != POW_ALGO_ID_HEARTBEAT_V1 && algo_id != POW_ALGO_ID_PALW_ROUND_V1
+    algo_id != POW_ALGO_ID_HEARTBEAT_V1 && algo_id != POW_ALGO_ID_PALW_ROUND_V1 && algo_id != POW_ALGO_ID_TB1_CONTROL_V1
 }
 
 /// **ADR-0083 Decision 1's predicate, as the decision states it**: a row counts iff its lane
@@ -317,7 +317,7 @@ pub fn algo_id_is_priced_by_bits(algo_id: u8) -> bool {
 /// other lane is priced. In force past `Params::palw_receipt_rows_unpriced`.
 #[inline]
 pub fn algo_id_is_priced_by_bits_v2(algo_id: u8) -> bool {
-    algo_id != POW_ALGO_ID_HEARTBEAT_V1 && algo_id != POW_ALGO_ID_PALW_RECEIPT_V3 && algo_id != POW_ALGO_ID_PALW_ROUND_V1
+    algo_id_is_priced_by_bits(algo_id) && algo_id != POW_ALGO_ID_PALW_RECEIPT_V3
 }
 
 /// **Is a header of this algorithm priced by `header.bits` past the single lottery?** (ADR-0132 S,
@@ -434,6 +434,10 @@ pub const PALW_ATTEMPT_BLUE_WORK_LOG2: u32 = 20;
 /// Accepted only past `Params::palw_execution_lane`, which the header processor ORs in exactly as
 /// it does the heartbeat lane. No shipped preset arms it.
 pub const POW_ALGO_ID_PALW_ROUND_V1: u8 = 10;
+
+/// Reserved for authenticated TB1 control on an explicitly committed Genesis.
+/// Never a hash lottery, EXEC annex, receipt, or fallback heartbeat.
+pub const POW_ALGO_ID_TB1_CONTROL_V1: u8 = 11;
 
 /// **The round lane's price, as a work exponent — a network CONSTANT, never `header.bits`.**
 ///
@@ -564,6 +568,7 @@ pub fn is_palw_algo_id(algo_id: u8) -> bool {
         // ADR-0125: a round block carries its permit envelope in `palw_commitment`, which must be
         // identity-visible (and shape-checked) exactly as every other PALW carriage is.
         || algo_id == POW_ALGO_ID_PALW_ROUND_V1
+        || algo_id == POW_ALGO_ID_TB1_CONTROL_V1
 }
 
 /// MISAKA ADR-0038: wire cap for `Header::palw_commitment` — the PBC1 envelope (4 magic +
@@ -776,6 +781,12 @@ pub fn check_palw_commitment_shape_with_forms_at(
     lane: PalwAttemptLaneV1,
     form_in_force: impl Fn(PalwHeaderFormFenceV1) -> bool,
 ) -> Result<(), PowLayer0Error> {
+    // Shape only. The exact-length proof has a separate cap, and cannot
+    // enlarge any existing lane or open a new lane in the mode checker.
+    if algo_id == POW_ALGO_ID_TB1_CONTROL_V1 {
+        return crate::palw_tb1::carriage_block::decode(palw_commitment).map(|_| ())
+            .map_err(|e| PowLayer0Error::PalwCommitmentMalformed { algo_id, reason: e.to_string() });
+    }
     let form = palw_header_form_owner_v1(algo_id, palw_commitment).filter(|form| form_in_force(*form));
     if !is_palw_algo_id(algo_id) {
         // Unconditional, fence or no fence: a non-PALW header's commitment is hash-INVISIBLE

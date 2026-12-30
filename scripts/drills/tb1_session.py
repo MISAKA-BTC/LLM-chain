@@ -235,6 +235,8 @@ def audit(path, *, ready=False, close=False, complete=False):
             _, clock = suites.check_trace(root, data, data["sharedTrace"], ROWS)
             require(clock == data["marketClockObservation"], "changed market clock observation")
             report["marketClockObservation"] = clock
+    if "directGenesis" in data and "D05" in receipts:
+        suites.verify_direct_market(root, data, receipts["D05"])
     passed = report["allReportedPass"] and len(groups["PASS"]) == len(GROUPS)
     if passed:
         if data["schema"] == matrix.SCHEMA and "launchSha256" in data:

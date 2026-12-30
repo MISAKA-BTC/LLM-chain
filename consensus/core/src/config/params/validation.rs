@@ -320,6 +320,8 @@ impl Params {
         if self.net == super::t13::NETWORK && !self.uses_genesis_contract() {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("unapproved testnet-13 Genesis"));
         }
+        crate::palw_tb1::carriage_genesis::check(self)
+            .map_err(|_| crate::palw_mode_v2::PalwModeV2Error::Invalid("TB1 carriage differs from Genesis"))?;
         if let Some(config) = self.palw_tb1_direct.as_deref() {
             use crate::palw_mode_v2::PalwModeV2Error::Invalid;
             crate::palw_tb1::direct::Config::selected(self)

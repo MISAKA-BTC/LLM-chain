@@ -182,6 +182,9 @@ def verify_clock(root, data, receipt):
             and min(sample["elapsedNs"], sample["monotonicElapsedNs"]) >= matrix.RUN_SECONDS * NS
             and receipt["startMs"] == op["monotonicNs"] // 1_000_000
             and receipt["endMs"] == (op["monotonicNs"] + sample["monotonicElapsedNs"]) // 1_000_000
+            and op["genesis"] == data.get("directGenesis", op["genesis"])
+            and sample["resumed"] is False and type(sample["workers"]) is list
+            and all(status is None or type(status) is int and status == 0 for status in sample["workers"])
             and sample["nodes"] == [None]*8 and sample["firstFinalObserved"] is True,
             "clock, fleet or first Final mismatch")
 
@@ -195,6 +198,19 @@ def check_trace(root, data, trace, rows):
         require(head['ledgerSha256'] == data['sourceLedgerSha256'] and head['session'] == data['session']
                 and head['launchSha256'] == data['launchSha256'] and head['qualification'] is False
                 and len(head['peers']) == len(set(head['peers'])) == 8, 'different live trace')
+        from tb1_paid_limits import NS, _load
+        op = head.get('operation')
+        if op is not None:
+            from protected_claim_observation import unsigned
+            duration = matrix.RUN_SECONDS * NS
+            last, wall = unsigned(op['monotonicNs']), unsigned(op['wallNs'])
+            require(last < unsigned(head['untilNs']) <= last + duration
+                    and unsigned(head['wallStopNs']) == wall + duration, 'different original observation window')
+            if 'directGenesis' in data:
+                require(op == _load(root/'paid-session-clock/operation.json')
+                        and op['sessionSeconds'] == matrix.RUN_SECONDS
+                        and op['session'] == data['session'] and op['launchSha256'] == data['launchSha256']
+                        and op['genesis'] == head['genesis'] == data['directGenesis'], 'unrelated market clock')
         clock = MarketWindow(head)
         counts = {case: 0 for case in rows}
         sample = {}
@@ -206,12 +222,34 @@ def check_trace(root, data, trace, rows):
                 nodes = sample['observers']
                 require(len(nodes) == 8 and {n['peer'] for n in nodes} == set(head['peers'])
                         and all(n['genesis'] == head['genesis'] for n in nodes), 'different shared observers')
+                if op is not None:
+                    require(last <= unsigned(sample['startedNs']) <= unsigned(sample['observedNs']) <= head['untilNs']
+                            and wall <= unsigned(sample['startedWallNs']) <= unsigned(sample['observedWallNs']) <= head['wallStopNs'],
+                            'market sample outside the original operation')
+                    last, wall = sample['observedNs'], sample['observedWallNs']
                 clock.observe(sample)
                 for case, (field, _, _) in rows.items():
                     counts[case] += int(field in sample['values'])
+        if op is not None:
+            require(unsigned(sample['stoppedNs']) >= last, 'market sample after stop')
         require(counts == sample['counts'] and ('counts' not in trace or counts == trace['counts']),
                 'incomplete shared observations')
-    return counts, clock.report()
+    report = clock.report()
+    if op is not None:
+        report.update(operationBound=True, peers=sorted(head['peers']))
+    return counts, report
+
+
+def verify_direct_market(root, data, doc):
+    """A timing receipt cannot extend a shorter observed RateClock segment."""
+    report = data.get('marketClockObservation', {})
+    best = report.get('longest')
+    require(report.get('operationBound') is True and best and 'sharedTrace' in data
+            and best['startMs'] <= doc['startMs'] < doc['endMs'] <= best['endMs']
+            and best['fullPeriods'] >= matrix.MARKET_CYCLES
+            and best['observedBoundaries'] >= doc['cycles'], 'insufficient shared market interval')
+    bundle = json.loads((root/data['suites']['market']['file']).read_bytes(), object_pairs_hook=unique)
+    require(sorted(bundle['peers']) == report['peers'], 'different market observers')
 
 
 def collect(path, output, *, interrupted=False, trace=None):
@@ -307,6 +345,12 @@ def collect(path, output, *, interrupted=False, trace=None):
                                     f"。周期の欠落 {market['gaps']} 回、巻戻し {market['rollbacks']} 回、取込世代の変更 {market['importChanges']} 回")
                     row.update(status='PARTIAL', result=f"{message}（8台一致 {counts[case]}回）",
                                next=resume, evidence=[pin])
+    if "directGenesis" in data and by_id["D05"]["status"] == "PASS":
+        try:
+            verify_direct_market(root, data, session.receipt_for(root, data, by_id["D05"]))
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            by_id["D05"].update(status="FAIL", result=f"市場の共通原本 {exc}",
+                                next="同じ8台で運転枠内の連続360周期と合意時計を照合")
     # Preserve independent results when a cross-suite lineage or the final
     # three-network comparison is inconsistent.
     if all(by_id[k]["status"] == "PASS" for k in ("C01", "C03", "C05")):

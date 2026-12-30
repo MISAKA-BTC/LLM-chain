@@ -715,7 +715,9 @@ fn palw_lane_blue_work_v1(
     // entry. So a merged-but-never-candidate receipt block never faces it. Zero is the
     // only figure that is right whether or not the ticket ever runs: all chain weight
     // comes from the attempt lane, whose digests are inference-priced.
-    if kaspa_consensus_core::pow_layer0::algo_id_carries_no_chain_position(pow_algo_id) {
+    if kaspa_consensus_core::pow_layer0::algo_id_carries_no_chain_position(pow_algo_id)
+        || pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1
+    {
         return BlueWorkType::from(0u64);
     }
     // **A heartbeat block's work is ε** (ADR-0060 Decision 1.2) — the lane sells
@@ -797,6 +799,20 @@ mod lane_weight_tests {
         PALW_ATTEMPT_BLUE_WORK_LOG2, POW_ALGO_ID_HEARTBEAT_V1, POW_ALGO_ID_PALW_COMMITTED_V2, POW_ALGO_ID_PALW_RECEIPT_V3,
         algo_id_carries_no_chain_position, algo_id_derives_no_block_level,
     };
+
+    #[test]
+    fn tb1_control_neither_mints_work_nor_prices_a_daa_sample() {
+        use kaspa_consensus_core::pow_layer0::{
+            POW_ALGO_ID_TB1_CONTROL_V1 as id, algo_id_is_priced_by_bits,
+            algo_id_is_priced_by_bits_v2, algo_id_is_priced_by_bits_v3,
+        };
+        assert!(!algo_id_carries_no_chain_position(id));
+        assert!(algo_id_derives_no_block_level(id));
+        assert!(!algo_id_is_priced_by_bits(id) && !algo_id_is_priced_by_bits_v2(id) && !algo_id_is_priced_by_bits_v3(id));
+        for level in [0, 1, 8] {
+            assert_eq!(super::palw_lane_blue_work_v1(id, 0x207fffff, 200, None, None, level_work(level,225)), BlueWorkType::from(0u64));
+        }
+    }
 
     /// **No PALW lane may earn level-sized weight, because levels are bought with hashing.**
     ///

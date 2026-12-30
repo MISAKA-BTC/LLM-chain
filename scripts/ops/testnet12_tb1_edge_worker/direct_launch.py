@@ -16,6 +16,7 @@ import stat
 from devnet_verification import unique
 from mac_paid_devnet_genesis import RELEASE_PROFILE_SHA256
 from paid_devnet_checkpoint_four import fresh_eight_plan, node_argv, space
+from paid_direct_genesis import MAX_WIRE, direct_wire
 from paid_direct_genesis import DUTY_FILES, JOB_SIGNERS, MANIFEST, SUMMARY
 from tb1_session import audit, GROUPS
 from protected_claim_observation import consensus_params_id, hash64, require, unsigned
@@ -62,9 +63,9 @@ def executable(entry, commit):
 
 def profile(root):
     private_directory(root)
-    wire = document(root/MANIFEST, 102246)
+    wire = document(root/MANIFEST, MAX_WIRE)
     economics = root/"economics.json"
-    require(wire[:8] == b"MSKPDW10" and len(wire) == 102246
+    require(direct_wire(wire)
             and sha256(document(economics, 16384)).hexdigest() == wire[28:60].hex() == RELEASE_PROFILE_SHA256,
             "expected W10 with the adopted release profile")
     return ["devnet-1", str(root/MANIFEST), sha256(wire).hexdigest(), str(economics)], wire
@@ -406,7 +407,21 @@ def paid_nodes(root, predecessor, paid, producer):
     return dict(profile=paid["profile"], node=nodes, **paid["topology"])
 
 
-def seal_paid(root, *, allocation_sha256, installed, service, resident, job, holder, producer_fee, continuation=False, **audit_inputs):
+def _model_inventory(root, installed, service, resident, model_assets, continuation):
+    from . import direct_models
+    config = resident["gateways"]
+    require(type(continuation) is bool, "expected explicit continuation choice")
+    if "longRunLimits" not in service["launch"]:
+        require(model_assets is None and unsigned(config["version"]) == 1, "unexpected short-session model index")
+        return resident
+    require(continuation and model_assets is not None and set(config) == {"version", "limits"}
+            and unsigned(config["version"]) == 2, "expected explicit six-model resident inputs")
+    pin = direct_models.prepare(root, installed, service, model_assets)
+    return dict(resident, gateways=dict(config, model=pin))
+
+
+def seal_paid(root, *, allocation_sha256, installed, service, resident, job, holder, producer_fee,
+              continuation=False, model_assets=None, **audit_inputs):
     """Assemble the unsigned W10 launch from the confirmed predecessor, never a run grant."""
     from paid_direct_profile import direct_profile
     from . import direct_holder, direct_job, direct_resident
@@ -453,7 +468,7 @@ def seal_paid(root, *, allocation_sha256, installed, service, resident, job, hol
     topology = paid_nodes(root,predecessor,paid,launch["sourceProducer"])
     production(root,topology,installed,launch["sourceProducer"],producer_fee,
                minimal["adoptionAnchor"]["block"],allocation,service["models"])
-    require(type(continuation) is bool, "expected explicit continuation choice")
+    resident = _model_inventory(root, installed, service, resident, model_assets, continuation)
     if continuation:
         from . import direct_continuation
         resident = dict(resident, continuationSha256=direct_continuation.prepare(root, resident, service))
@@ -462,7 +477,7 @@ def seal_paid(root, *, allocation_sha256, installed, service, resident, job, hol
     require(launch["sourceProducer"] == 0, "W10 publisher requires the local heartbeat and award producer")
     direct_publication.validate(resident,service,grant)
     direct_holder.stage(root,paid,installed,topology,grant,publishing=True)
-    direct_gateways.stage(root,paid,installed,topology,plan=resident)
+    direct_gateways.stage(root,paid,installed,topology,plan=resident,service=service)
     launch.update(paid["launch"], topology=save("direct-paid-topology.json",topology))
     save("after.json",installed)
     service_pin = save("direct-service-plan.json",dict(service,launch=launch))

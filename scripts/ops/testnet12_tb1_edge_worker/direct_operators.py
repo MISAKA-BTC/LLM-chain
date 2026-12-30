@@ -1,15 +1,19 @@
 """W10 initial Panel enrollment, one original per native acceptance edge.
 
 resident.operators is a list ordered by zero-based Bond seat. Each entry
-declares seat, controlGroup, abilityCommitment and fee (the same five fields
-as a Holder input). Groups must be disclosed by the operators. This module
+declares seat, controlGroup and one fee input. Short sessions retain the
+single abilityCommitment. In long sessions each operator explicitly supplies
+abilities keyed by paid model ID, each with executionRule and abilityCommitment.
+Groups must be disclosed by the operators. This module
 never manufactures independent identities, capabilities or extra funds.
 """
 from hashlib import blake2b, sha256, sha3_512
 import os
 from struct import pack
 
+from paid_direct_genesis import MAX_WIRE, direct_wire
 from paid_direct_genesis import MANIFEST, base, operator_id
+from paid_model_admission_fleet import BASE, expected_ids
 from protected_claim_observation import hash64, require, unsigned
 from tb1_paid_limits import CEILINGS
 from testnet12_exec_carriers import network_domain
@@ -72,13 +76,44 @@ def _funding(root,native,plan,service):
             'operator fees exceed uncommitted ROLE stock')
 
 
+def _abilities(plan,service,job,rule):
+    # Hash64::cmp uses the raw 64 bytes. Canonical lowercase hexadecimal IDs
+    # have the same ordering, independently of any JSON object insertion order.
+    first = plan['model']
+    gateway = plan.get('gateways',{})
+    require(type(gateway) is dict, 'invalid gateway approval')
+    if 'longRunLimits' not in service['launch']:
+        require(unsigned(gateway.get('version',1))==1, 'six-model gateways require a long session')
+        return [{first:dict(executionRule=rule.hex(),abilityCommitment=hash64(seat['abilityCommitment']))}
+                for seat in plan['operators']]
+    roots = service.get('pin',{}).get('fleetRoots')
+    require(type(roots) is dict and all(hash64(v) for v in roots.values())
+            and unsigned(gateway.get('version'))==2, 'expected the six-model gateway inventory')
+    paid = set(expected_ids(roots))-{BASE}
+    require(type(service['models']) is dict and paid==set(service['models']) and first in paid and roots[first]==job[256:320].hex(),
+            'different model set or initial TIR inventory')
+    grants = []
+    for seat in plan['operators']:
+        rows = seat['abilities']
+        require(type(rows) is dict and set(rows)==paid
+                and all(type(v) is dict and set(v)=={'executionRule','abilityCommitment'}
+                        and hash64(v['executionRule']) and hash64(v['abilityCommitment']) for v in rows.values()),
+                'each Panel operator needs explicit rules and abilities for all six paid models')
+        require(rows[first]['executionRule']==rule.hex()
+                and (not grants or all(rows[m]['executionRule']==grants[0][m]['executionRule'] for m in paid)),
+                'operator execution rule differs from the first Job or another seat')
+        grants.append(rows)
+    return grants
+
+
 def validate(root,native,plan,service):
     """Check the installed public profile, existing Genesis custody and the finite payment plan."""
     seats = plan['operators']
+    ability_key = 'abilities' if 'longRunLimits' in service['launch'] else 'abilityCommitment'
     require(native['network']=='devnet-1' and native['directRegistration']['version']==2
             and plan['model']==service['firstModel'] and type(seats) is list and len(seats)==3
-            and all(set(s)=={'seat','controlGroup','abilityCommitment','fee'} and unsigned(s['seat'])==i
-                    and hash64(s['abilityCommitment']) for i,s in zip(SEATS,seats))
+            and all(type(s) is dict and set(s)=={'seat','controlGroup',ability_key,'fee'}
+                    and unsigned(s['seat'])==i for i,s in zip(SEATS,seats))
             and len({hash64(s['controlGroup']) for s in seats})==3, 'expected three distinct disclosed Panel controls')
     _funding(root,native,plan,service)
     profile = direct_job.active_profile(root,native,service,plan)
@@ -94,14 +129,15 @@ def validate(root,native,plan,service):
             and hash64(rule.hex()) and job[320:384].hex()==hash64(plan['model'])
             and all(unsigned(policy[k])>=3 for k in ('max_registered_operators','max_operator_registrations')),
             'different review policy, model, producer or operator capacity')
+    grants = _abilities(plan,service,job,rule)
     liability = policy['role_liability_sompi']
     caps = list(map(max,policy['role_fee_cap_sompi'],policy['replacement_fee_cap_sompi']))
     require(min(liability+caps)>0, 'unfunded review role')
     wire = r._pin(root/MANIFEST,native['manifestSha256'])
-    require(len(wire)==102246 and wire[:8]==b'MSKPDW10','different W10 manifest')
+    require(direct_wire(wire),'different W10 manifest')
     executable = base.check_genesis_openssl()
     result = []
-    for seat in seats:
+    for seat,abilities in zip(seats,grants,strict=True):
         i = seat['seat']
         key = direct_gateways._seed(root,i)
         owner = key.parent/f'bond-{i}-owner.seed'
@@ -109,7 +145,7 @@ def validate(root,native,plan,service):
         offset = 13236+i*5184
         require(len(signer)==len(worker)==2592 and wire[offset:offset+5184]==signer+worker,
                 'operator or owner differs from Genesis registration')
-        result.append(dict(**seat,bond=dict(transactionId=native['premineTxid'],index=i),
+        result.append(dict(seat,abilities=abilities,bond=dict(transactionId=native['premineTxid'],index=i),
             owner=owner,key=key,operator=operator_id(worker).hex(),worker=worker,signer=signer,
             payout=blake2b(signer,key=b'kaspa-pq-v2/address/mldsa87').hexdigest(),network=network,
             profile=hash64(plan['profile']),policy=review_id,rule=rule,model=plan['model'],caps=caps,liability=liability))
@@ -119,11 +155,13 @@ def validate(root,native,plan,service):
 
 def _body(row,parent,daa):
     worker = row['worker']
+    abilities = row['abilities']
+    encoded = b''.join(direct_job._hash(model)+direct_job._hash(terms['executionRule'])
+                       +direct_job._hash(terms['abilityCommitment']) for model,terms in sorted(abilities.items()))
     return (pack('<H',2)+row['network']+direct_job._hash(row['profile'])+row['policy']
             +direct_job._hash(parent)+bytes(64)+pack('<QQ',1,unsigned(daa))
             +worker+direct_job._hash(row['operator'])+r._point(row['bond'])+worker
-            +direct_job._hash(row['controlGroup'])+pack('<I',1)+direct_job._hash(row['model'])
-            +row['rule']+direct_job._hash(row['abilityCommitment'])+bytes([3])
+            +direct_job._hash(row['controlGroup'])+pack('<I',len(abilities))+encoded+bytes([3])
             +direct_job._pair(row['liability'])+direct_job._pair(row['caps'])+bytes([1]))
 
 
@@ -155,9 +193,12 @@ def _preflight(cli,view,row):
     details = same([cli.rpc(node,'getPalwBondDetail',dict(bond=bond)) for node in cli.nodes])
     require(details['available'] is True and details['found'] is True,'missing selected review Bond')
     detail = r._document(details['viewJson'])
+    capable = detail['capableClasses']
     require(detail['kind']=='palwBondDetail' and detail['bond']==bond and detail['status']=='active'
-            and detail['operatorId']==row['operator'] and row['model'] in detail['capableClasses'],
-            'review Bond lacks the selected model capability')
+            and detail['operatorId']==row['operator'] and type(capable) is list
+            and all(hash64(model) for model in capable) and len(set(capable))==len(capable)
+            and set(row['abilities']).issubset(capable),
+            'review Bond lacks a selected model capability')
     doc = same([cli.observe(i,'minimal-operator-preflight-v2',tip+'/'+raw.hex()) for i in range(8)])
     expected = dict(version=2,selectedBlock=tip,registration=sha3_512(DOMAIN+raw).hexdigest(),
         network=row['network'].hex(),profile=row['profile'],reviewPolicy=row['policy'].hex(),operator=row['operator'],

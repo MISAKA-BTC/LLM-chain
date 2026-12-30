@@ -138,6 +138,27 @@ class DirectPreflight(TestCase):
         with self.assertRaisesRegex(ValueError,'freeze=1, exec=1, panel=1'):
             direct.require_supply(self.native)
 
+    def test_carriage_interval_estimates_are_separate_for_both_initial_jobs(self):
+        from test_tb1_direct_carriage import provision
+        rule = provision(self.native)
+        for candidate in self.plan['candidates']:
+            candidate['costs']['operator'] = [5]*6
+        self.plan['models'][SMOL]['inputs'].extend(dict(transactionId=h(700),index=i) for i in range(4,8))
+        result = self.review()
+        self.assertFalse(result['longScenarioFits'] or result['initialSupply']['sufficient'])
+        for candidate in result['candidates']:
+            self.assertFalse(candidate['projected'])
+            self.assertTrue(candidate['timelineFits'])
+            report = candidate['carriage']
+            self.assertEqual(report['rulesId'],rule['rulesId'])
+            self.assertEqual(report['firstShortage']['stage'],'registration')
+            self.assertEqual([item['sequence'] for item in report['jobs']],[4,5])
+            for item in report['jobs']:
+                self.assertEqual([r['intervalMs'] for r in item['comparison']],[1000,2000])
+                self.assertEqual(item['startMs'],self.plan['originMs']+item['sequence']*600000)
+        with self.assertRaisesRegex(ValueError,'no authenticated prospective'):
+            direct.require_supply(self.native,self.plan)
+
     def test_cross_review_interval_sensitivity_does_not_establish_supply(self):
         from types import SimpleNamespace
         contract = dict(self.plan['pairContracts'][0],readyFromDaa=0,readyThroughDaa=99999,

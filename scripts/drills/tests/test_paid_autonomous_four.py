@@ -1131,6 +1131,47 @@ class PaidFourFixture(unittest.TestCase):
             self.assertFalse(event['qualification'])
             self.assertEqual(event['observedMonotonicNs'], failures[i]['observedMonotonicNs'])
 
+    def test_only_short_observer_exits_on_pair_even_when_all_external_workers_finished(self):
+        pin = dict(self.pin, modelDecisions={'a'*128: 'b'*128})
+        nodes = [dict(ports=dict(json=i, p2p=i)) for i in range(8)]
+        specs = [([], {}, self.root) for _ in nodes]
+
+        def rpc(node, method, *args):
+            return {'getPalwNodeStatus':dict(pin,genesisHash=pin['genesis']),
+                    'getInfo':dict(p2pId=str(node['ports']['json'])), 'addPeer':{},
+                    'getServerInfo':dict(isSynced=True), 'getBlockDagInfo':dict(sink='c'*128)}[method]
+
+        for long_run in (False, True):
+            for nworker in (0, 5):
+                observer = Mock(series={'lease':'d'*128}, checked=True)
+                observer.clock.long = long_run
+                observer.clock.until = 43200
+                observer.clock.sample.side_effect = [False, False, True]
+                observer.start.return_value.poll.return_value = 0
+                children = [Mock() for _ in nodes]
+                workers = [Mock(returncode=0) for _ in range(nworker)]
+                for child in children:
+                    child.poll.return_value = None
+                for worker in workers:
+                    worker.poll.return_value = 0
+                with (self.subTest(long_run=long_run, nworker=nworker),
+                      patch.object(launch.signal,'signal'), patch.object(launch,'rpc',side_effect=rpc),
+                      patch.object(launch,'WsRpc'), patch.object(launch,'spawn_node',side_effect=children),
+                      patch.object(launch.subprocess,'Popen',side_effect=workers),
+                      patch.object(launch,'confirm_decisions',return_value={'point':{'block':'c'*128}}),
+                      patch.object(launch.shutil,'disk_usage',return_value=Mock(free=40<<30,total=460<<30)),
+                      patch.object(launch.time,'sleep') as sleep, patch('devnet_shared_trace.Trace') as trace):
+                    launch.supervise(pin,nodes,specs,[[] for _ in workers],set(),[],None,first_final=observer)
+                    self.assertEqual(observer.clock.sample.call_count,3 if long_run else 0)
+                    self.assertEqual(sleep.call_count,2 if long_run else 0)
+                    self.assertEqual(trace.return_value.tick.call_count,3 if long_run else 1)
+                    trace.return_value.close.assert_called_once()
+                    for child in children:
+                        child.terminate.assert_called_once()
+                        child.wait.assert_called_once()
+                    for worker in workers:
+                        worker.terminate.assert_not_called()
+
     def test_admission_retries_only_moved_selection_within_original_deadline(self):
         from paid_model_admission_fleet import TipMoved
         pin = dict(self.pin, modelDecisions={'a'*128: 'b'*128})

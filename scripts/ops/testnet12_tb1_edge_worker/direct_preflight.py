@@ -36,7 +36,8 @@ def initial_supply(native, plan=None):
     """
     data = native.get('directSupply')
     require(type(data) is dict and data.get('market1') is True
-            and data.get('roundCarriesPosition') is False, 'missing or unsupported native TB1 supply')
+            and data.get('roundCarriesPosition') is False
+            and ('carriage' in data)==('tb1CarriageRulesId' in native), 'missing or unsupported native TB1 supply')
     recovery = data['recovery']
     expected = dict(idle_ms=120_000,interval_ms=120_000,burst_limit=4,
                     cooldown_ms=180_000,max_inactivity_ms=240_000)
@@ -56,14 +57,23 @@ def initial_supply(native, plan=None):
         upper = 1 + (hi-lo)//recovery['interval_ms']
         windows[name] = dict(fromMs=lo, throughMs=hi, minimumPositions=2,
                              recoveryUpperBound=upper, additionalPositions=max(0,2-upper))
-    return dict(windows=windows, intervalMs=recovery['interval_ms'], marketPositions=0,
-                unreservedDrawsCredited=0, sufficient=all(w['additionalPositions']==0 for w in windows.values()))
+    result = dict(windows=windows, intervalMs=recovery['interval_ms'], marketPositions=0,
+                  unreservedDrawsCredited=0, sufficient=all(w['additionalPositions']==0 for w in windows.values()))
+    if 'carriage' in data:
+        from . import direct_carriage
+        result['carriage'] = direct_carriage.diagnostic(native,plan)
+        # Neither the slot count nor retrospective measurements authorize a
+        # new admission. The active native supply reader is required first.
+        result['sufficient'] = False
+    return result
 
 
 def require_supply(native, plan=None):
     supply = initial_supply(native,plan)
     missing = ', '.join(f"{k}={w['additionalPositions']}" for k,w in supply['windows'].items()
                         if w['additionalPositions'])
+    if 'carriage' in supply:
+        missing += ', no authenticated prospective TB1 control and ordinary supply'
     require(supply['sufficient'], 'uncovered pre-Final selected positions: '+missing)
 
 
@@ -507,8 +517,12 @@ def compare(native, plan, *, fixed=None):
             if supply is not None and not supply['sufficient']:
                 report['timelineFits'] = True
                 report['projected'] = False
+                if 'carriage' in supply:
+                    from . import direct_carriage
+                    report['carriage'] = direct_carriage.diagnostic(native,plan,candidate,report)
                 require_supply(native,plan)
         except (ValueError, KeyError, TypeError, IndexError) as exc:
+            report['projected'] = False
             report['blocked'] = f'{type(exc).__name__}: {exc}'
         reports.append(report)
     return dict(kind=plan['kind'],genesis=plan['genesis'],rulesId=plan['rulesId'],

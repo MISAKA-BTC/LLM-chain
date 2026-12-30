@@ -1530,8 +1530,12 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             if restart is not None:
                 restart.inject_if_ready(workers, roles, timing)
             observe_worker_exits(pin, roles, failures, report if multiple else None)
-            if (first_final is not None and getattr(first_final, 'series', None) and first_final.checked
-                    and report is None and not failures and all(role.poll() == 0 for role in roles)):
+            # A selected pair completes the short diagnostic only. The resident
+            # workers live inside the nodes. Even if every separate process
+            # finished, continue measuring the same long session until its cap.
+            if (long_clock is None and first_final is not None and getattr(first_final, 'series', None)
+                    and first_final.checked and report is None and not failures
+                    and all(role.poll() == 0 for role in roles)):
                 return
             for index in failures:
                 observed.pop(index, None)

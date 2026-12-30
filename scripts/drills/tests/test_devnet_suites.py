@@ -45,16 +45,16 @@ class Integrated(unittest.TestCase):
     def close(self, *, interrupted=False):
         for name, doc in self.files.items():
             self.fixture.pin("suites/"+name+".json", doc)
-        return suites.collect(self.opening, self.out, interrupted=interrupted)
+        return suites.collect(self.opening, self.out, interrupted=interrupted, trace=getattr(self, "trace", None))
 
-    def add_clock(self, sample, *, seconds=43200):
+    def add_clock(self, sample, *, seconds=43200, resumed=False, workers=()):
         from tb1_paid_limits import NS, _save, _json
         root = self.fixture.root
         folder = root/"paid-session-clock"
         folder.mkdir()
         anchor = dict(session="unit", launchSha256="3"*64, sessionSeconds=43200, genesis=h(5))
         op = dict(anchor, monotonicNs=100_000_000, wallNs=NS)
-        end = dict(anchor, operationSha256=sha256(_json(op)).hexdigest(), nodes=[None]*8, firstFinalObserved=True,
+        end = dict(anchor, operationSha256=sha256(_json(op)).hexdigest(), nodes=[None]*8, firstFinalObserved=True, resumed=resumed, workers=list(workers),
                    observedWallNs=NS + seconds*NS, elapsedNs=seconds*NS, monotonicElapsedNs=seconds*NS)
         for name, data in (("operation.json", op), ("elapsed-43200.json", end)):
             _save(folder/name, data)
@@ -66,6 +66,13 @@ class Integrated(unittest.TestCase):
         row = self.add("C05", job=h(1), nextJob=h(2), nextJobAccepted=True,
                        settledOutput=point, reinvestedInput=point)
         self.add_clock(row, seconds=43199)
+        self.assertIn("C05", self.close()["groups"]["FAIL"])
+
+    def test_resumption_cannot_count_as_continuous_operation(self):
+        point = dict(transactionId=h(200), index=3)
+        row = self.add("C05", job=h(1), nextJob=h(2), nextJobAccepted=True,
+                       settledOutput=point, reinvestedInput=point)
+        self.add_clock(row, resumed=True)
         self.assertIn("C05", self.close()["groups"]["FAIL"])
 
     def populate(self):
@@ -176,6 +183,42 @@ class Integrated(unittest.TestCase):
             f.artifacts[key]["sources"].append(start)
             f.artifacts[key]["assignment"] = h(1)
         f.artifacts["A05"]["sources"].append(f.pin(direct.HISTORY,history))
+
+        self.market_trace()
+
+    def market_trace(self, short=0, late=0):
+        from tb1_paid_limits import NS, _load
+        from devnet_shared_trace import ROWS
+        root = self.fixture.root
+        op = _load(root/"paid-session-clock/operation.json")
+        peers = [str(i) for i in range(8)]
+        end = op['monotonicNs'] + 43200*NS
+        head = dict(operation=op, peers=peers, session=op["session"], launchSha256=op["launchSha256"],
+                    untilNs=end, wallStopNs=op['wallNs']+43200*NS, genesis=op['genesis'],
+                    qualification=False, ledgerSha256=self.open_hash, models=[h(51)])
+        nodes = [dict(peer=p,genesis=op['genesis'],importEpoch=0) for p in peers]
+        samples = [head]
+        for i in range(361):
+            now = op['monotonicNs']+120*i*NS
+            wall = op['wallNs']+120*i*NS
+            listing = dict(model=h(51),openedMs=100,elapsedMs=120000*i-(short if i==360 else 0))
+            samples.append(dict(startedNs=now-1 if i else now,observedNs=now+(late if i==360 else 0),
+                                startedWallNs=wall,observedWallNs=wall,observers=nodes,
+                                values=dict(tip=h(i+1),listing=listing)))
+        samples.append(dict(stoppedNs=end+50,counts={k:361 if f in ('listing','tip') else 0 for k,(f,*_) in ROWS.items()}))
+        raw = b''.join(json.dumps(s).encode()+b'\n' for s in samples)
+        (root/'synthetic.jsonl').write_bytes(raw)
+        self.trace = dict(path='synthetic.jsonl',sha256=sha256(raw).hexdigest())
+
+    def test_short_observation_cannot_be_rounded_up_by_a_receipt(self):
+        self.direct()
+        self.market_trace(short=1)
+        self.assertEqual(self.close()["groups"]["FAIL"],["D05"])
+
+    def test_late_market_sample_invalidates_360th_period(self):
+        self.direct()
+        self.market_trace(late=1)
+        self.assertEqual(self.close()["groups"]["FAIL"],["D05"])
 
     def test_direct_term_pair_and_six_ordinary_handovers(self):
         self.direct()

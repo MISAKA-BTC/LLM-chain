@@ -1,6 +1,7 @@
 """Isolated W10 owner and review gateways, nodes 5 through 8.
 
 resident['gateways'] = {version:1,model:{path,sha256},limits:[...]}.
+Version 2 pins the local catalog for all six classes in a long session.
 The four entries contain LIMITS only, in owner / three reviewer order.
 The owner continues to use the original Job key and journal. The review
 operators use their own Genesis operator keys. No key is copied. The
@@ -10,6 +11,7 @@ from hashlib import blake2b, sha256, sha3_512
 import os
 from pathlib import Path
 
+from paid_direct_genesis import MAX_WIRE, direct_wire
 from paid_direct_genesis import JOB_SIGNERS, MANIFEST, base, operator_id
 from protected_claim_observation import hash64, require, unsigned
 from testnet12_exec_carriers import network_domain
@@ -51,14 +53,16 @@ def _public(path, executable):
     return base._derive_public_key(executable,seed)
 
 
-def _records(root, native, topology, plan, *, staged, check_model=True):
+def _records(root, native, topology, plan, *, staged, check_model=True, service=None):
     private_directory(root)
     config = plan['gateways']
     raw = canonical(config)
     pin = dict(path=str(root/PLAN),sha256=sha256(raw).hexdigest())
     profile = hash64(plan['profile'])
     activation = native['minimalGc2Activation']
-    require(set(config)=={'version','model','limits'} and unsigned(config['version'])==1
+    from . import direct_models
+    fleet = service is not None and 'longRunLimits' in service['launch']
+    require(set(config)=={'version','model','limits'} and unsigned(config['version'])==(2 if fleet else 1)
             and type(config['limits']) is list and len(config['limits'])==4
             and len(topology['node'])==8 and native['network']=='devnet-1'
             and activation['publicDeployment'] is False and activation['minimalProfileId']==profile
@@ -67,14 +71,27 @@ def _records(root, native, topology, plan, *, staged, check_model=True):
     if staged:
         require(pin==topology['directGateways'] and launch._session_input(root,pin,1<<20)==raw,
                 'changed gateway plan')
-    if check_model:
-        launch.pinned(config['model'])
+    slots = len(plan['job']['original_fee_inputs']) if 'continuationSha256' in plan else 2
+    if fleet:
+        counts = service['launch']['longRunLimits']['modelJobCounts']
+        require('continuationSha256' in plan and counts==service['pin']['modelJobCounts']
+                and set(counts)==set(service['models']) and all(unsigned(n)>0 for n in counts.values())
+                and plan['model']==service['firstModel'] and slots==counts[plan['model']],
+                'changed model coverage or initial Job allowance')
+        direct_models.verify(root,native,service,config['model'],check_files=check_model)
+        slots = sum(counts.values())
+    else:
+        path = Path(config['model']['path'])
+        require(not (path.name.startswith(direct_models.PREFIX) and path.name.endswith('.json')),
+                'unexpected catalog for a single-model gateway')
+        if check_model:
+            launch.pinned(config['model'])
     minimal = launch._json(root,topology['minimalGc2Activation'],65536)['release']['minimal']
     require(topology['minimalGc2Activation']==dict(path=activation['inputPath'],sha256=activation['inputSha256'])
             and minimal['genesis']==native['genesis'],'wrong Minimal release')
     facts = unsigned(minimal['profile']['meter']['max_facts_bytes'],32)
-    wire = launch.document(root/MANIFEST,102246)
-    require(len(wire)==102246 and wire[:8]==b'MSKPDW10' and sha256(wire).hexdigest()==native['manifestSha256']
+    wire = launch.document(root/MANIFEST,MAX_WIRE)
+    require(direct_wire(wire) and sha256(wire).hexdigest()==native['manifestSha256']
             and facts >= 128,'different direct Genesis or invalid meter')
     holder = launch._json(root,topology['directHolder'],4<<20)
     port = unsigned(holder['seats'][0]['port'],16)
@@ -93,7 +110,6 @@ def _records(root, native, topology, plan, *, staged, check_model=True):
                 and '--archival' in args and '--utxoindex' in args, 'missing or duplicate gateway custody')
         require(set(limits)==LIMITS and all(unsigned(v) >= 0 for v in limits.values()),'unknown gateway limits')
         minimum = APPROVAL+(facts+20 if i==4 else 8)
-        slots = len(plan['job']['original_fee_inputs']) if 'continuationSha256' in plan else 2
         require(limits['not_before_daa'] <= unsigned(plan['job']['not_before_daa'])
                 < unsigned(plan['job']['expires_daa']) <= limits['expires_daa'] <= limits['drain_until_daa'] < 2**64-1
                 and slots <= limits['maximum_duties'] <= 4096
@@ -128,12 +144,12 @@ def _records(root, native, topology, plan, *, staged, check_model=True):
     return pin,rows
 
 
-def stage(root, paid, installed, topology, *, plan):
+def stage(root, paid, installed, topology, *, plan, service=None):
     """Call after direct_holder.stage, before final launch pins. No signatures."""
     require('directGateways' not in topology and 'directGateways' not in paid['launch']
             and all(paid['launch'][k]==installed[k] for k in launch.IDENTITY),
             'repeated staging or different W10 identity')
-    pin,rows = _records(root,installed,topology,plan,staged=False)
+    pin,rows = _records(root,installed,topology,plan,staged=False,service=service)
     retained(root/PLAN,canonical(plan['gateways']))
     for i,directory,_,marker,*_ in rows:
         directory.mkdir(mode=0o700)
@@ -198,7 +214,7 @@ def validate(root, manifest, topology, pin):
     require(plan['servicePlanSha256']==auth['serviceSha256'] and manifest['directGateways']==topology['directGateways']
             ==service['launch']['directGateways'] and service['launch']['directHolder']==topology['directHolder'],
             'different gateway launch or service plan')
-    _,rows = _records(root,pin,topology,plan,staged=True)
+    _,rows = _records(root,pin,topology,plan,staged=True,service=service)
     for row in rows:
         _check(row,None,plan)
     return plan['gateways']
@@ -247,7 +263,7 @@ def authorize(root,plan,lease_id,cli,guard):
             and manifest['directGateways']==topology['directGateways'] and manifest['directHolder']==topology['directHolder'],
             'gateway activation outside pinned launch')
     new = any(not os.path.lexists(root/f'node-{i+1}'/'gateway'/READY) for i in range(4,8))
-    _,rows = _records(root,native,topology,plan,staged=True,check_model=new)
+    _,rows = _records(root,native,topology,plan,staged=True,check_model=new,service=service)
     pending = [row for row in rows if not _check(row,lease_id,plan)]
     if not pending:
         return

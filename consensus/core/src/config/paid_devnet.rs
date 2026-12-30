@@ -70,6 +70,8 @@ pub struct GenesisManifest {
     #[borsh(skip)]
     direct: Option<Box<DirectConfig>>,
     #[borsh(skip)]
+    carriage: Option<crate::palw_tb1::carriage::Rules>,
+    #[borsh(skip)]
     genesis_hash: Hash64,
     #[borsh(skip)]
     predecessor_params: std::sync::OnceLock<crate::Hash>,
@@ -361,6 +363,7 @@ impl GenesisManifest {
         let manifest = std::sync::Arc::new(self);
         let mut params = super::params::paid_devnet_base(manifest.clone())?;
         params.palw_tb1_direct = manifest.direct.clone();
+        params.palw_tb1_carriage = manifest.carriage;
         let predecessor = params.consensus_params_id();
         manifest.predecessor_params.set(predecessor).map_err(|_| "predecessor already set")?;
         params.palw_tb1_common_capacity = Some((predecessor, manifest.stage_policy()));
@@ -409,10 +412,11 @@ impl GenesisManifest {
             b"MSKPDV01" if opening.is_empty() => {}
             // W10 retains the fixed MAD2 roster slot. All former predecessor
             // key and calendar bytes are reserved zero, not a fallback plan.
-            b"MSKPDV10" if manifest.magic == *b"MSKPDW10" && opening.len() > MODEL_OPENING_SIZE => {
+            b"MSKPDV10" | b"MSKPDV11"
+                if matches!(&manifest.magic, b"MSKPDW10" | b"MSKPDW11") && opening.len() > MODEL_OPENING_SIZE => {
                 let (model, config) = opening.split_at(MODEL_OPENING_SIZE);
-                let direct: DirectConfig = borsh::from_slice(config)?;
-                direct.validate()?;
+                let (direct, carriage) = crate::palw_tb1::carriage_genesis::decode(&manifest.magic, config)?;
+                manifest.carriage = carriage;
                 if faster_hex::hex_string(&Sha256::digest(model)) != MODEL_OPENING_SHA256
                     || borsh::to_vec(&manifest.predecessor)?[64..].iter().any(|b| *b != 0)
                     || direct.open_daa != manifest.recovery_daa || direct.policy != manifest.stage_policy().id()
@@ -541,6 +545,9 @@ impl GenesisManifest {
         payload.extend_from_slice(&self.pin);
         payload.extend_from_slice(TESTNET12_INITIAL_POLICY.id().as_byte_slice());
         if let Some(config) = &self.direct {
+            if let Some(rules) = self.carriage {
+                payload.extend_from_slice(&crate::palw_tb1::carriage_genesis::commitment(&rules));
+            }
             payload.extend_from_slice(&config.commitment());
         }
         let stored = PAYLOAD.get_or_init(|| payload.clone().into_boxed_slice());
@@ -574,6 +581,9 @@ impl GenesisManifest {
         });
         if let Some(config) = &self.direct {
             let map = summary.as_object_mut().expect("manifest summary object");
+            if let Some(rules) = self.carriage {
+                map.insert("tb1CarriageRulesId".into(), serde_json::json!(rules.id()));
+            }
             map.remove("predecessorPlan");
             map.remove("recoveryDaa");
             summary["tb1DirectService"] = serde_json::json!({

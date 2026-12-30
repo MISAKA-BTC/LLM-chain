@@ -208,3 +208,47 @@ fn direct_registration_requires_real_selected_history_and_matching_rules() {
     c.version = 3;
     assert!(c.validate().is_err());
 }
+
+#[test]
+fn carriage_is_a_distinct_genesis_contract_and_never_a_w10_extension() {
+    use crate::palw_tb1::{
+        carriage::Rules,
+        carriage_genesis::{check, commitment, decode},
+    };
+    let mut c = config();
+    let r = Rules {
+        version: 1,
+        origin_ms: 10000,
+        interval_ms: 1000,
+        slot_limit: 48000,
+        order: [2, 0, 1, 3],
+        max_faults: 1,
+        quorum: 3,
+        max_skew_ms: 10,
+        signature_ms: 35,
+        propagation_ms: 50,
+        verification_ms: 20,
+    };
+    assert_eq!(borsh::to_vec(&r).unwrap().len(), 64);
+    assert_eq!(
+        r.id().to_string(),
+        "1d13c704b34fc451267d193b5e484e4f43a4cd1ba8db8d9bf667b3bde1f39f0d2eca59ccdf3e5020f9e83b7070155f7b0a4c7f90fa96675babbd088ed23f15f9"
+    );
+    assert!(decode(b"MSKPDW11", &borsh::to_vec(&(&c, r)).unwrap()).is_err());
+    c.version = AUTHENTICATED;
+    let raw = borsh::to_vec(&(&c, r)).unwrap();
+    assert!(decode(b"MSKPDW10", &raw).is_err());
+    assert!(decode(b"MSKPDV11", &raw).is_err());
+    assert!(decode(b"MSKPDW11", &raw[..2432]).is_err());
+    assert_eq!(decode(b"MSKPDW11", &raw).unwrap().1, Some(r));
+    assert_eq!(decode(b"MSKPDW10", &raw[..2432]).unwrap().1, None);
+    let mut p = DEVNET_PARAMS;
+    assert!(p.palw_tb1_carriage.is_none() && MAINNET_PARAMS.palw_tb1_carriage.is_none());
+    p.genesis.coinbase_payload = Box::leak([commitment(&r), c.commitment()].concat().into_boxed_slice());
+    p.palw_tb1_direct = Some(Box::new(c));
+    assert!(check(&p).is_err());
+    p.palw_tb1_carriage = Some(r);
+    check(&p).unwrap();
+    p.palw_tb1_carriage = Some(Rules { interval_ms: 2000, ..r });
+    assert!(check(&p).is_err());
+}

@@ -496,6 +496,18 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                         "execEndMs": fast::EXEC_RELEASE_END_MS,
                         "panelStartMs": fast::ORIGINAL_WINDOW_MS[1], "panelEndMs": fast::PANEL_READY_END_MS,
                     });
+                    if let Some(r) = params.palw_tb1_carriage {
+                        kaspa_consensus_core::palw_tb1::carriage_genesis::check(&params).map_err(|e| e.to_string())?;
+                        summary["directSupply"]["carriage"] = serde_json::json!({
+                            "version": r.version, "rulesId": r.id(), "genesis": params.genesis.hash,
+                            "activationDaa": config.open_daa, "originMs": r.origin_ms, "intervalMs": r.interval_ms,
+                            "slotLimit": r.slot_limit, "operators": config.seats.each_ref().map(|seat| seat.operator),
+                            "order": r.order, "faults": r.max_faults, "quorum": r.quorum, "skewMs": r.max_skew_ms,
+                            "signatureMs": r.signature_ms, "propagationMs": r.propagation_ms,
+                            "verificationMs": r.verification_ms, "clockPolicy": "tb1-time-quorum-v1",
+                            "parentStallPolicy": "next-certified-slot-v1", "selectionPolicy": "gc2-security-parent-v1",
+                        });
+                    }
                 }
             }
             summary["consensusIdentityId"] = params.consensus_identity_id().to_string().into();

@@ -10,6 +10,10 @@ pub mod candidate_carriage;
 pub mod common_keys;
 pub mod common_rebootstrap;
 pub mod direct;
+pub mod carriage;
+pub mod carriage_payload;
+pub mod carriage_genesis;
+pub mod carriage_block;
 #[cfg(test)]
 pub mod g1_policy_review;
 pub mod winner_capacity;
