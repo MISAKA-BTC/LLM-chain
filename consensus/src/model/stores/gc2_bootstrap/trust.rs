@@ -330,12 +330,13 @@ impl Guard {
     // generation is being examined. Refusing the replacement alone would
     // leave the old writer lease usable again if those files reappear.
     fn recheck_live_custody(&self) -> io::Result<()> {
-        if self.is_held() {
-            return Err(unavailable("issuer already stopped"));
-        }
         if self.published.load(Ordering::Acquire) && !self.healthy(false).unwrap_or(false) {
             self.save_detected_loss()?;
             return Err(unavailable("live issuer custody lost"));
+        }
+        // Withdrawal can race the archive scan without changing any file.
+        if self.is_held() {
+            return Err(unavailable("issuer already stopped"));
         }
         Ok(())
     }
@@ -426,10 +427,10 @@ impl Guard {
     // save, including a separately opened stopped reader. Each entrant
     // needs its own file description, not a clone of evidence_owner.
     fn incident_inventory(&self, purpose: Inventory) -> io::Result<File> {
-        // On a first notice, withdraw both permits before doing more I/O.
-        // A subsequent cause on a stopped reader must enter the shared
-        // scope before rechecking that marker in stop_with_reservation.
-        if matches!(purpose, Inventory::Notice) && !self.is_held() {
+        // A process-only withdrawal still needs its first durable stop
+        // before waiting for inventory access. A subsequent cause on a
+        // stopped reader rechecks its marker inside the shared scope.
+        if matches!(purpose, Inventory::Notice) && !self.custody_stopped() {
             self.mark_stopped()?;
         }
         self.check_directory()?;
@@ -491,7 +492,9 @@ impl Guard {
             return Err(unavailable("unpublished bootstrap cannot sign"));
         }
         let lease = self.writers.read().map_err(|_| unavailable("bootstrap signer lock unavailable"))?;
-        if self.is_held() || !self.healthy(false).unwrap_or(false) {
+        // A virtual commit withdraws the issuer without waiting for this
+        // read lock. Intact custody after that withdrawal is not a permit.
+        if !self.healthy(false).unwrap_or(false) || self.is_held() {
             drop(lease);
             self.save_detected_loss()?;
             return Err(unavailable("local evidence lost or signing stopped"));

@@ -196,6 +196,60 @@ fn a_withdrawn_writer_still_retains_real_conflicts_and_detects_replaced_original
 
 #[cfg(all(test, unix))]
 #[test]
+fn selection_withdrawal_during_the_final_custody_read_cannot_grant_a_native_permit() {
+    use super::{HEALTHY, tests::local};
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let guard = local(d.path());
+    guard.seal(true).unwrap();
+    guard.publish_companion().unwrap();
+    let veto = guard.veto(false, || Err(io::ErrorKind::WouldBlock.into())).unwrap();
+    std::thread::scope(|scope| {
+        // Pause publication inspection after the signature lock is taken.
+        // The commit sets the hold before it waits for this same gate.
+        let gate = guard.companion.lock().unwrap();
+        let acquiring = scope.spawn(|| guard.final_permit().map(drop));
+        while !acquiring.is_finished() && guard.writers.try_write().is_ok() {
+            std::thread::yield_now();
+        }
+        let committing = scope.spawn(move || veto.withdraw());
+        while !guard.is_held() && !committing.is_finished() {
+            std::thread::yield_now();
+        }
+        drop(gate);
+        assert_eq!(committing.join().unwrap().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(acquiring.join().unwrap().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    });
+    assert!(guard.recheck_live_custody().is_err());
+    assert!(guard.evidence.join(HEALTHY).exists());
+    assert!(!guard.evidence.join("lost-custody-v1").exists());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn first_notice_after_a_selection_hold_stops_the_marker_before_reserving_evidence() {
+    use super::{HEALTHY, Inventory, fs, tests::local};
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let guard = local(d.path());
+    guard.seal(true).unwrap();
+    guard.publish_companion().unwrap();
+    drop(guard.veto(false, || Err(io::ErrorKind::WouldBlock.into())).unwrap().withdraw());
+    assert!(guard.evidence.join(HEALTHY).is_file());
+    let admission = guard.incident_inventory(Inventory::Notice).unwrap();
+    assert!(!guard.evidence.join(HEALTHY).exists());
+    assert!(guard.same_marker(&guard.evidence.join("stopped-v1")).unwrap());
+    drop(admission);
+    let id = Hash64::from_u64_word(61);
+    assert!(guard.stop_notice_original(id, b"body", |_| Ok(b"header".to_vec())).unwrap());
+    guard.check_custody().unwrap();
+    assert_eq!(fs::read(guard.evidence.join(format!("notice-{id}"))).unwrap(), b"headerbody");
+    assert!(!guard.evidence.join("lost-custody-v1").exists());
+    assert!(guard.permit().is_err());
+    drop(guard);
+    assert!(!local(d.path()).healthy(true).unwrap());
+}
+
+#[cfg(all(test, unix))]
+#[test]
 fn a_selected_consensus_fault_withdraws_the_ordinary_issuer_and_keeps_the_marker_stopped() {
     use super::{File, HEALTHY, companion, tests::local};
     let d = kaspa_database::utils::get_kaspa_tempdir();
