@@ -645,6 +645,25 @@ impl<'a> External<'a> {
     }
 }
 
+// Payout signatures bind the inner PALW root, not the committed
+// wrapper. Both endpoints come from the independently pinned generation.
+// A detached export remains a fact about that block, never a requirement
+// that a new branch keep the export selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReviewedRoots {
+    anchor: v2::Prefix,
+    export: v2::Prefix,
+}
+
+impl ReviewedRoots {
+    pub(super) fn from_approved(approved: &Approved<'_>, export: &ReviewTip) -> Self {
+        Self {
+            anchor: v2::Prefix { block: approved.anchor, root: approved.paid_reference },
+            export: v2::Prefix { block: export.block, root: export.inner },
+        }
+    }
+}
+
 // A matching lock may have settled since the reviewed snapshot. The
 // accepting block must strictly follow the last shared unpaid point and
 // still belong to this tip. Do the ancestry reads after the schedule
@@ -660,6 +679,20 @@ pub(super) struct Settlements {
 }
 
 impl Settlements {
+    pub(super) fn bind(&mut self, reviewed: ReviewedRoots) -> io::Result<()> {
+        self.pin(reviewed.anchor)?;
+        self.pin(reviewed.export)
+    }
+
+    fn pin(&mut self, prefix: v2::Prefix) -> io::Result<()> {
+        if [prefix.block, prefix.root].contains(&Hash64::default())
+            || *self.roots.entry(prefix.block).or_insert(prefix.root) != prefix.root
+        {
+            return Err(invalid("recovery payment history disagrees on the signed protected state"));
+        }
+        Ok(())
+    }
+
     // One accepting block can settle several requests with different
     // protected openings. A signed prefix may precede or follow the last
     // reviewed unpaid cut, but must lie strictly between lock and payout.
@@ -685,12 +718,7 @@ impl Settlements {
         {
             return Err(invalid("recovery payments share a transaction or fee input"));
         }
-        let prefix = receipt.prefix;
-        if [prefix.block, prefix.root].contains(&Hash64::default())
-            || *self.roots.entry(prefix.block).or_insert(prefix.root) != prefix.root
-        {
-            return Err(invalid("recovery receipts disagree on the signed protected state"));
-        }
+        self.pin(receipt.prefix)?;
         self.receipts.insert(request, receipt);
         Ok(())
     }

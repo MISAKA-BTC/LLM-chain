@@ -841,8 +841,9 @@ impl Guard {
         let new_ms = replay.authenticated;
         // An independently approved snapshot cannot override a selected
         // consensus fault. This verifier has no activated recovery exception.
-        let inherited = self.inherited_external(params, reader, cut)?;
         let mut later = payments::Settlements::default();
+        later.bind(payments::ReviewedRoots::from_approved(approved, &export))?;
+        let inherited = self.inherited_external(params, reader, cut, &mut later)?;
         let mut visited = false;
         native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
             if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {

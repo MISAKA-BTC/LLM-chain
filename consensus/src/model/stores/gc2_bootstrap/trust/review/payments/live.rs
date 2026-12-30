@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in super::super) struct Live<'a> {
+    reviewed: ReviewedRoots,
     rows: External<'a>,
     // The corrected origin is checked separately. Only later receipts
     // can extend the mandatory part of this approved payment path.
@@ -14,14 +15,23 @@ pub(in super::super) struct Live<'a> {
 }
 
 impl<'a> Opening<'a> {
-    pub(in super::super) fn check_archive(self, old: ManifestV1, corrected: ManifestV1, export: Hash64) -> io::Result<Live<'a>> {
+    pub(in super::super) fn check_archive(
+        self,
+        old: ManifestV1,
+        corrected: ManifestV1,
+        reviewed: ReviewedRoots,
+    ) -> io::Result<Live<'a>> {
+        if reviewed.anchor.block != corrected.block {
+            return Err(invalid("payment roots belong to a different recovery anchor"));
+        }
+        let export = reviewed.export.block;
         let required = self.recompute(old, corrected, export)?;
         let rows = self.corrected_external.installed(corrected.block, export, self.exported_external)?;
         let end = required.checked_sub(1).map(|i| self.payments[i].block).unwrap_or(old.block);
         let suffix = &self.payments[required..];
         let pending = rows.selected_locks(suffix);
         let index = suffix.iter().enumerate().filter_map(|(i, e)| pending.contains(&e.block).then_some((e.block, i))).collect();
-        Ok(Live { rows, last_paid: (end != corrected.block).then_some(end), mandatory: end, suffix, index })
+        Ok(Live { reviewed, rows, last_paid: (end != corrected.block).then_some(end), mandatory: end, suffix, index })
     }
 }
 
@@ -55,6 +65,7 @@ impl Live<'_> {
         mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
         later: &mut Settlements,
     ) -> io::Result<()> {
+        later.bind(self.reviewed)?;
         if let Some(block) = self.last_paid
             && !selected(block)?
         {
@@ -78,6 +89,12 @@ impl Live<'_> {
             |id, locked, receipt| later.record(through, id, locked, receipt),
         )
     }
+}
+
+#[cfg(test)]
+fn reviewed_fixture() -> ReviewedRoots {
+    let h = Hash64::from_u64_word;
+    ReviewedRoots { anchor: v2::Prefix { block: h(90), root: h(91) }, export: v2::Prefix { block: h(92), root: h(93) } }
 }
 
 #[cfg(test)]
@@ -115,7 +132,12 @@ fn recovered_writers_recheck_paid_points_and_only_still_selected_locks_after_reo
         corrected_external: earlier,
         exported_external: Some((later.block, External { locks: &locks, payouts: &settled })),
     };
-    let live = opening.check_archive(old, target, later.block).unwrap();
+    let reviewed = ReviewedRoots {
+        anchor: v2::Prefix { block: target.block, root: h(91) },
+        export: v2::Prefix { block: later.block, root: h(93) },
+    };
+    assert!(opening.check_archive(old, target, reviewed_fixture()).is_err());
+    let live = opening.check_archive(old, target, reviewed).unwrap();
     assert_eq!(live.last_paid, Some(receipt.block));
     assert_eq!(live.index, BTreeMap::from([(later.block, 0)]));
     let read = |id| Ok(locks.iter().find(|row| row.request.id().unwrap() == id).copied());
@@ -148,6 +170,7 @@ fn a_changed_writer_cut_rechecks_pending_payouts_on_both_sides_of_a_fork() {
     let second = v2::LockRow { request: v2::Request { nonce: 2, ..first.request }, block: Hash64::from_u64_word(87), ..first };
     let rows = [first, second];
     let live = Live {
+        reviewed: reviewed_fixture(),
         rows: External { locks: &[], payouts: &rows },
         last_paid: None,
         mandatory: Hash64::from_u64_word(86),
@@ -183,6 +206,7 @@ fn later_payout_must_follow_the_last_shared_unpaid_block_even_on_a_detached_expo
         Edge { parent: h(21), block: h(22), coinbase: h(32), drain: &[] },
     ];
     let live = Live {
+        reviewed: reviewed_fixture(),
         rows: External { locks: &[], payouts: &[lock] },
         last_paid: None,
         mandatory: h(20),
@@ -229,6 +253,7 @@ fn one_accepting_block_does_not_merge_distinct_signed_payout_prefixes() {
     };
     let other = v2::Payment { tx: h(34), fee_tx: h(35), prefix: v2::Prefix { block: h(36), root: h(37) }, ..receipt };
     let live = Live {
+        reviewed: reviewed_fixture(),
         rows: External { locks: &[], payouts: &[one, two] },
         last_paid: None,
         mandatory: h(40),
@@ -274,6 +299,7 @@ fn overlapping_writer_archives_keep_one_receipt_and_every_unpaid_cut() {
     let paid = v2::LockRow { paid: Some(receipt), ..lock };
     let collect = |through, prior, observed, ledger: &mut Settlements| {
         let archive = Live {
+            reviewed: reviewed_fixture(),
             rows: External { locks: &[], payouts: &[prior] },
             last_paid: None,
             mandatory: through,
@@ -297,6 +323,74 @@ fn overlapping_writer_archives_keep_one_receipt_and_every_unpaid_cut() {
     }
     let replacement = v2::LockRow { paid: Some(v2::Payment { tx: h(44), fee_tx: h(45), ..receipt }), ..lock };
     assert!(collect(h(46), lock, replacement, &mut history()).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn a_single_receipt_must_match_the_reviewed_anchor_or_export_even_across_archives() {
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let paid = v2::LockRow { paid: Some(receipt), ..lock };
+    for at_anchor in [false, true] {
+        for root in [receipt.prefix.root, h(70)] {
+            let pin = v2::Prefix { root, ..receipt.prefix };
+            let reviewed = if at_anchor {
+                ReviewedRoots { anchor: pin, ..reviewed_fixture() }
+            } else {
+                ReviewedRoots { export: pin, ..reviewed_fixture() }
+            };
+            // An earlier independent record may have no payout rows.
+            // Its roots must still constrain a later signed receipt.
+            let earlier = Live {
+                reviewed,
+                rows: External { locks: &[], payouts: &[] },
+                last_paid: None,
+                mandatory: reviewed.anchor.block,
+                suffix: &[],
+                index: BTreeMap::new(),
+            };
+            for prior in [lock, paid] {
+                let rows = External { locks: &[], payouts: &[prior] };
+                let later = Live {
+                    reviewed: ReviewedRoots {
+                        anchor: v2::Prefix { block: h(71), root: h(72) },
+                        export: v2::Prefix { block: h(73), root: h(74) },
+                    },
+                    rows,
+                    last_paid: None,
+                    mandatory: h(71),
+                    suffix: &[],
+                    index: BTreeMap::new(),
+                };
+                for cuts in [[&earlier, &later], [&later, &earlier]] {
+                    let mut ledger = Settlements::default();
+                    let result = cuts
+                        .into_iter()
+                        .try_for_each(|archive| archive.collect(|_| panic!(), |_| panic!(), |_| Ok(Some(paid)), &mut ledger));
+                    assert_eq!(result.is_ok(), root == receipt.prefix.root);
+                }
+                let mut cold = Settlements::default();
+                cold.bind(reviewed).unwrap();
+                let result = Inherited::Selected(rows, h(71)).inspect(|_| panic!(), |_| Ok(Some(paid)), &mut cold);
+                assert_eq!(result.is_ok(), root == receipt.prefix.root);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_shared_approved_block_keeps_one_inner_root_without_requiring_its_export_to_remain_selected() {
+    let first = reviewed_fixture();
+    let mut settlements = Settlements::default();
+    settlements.bind(first).unwrap();
+    settlements.bind(ReviewedRoots { anchor: first.export, export: first.export }).unwrap();
+    settlements.confirm(Hash64::from_u64_word(94), |_, _| panic!("no payment requires this export")).unwrap();
+    let changed = v2::Prefix { root: Hash64::from_u64_word(95), ..first.export };
+    let mut settlements = Settlements::default();
+    settlements.bind(first).unwrap();
+    assert!(settlements.bind(ReviewedRoots { anchor: changed, export: changed }).is_err());
+    assert!(Settlements::default().bind(ReviewedRoots { anchor: first.export, export: changed }).is_err());
 }
 
 #[cfg(test)]
@@ -325,6 +419,7 @@ fn writer_refuses_a_reused_payment_transaction_or_fee_output_across_recovery_gen
                 let mut ledger = Settlements::default();
                 let mut inspect = |prior| {
                     let archive = Live {
+                        reviewed: reviewed_fixture(),
                         rows: External { locks: &[], payouts: &[prior] },
                         last_paid: None,
                         mandatory: h(40),

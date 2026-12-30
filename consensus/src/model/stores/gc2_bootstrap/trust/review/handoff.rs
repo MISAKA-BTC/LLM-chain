@@ -221,7 +221,8 @@ impl Archive {
             return Err(invalid("archive no longer describes a resolved distribution conflict"));
         }
         remediation::retained(old, approved)?;
-        let checked = payments::independent(approved)?.check_archive(old.manifest, target, export.block)?;
+        let roots = payments::ReviewedRoots::from_approved(approved, &export);
+        let checked = payments::independent(approved)?.check_archive(old.manifest, target, roots)?;
         old.with_drained_writers(|| originals.confirm(old, input, approved))?;
         if let Err(later) = self.payments.set(checked)
             && self.payments.get() != Some(&later)
@@ -294,6 +295,7 @@ impl Guard {
         params: &Params,
         reader: Reader<'_>,
         cut: Publication,
+        settlements: &mut payments::Settlements,
     ) -> io::Result<Vec<payments::Inherited<'static>>> {
         use super::payments::Inherited::Selected;
         let mut rows = Vec::new();
@@ -305,6 +307,7 @@ impl Guard {
             if target != archive.target {
                 return Err(invalid("prior payment review has another protected origin"));
             }
+            settlements.bind(payments::ReviewedRoots::from_approved(approved, &export))?;
             let opening = payments::independent(approved)?;
             continuity([old.manifest.block, target.block, cut.tip], |a, b| reader.ancestor(a, b))?;
             rows.extend([Selected(opening.prior_external, old.manifest.block), Selected(opening.corrected_external, target.block)]);
@@ -486,11 +489,11 @@ fn inspect_selected_cut(old: &Guard, params: &Params, native: &crate::consensus:
         )?;
     }
     writer_prefix(old.manifest, installed.into(), |a, b| native.virtual_processor.gc2_recovery_ancestor_v3(a, b))?;
-    let inherited = if recovered { old.inherited_external(params, Reader::Opening(native), cut)? } else { Vec::new() };
+    let mut later = payments::Settlements::default();
+    let inherited = if recovered { old.inherited_external(params, Reader::Opening(native), cut, &mut later)? } else { Vec::new() };
     // Also check ordinary pinned imports and restarts. A still-selected
     // tip alone does not establish the active notice checkpoint or the
     // absence of a Court stop on the state the writer is about to use.
-    let mut later = payments::Settlements::default();
     let mut visited = false;
     native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
         if visited {
