@@ -3230,3 +3230,17 @@ dc1a2df439からRust 7ファイル +532/−51、回帰4件追加。署名・DB�
 - b270a5bf2f。Court不成功の初回確定で、署名済みEXECに残る未発行の報酬枠だけを既存予算差分で戻す。未決責任、他の予約と原期限は維持し、発行済み報酬や通貨返金と区別する。Fastは元Jobの時点を照合し、旧未拘束EXECは減額対象外。外部の既発行分と成熟・既払・担保lot・処分権限の照合は未完。`failed_court_returns_only_unissued_room_and_replays_before_original_expiry`、`court_cut_honors_adopted_job_clock_and_skips_unbound_exec`、`court_cut_never_converts_another_slot_or_consumed_reward_to_a_refund`。
 
 12584a860dからRust 23ファイル +901/−189、回帰9件追加。署名・wire・DB形式は維持。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代目録の署名、最終再提示、全口閉鎖とFull受付、R06系5件は過去の実支出・全期間履行・失権と全額精算、R05系2件は実配布、審査済み読取器・再計算器、独立承認と原因別解除を残す。型検査、ビルド、[同一会期の46項目とTB1追加6群](t13-recovery-closure-drill.md#funds263)、R19独立監査、R63資源実測、R66性能は①が判定。
+
+<a id="handoff264"></a>
+## 第264回　EVM依存の境界と、選択履歴に沿った原資復元
+
+[第263回](#handoff263)の市場7行は引き続き静的確認。ML-DSA-87本人入力、成熟後の登録先への直接付与、売却に利用者のEVM操作は不要。売却代金の再利用と再編・再起動・両IBDを含む一巡は未実測。EVM非搭載の有償PQ構成は起動不可。kaspad/src/daemon.rs、consensus/core/src/config/paid_native_pq.rs、consensus/src/consensus/mod.rs の既存所有者の占有確認を維持。未取得を空きと扱わない。
+
+- 6d6520de81・50a104366b。AssignmentとR・R2の受付、認可上限、過去の支払をGC2で採択した親に照合。元の署名起点が選択枝に属すること、支払元の差分が終端まで同じ親に戻ることを確認。取込中と索引済みヘッダ欠落は再取得を待つ。`fresh_assignment_and_relay_require_the_selected_anchor_even_with_equal_clocks`、`untrusted_anchor_absence_does_not_mask_a_missing_indexed_header_or_store_fault`、`assignment_signed_anchor_reopens_the_selected_parent_and_waits_during_import`、`relay_payer_rewind_requires_the_exact_edge_even_at_the_registration_boundary`。
+- 869851d8c6。SDK・CLIのA返金では保存済みop14、登録時の入力、op12と既払取引を同一観測で再照合。使用済み入力だけから支払を推定しない。送信権は追加しない。`assignment_resume_pins_the_separate_op14_input_without_granting_delivery`、`saved_refund_binds_both_signed_packets_and_the_original_registration_coin`。
+- f408edf794。Court不成功時の未発行枠を元Fast Jobと予約消費・期限・予算差分に照合。既発行分と区別し未決責任を保持。`adopted_exec_reopens_the_original_job_and_cannot_keep_two_holds`、`court_replay_needs_the_exact_unissued_debit_and_original_liability`、`deferred_expiry_and_failure_share_one_return_even_on_a_jump_or_after_gc`。
+- b3cbe99da8。選択中の合意処理の終了で署名・支払権限を同時撤回。旧世代や取込用の処理終了は区別。`only_the_bound_processor_exit_withdraws_the_native_and_companion_writer_leases`、`a_retired_processor_cannot_confirm_an_initial_recovery_publication`。
+
+0838979630からRust 16ファイル +847/−113。回帰11件追加。DB・wire・署名形式は維持。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代目録署名・最終再提示・全口閉鎖とFull受付、R06系5件は既発行分と過去の実支出・提供者別全期間履行・失権と全額精算、R05系2件は実配布原本・審査済み読取器と再計算器・独立承認と原因別解除を残す。①は型検査、ビルド、[同一会期の全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds264)、R19独立監査、R63資源実測、R66性能を担当。
+
+LLMarket Rust 1111、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11の構文・差分検査を実施。LLMarket 348a9547dc、Studio 44faee8との仮マージで競合なし。Studio 867deaeは変更なし。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビューのみ。公開操作、資金操作、配備、pushなし。
