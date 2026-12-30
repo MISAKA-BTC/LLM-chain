@@ -3298,3 +3298,17 @@ EVMを組み込まない有償ノードは起動未達。paid_native_pq.rs の p
 6c10c5283eからRust 20ファイル、追加950行・削除72行。回帰8件追加。既存のop227に読取ビューを追加。合意wire・署名形式・DB変更なし。Studio 867deae維持。合成APIは8件のプレビューを照合。残5.092032米ドルが共通予約額5.25米ドルに届かず未送信。採用なし。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は新規交代目録・署名と搬送・最終再提示、全口閉鎖・Full通常受付が未完。R06系5件は提供者別の全期間履行・失権と全額精算、外部IssuedSuccessの元UTXOと成熟が残る。R05系2件は独立承認・配布原本、審査済みの読取器と最終関数、原因別解除が残る。①は型検査・ビルド、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds268)、R19独立監査、R63資源実測、R66性能を担当。
+
+<a id="handoff269"></a>
+## 第269回　未発行枠の返却、交代前の原本と復旧時の入力
+
+[市場の通常経路](#handoff268)について、RFC-0016 §11.9の対象は市場利用者。EVMを利用せずnative操作だけで一巡することと、ノードが既存のEVM資産・債務を検証することを別に判定する。有償PQを含むEVM非搭載構成の起動制限は残る。市場7行は静的確認済み、D01〜D04・D10・D11・B08・B13・C06と独立のD07は実証待ち。
+
+- ece270b13b。Court失敗と期限到達に既存の未発行EXEC返却を共用。元の予約に対応する現存の日次・短時間枠、Bond、原解除予定を最初の書込前に突合する。選択履歴では個別の返却差分を順番に検査。通常の期限で消えた短期行の再生成はしない。旧形式の計算は保ち、外部IssuedSuccessを含むGC2CRT03は元outpointと未成熟拘束の結合がないため候補、登録、保存済み原本の読取で拒否。未発行枠や同額の支払から実burnを作らない。①は `court_return_requires_both_live_short_windows_and_keeps_their_original_expiries`、`later_exec_expiry_cannot_restore_a_failed_reward_in_a_surviving_short_window`、`signed_success_amount_is_not_an_immature_coin_even_beside_an_equal_allowance`、既存の `adopted_exec_reopens_the_original_job_and_cannot_keep_two_holds` を確認。
+- ade456252f。閉鎖時、Full直前、再生時に元Rの認可と保管の対を突合。退任J本人の支出では元R必須。他口の正規一括回収を維持。①は `rotated_full_preserves_the_original_pair_and_personal_undertaking_across_collection` を確認。
+- 15610335c9。SDKのJ口Full照会で元R・後継R2と支払直前の部分精算を照合。Open取得時に保持受領票の半開区間を確認。各入力の成熟・相対期限・署名・登録とstorage massを再計算しCLIに入力数と期間を表示。同一ブロック中の動的拘束、DNS関連の制約、資料全体の履行判定は未確認。①は `join_full_enforces_each_historical_sponsor_clock_and_unique_point`、`join_full_replays_all_ordinary_sponsor_scripts_on_the_signed_transaction`、`join_full_holds_retention_receipts_outside_the_original_check_window` を確認。
+- dc87886f12。隔離復旧後のwriterと再計算に預託・手数料の消費済み入力照合を共用。①は `recovered_writer_deduplicates_an_archived_receipt_only_for_its_original_escrow`、拡張した `writer_refuses_a_reused_payment_transaction_or_fee_output_across_recovery_generations` を確認。
+
+bbcdbc1998からRust 16ファイル、追加717行・削除90行。回帰8件追加。合意wire・署名形式・DB変更なし。Studio 867deae維持。合成APIは8件のプレビューを照合。残5.092032米ドルが共通予約額5.25米ドルに届かず未送信。採用なし。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名付き交代目録、最終再提示と閉鎖専用予約、Full通常受付が未完。R06系5件は提供者別の全期間履行・失権と全額精算、外部IssuedSuccessの原本・成熟・実burnが残る。R05系2件は配布原本、審査済み読取器と最終計算関数、独立承認、原因別解除が残る。①は型検査・ビルド、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds269)、R19独立監査、R63資源実測、R66性能を担当。
