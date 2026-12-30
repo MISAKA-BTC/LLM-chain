@@ -2802,3 +2802,16 @@ b4ab748938からRust 16ファイル +663/−51、新規回帰6件。DB、署名�
 9f9c1426ceからRust 23ファイル +1209/−101、新規回帰12件。DB・wire・署名形式は維持。構文確認はLLMarket Rust 1063・Python 116・TOML 7・lock 1・JSON 3・proto参照一式、復旧枝Rust 26、Studio 867deaeはRust 30・TS/TSX 30。既存AGENTS.md差分を保全。合成APIは共通予算不足で11件とも最終プレビューのみ。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は新契約の署名目録・閉鎖・再提示・Fullの通常受付、R06系5件は保存下限前のFirst実入金・既払帰属と保管者別の全期間履行・失権、R05系2件は独立配布・承認・既払原本・審査済み再計算と原因別の解除が残る。RFC-0010 §11.1で未割当のwire・domainを作らず、既存r1に新たな支払経路を開かない。通常市場のnative署名・報酬直接付与を維持。EVM非搭載ノードの有償PQ登録は選択枝の占有確認が必要で、非搭載一巡は未達。①が型検査、ビルド、[対象回帰・全46行](t13-recovery-closure-drill.md#funds235)、R19・R63・R66を判定。公開発効・署名・支出・配備・pushなし。
+
+<a id="handoff236"></a>
+## 第236回　EVMを使わない市場と復元検査
+
+通常市場のM01〜M04・S12・C03・R27は静的確認済み。moe3_order.rs の authenticated_first_payer_key がML-DSA-87を確認し、position_fill.rs は対象契約で成熟・責任解除・内部購入後に登録済み受取先へ直接加算する。利用者のEVM口座、Gas、ブリッジ、Falcon登録、中間移転は不要。旧Bond残高と独立のD07を維持。kaspadの既定はevmを搭載。consensus/src/consensus/mod.rs で非搭載時のnative PQ登録・隔離有償Falconを拒否し、paid_native_pq.rs は選択枝のEVMアドレス占有検査の発効予定を要求する。非搭載ノードによる有償全工程は未達。
+
+- 995866da29・bb13c663d7。起動、保存点送出、取込の共通検査で既存のCase履歴から転送量と保持量を消し込み、各試行の原本に残す容量を照合。別保存のP行をResult、役務契約、規則、選択点、投票順、実際に一致したFinishの履歴に照合。後の資料支払は確定点を動かさない。署名と祖先の認証は従来の選択履歴再生で行う。対象は `retained_usage_reconciles_signed_frames_and_complete_source_bodies`、`retained_usage_preserves_record_room_across_charged_rejection_and_retry`、`retained_p_pin_follows_the_matched_finish_not_a_later_payment`、`retained_votes_follow_finish_draw_and_previous_carrier_within_selected_tip`。
+- 3987b14902。GC2の退役済みFirst出力と裁定に残る入力の再出現を復元時に拒否。現残高から入金額や履行を推定しない。対象は `retired_first_uses_only_output_zero_and_an_actually_disclosed_input`、`retired_first_deposit_is_absent_on_both_sides_of_virtual_acceptance`。
+- 4a9444d4fc。選択中の再予約の原本を支払済みでも維持し、再編後のwriterが照合。対象は `reopened_replacement_keeps_its_original_intent_until_the_reservation_itself_is_detached`。
+
+ba5f654015からRust 17ファイル +578/−69。LLMarket Rust 1065、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio 867deae Rust 30、TS/TSX 30とmessages.protoの構文確認。合成API9件は予算不足でプレビューのみ。AGENTS.mdの既存変更を保全。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は新契約の署名目録・閉鎖・再提示・Full受付、R06系5件は保存下限前の実入金・既払帰属と提供者別の全期間履行・失権、R05系2件は独立配布・承認・既払原本・審査済み再計算と原因別解除が残る。①が型検査、ビルド、[対象回帰と全46項目](t13-recovery-closure-drill.md#funds236)、R19・R63・R66を判定。公開署名、資金操作、配備、push、公開発効なし。
