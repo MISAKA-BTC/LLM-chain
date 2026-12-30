@@ -151,9 +151,162 @@ pub async fn check_selected_case_payment(
     Ok(())
 }
 
+// Compare the historical continuation with its own contract. A later
+// accepted spend can already have replaced this outpoint in the live row.
+fn check_paid_continuation(
+    spend: &Transaction,
+    payload: &[u8],
+    original: TransactionOutpoint,
+    current: TransactionOutpoint,
+    current_locked: u64,
+    terms: &FundingRelayTermsV2,
+) -> io::Result<()> {
+    let RelayTargetV2::Continuation { original_funding, predecessor, original_contract, .. } = terms.target else {
+        return Err(held());
+    };
+    let (next, target) = continuation(spend, original_funding, predecessor, original_contract, terms.expected_amount)?;
+    let output = spend.outputs.get(1).ok_or_else(held)?;
+    if spend.payload.as_slice() != payload
+        || terms.funding_purpose != RelayFundingPurposeV2::CaseC
+        || terms.funding_outpoint != next
+        || terms.target != target
+        || native_assignment_outpoint_v2(original_funding) != original
+        || p2pkh_mldsa87_payload(&output.script_public_key).map(|v| v.as_bytes()) != Some(terms.refund_payload.0)
+        || (current.transaction_id == spend.id() && (current != native_assignment_outpoint_v2(next) || current_locked != output.value))
+    {
+        return Err(held());
+    }
+    Ok(())
+}
+
+/// Reopen the first delivery, selected op12 and locally retained registration
+/// for a scoped payer grant. The selected spend supplies the original payer
+/// key. Native replay remains responsible for op14 admission and its fee.
+pub async fn check_selected_scoped_case_payment(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    report: &Observation,
+    saved: &Transaction,
+    registration: &Transaction,
+    terms_id: Hash64,
+) -> io::Result<SourceScopeV2> {
+    let s = report.status.as_ref().map_err(|_| held())?;
+    let Charge::Paid { settlement, .. } = s.charge else { return Err(held()) };
+    let delivery = selected_delivery(client, params, report).await?;
+    check_selected_case_payment(client, params, report, saved).await?;
+    // The paid prefix must already support R2. Never reprice a historical
+    // registration at the live clock or retry it under a new consent.
+    let fence = params.palw_positive_funding_relay_v2_at(settlement.accepted_daa).ok_or_else(held)?;
+    let raw = registration.payload.strip_prefix(&[1, 0, 176]).ok_or_else(held)?;
+    let body = FundingRelayRegistrationBodyV2::decode(raw, fence.physical.max_frame_bytes).map_err(|_| held())?;
+    let t = &body.terms;
+    if !registration.id_is_current()
+        || registration.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+        || !funding_relay_carrier_matches_v2(&body, &registration.payload)
+        || t.id().0 != terms_id.as_bytes()
+        || t.assignment.0.0 != s.assignment.as_bytes()
+    {
+        return Err(held());
+    }
+    check_paid_continuation(
+        saved,
+        &delivery.payload,
+        s.original,
+        s.current.ok_or_else(held)?,
+        s.basis.as_ref().ok_or_else(held)?.current_locked,
+        t,
+    )?;
+    let debit = saved.inputs.first().ok_or_else(held)?;
+    let (payer, _) = registration::all_unlock(&debit.signature_script)?;
+    check_signatures(&body, payer)?;
+    Ok(delivery.scope)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scoped_case_receipt_keeps_the_original_debit_and_payer_after_another_continuation() {
+        use misaka_palw_positive_contract::{
+            assignment::{AssignmentId, funding_relay::RelayTemplateV2},
+            identity::{Digest, PrincipalId},
+        };
+        let h = Hash64::from_u64_word;
+        let point_at = |n, index| NativeOutpoint { transaction: NativeHash64(h(n).as_bytes()), index };
+        let original = point_at(1, 3);
+        let previous = point_at(2, 1);
+        let input = |p| TransactionInput::new(native_assignment_outpoint_v2(p), vec![], 0, 1);
+        let output = |n, v| TransactionOutput::new(v, p2pkh_mldsa87_spk(&h(n).as_bytes()));
+        let payment = Transaction::new(
+            TX_VERSION,
+            vec![input(previous), input(point_at(3, 0))],
+            vec![output(4, 10), output(5, 60), output(5, 7)],
+            0,
+            SUBNETWORK_ID_PALW_LIFECYCLE,
+            0,
+            vec![1, 0, 176, 2, 0, 1, 0, 12],
+        );
+        let d = |n| Digest(h(n).as_bytes());
+        let (next, target) = continuation(&payment, original, previous, d(6), 60).unwrap();
+        let terms = FundingRelayTermsV2 {
+            version: CONTRACT_VERSION,
+            revision: CONTRACT_REVISION,
+            contract_network: d(7),
+            contract_ruleset: d(8),
+            assignment: AssignmentId(d(9)),
+            contract_anchor: NativeHash64(h(10).as_bytes()),
+            relay_ruleset: d(11),
+            relay_policy: d(12),
+            payer_bond: point_at(13, 0),
+            payer: PrincipalId(d(14)),
+            refund_payload: d(5),
+            funding_purpose: RelayFundingPurposeV2::CaseC,
+            target,
+            funding_outpoint: next,
+            expected_amount: 60,
+            template: RelayTemplateV2::NativeOp12NoCaseNoReceiptsV1,
+            register_before_daa: 15,
+            funding_admission_before_daa: 16,
+            custody_until_daa: 17,
+            metadata_fee_schedule: d(18),
+            physical_custody_profile: d(19),
+            max_metadata_fee: 20,
+        };
+        terms.validate_shape().unwrap();
+        let verify = |origin, current, locked, t: &FundingRelayTermsV2| {
+            check_paid_continuation(
+                &payment,
+                &payment.payload,
+                native_assignment_outpoint_v2(origin),
+                native_assignment_outpoint_v2(current),
+                locked,
+                t,
+            )
+        };
+        verify(original, next, 60, &terms).unwrap();
+        assert!(verify(original, next, 61, &terms).is_err());
+        assert!(verify(original, point(&payment, 2), 7, &terms).is_err());
+        let later = point_at(21, 1);
+        verify(original, later, 50, &terms).unwrap();
+        assert!(verify(previous, later, 50, &terms).is_err());
+        assert!(verify(original, later, 50, &FundingRelayTermsV2 { refund_payload: d(4), ..terms }).is_err());
+        assert!(verify(original, later, 50, &FundingRelayTermsV2 { expected_amount: 50, ..terms }).is_err());
+        assert!(verify(original, later, 50, &FundingRelayTermsV2 { funding_outpoint: later, ..terms }).is_err());
+        let mut other_receipt = payment.payload.clone();
+        other_receipt.push(1);
+        assert!(
+            check_paid_continuation(
+                &payment,
+                &other_receipt,
+                native_assignment_outpoint_v2(original),
+                native_assignment_outpoint_v2(later),
+                50,
+                &terms
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn partial_case_debit_and_ordinary_fee_both_require_all_for_the_exact_two_entries() {
         use kaspa_txscript::{MLDSA87_TX_CONTEXT, script_builder::ScriptBuilder};
@@ -177,10 +330,13 @@ mod tests {
         }
         signed.finalize();
         check_partial(&tx, &signed, key, hashes).unwrap();
+        assert_eq!(registration::all_unlock(&signed.inputs[0].signature_script).unwrap().0, key);
+        assert!(registration::all_unlock(&signed.inputs[0].signature_script[1..]).is_err());
         assert!(check_partial(&tx, &signed, key, partial_hashes(&tx, &fee, &debit)).is_err());
         for i in 0..2 {
             let mut wrong = signed.clone();
             wrong.inputs[i].signature_script[3 + SIGNATURE_BYTES] = 0x82;
+            assert!(registration::all_unlock(&wrong.inputs[i].signature_script).is_err());
             assert!(check_partial(&tx, &wrong, key, hashes).is_err());
         }
     }

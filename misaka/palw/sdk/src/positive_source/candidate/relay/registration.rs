@@ -77,16 +77,25 @@ impl CaseRelayRegistration {
     }
 }
 
-pub(super) fn check_all_unlock(script: &[u8], key: &[u8; PUBKEY_BYTES], hash: Hash64) -> io::Result<()> {
+// The key can be recovered from an archived, selected ALL spend after
+// its input has moved. Framing alone never authenticates an input.
+pub(super) fn all_unlock(script: &[u8]) -> io::Result<(&[u8; PUBKEY_BYTES], &[u8])> {
     if script.len() != UNLOCK {
         return Err(invalid());
     }
     let data = &script[3..3 + SIGNATURE_BYTES + 1];
+    let key: &[u8; PUBKEY_BYTES] = script[UNLOCK - PUBKEY_BYTES..].try_into().map_err(|_| invalid())?;
     let canonical = ScriptBuilder::new().add_data(data).and_then(|b| b.add_data(key)).map_err(|_| invalid())?.drain();
-    if data[SIGNATURE_BYTES] != SIG_HASH_ALL.to_u8()
-        || canonical != script
-        || !verify_mldsa87_with_context(key, hash.as_byte_slice(), &data[..SIGNATURE_BYTES], MLDSA87_TX_CONTEXT)
-            .map_err(|_| invalid())?
+    if data[SIGNATURE_BYTES] != SIG_HASH_ALL.to_u8() || canonical != script {
+        return Err(invalid());
+    }
+    Ok((key, &data[..SIGNATURE_BYTES]))
+}
+
+pub(super) fn check_all_unlock(script: &[u8], key: &[u8; PUBKEY_BYTES], hash: Hash64) -> io::Result<()> {
+    let (actual, signature) = all_unlock(script)?;
+    if actual != key
+        || !verify_mldsa87_with_context(key, hash.as_byte_slice(), signature, MLDSA87_TX_CONTEXT).map_err(|_| invalid())?
     {
         return Err(invalid());
     }

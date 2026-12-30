@@ -462,5 +462,5 @@ mod tests {
 mod relay;
 pub use relay::{
     CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration, CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2,
-    check_selected_case_payment,
+    check_selected_case_payment, check_selected_scoped_case_payment,
 };

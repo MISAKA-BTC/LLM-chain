@@ -353,11 +353,17 @@ impl Saved {
 // and the actual selected carrier before using its continuation.
 async fn paid_carrier(node: &NodeView, o: &Observation, g: &Grant, dir: &Path) -> Result<Transaction, CliError> {
     let out = Outbox::open(g, dir, false)?;
-    let tx = Saved::read(&out, g)?.payment.ok_or_else(held)?;
+    let saved = Saved::read(&out, g)?;
+    let tx = saved.payment.ok_or_else(held)?;
     if g.scope.is_some() {
-        g.match_scope(selected_source_scope(&node.client, &node.params, o).await.map_err(error)?)?;
+        let registration = saved.reg.as_ref().ok_or_else(held)?;
+        let scope = Box::pin(check_selected_scoped_case_payment(&node.client, &node.params, o, &tx, registration, g.terms_id))
+            .await
+            .map_err(error)?;
+        g.match_scope(scope)?;
+    } else {
+        check_selected_case_payment(&node.client, &node.params, o, &tx).await.map_err(error)?;
     }
-    check_selected_case_payment(&node.client, &node.params, o, &tx).await.map_err(error)?;
     Ok(tx)
 }
 

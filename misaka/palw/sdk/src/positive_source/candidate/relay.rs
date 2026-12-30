@@ -2,7 +2,7 @@
 //! An op227 observation by itself cannot establish custody or role authority.
 mod execution;
 mod registration;
-pub use execution::check_selected_case_payment;
+pub use execution::{check_selected_case_payment, check_selected_scoped_case_payment};
 pub use misaka_palw_positive_contract::assignment::funding_relay::FUNDING_RELAY_REGISTER_CONTEXT_V2;
 pub use registration::CaseRelayRegistration;
 
