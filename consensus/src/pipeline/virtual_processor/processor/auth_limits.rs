@@ -892,6 +892,7 @@ impl VirtualStateProcessor {
         &self, meter: &mut AuthBlock, ordered: &[BlockHash], daa: u64,
         rounds: Option<&RoundVerdicts>, state: Option<&PalwChainStateV2>, court: bool, mut totals: Option<&mut SourceTotals>,
     ) -> Result<Option<bool>, RuleError> {
+        meter.begin_assignment_prefix_v2();
         let mut grant_algo = None;
         let mut court_prefix = std::collections::BTreeMap::new();
         for (i, &hash) in ordered.iter().enumerate() {
@@ -944,12 +945,13 @@ impl VirtualStateProcessor {
             if let Some(totals) = totals.as_deref_mut() {
                 // Trial groups use the same prefix maps and ordering as admission.
                 // Only add completed source quotes. An invalid row remains an error.
-                if !totals.include(&std::mem::take(meter)) {
+                if !totals.include(&meter.take_delayed_member_v2()) {
                     return Ok(None);
                 }
             }
         }
 
+        meter.begin_assignment_prefix_v2();
         let params = &self.native_redemption_params_v33;
         let (Some(state), Some(algo_id)) = (state, grant_algo) else { return Ok(Some(false)) };
         if !kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(params, daa) {

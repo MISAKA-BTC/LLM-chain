@@ -12,13 +12,12 @@ use kaspa_consensus_core::{
 };
 use misaka_palw_positive_contract::{identity::Digest, journal::CaseJournalEventKind};
 
-// Source ledger authentication; authenticate_record + open_candidate;
-// retained witness + packet. The actual matching prover roles are separate.
-// P statements are replayed by the decision owner, not advance().
-fn event_checks(kind: u8) -> Option<u64> {
+// One private signature slot per retained opening. Every packet and
+// request still authenticates on every mutable Court replay.
+pub(super) fn event_checks(kind: u8, passes: u64) -> Option<u64> {
     match kind {
-        1 | 2 => Some(2),
-        3 => Some(1),
+        1 => Some(1),
+        2 | 3 => Some(passes),
         4..=7 => Some(0),
         _ => None,
     }
@@ -54,7 +53,7 @@ impl Quote<'_> {
         visit_reserved(&*store, pin, bind, limits, |at, checks, actor, frame| {
             self.full(at, work, 1)?;
             let checks = match checks {
-                Some(n) => n,
+                Some(kind) => event_checks(kind, passes).ok_or_else(unavailable)?,
                 None if !relay => 0,
                 None => {
                     let Row::Funding(f) = self.row(Key::Funding(pin.case)).map_err(|_| unavailable())? else {
@@ -63,9 +62,11 @@ impl Quote<'_> {
                     // Only the last, exhausting spend has no R2. A later
                     // zero balance cannot remove a prior pair from the quote.
                     successor_checks(f.current_outpoint.is_none(), f.last_settlement.map(|m| m.origin), at)
+                        .checked_mul(passes)
+                        .ok_or_else(|| self.refuse())?
                 }
             };
-            self.ml(checks.checked_mul(passes).ok_or_else(|| self.refuse())?)?;
+            self.ml(checks)?;
             let actor = match frame {
                 Some(raw) => Some(self.frame_author(raw).map_err(|_| unavailable())?),
                 None => actor,
@@ -101,7 +102,7 @@ fn visit_reserved(
     pin: CaseJournalPinV2,
     bind: AcceptedOrigin,
     mut limits: CaseJournalChainLimitsV2,
-    visit: impl FnMut(AcceptedOrigin, Option<u64>, Option<PrincipalId>, Option<&[u8]>) -> Result<(), RuleError>,
+    visit: impl FnMut(AcceptedOrigin, Option<u8>, Option<PrincipalId>, Option<&[u8]>) -> Result<(), RuleError>,
 ) -> Result<(), RuleError> {
     let index = pin.head.sequence.checked_mul(size_of::<Digest>() as u64).ok_or_else(unavailable)?;
     limits.max_index_bytes = limits.max_index_bytes.min(index);
@@ -118,7 +119,7 @@ fn walk(
     pin: CaseJournalPinV2,
     bind: AcceptedOrigin,
     limits: CaseJournalChainLimitsV2,
-    mut visit: impl FnMut(AcceptedOrigin, Option<u64>, Option<PrincipalId>, Option<&[u8]>) -> Result<(), RuleError>,
+    mut visit: impl FnMut(AcceptedOrigin, Option<u8>, Option<PrincipalId>, Option<&[u8]>) -> Result<(), RuleError>,
 ) -> Result<(), RuleError> {
     let links = check_case_journal_links_v2(store, pin, limits).map_err(|_| unavailable())?;
     links
@@ -148,7 +149,7 @@ fn walk(
             if target.case != pin.case || target.result.is_some_and(|id| id != pin.result) {
                 return Err(unavailable());
             }
-            visit(h.origin, Some(event_checks(kind).ok_or_else(unavailable)?), target.actor, (kind == 2).then_some(raw))
+            visit(h.origin, Some(kind), target.actor, (kind == 2).then_some(raw))
         })
         .map_err(|why| match why {
             CaseJournalVisitErrorV2::Chain(_) => unavailable(),
@@ -251,9 +252,9 @@ mod tests {
             let base = initial_usage(ml, relay, ml, ml).unwrap();
             let mut usage = poster_reads(ml, base, relay, 1).unwrap();
             walk(db, pin, origin(1), limits, |at, checks, actor, frame| {
-                let checks = checks.unwrap();
+                let checks = event_checks(checks.unwrap(), CASE_PASSES).unwrap();
                 assert!(frame.is_none());
-                assert_eq!(actor, (checks == 1).then_some(PrincipalId(digest(5))));
+                assert_eq!(actor, (checks == CASE_PASSES).then_some(PrincipalId(digest(5))));
                 usage = add(ml, usage, ml, if at == origin(2) { inputs } else { 1 }).ok_or_else(unavailable)?;
                 usage = add(ml, usage, ml, checks).ok_or_else(unavailable)?;
                 Ok(())
@@ -264,7 +265,7 @@ mod tests {
         assert_eq!(price(&store, one, 1, true).unwrap(), ml.times(17).unwrap());
         assert_eq!(price(&store, one, 2, true).unwrap(), ml.times(18).unwrap());
         assert!(price(&store, one, 3, true).is_err());
-        assert_eq!(price(&store, two, 1, false).unwrap(), ml.times(15).unwrap());
+        assert_eq!(price(&store, two, 1, false).unwrap(), ml.times(16).unwrap());
         assert!(price(&store, two, 1, true).is_err());
         assert_eq!(price(&store, answered, 1, false).unwrap(), ml.times(14).unwrap());
         assert_eq!(price(&store, answered, 1, true).unwrap(), ml.times(18).unwrap());
@@ -273,12 +274,12 @@ mod tests {
         // with the exact signed Open at each historical prefix.
         let direct = ml.times(2).unwrap();
         let settlement = |pin, inputs| {
-            let mut used = payment_usage(direct, false, ml, ml).unwrap();
+            let mut used = initial_usage(direct, false, ml, ml).unwrap();
             walk(&store, pin, origin(1), limits, |at, checks, actor, _| {
-                let count = checks.unwrap();
-                assert_eq!(actor, (count == 1).then_some(PrincipalId(digest(5))));
+                let count = event_checks(checks.unwrap(), PAYMENT_PASSES).unwrap();
+                assert_eq!(actor, (count == PAYMENT_PASSES).then_some(PrincipalId(digest(5))));
                 used = add(direct, used, ml, if at == origin(2) { inputs } else { 1 }).ok_or_else(unavailable)?;
-                used = add(direct, used, ml, PAYMENT_PASSES * count).ok_or_else(unavailable)?;
+                used = add(direct, used, ml, count).ok_or_else(unavailable)?;
                 Ok(())
             })?;
             Ok::<_, RuleError>(used.add_checked(direct).unwrap())

@@ -67,7 +67,18 @@ impl PreparedCheck {
         panel_key: &[u8; PUBKEY_BYTES],
         signature: &[u8; SIGNATURE_BYTES],
     ) -> Result<CheckContext, RecordDeliveryError> {
-        let limits = limits.into();
+        self.authenticate_record_at(witness, bytes, limits.into(), panel_key, signature, None)
+    }
+
+    pub(crate) fn authenticate_record_at(
+        &self,
+        witness: PanelWitnessCommit,
+        bytes: &[u8],
+        limits: RecordLimits,
+        panel_key: &[u8; PUBKEY_BYTES],
+        signature: &[u8; SIGNATURE_BYTES],
+        retained: Option<&super::RetainedWitnessSignature>,
+    ) -> Result<CheckContext, RecordDeliveryError> {
         let record = ExecutionRecord::decode(bytes, limits.max_record_bytes, self.result.decode)?;
         record.validate_binding(&self.result, &witness)?;
 
@@ -119,6 +130,6 @@ impl PreparedCheck {
             native_class: self.native_class.clone(),
             native_job: self.native_job.clone(),
         };
-        Ok(prepared.authenticate_witness(witness, binding, generated, panel_key, signature)?)
+        Ok(prepared.authenticate_retained_witness(witness, binding, generated, panel_key, signature, retained)?)
     }
 }

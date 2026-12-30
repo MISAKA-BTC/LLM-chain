@@ -222,6 +222,20 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         });
         install(&mut route, &p);
         assert_eq!(p.positive_positions(), 3);
+        // Structural equality of the installed P image is independent
+        // of seat count. It does not authenticate these fixture bytes.
+        let installed = borsh::to_vec(&p).unwrap();
+        let same = |value: &PositiveCertificationRowV2| crate::palw_positive_funding_relay_v2::canonical_equal(value, &installed);
+        assert!(same(&p));
+        let mut changed = p.clone();
+        changed.votes[0].signature[0] ^= 1;
+        assert!(!same(&changed));
+        changed = p.clone();
+        changed.votes[0].liability_amount ^= 1;
+        assert!(!same(&changed));
+        changed = p.clone();
+        changed.draw.as_mut().unwrap().positions.pop();
+        assert!(!same(&changed));
         let project = |raw: &[u8]| checked_positive_projection_v2(&key.1, raw, Some(verifier));
         let projected = project(&borsh::to_vec(&p).unwrap()).unwrap();
         assert_eq!(projected.tally.positive, 3);

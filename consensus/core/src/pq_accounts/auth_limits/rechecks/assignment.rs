@@ -1,7 +1,7 @@
 //! A transaction's Case replay and a scheduled replay both read the
 //! original P row. Project its shape without performing any authentication.
 //! Scheduled work belongs to the accepting block, once per due operation.
-use super::{Block, Declaration, Scheme, invalid};
+use super::{Block, Declaration, Usage, invalid};
 use crate::{
     palw_positive_certification_v2::{
         CheckedPositiveProjection, check_positive_certification_result_links_v2, checked_positive_projection_v2,
@@ -11,23 +11,11 @@ use crate::{
     palw_state_v2::PalwChainStateV2,
 };
 use misaka_palw_positive_contract::{
-    identity::Digest,
+    identity::{CaseId, Digest, ResultId},
     native::{NativeRowKey, certification_subject},
     rows::{CaseRow, NativeRowBody, ResultRow},
 };
 use std::io;
-
-const BUNDLE: u64 = 2; // miner and funding consent
-// Creation and ensure_current in certification_session, then another
-// ensure_current in its consumer's check_session.
-const SESSION: u64 = 3 * BUNDLE;
-// Scheduled replay shares the selected miner and payer signatures. Add the three roles and Full
-// Open and BindResult in both journals. Additional Case records are
-// charged separately. Both readers compare the signed bytes with the
-// bundle already authenticated in that walk. Full inputs remain distinct.
-const REPLAY: u64 = 3 + (1 + 2) + SESSION;
-const DECISION_BASE: u64 = 5 * BUNDLE + REPLAY;
-const RELEASE_BASE: u64 = 3 * BUNDLE + REPLAY;
 
 fn absent() -> io::Error {
     io::Error::other("selected Assignment certification history missing")
@@ -46,9 +34,6 @@ fn projection(state: &PalwChainStateV2, subject: Digest) -> io::Result<CheckedPo
 struct Rechecks {
     votes: u64,
     worker_receipts: u64,
-    attempts: u64,
-    frames: u64,
-    rounds: u64,
 }
 
 impl Rechecks {
@@ -62,7 +47,8 @@ impl Rechecks {
         // any new decision or attestation in this operation.
         let worker_receipts =
             u64::from(funding.worker.refunded != 0 || funding.surplus.refunded != 0) + u64::from(funding.worker.paid != 0);
-        let mut frames = 0;
+        // A terminal still needs the actual selected coverage. Its totals
+        // cannot replace the literal packets of all prior attempts.
         if let Some(witness) = case.positive_witness {
             let NativeRowBody::Coverage(coverage) = row(state, NativeRowKey::Coverage(witness))? else {
                 return Err(absent());
@@ -70,65 +56,20 @@ impl Rechecks {
             if coverage.case != case.case || coverage.result != case.result || coverage.witness != witness {
                 return Err(absent());
             }
-            frames = coverage.signatures;
         }
-        Ok(Self {
-            votes: u64::from(p.tally.physical_votes),
-            worker_receipts,
-            attempts: u64::from(case.usage.witness_attempts),
-            frames,
-            rounds: case.usage.rounds,
-        })
+        Ok(Self { votes: u64::from(p.tally.physical_votes), worker_receipts })
     }
 
-    // Minimum of two panel checks per witness, then frame and retained
-    // witness per packet. Initial role images match the authenticated Open.
-    // Only fresh source requests advance rounds. Coalesced requests,
-    // other witnesses' frames, rotated roles and larger original inputs
-    // are not inferred from these counters. A saturated quote can reject
-    // before looking up any of those variable-size archived records.
-    fn history(&self) -> io::Result<u64> {
-        self.attempts
-            .checked_add(self.frames)
-            .and_then(|n| n.checked_mul(2))
-            .and_then(|n| n.checked_add(self.rounds))
-            .and_then(|n| n.checked_add(self.votes.checked_mul(self.worker_receipts)?))
-            .ok_or_else(invalid)
-    }
-
-    fn current(&self, kind: u8) -> io::Result<u64> {
-        let history = self.history()?;
-        match kind {
-            1 | 3..=6 => Ok(history),
-            // The literal packet signature was charged by native_static.
-            2 => history.checked_add(1).ok_or_else(invalid), // retained witness, joined role priced separately
-            // check_session before insertion sees n votes, the next one
-            // sees n+1. The current statement itself is in native_static.
-            7 => self
-                .votes
-                .checked_mul(2)
-                .and_then(|n| n.checked_add(2 * SESSION + BUNDLE + 1))
-                .and_then(|n| n.checked_add(history))
-                .ok_or_else(invalid),
-            _ => Err(invalid()),
-        }
-    }
-
-    // Per live replay. C never creates a fresh worker decision. A
-    // verifies every vote on a failed return as well as on a success.
-    fn worker_votes(&self, worker: bool) -> io::Result<u64> {
-        self.worker_receipts.checked_add(u64::from(worker)).and_then(|n| self.votes.checked_mul(n)).ok_or_else(invalid)
-    }
-
-    fn scheduled(&self, release: bool, sequence: u64) -> io::Result<u64> {
-        let history = self.history()?;
-        let base = if release { RELEASE_BASE } else { DECISION_BASE };
-        sequence
-            .checked_sub(1)
-            .and_then(|n| n.checked_add(base))
-            .and_then(|n| n.checked_add(history))
-            .and_then(|n| n.checked_add(self.votes))
-            .ok_or_else(invalid)
+    // A new attestation opens all existing votes before insertion.
+    // The post-write reader compares the whole authenticated row. The
+    // literal new signature is included in each pass of the direct cost.
+    fn vote_checks(&self, prefix: u64, worker: bool, attestation: bool) -> io::Result<u64> {
+        let sessions = self
+            .worker_receipts
+            .checked_add(u64::from(worker))
+            .and_then(|n| n.checked_add(u64::from(attestation)))
+            .ok_or_else(invalid)?;
+        self.votes.checked_add(prefix).and_then(|n| n.checked_mul(sessions)).ok_or_else(invalid)
     }
 }
 
@@ -142,76 +83,90 @@ fn check_due_limit<T>(mut subjects: impl Iterator<Item = T>, live: usize) -> io:
     Ok(())
 }
 
-fn reserve_probe(block: &mut Block, reads: u64) -> io::Result<()> {
-    let checks = reads.checked_mul(BUNDLE).ok_or_else(invalid)?;
-    block.reserve(Scheme::MlDsa87.cost().times(checks)?, Declaration::default())?.finish().map(drop)
-}
-
 impl Block {
-    /// Extra selected checks only. The caller adds literal signatures,
-    /// archive pins and Full inputs. This is never a replay permit.
-    pub fn assignment_case_rechecks_v2(state: &PalwChainStateV2, case: &CaseRow, result: &ResultRow, kind: u8) -> io::Result<u64> {
-        let p = projection(state, certification_subject(&result.result))?;
-        Rechecks::selected(state, case, result, &p)?.current(kind)
+    /// The accepting body's prospective operations and delayed selected
+    /// carriers have independent execution prefixes, in either scan order.
+    pub fn begin_assignment_prefix_v2(&mut self) {
+        self.assignment_votes.clear();
     }
 
-    /// Worker decisions also run when the *literal* journal is walked.
-    /// The caller prices all requests and attempts from their carriers,
-    /// including coalesced requests absent from the aggregate counters.
-    pub fn assignment_worker_rechecks_v2(
+    /// Optional annex projection sums each member separately, but later
+    /// members still see potential appends from earlier members.
+    pub fn take_delayed_member_v2(&mut self) -> Self {
+        let mut finished = std::mem::take(self);
+        self.assignment_votes = std::mem::take(&mut finished.assignment_votes);
+        finished
+    }
+
+    // Price with the parent P row plus all preceding potential appends.
+    // op7 can advance P without advancing the Case journal. Never price
+    // only the parent tally for a later worker or attestor in that block.
+    pub fn assignment_vote_checks_v2(
+        &self,
         state: &PalwChainStateV2,
         case: &CaseRow,
         result: &ResultRow,
         worker: bool,
+        attestation: bool,
     ) -> io::Result<u64> {
         let p = projection(state, certification_subject(&result.result))?;
-        let selected = Rechecks::selected(state, case, result, &p)?;
-        selected.worker_votes(worker)
+        Rechecks::selected(state, case, result, &p)?.vote_checks(
+            self.assignment_votes.get(&case.case).copied().unwrap_or_default(),
+            worker,
+            attestation,
+        )
     }
 
-    pub fn reserve_assignment_maturities_v2(&mut self, state: &PalwChainStateV2, daa: u64, live: usize) -> io::Result<()> {
+    pub fn reserve_assignment_extra_v2(&mut self, extra: Usage, append: Option<CaseId>) -> io::Result<()> {
+        let next = append
+            .map(|case| {
+                let n = self.assignment_votes.get(&case).copied().unwrap_or_default();
+                n.checked_add(1).map(|n| (case, n)).ok_or_else(invalid)
+            })
+            .transpose()?;
+        self.reserve(extra, Declaration::default())?.finish()?;
+        if let Some((case, n)) = next {
+            self.assignment_votes.insert(case, n);
+        }
+        Ok(())
+    }
+
+    /// Visit in selected order, before authenticating any bundle. The
+    /// processor owns the literal archives and prices them with the same
+    /// walker as a transaction. A missing record aborts the entire trial.
+    pub fn visit_assignment_maturities_v2<E>(
+        state: &PalwChainStateV2,
+        daa: u64,
+        live: usize,
+        map_error: impl Fn(io::Error) -> E,
+        mut visit: impl FnMut(CaseId, ResultId, bool, bool) -> Result<(), E>,
+    ) -> Result<(), E> {
         let Some(route) = state.kernel_route_state_v1() else { return Ok(()) };
-        check_due_limit(route.undrawn_positive_certification_subjects_v2(daa), live)?;
-        check_due_limit(route.ready_positive_certification_subjects_v2(daa), live)?;
-        let mut trial = self.clone();
+        check_due_limit(route.undrawn_positive_certification_subjects_v2(daa), live).map_err(&map_error)?;
+        check_due_limit(route.ready_positive_certification_subjects_v2(daa), live).map_err(&map_error)?;
         for (release, subject) in route
             .ready_positive_certification_subjects_v2(daa)
             .map(|s| (false, s))
             .chain(route.releasable_positive_certification_subjects_v2(daa).take(live).map(|s| (true, s)))
         {
-            let p = projection(state, Digest(subject.as_bytes()))?;
-            let NativeRowBody::Case(case) = row(state, NativeRowKey::Case(p.fixed.header.case))? else {
-                return Err(absent());
+            let p = projection(state, Digest(subject.as_bytes())).map_err(&map_error)?;
+            let h = &p.fixed.header;
+            let NativeRowBody::Case(case) = row(state, NativeRowKey::Case(h.case)).map_err(&map_error)? else {
+                return Err(map_error(absent()));
             };
-            if case.result != p.fixed.header.result {
-                return Err(absent());
+            if case.case != h.case || case.result != h.result {
+                return Err(map_error(absent()));
             }
-            if daa >= case.maturity_daa {
-                let NativeRowBody::Result(r) = row(state, NativeRowKey::Result(case.result))? else { return Err(absent()) };
-                let NativeRowBody::JournalHead(head) = row(state, NativeRowKey::JournalHead(case.case))? else { return Err(absent()) };
-                if head.case != case.case || head.history.origin != case.last_event {
-                    return Err(absent());
-                }
-                let checks = Rechecks::selected(state, &case, &r, &p)?.scheduled(release, head.sequence)?;
-                trial.reserve(Scheme::MlDsa87.cost().times(checks)?, Declaration::default())?.finish()?;
-                // Even the smallest replay exceeds today's limits. A
-                // future table change cannot turn a lower bound into a permit.
-                return Err(invalid());
-            }
-            // No replay below maturity. Readiness runs before the fold
-            // and in advance_due_positive_cases. Release probes parent and
-            // current separately, without the preload.
-            reserve_probe(&mut trial, 2)?;
+            visit(case.case, case.result, release, daa >= case.maturity_daa)?;
         }
-        *self = trial;
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::Scheme;
     use super::*;
-    use crate::pq_accounts::auth_limits::TX_MAX;
 
     #[test]
     fn selected_draw_and_decision_limits_stop_before_projection() {
@@ -227,45 +182,44 @@ mod tests {
 
     #[test]
     fn physical_votes_follow_each_session_and_each_retained_worker_decision() {
-        let mut c = Rechecks { votes: 2, attempts: 1, frames: 2, rounds: 3, ..Default::default() };
-        assert_eq!(c.history().unwrap(), 9);
-        assert_eq!(c.current(2).unwrap(), 10);
-        assert_eq!(c.current(7).unwrap(), 9 + 14 + 2 + 3);
-        assert_eq!(c.worker_votes(false).unwrap(), 0);
-        assert_eq!(c.worker_votes(true).unwrap(), 2);
+        let mut c = Rechecks { votes: 2, worker_receipts: 0 };
+        assert_eq!(c.vote_checks(0, false, true).unwrap(), 2);
+        assert_eq!(c.vote_checks(1, false, true).unwrap(), 3);
+        assert_eq!(c.vote_checks(1, false, false).unwrap(), 0);
         c.worker_receipts = 1;
-        assert_eq!(c.worker_votes(false).unwrap(), 2);
-        assert_eq!(c.worker_votes(true).unwrap(), 4);
-        assert_eq!(c.current(6).unwrap(), 11);
-        assert_eq!(c.current(7).unwrap(), 11 + 14 + 2 + 3);
-        assert_eq!(c.scheduled(false, 7).unwrap(), 22 + 6 + 11 + 2);
+        assert_eq!(c.vote_checks(1, false, false).unwrap(), 3);
+        assert_eq!(c.vote_checks(1, true, false).unwrap(), 6);
+        assert_eq!(c.vote_checks(1, false, true).unwrap(), 6);
         c.votes = u64::MAX;
-        assert!(c.current(7).is_err());
-        c.votes = 0;
-        assert_eq!(c.current(7).unwrap(), 9 + 14 + 1);
-        assert!(c.scheduled(false, 0).is_err());
-        assert!(c.scheduled(true, u64::MAX).is_err());
-        c.rounds = u64::MAX;
-        assert!(c.history().is_err());
+        assert!(c.vote_checks(1, false, true).is_err());
+        assert!(c.vote_checks(0, false, true).is_err());
     }
 
     #[test]
-    fn scheduled_case_probes_share_block_space_and_mature_replay_exceeds_one_operation() {
+    fn merged_attestations_keep_independent_case_counts_and_atomic_retry_prefixes() {
         let ml = Scheme::MlDsa87.cost();
+        let a = CaseId(Digest([1; 64]));
+        let b = CaseId(Digest([2; 64]));
         let mut block = Block::default();
-        for n in [1, 2, 2] {
-            reserve_probe(&mut block, n).unwrap();
+        for case in [a, b, a] {
+            block.reserve_assignment_extra_v2(ml, Some(case)).unwrap();
         }
-        assert_eq!(block.used(), ml.times(10).unwrap());
-        assert!(reserve_probe(&mut block, u64::MAX).is_err());
-        let decision = Rechecks::default().scheduled(false, 1).unwrap();
-        let release = Rechecks { votes: 1, ..Default::default() }.scheduled(true, 2).unwrap();
-        assert_eq!((decision, release), (22, 20));
-        for n in [decision, release] {
-            let usage = ml.times(n).unwrap();
-            assert!(!usage.fits(TX_MAX));
-            assert!(block.reserve(usage, Declaration::default()).is_err());
-            assert_eq!(block.used(), ml.times(10).unwrap());
-        }
+        let mut retry = block.clone();
+        assert!(retry.reserve_assignment_extra_v2(ml.times(19).unwrap(), Some(a)).is_err());
+        assert_eq!(retry.used(), block.used());
+        assert_eq!(retry.assignment_votes, block.assignment_votes);
+        retry.reserve_assignment_extra_v2(ml, Some(a)).unwrap();
+        assert_eq!(retry.assignment_votes[&a], 3);
+        assert_eq!(retry.assignment_votes[&b], 1);
+        assert_eq!(block.assignment_votes[&a], 2);
+        let member = block.take_delayed_member_v2();
+        assert_eq!(member.used(), ml.times(3).unwrap());
+        assert_eq!(block.used(), Usage::default());
+        assert_eq!(block.assignment_votes[&a], 2);
+        block.reserve_assignment_extra_v2(ml, Some(a)).unwrap();
+        assert_eq!(block.assignment_votes[&a], 3);
+        block.begin_assignment_prefix_v2();
+        assert!(block.assignment_votes.is_empty());
+        assert_eq!(block.used(), ml);
     }
 }

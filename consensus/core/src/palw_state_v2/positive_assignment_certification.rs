@@ -44,6 +44,10 @@ struct OwnedP {
     row: PositiveCertificationRowV2,
     _lease: NativeDemandLeaseV1,
 }
+// A private, single-use image from the actual insertion. Never serialize
+// it or carry it across a rehearsal, transaction or selected-parent change.
+pub(super) struct AppendedVote(OwnedP);
+
 fn pool_workspace_bytes(count: u64) -> Result<u64, NativeCoverageV1> {
     let mut q = TirNativeRequestsV1::new();
     q.exact_v1::<PalwEligibilityVerifierV1>(count)?;
@@ -537,7 +541,7 @@ impl TransitionBuilder<'_> {
         signature: &[u8; SIGNATURE_BYTES],
         origin: AcceptedOrigin,
         session: &NativeAssignedCaseSessionV2,
-    ) -> Result<(), PalwStateV2Error> {
+    ) -> Result<AppendedVote, PalwStateV2Error> {
         actual_origin(ctx, origin)?;
         let mut owned = read(&self.state, statement.subject, 0)?;
         let row = &mut owned.row;
@@ -574,10 +578,11 @@ impl TransitionBuilder<'_> {
             return Err(refuse("actual verifier eligibility changed"));
         }
         let key: &[u8; PUBKEY_BYTES] = record.pubkey.as_slice().try_into().map_err(refuse)?;
-        let result = PositiveRowsV2::new(&self.state).bundle(h.claim).map_err(refuse)?;
+        // check_session bound the current header, worker and original
+        // signed Result, and authenticated every prior physical vote.
         statement
             .authenticate(
-                &result.result.result,
+                session.result(),
                 &PositiveAttestationExpectationsV2 {
                     scope: h.scope,
                     policy: h.policy_id,
@@ -616,16 +621,34 @@ impl TransitionBuilder<'_> {
             row.fixed.outcome = Some((outcome, ctx.daa_score));
         }
         let checkpoint = self.try_checkpoint()?;
-        let result = (|| {
-            write(self, row)?;
-            self.note_kernel_bond(signer)?;
-            Ok(())
-        })();
+        let result = write(self, row).and_then(|()| self.note_kernel_bond(signer).map(|_| ()));
         if result.is_err() {
             self.restore(checkpoint)
         }
-        result
+        result?;
+        Ok(AppendedVote(owned))
     }
+    /// Compare the installed bytes under the insertion lease. All its previous
+    /// votes and the new statement have just been authenticated. Require
+    /// literal equality before sharing that work with the new live session.
+    pub(super) fn advance_appended_certification_v2(
+        &mut self,
+        ctx: &PalwBlockContextV2,
+        session: &NativeAssignedCaseSessionV2,
+        appended: AppendedVote,
+    ) -> Result<(), PalwStateV2Error> {
+        let mut owned = appended.0;
+        let row = &mut owned.row;
+        let bytes = positive_certification_row_bytes_v2(&self.state, certification_subject(session.result()))
+            .map_err(PalwStateV2Error::NativeResource)?
+            .ok_or_else(|| unavailable("installed P vote missing"))?;
+        if !crate::palw_positive_funding_relay_v2::canonical_equal(row, bytes) {
+            return Err(refuse("P vote, draw or liability changed during insertion"));
+        }
+        let case = check_bound_terminal(&self.state, ctx, row, session)?;
+        self.advance_checked_certification_v2(ctx, session, row, case)
+    }
+
     /// The actual Finish receipt and checked terminal come from a fresh concrete
     /// native session. Saved Passed/Matched, DTO flags and local replay cannot
     /// call this hook. It can pin Final before sufficient P votes exist.
@@ -638,6 +661,16 @@ impl TransitionBuilder<'_> {
         let mut owned = read(&self.state, subject, 0)?;
         let row = &mut owned.row;
         let case = check_session(&self.state, ctx, row, session)?;
+        self.advance_checked_certification_v2(ctx, session, row, case)
+    }
+
+    fn advance_checked_certification_v2(
+        &mut self,
+        ctx: &PalwBlockContextV2,
+        session: &NativeAssignedCaseSessionV2,
+        row: &mut PositiveCertificationRowV2,
+        case: CaseRow,
+    ) -> Result<(), PalwStateV2Error> {
         let fact = session.checked_terminal().ok_or_else(|| refuse("native checked Court terminal missing"))?;
         let origin = session.positive_final_origin().ok_or_else(|| refuse("actual Finish origin missing"))?;
         let finality = PositiveCertificationFinalV2 { origin, witness: fact.witness(), material: session.court_material() };
@@ -745,6 +778,8 @@ impl TransitionBuilder<'_> {
             return Err(refuse("undrawn Positive Cases exceed native live capacity"));
         }
         let mut parent_root = None;
+        let histories = &self.extras.positive_decision_histories;
+        let mut prepared = histories.iter();
         for subject in route.undrawn_positive_certification_subjects_v2(ctx.daa_score) {
             let subject = Digest(subject.as_bytes());
             let Some((case, result)) =
@@ -752,8 +787,17 @@ impl TransitionBuilder<'_> {
             else {
                 continue;
             };
-            let NativeAssignedCaseBackingV2::Committed(backing) = (input.load)(case, result)? else {
-                return Err(unavailable("missing original Case for protected draw"));
+            let loaded;
+            let backing = if histories.is_empty() {
+                // A direct replay owner that did not preload any decisions
+                // still owes the same original archive, exactly once.
+                loaded = (input.load)(case, result)?;
+                let NativeAssignedCaseBackingV2::Committed(b) = &loaded else {
+                    return Err(unavailable("missing original Case for protected draw"));
+                };
+                b
+            } else {
+                prepared.find(|item| item.0.pin().case == case).ok_or_else(|| unavailable("missing selected draw archive"))?.0.as_ref()
             };
             if backing.parent() != input.selected_parent
                 || backing.parent_state_root() != *parent_root.get_or_insert_with(|| parent.state_root())
@@ -762,7 +806,7 @@ impl TransitionBuilder<'_> {
             {
                 return Err(refuse("protected draw archive differs from the selected parent Case"));
             }
-            self.draw_from_committed_positive_case_v2(ctx, subject, &backing)?;
+            self.draw_from_committed_positive_case_v2(ctx, subject, backing)?;
         }
         Ok(())
     }
@@ -931,11 +975,21 @@ fn bound_session_case(
         return Err(refuse("P worker or Assignment differs from the native checked session"));
     }
     check_positive_certification_result_links_v2(h, &bundle.result, &bundle.case).map_err(refuse)?;
-    row.authenticate_votes(session.result()).map_err(refuse)?;
     Ok(bundle.case)
 }
 
 fn check_session(
+    state: &PalwChainStateV2,
+    ctx: &PalwBlockContextV2,
+    row: &PositiveCertificationRowV2,
+    session: &NativeAssignedCaseSessionV2,
+) -> Result<CaseRow, PalwStateV2Error> {
+    let case = check_bound_terminal(state, ctx, row, session)?;
+    row.authenticate_votes(session.result()).map_err(refuse)?;
+    Ok(case)
+}
+
+fn check_bound_terminal(
     state: &PalwChainStateV2,
     ctx: &PalwBlockContextV2,
     row: &PositiveCertificationRowV2,

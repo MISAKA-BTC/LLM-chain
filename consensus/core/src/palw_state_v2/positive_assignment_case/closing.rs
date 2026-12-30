@@ -599,9 +599,12 @@ impl TransitionBuilder<'_> {
             let _heads = reserve_p_workspace(workspace.bytes_v1())?;
             let (before, original, pin) = rooted_bundle(parent, fixed.header.assignment)?;
             check_positive_certification_result_links_v2(&fixed.header, &original.result, &original.case).map_err(refuse)?;
-            let (assignment, bundle, current) = rooted_bundle(&self.state, fixed.header.assignment)?;
-            if pin != current
-                || before != assignment
+            // Same signed parent image. Still compare every live row and
+            // keep a different journal head pending until its own archive.
+            let Some((assignment, bundle, _)) = original.reopen_if_current(&self.state, fixed.header.assignment)? else {
+                return Ok(false);
+            };
+            if before != assignment
                 || original.index != bundle.index
                 || original.funding != bundle.funding
                 || original.case != bundle.case

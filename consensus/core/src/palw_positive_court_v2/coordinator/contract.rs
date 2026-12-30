@@ -327,6 +327,47 @@ impl<C: CourtCheckerV2, V: CarrierVerifierV2> ContractCourtV2<C, V> {
     ) -> Result<CandidateOpenV2, CourtErrorV2<C::Error, V::Error>> {
         self.check_open(now)?;
         witness.authenticate(&self.result, panel_key, signature).map_err(CourtErrorV2::Contract)?;
+        self.open_checked_candidate(witness, context, now)
+    }
+
+    pub(crate) fn open_prepared_candidate(
+        &mut self,
+        witness: PanelWitnessCommit,
+        panel_key: &[u8; PUBKEY_BYTES],
+        signature: &[u8; SIGNATURE_BYTES],
+        context: crate::palw_positive_contract_v2::CheckContext,
+        now: u64,
+    ) -> Result<CandidateOpenV2, CourtErrorV2<C::Error, V::Error>>
+    where
+        C: NodeChecker<Context = crate::palw_positive_contract_v2::CheckContext>,
+    {
+        self.check_open(now)?;
+        if !context.matches_signed_witness(&self.result, &witness, panel_key, signature) {
+            return Err(CourtErrorV2::Contract(ContractError::Identity));
+        }
+        self.open_checked_candidate(witness, context, now)
+    }
+
+    pub(crate) fn matches_opened_witness(
+        &self,
+        witness: &PanelWitnessCommit,
+        panel_key: &[u8; PUBKEY_BYTES],
+        signature: &[u8; SIGNATURE_BYTES],
+    ) -> bool
+    where
+        C: NodeChecker<Context = crate::palw_positive_contract_v2::CheckContext>,
+    {
+        self.candidate.as_ref().is_some_and(|active| {
+            active.witness == *witness && active.context.matches_signed_witness(&self.result, witness, panel_key, signature)
+        })
+    }
+
+    fn open_checked_candidate(
+        &mut self,
+        witness: PanelWitnessCommit,
+        context: C::Context,
+        now: u64,
+    ) -> Result<CandidateOpenV2, CourtErrorV2<C::Error, V::Error>> {
         self.verifier.authorize_candidate(&self.result, &witness).map_err(CourtErrorV2::Carrier)?;
         if self.checker.context_witness_id(&context) != witness.id() {
             return Err(CourtErrorV2::Contract(ContractError::Identity));

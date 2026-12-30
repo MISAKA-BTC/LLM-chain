@@ -226,6 +226,9 @@ impl SourceTotals {
 pub struct Block {
     // Paid by the accepting source. Delayed members do not prepare a marker.
     court_source: Option<Usage>,
+    // Physical op7 carriers in this accepting prefix, including merged
+    // members. No selected rows or signature verdicts cross a retry.
+    assignment_votes: std::collections::BTreeMap<misaka_palw_positive_contract::identity::CaseId, u64>,
     material_source: Option<Usage>,
     review_source: Option<(Usage, rechecks::minimal::Admission)>,
     award_source: Option<Usage>,

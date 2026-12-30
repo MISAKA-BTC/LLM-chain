@@ -2442,7 +2442,19 @@ impl PreparedCheck {
         panel_key: &[u8; PUBKEY_BYTES],
         signature: &[u8; SIGNATURE_BYTES],
     ) -> Result<CheckContext, AdapterError> {
-        witness.authenticate(&self.result, panel_key, signature)?;
+        self.authenticate_retained_witness(witness, binding, generated, panel_key, signature, None)
+    }
+
+    fn authenticate_retained_witness(
+        self,
+        witness: PanelWitnessCommit,
+        binding: PalwTirStepBindingV1,
+        generated: Vec<u32>,
+        panel_key: &[u8; PUBKEY_BYTES],
+        signature: &[u8; SIGNATURE_BYTES],
+        retained: Option<&RetainedWitnessSignature>,
+    ) -> Result<CheckContext, AdapterError> {
+        let signed = authenticate_opening(&self.result, &witness, panel_key, signature, retained)?;
         self.plan.validate_witness(&binding, &generated)?;
         if witness.plan != self.descriptor.plan
             || witness.provenance != provenance_id(&self.result)
@@ -2461,7 +2473,7 @@ impl PreparedCheck {
             form: self.form,
             seed: self.result.generation_seed,
         };
-        Ok(CheckContext { plan: self.plan, witness, identity })
+        Ok(CheckContext { plan: self.plan, witness, identity, signed })
     }
 }
 
@@ -2476,12 +2488,89 @@ struct ContextIdentity {
     form: PalwPromptIdsFormV1,
     seed: [u8; 32],
 }
+// One fixed-size slot per immutable archive record. No caller-supplied
+// check result, persistent flag or shared process cache. This identifies
+// only a literal signature, never a role, record, packet or verdict.
+#[derive(Default)]
+pub(crate) struct RetainedWitnessSignature(std::sync::OnceLock<(Digest, Result<(), ContractError>)>);
+
+fn authenticate_opening(
+    result: &MinerResultCommit,
+    witness: &PanelWitnessCommit,
+    key: &[u8; PUBKEY_BYTES],
+    signature: &[u8; SIGNATURE_BYTES],
+    retained: Option<&RetainedWitnessSignature>,
+) -> Result<Digest, AdapterError> {
+    let signed = witness_signature_image(result, witness, key, signature);
+    let verify = || witness.authenticate(result, key, signature);
+    if let Some(slot) = retained {
+        let (original, checked) = slot.0.get_or_init(|| (signed, verify()));
+        if *original != signed {
+            return Err(AdapterError::Binding);
+        }
+        (*checked)?;
+    } else {
+        verify()?;
+    }
+    Ok(signed)
+}
+
+#[test]
+fn retained_opening_binds_the_literal_result_witness_key_and_signature_across_replay() {
+    let (_, r, _, _, w, _) = crate::palw_positive_rows_v2::tests::signed_bundle();
+    let slot = RetainedWitnessSignature::default();
+    let check = |r: &MinerResultCommit, w: &PanelWitnessCommit, k: &[u8; PUBKEY_BYTES], s: &[u8; SIGNATURE_BYTES]| {
+        authenticate_opening(r, w, k, s, Some(&slot))
+    };
+    let original = || check(&r.result, &w.witness, &w.panel_key, &w.panel_signature);
+    let signed = original().unwrap();
+    let mut changed = w.panel_signature;
+    changed[0] ^= 1;
+    assert_eq!(check(&r.result, &w.witness, &w.panel_key, &changed), Err(AdapterError::Binding));
+    let mut key = w.panel_key;
+    key[0] ^= 1;
+    assert_eq!(check(&r.result, &w.witness, &key, &w.panel_signature), Err(AdapterError::Binding));
+    let mut witness = w.witness.clone();
+    witness.attempt += 1;
+    assert_eq!(check(&r.result, &witness, &w.panel_key, &w.panel_signature), Err(AdapterError::Binding));
+    let mut result = r.result.clone();
+    result.output.0[0] ^= 1;
+    assert_eq!(check(&result, &w.witness, &w.panel_key, &w.panel_signature), Err(AdapterError::Binding));
+    assert_eq!(original(), Ok(signed));
+    let cold = RetainedWitnessSignature::default();
+    for _ in 0..2 {
+        assert!(authenticate_opening(&r.result, &w.witness, &w.panel_key, &changed, Some(&cold)).is_err());
+    }
+    assert!(authenticate_opening(&r.result, &w.witness, &w.panel_key, &w.panel_signature, Some(&cold)).is_err());
+    assert_eq!(authenticate_opening(&r.result, &w.witness, &w.panel_key, &w.panel_signature, None), Ok(signed));
+}
+
+fn witness_signature_image(
+    result: &MinerResultCommit,
+    witness: &PanelWitnessCommit,
+    key: &[u8; PUBKEY_BYTES],
+    signature: &[u8; SIGNATURE_BYTES],
+) -> Digest {
+    crate::palw_positive_certification_v2::p_hash(b"misaka/local/assigned-witness-check/v2", &(result, witness, key, signature))
+}
+
 pub struct CheckContext {
+    signed: Digest,
     plan: CoveragePlan,
     witness: PanelWitnessCommit,
     identity: ContextIdentity,
 }
 impl CheckContext {
+    pub(crate) fn matches_signed_witness(
+        &self,
+        result: &MinerResultCommit,
+        witness: &PanelWitnessCommit,
+        key: &[u8; PUBKEY_BYTES],
+        signature: &[u8; SIGNATURE_BYTES],
+    ) -> bool {
+        self.witness == *witness && self.signed == witness_signature_image(result, witness, key, signature)
+    }
+
     /// Compare the complete opaque bindings and limits for an idempotent join.
     /// Native ingress must reserve this bounded comparison's work.
     pub fn same_identity(&self, other: &Self) -> bool {

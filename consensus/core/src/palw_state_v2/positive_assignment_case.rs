@@ -158,14 +158,21 @@ impl AssignedCaseAnchorV2 {
     // head must match, but fees, funding, liability and role checks still
     // belong to the consumer running at this prefix.
     fn reopen(&self, state: &PalwChainStateV2, id: AssignmentId) -> Result<(AssignmentRow, Self, CaseJournalPinV2), PalwStateV2Error> {
+        self.reopen_if_current(state, id)?.ok_or_else(missing)
+    }
+
+    // Only a scheduled replay can defer a changed journal until the
+    // next selected parent. A transaction must still match the exact head.
+    fn reopen_if_current(
+        &self,
+        state: &PalwChainStateV2,
+        id: AssignmentId,
+    ) -> Result<Option<(AssignmentRow, Self, CaseJournalPinV2)>, PalwStateV2Error> {
         if id != self.id {
             return Err(refuse("foreign Assignment archive"));
         }
         let (a, bundle, pin) = linked_bundle(state, id, Some(&self.bundle))?;
-        if pin != self.pin {
-            return Err(missing());
-        }
-        Ok((a, Self { id, pin, bundle }, pin))
+        Ok((pin == self.pin).then_some((a, Self { id, pin, bundle }, pin)))
     }
 
     pub fn subject(&self) -> (AssignmentId, CaseJournalPinV2) {
@@ -434,7 +441,7 @@ pub(super) struct NativeAssignedCaseSessionV2<'a> {
     context: PalwBlockContextV2,
     assignment: AssignmentId,
     result: &'a MinerResultCommit,
-    payment: Option<&'a AssignedCaseAnchorV2>,
+    original: &'a AssignedCaseAnchorV2,
     case: CaseRow,
     head: JournalHeadRow,
     policy: &'a PalwSecurityCertificationPolicyV1,
@@ -452,10 +459,7 @@ impl NativeAssignedCaseSessionV2<'_> {
         if state.state_root() != self.root || *ctx != self.context {
             return Err(refuse("stale native Case session"));
         }
-        let (a, bundle, pin) = match self.payment {
-            Some(original) => original.reopen(state, self.assignment)?,
-            None => rooted_bundle(state, self.assignment)?,
-        };
+        let (a, bundle, pin) = self.original.reopen(state, self.assignment)?;
         if bundle.result.result != *self.result
             || bundle.case != self.case
             || pin.head != self.head
@@ -644,21 +648,10 @@ impl NativeAssignedCourtV2 {
         ctx: &PalwBlockContextV2,
         backing: &'a NativeCommittedAssignedCaseV2,
     ) -> Result<NativeAssignedCaseSessionV2<'a>, PalwStateV2Error> {
-        self.session_from_history(state, ctx, backing, None)
-    }
-
-    fn session_from_history<'a>(
-        &'a self,
-        state: &PalwChainStateV2,
-        ctx: &PalwBlockContextV2,
-        backing: &'a NativeCommittedAssignedCaseV2,
-        payment: Option<&'a AssignedCaseAnchorV2>,
-    ) -> Result<NativeAssignedCaseSessionV2<'a>, PalwStateV2Error> {
-        let id = backing.assignment().id();
-        let (a, bundle, pin) = match payment {
-            Some(original) => original.reopen(state, id)?,
-            None => rooted_bundle(state, id)?,
-        };
+        // The archive owns the authenticated Result and consent, never
+        // a verdict. Re-read the entire live bundle on both sides of a vote.
+        let original = backing.anchor();
+        let (a, bundle, pin) = original.reopen(state, backing.assignment().id())?;
         let admission = backing.material();
         admission.check_row(&a).map_err(refuse)?;
         if &a != backing.assignment()
@@ -702,7 +695,7 @@ impl NativeAssignedCourtV2 {
             context: *ctx,
             assignment: a.id(),
             result: self.court.result(),
-            payment,
+            original,
             case: bundle.case,
             head: pin.head,
             policy: &admission.certification_policy,
@@ -984,7 +977,7 @@ impl NativeAssignedCaseCacheV2 {
         {
             return Err(refuse("actual native Case current prefix/raw operation"));
         }
-        self.checker.advance(state, (&self.assignment, &self.material, self.pin), action.origin(), body)
+        self.checker.advance(state, (&self.assignment, &self.material, self.pin), action.origin(), body, None)
     }
 }
 
@@ -995,6 +988,7 @@ impl NativeAssignedCourtV2 {
         (assignment, material, pin): (&AssignmentRow, &AssignmentAdmissionMaterialV2, CaseJournalPinV2),
         origin: AcceptedOrigin,
         body: &crate::palw_positive_court_v2::coordinator::native_body::PositiveNativeBodyV2,
+        retained: Option<&crate::palw_positive_contract_v2::RetainedWitnessSignature>,
     ) -> Result<NativeAssignedCourtAdvanceV2, PalwStateV2Error> {
         use crate::palw_positive_common_replay_v2::{LocalCourtErrorV2, LocalCourtOutcomeV2 as Outcome};
         use crate::palw_positive_court_v2::coordinator::{
@@ -1045,9 +1039,9 @@ impl NativeAssignedCourtV2 {
                 *self.authority.step.borrow_mut() = Some(step);
                 let context = self
                     .prepared
-                    .authenticate_record(witness.clone(), record.record_bytes(), limits, &key, panel_signature)
+                    .authenticate_record_at(witness.clone(), record.record_bytes(), limits, &key, panel_signature, retained)
                     .map_err(refuse)?;
-                match self.court.open_candidate(witness.clone(), &key, panel_signature, context, origin.accepted_daa) {
+                match self.court.open_prepared_candidate(witness.clone(), &key, panel_signature, context, origin.accepted_daa) {
                     Ok(CandidateOpenV2::Opened) => {
                         self.prover_usage = Some(usage);
                         Outcome::CandidateOpened
@@ -1073,7 +1067,9 @@ impl NativeAssignedCourtV2 {
                 let NativeRowBody::Witness(witness) = required(state, NativeRowKey::Witness(active.witness))? else {
                     return Err(refuse("actual witness row"));
                 };
-                witness.witness.authenticate(self.court.result(), &witness.panel_key, &witness.panel_signature).map_err(refuse)?;
+                if !self.court.matches_opened_witness(&witness.witness, &witness.panel_key, &witness.panel_signature) {
+                    return Err(refuse("frame changed the authenticated opening witness"));
+                }
                 let step = find_prover_step(
                     state,
                     assignment,
@@ -2541,7 +2537,7 @@ fn replay_assigned_court_and_sources_v2(
             machine.remember_source_response_v2(material, response, _body.memory_v1())?;
         }
         if !matches!(&body.operation, Op::PositiveCourtAttestation { .. }) {
-            let event = machine.advance(prefix, (&a, material, pin), carriage.origin(), &body)?;
+            let event = machine.advance(prefix, (&a, material, pin), carriage.origin(), &body, Some(record.witness_signature()))?;
             usage = event.project_usage(usage, &prior.service.budget)?;
             if let Some(lease) = machine.candidate_lease.as_ref() {
                 lease.materialized_v1();
@@ -2713,9 +2709,8 @@ fn checked_worker(
     debit: Option<AcceptedOrigin>,
 ) -> Result<Option<crate::palw_positive_assignment_funds_v2::AssignmentAuthorizedDueV2>, PalwStateV2Error> {
     use misaka_palw_positive_contract::messages::ClaimStatus;
-    let session = (bundle.case.status == ClaimStatus::PositivePassed)
-        .then(|| machine.session_from_history(state, ctx, backing, Some(backing.anchor())))
-        .transpose()?;
+    let session =
+        (bundle.case.status == ClaimStatus::PositivePassed).then(|| machine.certification_session(state, ctx, backing)).transpose()?;
     super::positive_assignment_certification::worker_due_v2(state, ctx, backing, bundle, receipt, session.as_ref(), debit)
 }
 
@@ -2867,6 +2862,48 @@ fn check_due_case_origin(
     Ok(())
 }
 
+// Kernel and non-kernel folds use the same preloaded histories. Bind
+// these to the original parent before either path can decide a Case.
+pub(super) fn check_prepared_cases_v2(
+    parent: &PalwChainStateV2,
+    daa: u64,
+    histories: &[NativePositiveDecisionHistoryV2],
+) -> Result<(), PalwStateV2Error> {
+    if histories.is_empty() {
+        return Ok(());
+    }
+    let block = parent.last_point().ok_or_else(missing)?.block;
+    let root = parent.state_root();
+    use crate::palw_positive_certification_v2::{
+        check_positive_certification_result_links_v2, live_positive_certification_header_v2, ready_positive_certification_subjects_v2,
+        undrawn_positive_certification_subjects_v2,
+    };
+    let mut supplied = histories.iter();
+    let due = undrawn_positive_certification_subjects_v2(parent, daa)
+        .map(|subject| (subject, false))
+        .chain(ready_positive_certification_subjects_v2(parent, daa).map(|subject| (subject, true)));
+    for (subject, decision) in due {
+        let Some(h) = live_positive_certification_header_v2(parent, subject, decision)? else { continue };
+        if decision {
+            let NativeRowBody::Case(c) = required(parent, NativeRowKey::Case(h.case))? else { return Err(missing()) };
+            if daa < c.maturity_daa {
+                continue;
+            }
+        }
+        let backing = &supplied.next().ok_or_else(missing)?.0;
+        let (original, bundle, pin) = backing.anchor().reopen(parent, h.assignment)?;
+        check_due_case_origin((block, root, &pin), (backing.parent(), backing.parent_state_root(), backing.pin()))?;
+        check_positive_certification_result_links_v2(&h, &bundle.result, &bundle.case).map_err(refuse)?;
+        if &original != backing.assignment() {
+            return Err(refuse("preloaded Case belongs to another Assignment"));
+        }
+    }
+    if supplied.next().is_some() {
+        return Err(refuse("duplicate or unscheduled Case archive"));
+    }
+    Ok(())
+}
+
 fn load_due_case(
     input: &mut PositiveCaseReplayInputV2<'_>,
     parent: &PalwChainStateV2,
@@ -2905,6 +2942,11 @@ impl TransitionBuilder<'_> {
             return Err(refuse("due Positive Cases exceed native live capacity"));
         }
         let due = route.ready_positive_certification_subjects_v2(ctx.daa_score);
+        // Candidate preparation appends mature decisions in this same
+        // selected queue order, after the undrawn subjects. Consume the
+        // list monotonically, including skipped and already decided cases.
+        let extras = self.extras;
+        let mut prepared = extras.positive_decision_histories.iter();
         let remaining = closing::replay_due_prefix(due, input.live_case_cap, input.live_case_cap, |subject| {
             let subject = Digest(subject.as_bytes());
             let Some((case, result)) =
@@ -2912,18 +2954,40 @@ impl TransitionBuilder<'_> {
             else {
                 return Ok(false);
             };
-            let Some((id, before)) = parent.assigned_case_journal_pin_v2(case, Some(result))? else {
-                return Err(missing());
+            let loaded;
+            let preloaded = !extras.positive_decision_histories.is_empty();
+            let backing = if preloaded {
+                prepared.find(|item| item.0.pin().case == case).ok_or_else(missing)?.0.as_ref()
+            } else {
+                loaded = (input.load)(case, result)?;
+                let NativeAssignedCaseBackingV2::Committed(b) = &loaded else { return Err(missing()) };
+                let before = b.anchor().predecessor(parent)?;
+                check_due_case_origin(
+                    (parent.last_point().ok_or_else(missing)?.block, *parent_root.get_or_insert_with(|| parent.state_root()), &before),
+                    (b.parent(), b.parent_state_root(), b.pin()),
+                )?;
+                if before.case != case || &assignment(parent, b.assignment().id())? != b.assignment() {
+                    return Err(missing());
+                }
+                b
             };
-            let original = assignment(parent, id)?;
-            let (current, bundle, pin) = rooted_bundle(&self.state, id)?;
-            if pin != before || current != original {
-                // A change in this fold must first acquire its own selected archive.
+            let id = backing.assignment().id();
+            if input.selected_parent != backing.parent() || backing.pin().result != result {
+                return Err(missing());
+            }
+            let Some((current, bundle, _)) = backing.anchor().reopen_if_current(&self.state, id)? else {
+                return Ok(false);
+            };
+            if &current != backing.assignment() {
                 return Ok(false);
             }
-            let backing = load_due_case(&mut input, parent, &mut parent_root, &original, &before)?;
-            let machine = replay_assigned_court_history_v2(&self.state, &backing, &bundle)?;
-            let session = machine.certification_session(&self.state, ctx, &backing)?;
+            // A kernel tick with this same head and a live mature C slot
+            // must already have decided it. Never run two paid replays.
+            if preloaded && extras.kernel_route.is_some() {
+                return Err(refuse("same mature P decision remained live after its kernel tick"));
+            }
+            let machine = replay_assigned_court_history_v2(&self.state, backing, &bundle)?;
+            let session = machine.certification_session(&self.state, ctx, backing)?;
             self.advance_positive_certification_session_v2(ctx, &session)?;
             Ok(true)
         })?;
@@ -2937,10 +3001,9 @@ impl TransitionBuilder<'_> {
         ctx: &PalwBlockContextV2,
         backing: &NativeCommittedAssignedCaseV2,
     ) -> Result<(), PalwStateV2Error> {
-        let (_, bundle, pin) = rooted_bundle(&self.state, backing.assignment().id())?;
-        if &pin != backing.pin() {
+        let Some((_, bundle, _)) = backing.anchor().reopen_if_current(&self.state, backing.assignment().id())? else {
             return Ok(());
-        }
+        };
         let subject = misaka_palw_positive_contract::native::certification_subject(&bundle.result.result);
         self.draw_from_committed_positive_case_v2(ctx, subject, backing)?;
         self.decide_replayed_positive_certification_v2(ctx, backing)
@@ -2951,16 +3014,21 @@ impl TransitionBuilder<'_> {
         ctx: &PalwBlockContextV2,
         backing: &NativeCommittedAssignedCaseV2,
     ) -> Result<(), PalwStateV2Error> {
-        use crate::palw_positive_certification_v2::ready_positive_certification_case_v2;
+        use crate::palw_positive_certification_v2::{
+            check_positive_certification_result_links_v2, live_positive_certification_header_v2,
+        };
         use misaka_palw_positive_contract::native::certification_subject;
 
-        let (_, bundle, pin) = rooted_bundle(&self.state, backing.assignment().id())?;
-        if &pin != backing.pin() {
+        let Some((_, bundle, _)) = backing.anchor().reopen_if_current(&self.state, backing.assignment().id())? else {
             // A newer Case event in this block needs its own accepted archive.
             return Ok(());
-        }
+        };
         let subject = certification_subject(&bundle.result.result);
-        if ready_positive_certification_case_v2(&self.state, subject, ctx.daa_score)? != Some((pin.case, pin.result)) {
+        let Some(h) = live_positive_certification_header_v2(&self.state, subject, true)? else {
+            return Ok(());
+        };
+        check_positive_certification_result_links_v2(&h, &bundle.result, &bundle.case).map_err(refuse)?;
+        if ctx.daa_score < bundle.case.maturity_daa {
             return Ok(());
         }
         let machine = replay_assigned_court_history_v2(&self.state, backing, &bundle)?;
@@ -3022,11 +3090,7 @@ impl TransitionBuilder<'_> {
         if backing.parent() != action.selected_parent() || case != pin.case || expected_result.is_some_and(|id| id != pin.result) {
             return Err(refuse("Case follow-up differs from its selected-parent archive subject"));
         }
-        let (_, bundle, current) = if action.transaction().payload.get(7) == Some(&12) {
-            backing.anchor().reopen(&self.state, assignment)?
-        } else {
-            rooted_bundle(&self.state, assignment)?
-        };
+        let (_, bundle, current) = backing.anchor().reopen(&self.state, assignment)?;
         if current != pin {
             // A preceding operation in this block can advance the head. Its
             // unpublished material must be replayed before this operation.
@@ -3114,7 +3178,7 @@ impl TransitionBuilder<'_> {
             (key, response.as_ref()),
             work_before,
         )?;
-        let replayed = machine.advance(&self.state, (&current_assignment, material, *backing.pin()), origin, body)?;
+        let replayed = machine.advance(&self.state, (&current_assignment, material, *backing.pin()), origin, body, None)?;
         if let Some(lease) = machine.candidate_lease.as_ref() {
             lease.materialized_v1();
         }
@@ -3279,9 +3343,9 @@ impl TransitionBuilder<'_> {
         let checkpoint = self.try_checkpoint()?;
         let result = (|| {
             let session = machine.certification_session(&self.state, ctx, backing)?;
-            self.attest_positive_certification_v2(ctx, &signer, attestation, signature, action.origin(), &session)?;
+            let appended = self.attest_positive_certification_v2(ctx, &signer, attestation, signature, action.origin(), &session)?;
             let session = machine.certification_session(&self.state, ctx, backing)?;
-            self.advance_positive_certification_session_v2(ctx, &session)
+            self.advance_appended_certification_v2(ctx, &session, appended)
         })();
         if result.is_err() {
             self.restore(checkpoint);
@@ -3408,10 +3472,13 @@ mod tests {
         head.head.0[0] ^= 1;
         put(&mut state, NativeRowBody::JournalHead(head));
         assert!(anchor.reopen(&state, id).is_err());
+        assert!(anchor.reopen_if_current(&state, id).unwrap().is_none());
         put(&mut state, NativeRowBody::JournalHead(anchor.pin().head));
+        assert!(anchor.reopen_if_current(&state, id).unwrap().is_some());
         let mut wrong = funding.clone();
         wrong.payer_signature[0] ^= 1;
         put(&mut state, NativeRowBody::Funding(wrong));
+        assert!(anchor.reopen_if_current(&state, id).is_err());
         assert!(anchor.reopen(&state, id).is_err());
         put(&mut state, NativeRowBody::Funding(funding));
         assert!(anchor.reopen(&state, id).is_ok());

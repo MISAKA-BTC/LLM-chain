@@ -87,12 +87,16 @@ impl NativeAcceptedCaseCarriageV2 {
     }
 }
 pub struct NativeCommittedCaseRecordV2 {
+    witness: crate::palw_positive_contract_v2::RetainedWitnessSignature,
     raw: Vec<u8>,
     carriage: NativeAcceptedCaseCarriageV2,
 }
 impl NativeCommittedCaseRecordV2 {
+    pub(super) fn witness_signature(&self) -> &crate::palw_positive_contract_v2::RetainedWitnessSignature {
+        &self.witness
+    }
     pub fn from_native_history_v2(raw: Vec<u8>, carriage: NativeAcceptedCaseCarriageV2) -> Self {
-        Self { raw, carriage }
+        Self { raw, carriage, witness: Default::default() }
     }
     pub fn raw(&self) -> &[u8] {
         &self.raw
@@ -251,7 +255,7 @@ impl NativeHeapV1 for NativeAcceptedCaseCarriageV2 {
 }
 impl NativeHeapV1 for NativeCommittedCaseRecordV2 {
     fn native_heap_v1(&self, path: &str) -> NativeCoverageV1 {
-        let Self { raw, carriage } = self;
+        let Self { raw, carriage, witness: _ } = self;
         raw.native_heap_v1(path).add::<Self>(carriage.native_heap_v1(path), path)
     }
 }

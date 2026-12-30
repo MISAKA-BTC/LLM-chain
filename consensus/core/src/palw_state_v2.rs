@@ -16501,6 +16501,7 @@ fn apply_palw_transition_v7_inner(
     )?;
     // 3″. G14 lane D: the kernel route's closing step — demand deadlines, windows, Final, liability release, and the settlements
     //     they decide — after every object of the block. A no-op for a route with no claim and no demand (and on every network).
+    positive_assignment_case::check_prepared_cases_v2(parent, ctx.daa_score, &extras.positive_decision_histories)?;
     palw_kernel_route_fold_v1::tick_kernel_route_v1(&mut builder, ctx)?;
     builder.decide_due_positive_certification_failures_v2(ctx)?;
     if let Some(mut input) = positive_replays {

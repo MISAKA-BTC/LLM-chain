@@ -32,13 +32,30 @@ use misaka_palw_positive_contract::{
 mod case;
 mod draw;
 
+#[derive(Clone, Copy)]
+enum Carrier<'a> {
+    Transaction(&'a Transaction),
+    Scheduled(u8),
+}
+impl Carrier<'_> {
+    fn refuse(self) -> RuleError {
+        match self {
+            Self::Transaction(tx) => RuleError::TxInIsolationValidationFailed(tx.id(), TxRuleError::AuthorizationResourceLimit),
+            Self::Scheduled(algo_id) => {
+                RuleError::BadPalwCarriageAdmission { algo_id, reason: "Assignment system operation exceeds AUTH_LIMITS_V1".into() }
+            }
+        }
+    }
+}
+
 struct Quote<'a> {
     processor: &'a VirtualStateProcessor,
     state: &'a PalwChainStateV2,
-    tx: &'a Transaction,
+    carrier: Carrier<'a>,
     daa: u64,
     direct: Usage,
     extra: Usage,
+    append: Option<misaka_palw_positive_contract::identity::CaseId>,
 }
 
 fn add(direct: Usage, current: Usage, cost: Usage, times: u64) -> Option<Usage> {
@@ -156,7 +173,7 @@ fn poster_reads(direct: Usage, used: Usage, live: bool, walks: u64) -> Option<Us
 
 impl Quote<'_> {
     fn refuse(&self) -> RuleError {
-        RuleError::TxInIsolationValidationFailed(self.tx.id(), TxRuleError::AuthorizationResourceLimit)
+        self.carrier.refuse()
     }
 
     fn charge(&mut self, price: Usage, count: u64) -> Result<(), RuleError> {
@@ -246,8 +263,9 @@ impl Quote<'_> {
         Ok(())
     }
 
-    fn output(&self, index: u32) -> NativeOutpoint {
-        NativeOutpoint { transaction: NativeHash64(self.tx.id().as_bytes()), index }
+    fn output(&self, index: u32) -> Result<NativeOutpoint, RuleError> {
+        let Carrier::Transaction(tx) = self.carrier else { return Err(self.refuse()) };
+        Ok(NativeOutpoint { transaction: NativeHash64(tx.id().as_bytes()), index })
     }
 
     fn retry(&mut self, body: FundingRelayRegistrationBodyV2) -> Result<(), RuleError> {
@@ -316,13 +334,15 @@ impl Quote<'_> {
             // Both walks verify the current reservation before the
             // successor below can be read or bound.
             self.extra = poster_reads(self.direct, self.extra, f.current_outpoint.is_some(), 2).ok_or_else(|| self.refuse())?;
-            let funding = self.output(1);
+            let funding = self.output(1)?;
             let purpose = Purpose::PosterA;
             // Unused refunds return worker and surplus. Only retained
             // fees/capital need a successor in prepare_worker_payment_v2.
             if f.fee.remaining != 0 || f.capital.remaining != 0 {
                 self.relay(purpose, funding, 2, 1)?;
-            } else if let Some(output) = self.tx.outputs.get(1) {
+            } else if let Carrier::Transaction(tx) = self.carrier
+                && let Some(output) = tx.outputs.get(1)
+            {
                 // With no continued balance this may be change. Account
                 // for an optional matching probe in the native context,
                 // without requiring or binding an unrelated registration.
@@ -347,19 +367,19 @@ impl Quote<'_> {
         Ok(())
     }
 
-    fn price(&mut self, raw: &[u8], active_relay: bool) -> Result<(), RuleError> {
+    fn price(&mut self, raw: &[u8], active_relay: bool, meter: &AuthBlock) -> Result<(), RuleError> {
         // native_static has already checked every variable-length field.
         // Decode only the fixed fields required to locate selected rows.
         let kind = *raw.get(4).ok_or_else(|| self.refuse())?;
         match kind {
-            1..=7 => return self.case(kind, raw),
+            1..=7 => return self.case(kind, raw, meter),
             8 => {
                 self.ml(3)?; // admission and installation each check all three
                 if active_relay {
                     let b: AssignmentAdmissionBundleV2 =
                         borsh::from_slice(raw.get(5..5 + ASSIGNMENT_BUNDLE_BYTES_V2 as usize).ok_or_else(|| self.refuse())?)
                             .map_err(|_| self.refuse())?;
-                    self.relay(Purpose::PosterA, self.output(b.funding.funding_output_index), 1, 2)?;
+                    self.relay(Purpose::PosterA, self.output(b.funding.funding_output_index)?, 1, 2)?;
                 }
                 return Ok(());
             }
@@ -368,7 +388,7 @@ impl Quote<'_> {
                     FundingRelayRegistrationBodyV2::decode(raw, FUNDING_RELAY_MAX_BODY_BYTES_V2 as u64).map_err(|_| self.refuse())?;
                 return self.retry(body);
             }
-            12 if raw.get(69) == Some(&1) => return self.case(kind, raw),
+            12 if raw.get(69) == Some(&1) => return self.case(kind, raw, meter),
             9..=13 => {}
             _ => return Err(self.refuse()),
         }
@@ -388,7 +408,7 @@ impl Quote<'_> {
                 if relay {
                     let b: AssignedResultPayloadV2 =
                         borsh::from_slice(raw.get(69..).ok_or_else(|| self.refuse())?).map_err(|_| self.refuse())?;
-                    self.relay(Purpose::CaseC, self.output(b.consent.funding_output_index), 1, 1)?;
+                    self.relay(Purpose::CaseC, self.output(b.consent.funding_output_index)?, 1, 1)?;
                 }
             }
             10 | 11 | 13 => {
@@ -397,7 +417,7 @@ impl Quote<'_> {
                     let end = raw.len().checked_sub(SIGNATURE_BYTES).ok_or_else(|| self.refuse())?;
                     let j: AssignmentProverJoinV2 =
                         borsh::from_slice(raw.get(5..end).ok_or_else(|| self.refuse())?).map_err(|_| self.refuse())?;
-                    self.relay(Purpose::ProverJoin, self.output(j.funding_output_index), 1, 1)?;
+                    self.relay(Purpose::ProverJoin, self.output(j.funding_output_index)?, 1, 1)?;
                 }
             }
             _ => return Err(self.refuse()),
@@ -441,7 +461,8 @@ impl VirtualStateProcessor {
             return Err(unavailable());
         }
         let direct = native_static(tx).map_err(|_| refuse())?;
-        let quote = Quote { processor: self, state, tx, daa, direct, extra: Usage::default() };
+        let quote =
+            Quote { processor: self, state, carrier: Carrier::Transaction(tx), daa, direct, extra: Usage::default(), append: None };
         let inputs = quote.archived_input_cost(at, policy.maximum_archive_work)?;
         let extra = manifest_extra(direct, preparation, inputs).ok_or_else(refuse)?;
         meter.reserve(extra, Declaration::default()).and_then(|e| e.finish()).map(drop).map_err(|_| refuse())
@@ -478,9 +499,17 @@ impl VirtualStateProcessor {
             .ok_or_else(refuse)?;
         let _scratch =
             reserve_native_requests_v1(scratch).map_err(RuleError::LocalNativeCapacityUnavailable)?.ok_or_else(unavailable)?;
-        let mut quote = Quote { processor: self, state: state.ok_or_else(unavailable)?, tx, daa, direct, extra: Usage::default() };
-        quote.price(raw, params.palw_positive_funding_relay_v2_at(daa).is_some())?;
-        meter.reserve(quote.extra, Declaration::default()).and_then(|e| e.finish()).map(drop).map_err(|_| refuse())
+        let mut quote = Quote {
+            processor: self,
+            state: state.ok_or_else(unavailable)?,
+            carrier: Carrier::Transaction(tx),
+            daa,
+            direct,
+            extra: Usage::default(),
+            append: None,
+        };
+        quote.price(raw, params.palw_positive_funding_relay_v2_at(daa).is_some(), meter)?;
+        meter.reserve_assignment_extra_v2(quote.extra, quote.append).map_err(|_| refuse())
     }
 }
 
@@ -544,20 +573,20 @@ mod tests {
     #[test]
     fn consumed_assignment_return_counts_both_walks_and_their_full_archived_inputs() {
         let ml = Scheme::MlDsa87.cost();
-        let shared = case::payment_usage(ml, false, ml, ml).unwrap();
+        let shared = case::initial_usage(ml, false, ml, ml).unwrap();
         // Parent, three roles, both Result journals, Open, Expire,
         // ordinary validation and independent Full capture.
         let expiry = add(ml, shared, ml, 1).unwrap();
         assert_eq!(ml.add_checked(expiry).unwrap(), ml.times(11).unwrap());
         assert!(add(ml, expiry, ml, 7).is_some());
         assert!(add(ml, expiry, ml, 8).is_none());
-        let relay = case::payment_usage(ml, true, ml, ml).unwrap();
+        let relay = case::initial_usage(ml, true, ml, ml).unwrap();
         let both = poster_reads(ml, relay, true, 1).unwrap();
         let expired = add(ml, both, ml, 1).unwrap();
         assert_eq!(ml.add_checked(expired).unwrap(), ml.times(15).unwrap());
         assert!(add(ml, expired, ml, 3).is_some());
         assert!(add(ml, expired, ml, 4).is_none());
-        assert!(case::payment_usage(ml, false, ml, ml.times(6).unwrap()).is_none());
+        assert!(case::initial_usage(ml, false, ml, ml.times(6).unwrap()).is_none());
     }
 
     #[test]

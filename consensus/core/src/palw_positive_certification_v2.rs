@@ -95,7 +95,7 @@ pub fn undrawn_positive_certification_case_v2(
     Ok(live_positive_certification_header_v2(state, subject, false)?.map(|header| (header.case, header.result)))
 }
 
-fn live_positive_certification_header_v2(
+pub(crate) fn live_positive_certification_header_v2(
     state: &PalwChainStateV2,
     subject: Digest,
     needs_finish: bool,
