@@ -1,6 +1,7 @@
 //! Own-node operator read for one accepted request and unit. Call again
 //! after every new tip or import. Never use a report as payment authority.
 use kaspa_consensus_core::Hash64;
+pub use kaspa_consensus_core::palw_positive_source_read_v2::{SourceScopeKindV2, SourceScopeV2};
 pub use kaspa_rpc_core::positive_source::{
     Charge, ClosureHold, Hold, NextObservation, NextQuery, Observation, Query, Receipt, Selected,
 };
@@ -104,5 +105,5 @@ async fn selected_fee_coin(
 mod candidate;
 pub use candidate::{
     CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration, CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2, PaymentCandidate,
-    check_selected_case_payment, selected_source_candidate,
+    check_selected_case_payment, selected_scoped_source_candidate, selected_source_candidate, selected_source_scope,
 };

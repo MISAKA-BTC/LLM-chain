@@ -210,39 +210,44 @@ async fn accepted_carrier<T>(
     }
 }
 
-/// Return no candidate for a reservation or a previously settled unit.
-/// Missing/pruned evidence and selection changes are explicit holds.
-/// Without GC2, cross-checked own-node observations are the only source
-/// of ordinal information. The sorted ID root establishes membership only.
-pub async fn selected_source_candidate(
-    client: &(impl RpcApi + ?Sized),
-    params: &Params,
-    report: &Observation,
-) -> io::Result<Option<PaymentCandidate>> {
-    let Ok(s) = report.status else { return Ok(None) };
-    let Charge::Unpaid { duty, response: r } = s.charge else { return Ok(None) };
-    let b = s.basis.ok_or_else(held)?;
-    let amount = s.accounting()?.unit;
-    let debit = s.current.ok_or_else(held)?;
-    let continuation = b.current_locked.checked_sub(amount).filter(|&v| v != 0).ok_or_else(held)?;
-    if amount == 0 || amount > s.unpaid || amount > s.fee_remaining {
+struct Delivery {
+    scope: SourceScopeV2,
+    carrier: Hash64,
+    ordered_carrier_index: Option<u32>,
+    payload: Vec<u8>,
+}
+
+fn match_duty(case: Hash64, response: &Transaction, original: Hash64) -> io::Result<()> {
+    if PositiveSourcePaymentV2::source_response_duty_v2(case, response) != Some(original) {
         return Err(held());
     }
+    Ok(())
+}
+
+fn receipts(charge: Charge) -> io::Result<(Receipt, Receipt)> {
+    match charge {
+        Charge::Unpaid { duty, response } | Charge::Paid { duty, response, .. } => Ok((duty, response)),
+        Charge::Reserved => Err(held()),
+    }
+}
+
+async fn selected_delivery(client: &(impl RpcApi + ?Sized), params: &Params, report: &Observation) -> io::Result<Delivery> {
     if params.genesis.hash != report.genesis {
         return Err(held());
     }
+    let s = report.status.as_ref().map_err(|_| held())?;
+    let (duty, r) = receipts(s.charge)?;
+    let b = s.basis.as_ref().ok_or_else(held)?;
     // The receipt identifies its actual signed op3. A different request
     // covering the same unit can observe this debt but cannot replace it.
     let duty_position = Position::source(duty)?;
-    let (_, _, original) = accepted_carrier(client, params, report, &s, &duty_position, |_, tx| {
-        PositiveSourcePaymentV2::source_duty_for_unit_v2(s.case, tx, report.query.unit, b.catalog.units).ok_or_else(held)
+    let (_, _, (original, scope)) = accepted_carrier(client, params, report, s, &duty_position, |_, tx| {
+        PositiveSourcePaymentV2::source_scope_for_unit_v2(s.case, tx, report.query.unit, b.catalog.units).ok_or_else(held)
     })
     .await?;
     let position = Position::source(r)?;
-    let (carrier, ordered_carrier_index, payload) = accepted_carrier(client, params, report, &s, &position, |carrier, tx| {
-        if PositiveSourcePaymentV2::source_response_duty_v2(s.case, tx) != Some(original) {
-            return Err(held());
-        }
+    let (carrier, ordered_carrier_index, payload) = accepted_carrier(client, params, report, s, &position, |carrier, tx| {
+        match_duty(s.case, tx, original)?;
         PositiveSourcePaymentV2::source_payment_payload_v2(
             s.assignment,
             s.case,
@@ -257,7 +262,53 @@ pub async fn selected_source_candidate(
     if selected_source_accounting(client, report.genesis, report.query).await? != *report {
         return Err(held());
     }
-    Ok(Some(PaymentCandidate {
+    Ok(Delivery { scope, carrier, ordered_carrier_index, payload })
+}
+
+/// Resolve the local unit's kind and source from the duty actually cited by
+/// the first response, including when the unit has since been paid. This
+/// requires the accounting view and the original carriers. It does not
+/// establish the debit or authorize payment. Recheck on selection changes.
+pub async fn selected_source_scope(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    report: &Observation,
+) -> io::Result<SourceScopeV2> {
+    let s = report.status.as_ref().map_err(|_| held())?;
+    s.accounting()?;
+    Ok(selected_delivery(client, params, report).await?.scope)
+}
+
+/// Return no candidate for a reservation or a previously settled unit.
+/// Missing/pruned evidence and selection changes are explicit holds.
+/// Without GC2, cross-checked own-node observations are the only source
+/// of ordinal information. The sorted ID root establishes membership only.
+pub async fn selected_source_candidate(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    report: &Observation,
+) -> io::Result<Option<PaymentCandidate>> {
+    Ok(selected_scoped_source_candidate(client, params, report).await?.map(|(candidate, _)| candidate))
+}
+
+/// Resolve both values in a single pass over the same accepted op3/op4.
+/// The unit ordinal is local to the returned scope.
+pub async fn selected_scoped_source_candidate(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    report: &Observation,
+) -> io::Result<Option<(PaymentCandidate, SourceScopeV2)>> {
+    let Ok(s) = report.status.as_ref() else { return Ok(None) };
+    let Charge::Unpaid { .. } = s.charge else { return Ok(None) };
+    let b = s.basis.as_ref().ok_or_else(held)?;
+    let amount = s.accounting()?.unit;
+    let debit = s.current.ok_or_else(held)?;
+    let continuation = b.current_locked.checked_sub(amount).filter(|&v| v != 0).ok_or_else(held)?;
+    if amount == 0 || amount > s.unpaid || amount > s.fee_remaining {
+        return Err(held());
+    }
+    let Delivery { scope, carrier, ordered_carrier_index, payload } = selected_delivery(client, params, report).await?;
+    let candidate = PaymentCandidate {
         carrier,
         ordered_carrier_index,
         debit,
@@ -266,12 +317,90 @@ pub async fn selected_source_candidate(
         amount,
         continuation,
         payload,
-    }))
+    };
+    Ok(Some((candidate, scope)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_scope_preserves_the_first_delivery_after_the_debit_and_excludes_reservations() {
+        let h = Hash64::from_u64_word;
+        let receipt = |i| Receipt {
+            digest: h(i),
+            accepting_block: h(5),
+            transaction: h(i),
+            accepted_daa: 9,
+            accepted_blue_score: 11,
+            tx_ordinal: i as u32,
+            event_ordinal: 0,
+        };
+        let (duty, response) = (receipt(1), receipt(2));
+        let paid = Charge::Paid {
+            duty,
+            response,
+            settlement: receipt(3),
+            debit: TransactionOutpoint::new(h(4), 0),
+            output: TransactionOutpoint::new(h(3), 0),
+        };
+        assert_eq!(receipts(paid).unwrap(), (duty, response));
+        assert_eq!(receipts(Charge::Unpaid { duty, response }).unwrap(), (duty, response));
+        assert!(receipts(Charge::Reserved).is_err());
+    }
+
+    #[test]
+    fn source_scope_separates_equal_ordinals_and_matches_the_literal_response_request() {
+        use kaspa_consensus_core::palw_positive_court_v2::coordinator::native_body::{
+            PositiveNativeBodyV2, PositiveNativeOperationV2,
+        };
+        use misaka_palw_positive_contract::{
+            identity::{CaseId, Digest, PrincipalId, SIGNATURE_BYTES},
+            messages::{SourceKind, SourceRequest},
+        };
+        let h = Hash64::from_u64_word;
+        let case = CaseId(Digest(h(1).as_bytes()));
+        let request = SourceRequest {
+            version: 2,
+            revision: 1,
+            case,
+            contract: Digest(h(2).as_bytes()),
+            source: Digest(h(3).as_bytes()),
+            kind: SourceKind::Input,
+            first: 1,
+            end: 4,
+        };
+        // Literal carrier framing only. The fixture supplies no authority.
+        let tx = |operation| {
+            let mut raw = vec![1, 0, 176];
+            borsh::to_writer(&mut raw, &PositiveNativeBodyV2 { version: 2, revision: 1, operation }).unwrap();
+            Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, raw)
+        };
+        let read = |request| {
+            let duty = tx(PositiveNativeOperationV2::SourceRequest {
+                request,
+                requester: PrincipalId(Digest(h(4).as_bytes())),
+                signature: [1; SIGNATURE_BYTES],
+            });
+            PositiveSourcePaymentV2::source_scope_for_unit_v2(h(1), &duty, 2, 8).unwrap()
+        };
+        let response = tx(PositiveNativeOperationV2::SourceResponse { case, request: request.id(), response: vec![1; 12] });
+        let (original, scope) = read(request);
+        assert_eq!(scope.kind, SourceScopeKindV2::Input);
+        assert_eq!(scope.source, h(3));
+        match_duty(h(1), &response, original).unwrap();
+        let (overlap, same) = read(SourceRequest { first: 2, ..request });
+        assert_eq!(scope, same);
+        assert!(match_duty(h(1), &response, overlap).is_err());
+        let (other, inventory) = read(SourceRequest { kind: SourceKind::ArtifactInventory, ..request });
+        assert_eq!(inventory.kind, SourceScopeKindV2::ArtifactInventory);
+        assert_ne!(scope, inventory);
+        assert!(match_duty(h(1), &response, other).is_err());
+        let (different, other_source) = read(SourceRequest { source: Digest(h(5).as_bytes()), ..request });
+        assert_ne!(scope, other_source);
+        assert!(match_duty(h(1), &response, different).is_err());
+    }
+
     #[test]
     fn source_candidate_fixes_the_live_continuation_and_uses_only_external_fee_change() {
         let h = Hash64::from_u64_word;
