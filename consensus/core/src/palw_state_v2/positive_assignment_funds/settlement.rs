@@ -6,6 +6,7 @@ pub(in crate::palw_state_v2) mod archive;
 mod handover;
 pub(in crate::palw_state_v2) use handover::check_join_material;
 mod open;
+use crate::palw_positive_assignment_funds_v2::AssignmentFundingProjectionV2;
 pub(super) mod personal;
 mod poster;
 pub(in crate::palw_state_v2) mod receipts;
@@ -85,6 +86,33 @@ pub(super) fn advances<const N: usize>(
         consumed |= old.remaining > new.remaining;
     }
     consumed
+}
+
+impl AssignmentFundingProjectionV2 {
+    // The writer installs these exact reserves at Open. An untouched coin
+    // alone would also admit a reduced liability floor or invented service.
+    fn at_open(row: &AssignmentFundingRow) -> bool {
+        row.last_settlement.is_none()
+            && row.current_outpoint == Some(row.original_outpoint)
+            && row.worker_reserve == row.worker.initial
+            && row.liability_floor == row.capital.initial
+            && row.earned_service_due == 0
+    }
+
+    /// Compare an r1 pre-debit image (or the selected tip) with the last
+    /// actual A write. A personal J never advances the poster's balance.
+    /// The selected source has already been checked against the signed Open.
+    pub fn matches_poster_history_v2(
+        selected: &AssignmentFundingRow,
+        row: &AssignmentFundingRow,
+        prior: Option<(AcceptedMaterial, Self)>,
+    ) -> bool {
+        super::super::positive_assignment::inventory::same_poster_source_v2(selected, row)
+            && match prior {
+                None => Self::at_open(row),
+                Some((event, image)) => row.last_settlement == Some(event) && Self::from(row) == image,
+            }
+    }
 }
 
 /// Identify the control which created the selected A output. Validate

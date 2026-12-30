@@ -2311,6 +2311,21 @@ pub struct AssignmentFundingProjectionV2 {
     pub current_outpoint: Option<NativeOutpoint>,
 }
 
+impl From<&AssignmentFundingRow> for AssignmentFundingProjectionV2 {
+    fn from(row: &AssignmentFundingRow) -> Self {
+        Self {
+            worker: row.worker,
+            fee: row.fee,
+            capital: row.capital,
+            surplus: row.surplus,
+            worker_reserve: row.worker_reserve,
+            earned_service_due: row.earned_service_due,
+            liability_floor: row.liability_floor,
+            current_outpoint: row.current_outpoint,
+        }
+    }
+}
+
 /// Identical reserve transitions for the tentative spend and the selected
 /// journal. A service claim is discharged only by a payment, never by
 /// refunding or burning its backing. Later service can increase a floor.

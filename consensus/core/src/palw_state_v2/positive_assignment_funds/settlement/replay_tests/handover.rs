@@ -1975,6 +1975,10 @@ fn personal_service_replay(wrong_recipient: bool) {
         return;
     }
     archived(&delta, &tx).unwrap();
+    assert_eq!(
+        boundary.archived_assignment_projection_v2((&prefix, &tip), &delta, (frame, Some(open)), &tx, &populated, None).unwrap(),
+        None
+    );
     check_next_service(aux, new_head, next.funding_outpoint, row, marker);
     assert_eq!(archive::join_step(states, payment, &frame, &after).unwrap(), f);
     assert!(archive::join_step((&tip, &tip, &tip), payment, &frame, &after).is_err());

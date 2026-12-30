@@ -623,13 +623,27 @@ impl AssignmentControlBoundaryV2 {
     /// the retained delta nor its R2 authorizes a new carrier.
     pub fn check_archived_assignment_debit_v2(
         &self,
+        states: (&PalwChainStateV2, &PalwChainStateV2),
+        delta: &PalwStateDeltaV2,
+        control: (AssignmentJournalFrameRow, Option<AssignmentRelayOpenV2>),
+        tx: &Transaction,
+        populated: &[crate::tx::UtxoEntry],
+        result_prefix: Option<&PalwChainStateV2>,
+    ) -> Result<(), PalwStateV2Error> {
+        self.archived_assignment_projection_v2(states, delta, control, tx, populated, result_prefix).map(|_| ())
+    }
+
+    /// Keep only the monetary fields of the verified post-image. The
+    /// accepted delta and its signatures can then be released as usual.
+    pub fn archived_assignment_projection_v2(
+        &self,
         (prefix, selected): (&PalwChainStateV2, &PalwChainStateV2),
         delta: &PalwStateDeltaV2,
         (frame, open): (AssignmentJournalFrameRow, Option<AssignmentRelayOpenV2>),
         tx: &Transaction,
         populated: &[crate::tx::UtxoEntry],
         result_prefix: Option<&PalwChainStateV2>,
-    ) -> Result<(), PalwStateV2Error> {
+    ) -> Result<Option<AssignmentFundingProjectionV2>, PalwStateV2Error> {
         self.check_populated_data(tx, populated, self.fee).map_err(|_| mismatch())?;
         if frame.header.kind != AssignmentJournalEventKindV2::Settlement {
             return Err(mismatch());
@@ -637,7 +651,7 @@ impl AssignmentControlBoundaryV2 {
         let entries = self.financial_interval((prefix, selected), delta, frame)?;
         let [.., funding, _, _, _] = entries else { return Err(mismatch()) };
         let PalwDeltaEntryV2::KernelRouteRow { key, old: Some(old), new: Some(new), .. } = funding else { return Err(mismatch()) };
-        let (payer, current, created, amount, successor, remaining) = match (native(key, old)?, native(key, new)?) {
+        let (payer, current, created, amount, successor, remaining, poster) = match (native(key, old)?, native(key, new)?) {
             (NativeRowBody::AssignmentFunding(before), NativeRowBody::AssignmentFunding(after)) => (
                 before.authorization.refund_payload,
                 before.current_outpoint,
@@ -645,6 +659,7 @@ impl AssignmentControlBoundaryV2 {
                 before.remaining(),
                 after.current_outpoint,
                 after.remaining(),
+                Some(AssignmentFundingProjectionV2::from(&after)),
             ),
             (NativeRowBody::AssignmentProverFunding(before), NativeRowBody::AssignmentProverFunding(after)) => {
                 let [.., binding, _, _, _, _] = entries else { return Err(mismatch()) };
@@ -668,6 +683,7 @@ impl AssignmentControlBoundaryV2 {
                     before.remaining(),
                     after.current_outpoint,
                     after.remaining(),
+                    None,
                 )
             }
             _ => return Err(mismatch()),
@@ -720,7 +736,7 @@ impl AssignmentControlBoundaryV2 {
         if successor != next || remaining.map_err(|_| mismatch())? != tail.continued || tail.gross_fee != self.fee {
             return Err(mismatch());
         }
-        Ok(())
+        Ok(poster)
     }
 }
 

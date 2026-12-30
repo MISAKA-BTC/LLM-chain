@@ -22,6 +22,50 @@ fn write(old: Option<NativeRowBody>, new: NativeRowBody) -> PalwDeltaEntryV2 {
 }
 
 #[test]
+fn interleaved_poster_history_requires_the_exact_written_reserves_and_tranches() {
+    let (_, mut initial, tx, _) = journal_fixture();
+    initial.earned_service_due = 0;
+    let event = AcceptedMaterial {
+        origin: AcceptedOrigin {
+            carrier_transaction: NativeHash64(tx.id().as_bytes()),
+            accepted_tx_ordinal: initial.funding_origin.accepted_tx_ordinal + 1,
+            ..initial.funding_origin
+        },
+        digest: Digest([42; 64]),
+    };
+    let mut paid = initial.clone();
+    paid.last_settlement = Some(event);
+    paid.current_outpoint = Some(NativeOutpoint { transaction: event.origin.carrier_transaction, index: 1 });
+    paid.worker.paid = paid.worker.initial;
+    paid.worker.remaining = 0;
+    paid.worker_reserve = 0;
+    paid.validate_shape().unwrap();
+    let matches = AssignmentFundingProjectionV2::matches_poster_history_v2;
+    let last = Some((event, AssignmentFundingProjectionV2::from(&paid)));
+    assert!(matches(&paid, &initial, None));
+    assert!(matches(&paid, &paid, last));
+    assert!(!matches(&paid, &initial, last));
+    assert!(!matches(&paid, &paid, None));
+    let mut reduced = initial.clone();
+    reduced.liability_floor -= 1;
+    assert!(!matches(&paid, &reduced, None));
+    // A J payment can intervene. Neither the same event nor the same
+    // remaining coin proves the allocation or the signed funding source.
+    let mut shifted = paid.clone();
+    shifted.worker.paid -= 1;
+    shifted.worker.refunded += 1;
+    shifted.validate_shape().unwrap();
+    assert_eq!(shifted.remaining().unwrap(), paid.remaining().unwrap());
+    assert!(!matches(&paid, &shifted, last));
+    let mut stale = paid.clone();
+    stale.earned_service_due += 1;
+    assert!(!matches(&paid, &stale, last));
+    let mut foreign = paid.clone();
+    foreign.payer_signature[0] ^= 1;
+    assert!(!matches(&paid, &foreign, last));
+}
+
+#[test]
 fn later_poster_debit_preserves_every_earned_and_returned_tranche() {
     let (_, mut old, ..) = journal_fixture();
     old.surplus.refunded = 5;
@@ -355,6 +399,10 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     assert!(quote(&rolled_back, now).is_err());
     assert_eq!(quote(&closed_again, now).unwrap(), quoted);
     check(&reverted, &delta, boundary).unwrap();
+    let projected =
+        boundary.archived_assignment_projection_v2((&reverted, &replayed), &delta, (frame, None), &tx, &populated, None).unwrap();
+    assert_eq!(projected, Some(plan.new));
+    assert!(AssignmentFundingProjectionV2::matches_poster_history_v2(&after, &after, Some((frame.payload, projected.unwrap()))));
     boundary.check_archived_poster_debit_v2((&parent, &confirmed), &delta, frame, &tx, &populated, None).unwrap();
     // Recommitting a different coin creation point into the populated
     // boundary cannot make it agree with the original selected funding.

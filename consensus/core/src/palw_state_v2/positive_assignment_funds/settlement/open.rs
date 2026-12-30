@@ -69,11 +69,7 @@ fn decode(tail: &[PalwDeltaEntryV2]) -> Result<Opening, PalwStateV2Error> {
     if a.status != AssignmentStatusV2::Open
         || a.last_event != a.origin
         || !admission::matches_poster_open_v2(&a, &funds)
-        || funds.last_settlement.is_some()
-        || funds.current_outpoint != Some(funds.original_outpoint)
-        || funds.worker_reserve != funds.worker.initial
-        || funds.liability_floor != funds.capital.initial
-        || funds.earned_service_due != 0
+        || !AssignmentFundingProjectionV2::at_open(&funds)
     {
         return Err(mismatch());
     }
