@@ -89,6 +89,13 @@ impl<'a> Opening<'a> {
         if !removed.is_disjoint(&displaced) {
             return Err(invalid("conflicting originals for a shared recovery payment block"));
         }
+        // The first two children can have different coinbases, but
+        // neither can change the payable queue of their common parent.
+        if let (Some(a), Some(b)) = (self.payments.get(common), other.payments.get(common))
+            && a.drain != b.drain
+        {
+            return Err(invalid("recovery branches disagree on the first drain after their common parent"));
+        }
         if !left.same_at_join(&removed, right, &displaced) {
             return Err(invalid("independent recovery exports disagree on shared external obligations"));
         }

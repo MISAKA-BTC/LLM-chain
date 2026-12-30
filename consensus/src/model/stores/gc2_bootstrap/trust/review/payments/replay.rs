@@ -93,6 +93,13 @@ fn next_drain(rows: impl Iterator<Item = (Hash64, PalwPayoutV2)>) -> io::Result<
     Ok(prefix)
 }
 
+fn check_continuation(drain: &[(Hash64, PalwPayoutV2)], rows: impl Iterator<Item = (Hash64, PalwPayoutV2)>) -> io::Result<()> {
+    if !rows.take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).eq(drain.iter().copied()) {
+        return Err(invalid("reviewed continuation differs from the selected export queue"));
+    }
+    Ok(())
+}
+
 fn selected_parent_drain(reader: Reader<'_>, cut: Publication, parent: Hash64) -> io::Result<Vec<(Hash64, PalwPayoutV2)>> {
     reader.read_route(|native| {
         let mut visited = false;
@@ -217,6 +224,48 @@ impl<'a> Replay<'a> {
 }
 
 impl<'a> Opening<'a> {
+    // A reviewed export can end exactly at the branch point. It has
+    // no outgoing edge of its own to compare with a longer export. The
+    // latter may start at the same predecessor or at our corrected pin.
+    // Only compare its immediate child, never require it to be selected.
+    fn continuation<'b>(
+        self,
+        rows: &[Opening<'b>],
+        anchor: Hash64,
+        parent: Hash64,
+        shared: usize,
+    ) -> io::Result<Option<&'b [(Hash64, PalwPayoutV2)]>> {
+        let prefix = self.payments.get(..shared).ok_or_else(|| invalid("invalid shared payment prefix"))?;
+        let prior = self.payments.first().map_or(anchor, |edge| edge.parent);
+        if prefix.last().map_or(prior, |edge| edge.block) != parent {
+            return Err(invalid("recovery continuation starts at another parent"));
+        }
+        let after_pin = prefix.len() - anchor_boundary(prior, anchor, prefix)?;
+        let mut next = None;
+        for other in rows {
+            if other.key.record_sha256 == self.key.record_sha256 {
+                continue;
+            }
+            let index = if (other.key.old, other.key.corrected) == (self.key.old, self.key.corrected) {
+                shared
+            } else if other.key.old == self.key.corrected {
+                if other.payments.first().is_some_and(|edge| edge.parent != anchor) {
+                    return Err(invalid("successor payment history starts outside the corrected origin"));
+                }
+                after_pin
+            } else {
+                continue;
+            };
+            let Some(edge) = other.payments.get(index).filter(|edge| edge.parent == parent) else { continue };
+            if edge.drain.len() > PALW_V2_MAX_PAYOUTS_PER_BLOCK
+                || next.replace(edge.drain).is_some_and(|previous| previous != edge.drain)
+            {
+                return Err(invalid("independent recovery continuations disagree at the export"));
+            }
+        }
+        Ok(next)
+    }
+
     fn read_anchors(
         self,
         guard: &Guard,
@@ -286,6 +335,9 @@ impl<'a> Opening<'a> {
             return Err(invalid("expected a displaced recovery payment export"));
         };
         let drain = selected_parent_drain(reader, cut, *through)?;
+        if let Some(expected) = self.continuation(INDEPENDENT, target.block, *through, native.len())? {
+            check_continuation(expected, drain.iter().copied())?;
+        }
         let rows = displaced_edges(cut, publication(reader)?, guard.manifest.block, *through, self.payments, &native, &drain)?;
         // Both protected points were opened on this publication. The
         // orphaned export itself must never be passed to a live reader.
@@ -341,9 +393,13 @@ impl<'a> Opening<'a> {
         };
         guard.reviewing(Progress::ExternalPayments);
         let expected = self.corrected_external.installed(target.block, export.block, self.exported_external)?;
+        let continuation = self.continuation(INDEPENDENT, target.block, export.block, edges.len())?;
         let (export_ms, installed) = reader.read_route(|native| {
             exported.inspect(guard, native, params, cut.tip, |s| {
                 self.corrected_external.inherited(s)?;
+                if let Some(drain) = continuation {
+                    check_continuation(drain, s.pending_payouts_iter().map(|(&id, &row)| (id, row)))?;
+                }
                 expected.exact(s)
             })
         })?;
@@ -522,6 +578,75 @@ fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_r
     // The same historical export may still be required as an archive.
     assert!(replay(newer).consume(&approved, corrected.block, newer).is_ok());
     assert!(finish(&approved, newer, newer).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_export_and_successor_must_agree_on_the_selected_parents_next_drain_only() {
+    let h = Hash64::from_u64_word;
+    let empty = External { locks: &[], payouts: &[] };
+    let drain = [(h(20), PalwPayoutV2 { payload: h(21), amount: 10 })];
+    let header = Edge { parent: h(1), block: h(2), coinbase: h(12), drain: &[] };
+    let shared = Edge { parent: header.block, block: h(3), coinbase: h(13), drain: &[] };
+    let child = Edge { parent: shared.block, block: h(4), coinbase: h(14), drain: &drain };
+    let sibling = Edge { block: h(5), coinbase: h(15), ..child };
+    let tail = Edge { parent: sibling.block, block: h(6), coinbase: h(16), drain: &[] };
+    let left = [header, shared, child, Edge { parent: child.block, block: h(7), coinbase: h(17), drain: &drain }];
+    let right = [header, shared, sibling, tail];
+    let first = Opening {
+        key: Binding { old: h(30), corrected: h(31), record_sha256: "a", generation_sha256: "one", commitment: h(50) },
+        verifier: None,
+        payments: &left[..2],
+        prior_external: empty,
+        corrected_external: empty,
+        exported_external: Some((shared.block, empty)),
+    };
+    let longer = Opening {
+        key: Binding { record_sha256: "b", generation_sha256: "two", commitment: h(51), ..first.key },
+        payments: &left,
+        exported_external: Some((h(7), empty)),
+        ..first
+    };
+    let branch = Opening {
+        key: Binding { record_sha256: "c", generation_sha256: "three", commitment: h(52), ..first.key },
+        payments: &right,
+        exported_external: Some((tail.block, empty)),
+        ..first
+    };
+    let next = Opening {
+        key: Binding { old: first.key.corrected, corrected: h(32), record_sha256: "d", generation_sha256: "four", commitment: h(53) },
+        payments: &right[1..],
+        ..branch
+    };
+    longer.shared_history(branch, header.block).unwrap();
+    let rows = [first, longer, branch, next];
+    for source in [first, longer] {
+        let observed = source.continuation(&rows, header.block, shared.block, 2).unwrap().unwrap();
+        check_continuation(observed, drain.iter().copied()).unwrap();
+        assert!(check_continuation(observed, std::iter::empty()).is_err());
+        assert!(source.continuation(&rows, header.block, h(99), 2).is_err());
+    }
+    let changed = [header, shared, Edge { drain: &[], ..sibling }, tail];
+    let wrong = Opening { payments: &changed, ..branch };
+    let wrong_next = Opening { payments: &changed[1..], ..next };
+    assert!(longer.shared_history(wrong, header.block).is_err());
+    for conflict in [wrong, wrong_next] {
+        for candidates in [[longer, conflict], [conflict, longer]] {
+            assert!(first.continuation(&candidates, header.block, shared.block, 2).is_err());
+        }
+    }
+    // A missing continuation differs from an explicitly empty one.
+    assert!(first.continuation(&[first], header.block, shared.block, 2).unwrap().is_none());
+    let empty_drain = first.continuation(&[wrong_next], header.block, shared.block, 2).unwrap().unwrap();
+    assert!(check_continuation(empty_drain, drain.iter().copied()).is_err());
+    check_continuation(empty_drain, std::iter::empty()).unwrap();
+    let wrong_parent = Opening { payments: &changed, ..next };
+    assert!(first.continuation(&[wrong_parent], header.block, shared.block, 2).is_err());
+    // A sibling that already forked at the corrected pin does not
+    // prescribe any payment from the later physical export.
+    let earlier = [Edge { parent: header.block, ..sibling }, tail];
+    let fork = Opening { payments: &earlier, ..next };
+    assert!(first.continuation(&[fork], header.block, shared.block, 2).unwrap().is_none());
 }
 
 #[cfg(test)]
