@@ -67,6 +67,22 @@ impl Audit {
         Ok(())
     }
 
+    // Match the unmatched instructions to the selected checkpoint.
+    // A terminal added later does not change earlier delivery IDs.
+    // Do not pass these through observe(): their drain is unknown.
+    pub(super) fn pinned(&mut self, book: &Book) -> io::Result<()> {
+        if self.report.is_some() {
+            return Err(invalid());
+        }
+        book.visit_identified_credits(|ids, id, credit| {
+            let (current, expected, _) = self.due.remove(&(credit.source, credit.purpose)).ok_or_else(invalid)?;
+            if current.deposit != ids.deposit || ids.terminal.is_some() && ids.terminal != current.terminal || id != expected {
+                return Err(invalid());
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn take_report(&mut self, paid: u128, queued: u128) -> io::Result<Option<CourtCreditsV3>> {
         self.complete()?;
         let Some(mut r) = self.report.take() else { return Ok(None) };

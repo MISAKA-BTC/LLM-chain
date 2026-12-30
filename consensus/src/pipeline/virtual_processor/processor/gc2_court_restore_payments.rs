@@ -14,7 +14,6 @@ use std::io;
 struct Anchor {
     original: CourtPointV3,
     blue: u64,
-    funded: bool,
 }
 
 impl Anchor {
@@ -34,6 +33,7 @@ impl Anchor {
 pub(super) struct Span {
     first: Option<(u64, Hash64)>,
     anchor: Option<Anchor>,
+    funded: Option<CourtPaymentAuditV3>,
 }
 
 impl Span {
@@ -44,21 +44,18 @@ impl Span {
             }
             return Ok(false);
         }
-        self.anchor = Some(Anchor { original, blue, funded: false });
+        self.anchor = Some(Anchor { original, blue });
         Ok(true)
     }
 
     // Earlier deposits can still own a queued payment. Check every
     // retained drain, but never seed a source or a paid amount at the
     // checkpoint. A second claim on this floor must keep this setting.
-    pub(super) fn funded_boundary(&mut self, point: CourtPointV3) -> io::Result<()> {
-        let anchor = self
-            .anchor
-            .as_mut()
-            .filter(|at| at.original == point)
-            .ok_or_else(|| invalid("Court deposits lack a matching payment boundary"))?;
-        anchor.funded = true;
-        Ok(())
+    pub(super) fn funded_boundary(&mut self, point: CourtPointV3) -> io::Result<&mut CourtPaymentAuditV3> {
+        if self.anchor.is_none_or(|at| at.original != point) {
+            return Err(invalid("Court deposits lack a matching payment boundary"));
+        }
+        Ok(self.funded.get_or_insert_with(CourtPaymentAuditV3::after_funded_checkpoint))
     }
 
     pub(super) fn include(&mut self, blue: u64, block: Hash64) -> io::Result<()> {
@@ -73,7 +70,7 @@ impl Span {
     }
 
     pub(super) fn open<'a>(self, vp: &'a VirtualStateProcessor, tip: &'a NativeChainStateV1) -> Cursor<'a> {
-        Cursor { vp, tip, first: self.first, anchor: self.anchor, current: None }
+        Cursor { vp, tip, first: self.first, anchor: self.anchor, funded: self.funded, current: None }
     }
 }
 
@@ -82,6 +79,7 @@ pub(super) struct Cursor<'a> {
     tip: &'a NativeChainStateV1,
     first: Option<(u64, Hash64)>,
     anchor: Option<Anchor>,
+    funded: Option<CourtPaymentAuditV3>,
     current: Option<NativeChainStateV1>,
 }
 
@@ -143,7 +141,7 @@ impl Cursor<'_> {
             return Err(invalid("Court payment journal differs from selected child"));
         }
         let last = self.first.map(|first| reaches(first, header.blue_score, child)).transpose()?.unwrap_or(false);
-        let payout = if (self.first.is_some() || self.anchor.is_some_and(|a| a.funded))
+        let payout = if (self.first.is_some() || self.funded.is_some())
             && delta.entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. }))
         {
             let body = vp.restored_body_v1(child)?;
@@ -163,6 +161,11 @@ impl Cursor<'_> {
         let prior =
             rewind(self.tip, self.current.take(), &delta, params, parent, header.palw_state_root, |s| vp.palw_committed_root_v1(s))?;
         vp.check_falcon_edge_v1(&prior, parent, &delta)?;
+        // The same physical drain and validated delta can cover multiple
+        // claims. Never mix a partial source with the complete ledger.
+        if let Some(funded) = &mut self.funded {
+            funded.rewind(&delta.point, &delta.entries, payout)?;
+        }
         if self.first.is_some() {
             cash.rewind_reporters(self.tip, &delta, payout, params)?;
             cash.rewind(&delta.point, &delta.entries, payout)?;
@@ -180,6 +183,9 @@ impl Cursor<'_> {
             if self.first.is_some() {
                 return Err(invalid("Court payment span crosses the pinned boundary"));
             }
+            if let Some(funded) = self.funded.take() {
+                funded.finish_after_funded_checkpoint(&prior)?;
+            }
             self.anchor = None;
         }
         if self.first.is_some() || self.anchor.is_some() {
@@ -189,7 +195,7 @@ impl Cursor<'_> {
     }
 
     pub(super) fn finish(self) -> io::Result<()> {
-        if self.first.is_some() || self.anchor.is_some() {
+        if self.first.is_some() || self.anchor.is_some() || self.funded.is_some() {
             return Err(missing_history_v1("Court payment history ends before its earliest required cut"));
         }
         Ok(())
@@ -229,14 +235,14 @@ mod tests {
         assert!(span.funded_boundary(floor).is_err());
         assert!(span.anchor(floor, 19).unwrap());
         assert!(span.funded_boundary(CourtPointV3 { block: h(6), ..floor }).is_err());
-        assert!(!span.anchor.unwrap().funded);
+        assert!(span.funded.is_none());
         span.funded_boundary(floor).unwrap();
         assert!(!span.anchor(floor, 19).unwrap());
-        assert!(span.anchor.unwrap().funded);
+        assert!(span.funded.is_some());
         assert_eq!(span.first, None);
         span.include(20, h(7)).unwrap();
         assert_eq!(span.first, Some((20, h(7))));
-        assert!(span.anchor.unwrap().funded);
+        assert!(span.funded.is_some());
     }
 
     #[test]

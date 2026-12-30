@@ -8,12 +8,16 @@ use crate::{api::CourtSourcePaymentV3, palw_gc2::court_v3::upload::DISPLAYED_FIL
 mod closing;
 mod legs;
 mod missed;
+mod pinned;
 mod receipts;
 mod segments;
 mod unpublished;
 
 #[derive(Default)]
 pub struct CourtPaymentAuditV3 {
+    // A restore-only suffix always ends at the pinned post-state. It
+    // cannot finish as a complete source audit or expose payment totals.
+    pinned: bool,
     reporter: super::super::super::payment::history::Trace,
     receipts: receipts::Receipts,
     unpublished: unpublished::Claims,
@@ -102,7 +106,10 @@ impl CourtPaymentAuditV3 {
         contract: &Contract,
         failure: Option<court::FailureRecord>,
     ) -> io::Result<()> {
-        if self.unpublished.contains_key(&book.times.claim) || self.requested.is_some_and(|claim| claim != book.times.claim) {
+        if self.unpublished.contains_key(&book.times.claim)
+            || self.requested.is_some_and(|claim| claim != book.times.claim)
+            || self.pinned && (book.entries.is_empty() || failure.is_some())
+        {
             return Err(invalid());
         }
         if book.entries.is_empty() {
@@ -339,7 +346,11 @@ impl CourtPaymentAuditV3 {
                     if matches!(next.book.times.failure, Some(Failure::NotCertified | Failure::CertifiedUnsettled))
                         && previous.as_ref().is_none_or(|j| j.book.times.failure.is_none())
                     {
-                        self.check_miss(claim, block, &next.balances)?;
+                        if self.pinned {
+                            self.check_pinned_balances(claim, &next.balances)?;
+                        } else {
+                            self.check_miss(claim, block, &next.balances)?;
+                        }
                     }
                     if next.book.times.claim != claim {
                         return Err(invalid());
@@ -461,6 +472,13 @@ impl CourtPaymentAuditV3 {
     }
 
     pub fn finish(self) -> io::Result<()> {
+        if self.pinned {
+            return Err(invalid());
+        }
+        self.complete()
+    }
+
+    fn complete(self) -> io::Result<()> {
         if self.unpublished.values().any(Option::is_some) {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "missing Court history through the unpublished Original"));
         }
