@@ -16,24 +16,40 @@ fn exact(expected: &Transaction, accepted: &Transaction) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn check_saved_carrier(expected: &Transaction, accepted: &Transaction, fees: Fees, cap: u64) -> io::Result<()> {
+    if fees.gross_fee() > cap {
+        return Err(held());
+    }
+    exact(expected, accepted)
+}
+
 impl PaymentCandidate {
     /// True only for a positive vacancy response to this exact lookup.
     pub async fn vacant_registration(&self, client: &(impl RpcApi + ?Sized), report: &Observation, spend: Hash64) -> io::Result<bool> {
         let s = report.status.as_ref().map_err(|_| held())?;
         let next = TransactionOutpoint::new(spend, 1);
-        let input = selected_relay_inputs(client, report, Some(next)).await?;
-        if input.assignment.id().0.0 != s.assignment.as_bytes()
-            || input.funding.current_outpoint.map(native_assignment_outpoint_v2) != Some(self.debit)
-            || s.current != Some(self.debit)
-            || selected_source_accounting(client, report.genesis, report.query).await? != *report
-        {
+        let vacant = {
+            // Drop the large row projection before the publication recheck.
+            let input = selected_relay_inputs(client, report, Some(next)).await?;
+            if input.assignment.id().0.0 != s.assignment.as_bytes()
+                || input.case.case.0.0 != s.case.as_bytes()
+                || input.case.result.0.0 != report.query.result.as_bytes()
+                || input.funding.current_outpoint.map(native_assignment_outpoint_v2) != Some(self.debit)
+                || native_assignment_outpoint_v2(input.funding.original_outpoint) != s.original
+                || s.current != Some(self.debit)
+            {
+                return Err(held());
+            }
+            match (input.vacant, input.pending.as_ref()) {
+                (Some(p), None) if p == next => true,
+                (None, Some(pair)) if native_assignment_outpoint_v2(pair.0.terms.funding_outpoint) == next => false,
+                _ => return Err(held()),
+            }
+        };
+        if selected_source_accounting(client, report.genesis, report.query).await? != *report {
             return Err(held());
         }
-        match (input.vacant, input.pending) {
-            (Some(p), None) if p == next => Ok(true),
-            (None, Some(pair)) if native_assignment_outpoint_v2(pair.0.terms.funding_outpoint) == next => Ok(false),
-            _ => Err(held()),
-        }
+        Ok(vacant)
     }
 }
 
@@ -69,34 +85,7 @@ impl CaseRelayPlan {
         report: &Observation,
         saved: &Transaction,
     ) -> io::Result<()> {
-        self.check_selected_registration(client, params, report).await?;
-        let s = report.status.as_ref().map_err(|_| held())?;
-        let pair = selected_relay_inputs(client, report, Some(TransactionOutpoint::new(self.spend.id(), 1)))
-            .await?
-            .pending
-            .ok_or_else(held)?;
-        let origin = pair.0.origin;
-        if pair.0.terms != self.terms || saved.id().as_bytes() != origin.carrier_transaction.0 {
-            return Err(held());
-        }
-        let position = Position {
-            accepting_block: Hash64::from_bytes(origin.accepting_block.0),
-            transaction: saved.id(),
-            accepted_daa: origin.accepted_daa,
-            accepted_blue_score: origin.accepted_blue_score,
-            tx_ordinal: origin.accepted_tx_ordinal,
-        };
-        accepted_carrier(client, params, report, s, &position, |carrier, tx| {
-            if carrier.as_bytes() != origin.carrier_block.0 {
-                return Err(held());
-            }
-            exact(saved, tx)
-        })
-        .await?;
-        if selected_source_accounting(client, report.genesis, report.query).await? != *report {
-            return Err(held());
-        }
-        Ok(())
+        self.refresh_selected_registration(client, params, report, Some(saved)).await
     }
 
     pub fn payer_spend_hashes(&self) -> io::Result<[Hash64; 2]> {
@@ -194,6 +183,19 @@ mod tests {
             wrong.inputs[i].signature_script[3 + SIGNATURE_BYTES] = 0x82;
             assert!(check_partial(&tx, &wrong, key, hashes).is_err());
         }
+    }
+
+    #[test]
+    fn exact_case_resume_checks_the_recorded_gross_including_the_metadata_debit() {
+        let input = TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(8), 0), vec![1], 0, 1);
+        let tx = Transaction::new(TX_VERSION, vec![input], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![14]);
+        let fees = Fees::new(40, 0, 40, 40).unwrap().plan_registration_charge(35).unwrap();
+        assert_eq!(fees.credited_tip(), 5);
+        check_saved_carrier(&tx, &tx, fees, 40).unwrap();
+        assert!(check_saved_carrier(&tx, &tx, fees, 39).is_err());
+        let changed = tx.clone();
+        changed.set_mass(1);
+        assert!(check_saved_carrier(&tx, &changed, fees, 40).is_err());
     }
 
     #[test]

@@ -402,6 +402,19 @@ impl PaymentCandidate {
         pending: (&Authorization, &Custody, Fees),
         external_fee: (TransactionOutpoint, &UtxoEntry, u64),
     ) -> io::Result<CaseRelayPlan> {
+        self.reopen_checked_relay(client, params, report, archive, pending, external_fee, None).await
+    }
+
+    async fn reopen_checked_relay(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+        archive: &CaseRelayArchive<'_>,
+        pending: (&Authorization, &Custody, Fees),
+        external_fee: (TransactionOutpoint, &UtxoEntry, u64),
+        saved: Option<(&Transaction, u64)>,
+    ) -> io::Result<CaseRelayPlan> {
         let (auth, custody, fees) = pending;
         let origin = auth.origin;
         let s = report.status.as_ref().map_err(|_| held())?;
@@ -434,6 +447,9 @@ impl PaymentCandidate {
             tx_ordinal: origin.accepted_tx_ordinal,
         };
         accepted_carrier(client, params, report, s, &location, |carrier, tx| {
+            if let Some((expected, cap)) = saved {
+                execution::check_saved_carrier(expected, tx, fees, cap)?;
+            }
             if carrier.as_bytes() != origin.carrier_block.0 || !funding_relay_carrier_matches_v2(&body, &tx.payload) {
                 return Err(held());
             }

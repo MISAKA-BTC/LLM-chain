@@ -159,10 +159,18 @@ fn payer_window(
     })
 }
 
-enum Request {
+#[derive(Clone, Copy)]
+enum Request<'a> {
     Prepare(CaseRelayWindow),
     Automatic(u64),
     Reopen(Option<TransactionOutpoint>),
+    Exact(TransactionOutpoint, &'a Transaction, u64),
+}
+
+impl Request<'_> {
+    fn projections(self) -> u64 {
+        if matches!(self, Self::Reopen(None)) { 2 } else { 1 }
+    }
 }
 
 impl PaymentCandidate {
@@ -177,6 +185,37 @@ impl PaymentCandidate {
         metadata_cap: u64,
     ) -> io::Result<CaseRelayPlan> {
         self.selected_relay(client, params, report, Request::Automatic(metadata_cap), FeeSource::CasePayer(None, fee)).await
+    }
+
+    /// Retain a nominated payer coin while deriving the live approval window.
+    pub async fn plan_pinned_payer_relay(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+        fee: u64,
+        metadata_cap: u64,
+        point: TransactionOutpoint,
+    ) -> io::Result<CaseRelayPlan> {
+        self.selected_relay(client, params, report, Request::Automatic(metadata_cap), FeeSource::CasePayer(Some(point), fee)).await
+    }
+
+    /// The approved spend ID identifies the exact pending outpoint at the
+    /// first read. Rebuild the spend and compare the full accepted op14,
+    /// including its literal input signature, mass and historical gross fee.
+    pub async fn resume_pinned_case_registration(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+        fee: u64,
+        point: TransactionOutpoint,
+        spend: Hash64,
+        saved: &Transaction,
+        cap: u64,
+    ) -> io::Result<CaseRelayPlan> {
+        let request = Request::Exact(TransactionOutpoint::new(spend, 1), saved, cap);
+        self.selected_relay(client, params, report, request, FeeSource::CasePayer(Some(point), fee)).await
     }
 
     /// Rebuild a previously registered plan without a new time window or
@@ -235,7 +274,20 @@ impl PaymentCandidate {
         client: &(impl RpcApi + ?Sized),
         params: &Params,
         report: &Observation,
-        request: Request,
+        request: Request<'_>,
+        fee: FeeSource<'_>,
+    ) -> io::Result<CaseRelayPlan> {
+        // Keep replay scratch and the two optional row images out of the
+        // caller's future, including the CLI's nested pre-dispatch reads.
+        Box::pin(self.plan_from_projection(client, params, report, request, fee)).await
+    }
+
+    async fn plan_from_projection(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+        request: Request<'_>,
         fee: FeeSource<'_>,
     ) -> io::Result<CaseRelayPlan> {
         let s = report.status.as_ref().map_err(|_| held())?;
@@ -260,8 +312,9 @@ impl PaymentCandidate {
             }
             Request::Automatic(_) => None,
             Request::Reopen(point) => *point,
+            Request::Exact(point, _, _) => Some(*point),
         };
-        let input = selected_relay_inputs(client, report, known).await?;
+        let input = Box::new(selected_relay_inputs(client, report, known).await?);
         let f = &input.funding;
         if s.assignment.as_bytes() != input.assignment.id().0.0
             || s.case.as_bytes() != input.case.case.0.0
@@ -316,7 +369,7 @@ impl PaymentCandidate {
         let slots = count.checked_add(1).and_then(|n| n.checked_mul(size_of::<Transaction>())).ok_or_else(capacity)?;
         // A cold restart needs a second, point-specific projection. Reserve
         // both images before collecting any transaction for that lookup.
-        let copies = if matches!(&request, Request::Reopen(None)) { 2 } else { 1 };
+        let copies = request.projections();
         room.reserve(
             images.checked_mul(copies).and_then(|n| n.checked_add(slots as u64)).ok_or_else(capacity)?,
             0,
@@ -341,7 +394,7 @@ impl PaymentCandidate {
                 )?)
             }
             Request::Prepare(window) => Some(window),
-            Request::Reopen(_) => None,
+            Request::Reopen(_) | Request::Exact(..) => None,
         };
         drop(open);
         let mut prior_spends = Vec::new();
@@ -390,12 +443,13 @@ impl PaymentCandidate {
         let plan = match window {
             Some(window) => self.prepare_case_relay(client, params, report, &archive, window, external_fee).await,
             None => {
-                let pending = if let Some(pending) = input.pending {
+                let selected;
+                let pending = if let Some(pending) = input.pending.as_ref() {
                     pending
                 } else {
                     let spend = self.unsigned(current, external_fee.0, external_fee.1, external_fee.2)?;
                     let outpoint = TransactionOutpoint::new(spend.id(), 1);
-                    let selected = selected_relay_inputs(client, report, Some(outpoint)).await?;
+                    selected = Box::new(selected_relay_inputs(client, report, Some(outpoint)).await?);
                     if input.assignment != selected.assignment
                         || input.case != selected.case
                         || input.funding != selected.funding
@@ -405,13 +459,18 @@ impl PaymentCandidate {
                     {
                         return Err(held());
                     }
-                    let pending = selected.pending.ok_or_else(held)?;
+                    let pending = selected.pending.as_ref().ok_or_else(held)?;
                     if native_assignment_outpoint_v2(pending.0.terms.funding_outpoint) != outpoint {
                         return Err(held());
                     }
                     pending
                 };
-                self.reopen_case_relay(client, params, report, &archive, (&pending.0, &pending.1, pending.2), external_fee).await
+                let saved = match request {
+                    Request::Exact(_, tx, cap) => Some((tx, cap)),
+                    _ => None,
+                };
+                self.reopen_checked_relay(client, params, report, &archive, (&pending.0, &pending.1, pending.2), external_fee, saved)
+                    .await
             }
         }?;
         coin.confirm(client, report, &plan.spend).await?;
@@ -433,17 +492,23 @@ impl CaseRelayPlan {
         params: &Params,
         report: &Observation,
     ) -> io::Result<()> {
+        self.refresh_selected_registration(client, params, report, None).await
+    }
+
+    pub(super) async fn refresh_selected_registration(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+        saved: Option<&Transaction>,
+    ) -> io::Result<()> {
         let external = self.spend.inputs.get(1).ok_or_else(held)?.previous_outpoint;
         let point = TransactionOutpoint::new(self.spend.id(), 1);
+        let request =
+            saved.map_or(Request::Reopen(Some(point)), |tx| Request::Exact(point, tx, kaspa_consensus_core::constants::MAX_SOMPI));
         let refreshed = self
             .candidate
-            .selected_relay(
-                client,
-                params,
-                report,
-                Request::Reopen(Some(point)),
-                FeeSource::Pinned((external, &self.fee_entry, self.external_fee)),
-            )
+            .selected_relay(client, params, report, request, FeeSource::Pinned((external, &self.fee_entry, self.external_fee)))
             .await?;
         if refreshed.terms != self.terms
             || refreshed.key != self.key
@@ -466,6 +531,20 @@ mod tests {
         identity::{CaseId, Digest},
         rows::AcceptedMaterial,
     };
+
+    #[test]
+    fn pinned_case_resume_uses_one_projection_where_a_cold_search_needs_two() {
+        let point = TransactionOutpoint::new(Hash64::from_u64_word(8), 1);
+        let saved = Transaction::default();
+        let fits = |request: Request<'_>| {
+            let mut room = Room { heap: 120, scratch: 0, bytes: 80, work: 200, units: 1 };
+            let n = request.projections();
+            room.reserve(120 * n, 0, 80 * n, 200 * n, 0).is_ok()
+        };
+        assert!(fits(Request::Exact(point, &saved, 45)));
+        assert!(fits(Request::Reopen(Some(point))));
+        assert!(!fits(Request::Reopen(None)));
+    }
 
     #[test]
     fn payer_relay_window_keeps_the_original_refund_and_bounds_both_admission_clocks() {

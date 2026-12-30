@@ -191,6 +191,14 @@ impl CaseRelayPlan {
         cap: u64,
         point: Option<TransactionOutpoint>,
     ) -> io::Result<(TransactionOutpoint, u64)> {
+        // The fixed-size quote was derived from these exact terms. Keep
+        // the two large placeholder signatures out of the async frame.
+        let payload = self.placeholder_payload()?;
+        let plan = self.quote_selected(client, params, report, &payload, &self.key, cap, point).await?;
+        Ok((plan.transaction().inputs[0].previous_outpoint, plan.gross_fee()))
+    }
+
+    fn placeholder_payload(&self) -> io::Result<Vec<u8>> {
         let body = FundingRelayRegistrationBodyV2 {
             version: CONTRACT_VERSION,
             revision: CONTRACT_REVISION,
@@ -201,8 +209,10 @@ impl CaseRelayPlan {
         };
         let mut payload = vec![1, 0, 176];
         borsh::to_writer(&mut payload, &body)?;
-        let plan = self.quote_selected(client, params, report, &payload, &self.key, cap, point).await?;
-        Ok((plan.transaction().inputs[0].previous_outpoint, plan.gross_fee()))
+        if payload.len() as u64 != self.quote.usage.frame_bytes.checked_add(3).ok_or_else(invalid)? {
+            return Err(invalid());
+        }
+        Ok(payload)
     }
 
     async fn quote_selected(

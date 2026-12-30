@@ -285,7 +285,44 @@ fn signed_stage(out: &Outbox<'_>, name: &str, dispatch: &str) -> Result<Option<T
     Ok(tx)
 }
 
+struct Saved {
+    consent: Option<String>,
+    reg: Option<Transaction>,
+    payment: Option<Transaction>,
+}
+
+impl Saved {
+    fn read(out: &Outbox<'_>, g: &Grant) -> Result<Self, CliError> {
+        let consent = out.saved("consents")?;
+        let reg = signed_stage(out, "registration", "send-registration")?;
+        let payment = signed_stage(out, "payment", "send-payment")?;
+        let stages = Self { consent, reg, payment };
+        stages.check(g.inputs(), g.spend_id)?;
+        Ok(stages)
+    }
+
+    fn check(&self, [debit, fee, registration]: [Point; 3], spend: Hash64) -> CliResult {
+        if let Some(reg) = &self.reg {
+            let [input] = reg.inputs.as_slice() else { return Err(held()) };
+            if input.previous_outpoint != registration || self.consent.as_ref() != Some(&faster_hex::hex_string(&reg.payload)) {
+                return Err(held());
+            }
+        }
+        if let Some(payment) = &self.payment {
+            let [first, second] = payment.inputs.as_slice() else { return Err(held()) };
+            if self.reg.is_none() || payment.id() != spend || first.previous_outpoint != debit || second.previous_outpoint != fee {
+                return Err(held());
+            }
+        }
+        Ok(())
+    }
+}
+
 async fn step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'static str, CliError> {
+    Box::pin(selected_step(node, g, args)).await
+}
+
+async fn selected_step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'static str, CliError> {
     let client = &node.client;
     let params = &node.params;
     if !params.is_paid_devnet() || g.genesis != params.genesis.hash {
@@ -303,9 +340,18 @@ async fn step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'static str, C
     }
     let read = Read { node, session, epoch, report };
     let o = &read.report;
-    if matches!(s.charge, Charge::Paid { .. }) {
+    // A retained grant must reopen all earlier literal packets before
+    // extending the chain, including after the C cursor has moved.
+    let resumed = if inventory::held(g.genesis, g.debit)? {
         let out = Outbox::open(g, &args.journal, false)?;
-        let tx = signed_stage(&out, "payment", "send-payment")?.ok_or_else(held)?;
+        let saved = Saved::read(&out, g)?;
+        Some((out, saved))
+    } else {
+        None
+    };
+    if matches!(s.charge, Charge::Paid { .. }) {
+        let (_out, saved) = resumed.ok_or_else(held)?;
+        let tx = saved.payment.ok_or_else(held)?;
         check_selected_case_payment(client, params, o, &tx).await.map_err(error)?;
         read.current().await?;
         return Ok("selectedPayment");
@@ -319,15 +365,25 @@ async fn step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'static str, C
     let plan = if vacant {
         candidate.pinned_payer_relay(client, params, o, g.window(now), g.fee_input, g.external_fee).await
     } else {
-        candidate.resume_selected_payer_relay(client, params, o, g.external_fee, g.fee_input).await
+        let saved = resumed.as_ref().and_then(|(_, stages)| stages.reg.as_ref()).ok_or_else(held)?;
+        candidate
+            .resume_pinned_case_registration(client, params, o, g.external_fee, g.fee_input, g.spend_id, saved, g.max_registration_fee)
+            .await
     }
     .map_err(error)?;
     let (purpose, template) = plan.signing_hashes().map_err(error)?;
-    if purpose != g.terms_id || plan.spend().id() != g.spend_id || plan.payer_fee_coin().map_err(error)?.0 != g.fee_input {
+    let terms = plan.terms();
+    if purpose != g.terms_id
+        || plan.spend().id() != g.spend_id
+        || plan.payer_fee_coin().map_err(error)?.0 != g.fee_input
+        || terms.register_before_daa != g.register_before_daa
+        || terms.funding_admission_before_daa != g.funding_admission_before_daa
+        || terms.custody_until_daa != g.custody_until_daa
+        || terms.max_metadata_fee != g.max_metadata_fee
+    {
         return Err(held());
     }
-    let fresh = !inventory::held(g.genesis, g.debit)?;
-    if fresh {
+    if resumed.is_none() {
         if !vacant || !args.submit {
             return Err(held());
         }
@@ -345,20 +401,21 @@ async fn step(node: &NodeView, g: &Grant, args: &Args) -> Result<&'static str, C
     } else {
         None
     };
-    let out = Outbox::open(g, &args.journal, fresh)?;
-    let reg = signed_stage(&out, "registration", "send-registration")?;
-    let payment = signed_stage(&out, "payment", "send-payment")?;
-    let consent = out.saved("consents")?;
-    if reg.is_some() && consent.is_none() || payment.is_some() && reg.is_none() {
-        return Err(held());
-    }
+    let (out, Saved { consent, reg, payment }) = if let Some(prior) = resumed {
+        prior
+    } else {
+        let out = Outbox::open(g, &args.journal, true)?;
+        let saved = Saved::read(&out, g)?;
+        (out, saved)
+    };
     if vacant && (payment.is_some() || out.saved("send-registration")?.is_some()) {
         read.current().await?;
         return Ok("awaitingSelectedRegistration");
     }
     let previous = if vacant { None } else { Some(reg.as_ref().ok_or_else(held)?) };
-    if let Some(prior) = previous {
-        plan.check_exact_registration(client, params, o, prior).await.map_err(error)?;
+    // The pinned resume already checked the selected op14 in its original
+    // slot. Read::ready repeats the live check before each privileged step.
+    if previous.is_some() {
         if let Some(tx) = &payment {
             plan.verify_payer_spend(tx).map_err(error)?
         }
@@ -457,6 +514,32 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn case_resume_links_the_exact_consent_registration_and_two_payment_inputs() {
+        use kaspa_consensus_core::tx::TransactionInput;
+        let points = [1, 2, 3].map(|id| Point::new(Hash64::from_u64_word(id), 0));
+        let [debit, fee, carrier] = points;
+        let input = |p| TransactionInput::new(p, vec![1], 0, 1);
+        let mut reg = Transaction::default();
+        reg.inputs = vec![input(carrier)];
+        reg.payload = vec![1, 0, 176, 2, 0, 1, 0, 14];
+        reg.finalize();
+        let mut payment = Transaction::default();
+        payment.inputs = vec![input(debit), input(fee)];
+        payment.payload = vec![1, 0, 176, 2, 0, 1, 0, 12];
+        payment.finalize();
+        let id = payment.id();
+        let mut saved = Saved { consent: Some(faster_hex::hex_string(&reg.payload)), reg: Some(reg), payment: Some(payment) };
+        saved.check(points, id).unwrap();
+        assert!(saved.check([debit, carrier, fee], id).is_err());
+        assert!(saved.check([fee, debit, carrier], id).is_err());
+        assert!(saved.check(points, Hash64::default()).is_err());
+        saved.consent.as_mut().unwrap().push_str("00");
+        assert!(saved.check(points, id).is_err());
+        saved.reg = None;
+        assert!(saved.check(points, id).is_err());
+    }
+
     #[test]
     fn case_stage_is_single_use_across_journal_rollback_and_fee_replacement() {
         let tmp = tempfile::tempdir().unwrap();
