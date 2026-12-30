@@ -418,12 +418,24 @@ fn published_lock_closes_only_unresolved_claims_and_never_reclassifies_a_miss() 
 #[test]
 fn dedicated_service_cannot_appear_again_as_general_refund_or_payment() {
     use court::settlement::Prior;
+    let check = |opening, burned, held, credits: &[u64], paid, prior| {
+        let at = court::Position { block: h(1), ms: 100, group: 0, order: 1 };
+        let balance = docket::ServiceBalance {
+            opening,
+            occupation_burn: burned,
+            delivery: credits.iter().map(|&amount| (at, h(2), amount)).collect(),
+            storage: BTreeMap::from([(h(3), held)]),
+            refund: Some((h(4), 0)),
+            ..Default::default()
+        };
+        balance.check_prior(paid, prior)
+    };
     let prior = Prior { burned: 3, credited: 19, ..Prior::default() };
-    liability::dedicated_prior(22, 3, 0, [4, 5, 10], 0, prior).unwrap();
+    check(22, 3, 0, &[4, 5, 10], 0, prior).unwrap();
     let drained = Prior { paid: 4, credited: 15, other_obligations: 5, ..prior };
-    liability::dedicated_prior(27, 3, 5, [4, 5, 10], 4, drained).unwrap();
-    assert!(liability::dedicated_prior(27, 3, 5, [4, 5, 10], 0, drained).is_err());
-    assert!(liability::dedicated_prior(27, 3, 4, [4, 5, 10], 4, drained).is_err());
+    check(27, 3, 5, &[4, 5, 10], 4, drained).unwrap();
+    assert!(check(27, 3, 5, &[4, 5, 10], 0, drained).is_err());
+    assert!(check(27, 3, 4, &[4, 5, 10], 4, drained).is_err());
     for wrong in [
         Prior::default(),
         Prior { credited: 18, ..prior },
@@ -431,10 +443,10 @@ fn dedicated_service_cannot_appear_again_as_general_refund_or_payment() {
         Prior { service_owed: 2, ..prior },
         Prior { burned: 4, credited: 18, ..prior },
     ] {
-        assert!(liability::dedicated_prior(22, 3, 0, [4, 5, 10], 0, wrong).is_err());
+        assert!(check(22, 3, 0, &[4, 5, 10], 0, wrong).is_err());
     }
-    assert!(liability::dedicated_prior(22, 3, 0, [4, 5], 0, prior).is_err());
-    assert!(liability::dedicated_prior(22, 3, 0, [4, u64::MAX, 16], 0, prior).is_err());
+    assert!(check(22, 3, 0, &[4, 5], 0, prior).is_err());
+    assert!(check(22, 3, 0, &[4, u64::MAX, 16], 0, prior).is_err());
 }
 
 #[test]

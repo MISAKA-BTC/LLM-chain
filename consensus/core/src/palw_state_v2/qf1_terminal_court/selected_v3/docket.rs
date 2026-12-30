@@ -14,7 +14,9 @@ mod filing;
 mod headroom;
 mod issuer;
 mod money;
-use money::ServiceBalance;
+pub(super) use money::ServiceBalance;
+#[cfg(test)]
+pub(super) use money::derive as service_balances;
 mod history;
 mod selected;
 mod ruling;

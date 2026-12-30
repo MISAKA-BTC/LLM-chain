@@ -200,24 +200,6 @@ pub(super) fn locked_cases(row: &Selected, book: &Book) -> io::Result<u64> {
     Ok(count)
 }
 
-/// A dedicated debit has its own irreversible source identity. A general
-/// failure receipt can acknowledge the deduction only, never settle it again.
-/// An unverified storage reserve is neither a payout nor a refund credit.
-pub(super) fn dedicated_prior(
-    opening: u64,
-    burned: u64,
-    held: u64,
-    credits: impl IntoIterator<Item = u64>,
-    paid_at_cut: u64,
-    prior: Prior,
-) -> io::Result<()> {
-    let due = credits.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
-    if prior != Prior::dedicated(opening, burned, held, due, paid_at_cut, prior.credited)? {
-        return Err(invalid());
-    }
-    Ok(())
-}
-
 // A panel fact cannot substitute for a supplier's signed publication.
 // Clock and terminal state differ across the sweep; the original receipt
 // coordinates and the registered lease do not.
@@ -264,15 +246,26 @@ fn check_terminal_context(book: Option<&Book>, case: Hash64, generation: u64, po
     Ok(())
 }
 
-fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64, Prior>>) -> io::Result<()> {
-    let sources: BTreeMap<_, _> = input.sources.iter().map(|s| (s.id, s)).collect();
-    if sources.len() != input.sources.len() || cash.is_some_and(|rows| rows.len() != book.entries.len()) {
+pub(super) fn check_dedicated(
+    book: &Book,
+    balances: &BTreeMap<Hash64, docket::ServiceBalance>,
+    input: &Input<'_>,
+    cash: Option<&BTreeMap<Hash64, Prior>>,
+) -> io::Result<()> {
+    let mut sources: BTreeMap<_, _> = input.sources.iter().map(|s| (s.id, s)).collect();
+    if sources.len() != input.sources.len()
+        || balances.len() != book.entries.len()
+        || cash.is_some_and(|rows| rows.len() != book.entries.len())
+    {
         return Err(invalid());
     }
     for (&id, entry) in &book.entries {
         let source = entry.start.source;
-        let grant = sources.get(&source).ok_or_else(invalid)?;
-        entry.start.check_service(grant, entry.ordinary_source, grant.opening)?;
+        // Consume the grant only in this local comparison. A later
+        // generation cannot reuse it even with identical totals.
+        let grant = sources.remove(&source).ok_or_else(invalid)?;
+        let balance = balances.get(&source).ok_or_else(invalid)?;
+        entry.start.check_service(grant, entry.ordinary_source, balance.opening)?;
         let prior = *input.prior.get(&source).ok_or_else(invalid)?;
         let paid_at_cut = match cash {
             Some(rows) if rows.get(&source) == Some(&prior) => prior.paid,
@@ -300,46 +293,24 @@ fn check_dedicated(book: &Book, input: &Input<'_>, cash: Option<&BTreeMap<Hash64
             {
                 return Err(invalid());
             }
-            dedicated_prior(
-                grant.opening,
-                entry.start.quote.occupation()?,
-                entry.remaining,
-                entry.start.quote.delivery.iter().take(entry.parts.len()).copied(),
-                paid_at_cut,
-                prior,
-            )?;
-            continue;
+        } else {
+            let r = book.releases.get(&id).ok_or_else(invalid)?;
+            if r.source != source
+                || r.accepted.ms > input.point.ms
+                // Equal RateClock readings alone cannot establish ancestry.
+                || cash.is_none() && r.accepted.ms == input.point.ms && r.accepted.block != input.point.block
+                || r.accepted.block == input.point.block
+                    && (r.accepted.ms != input.point.ms || (r.accepted.group, r.accepted.order) > (input.point.group, input.point.order))
+            {
+                return Err(invalid());
+            }
         }
-        let (r, storage) = book.checked_storage(id)?;
-        let held = storage
-            .values()
-            .try_fold(0u64, |n, portion| {
-                use court::settlement::StorageAllocation;
-                match portion {
-                    StorageAllocation::Reserved(amount) => n.checked_add(*amount),
-                    StorageAllocation::Zero => Some(n),
-                    StorageAllocation::Returned(_) => None,
-                }
-            })
-            .ok_or_else(invalid)?;
-        if r.source != source
-            || r.accepted.ms > input.point.ms
-            // Equal RateClock readings alone cannot establish ancestry.
-            // The history reader replays through this exact selected tip.
-            || cash.is_none() && r.accepted.ms == input.point.ms && r.accepted.block != input.point.block
-            || r.accepted.block == input.point.block
-                && (r.accepted.ms != input.point.ms || (r.accepted.group, r.accepted.order) > (input.point.group, input.point.order))
-        {
+        // Use the writer's exact delivery, judgment, refund and retained
+        // amounts, including its rejection of an unsupported forfeiture.
+        if balance.refund.is_some() != book.releases.contains_key(&id) {
             return Err(invalid());
         }
-        dedicated_prior(
-            grant.opening,
-            r.occupation,
-            held,
-            r.delivery.iter().map(|v| v.2).chain([r.fees.adjudication, r.fees.refund]),
-            paid_at_cut,
-            prior,
-        )?;
+        balance.check_prior(paid_at_cut, prior)?;
     }
     Ok(())
 }
@@ -503,7 +474,7 @@ impl State {
         {
             return Err(invalid());
         }
-        let service = self.gc2_failure_book_v3(row.claim, input.point, cash)?;
+        let service = self.gc2_failure_book_v3(row.claim, input, cash)?;
         for source in input.sources.iter().filter(|s| s.asset == Asset::Service) {
             let prior = input.prior.get(&source.id).ok_or_else(invalid)?;
             if prior.other_obligations != 0 && service.as_ref().is_none_or(|b| !b.spent.contains(&source.id)) {
@@ -511,9 +482,6 @@ impl State {
             }
         }
         check_publications(input.publication, contract.scope.suppliers, service.as_ref())?;
-        if let Some(book) = &service {
-            check_dedicated(book, input, cash)?;
-        }
         // A missed publication fixes the class, not an immediate release
         // of pending supplier lots. If the duty survives to L, use the
         // original first lock position and keep the earlier class.
@@ -672,6 +640,7 @@ mod cut_tests {
             publication.clock = 2000;
             book.sweep(point, &BTreeMap::new()).unwrap();
             let prior = Prior { credited: 5, burned: 10, other_obligations: 15, ..Default::default() };
+            let balances = docket::service_balances(&book).unwrap();
             let history = BTreeMap::from([(source.id, prior)]);
             let check = |p: Prior, unresolved, with_history: bool| {
                 let previous = BTreeMap::from([(source.id, p)]);
@@ -686,7 +655,7 @@ mod cut_tests {
                     prior: &previous,
                     unresolved,
                 };
-                check_dedicated(&book, &input, with_history.then_some(&history))
+                check_dedicated(&book, &balances, &input, with_history.then_some(&history))
             };
             assert_eq!(check(prior, true, false).is_ok(), same_block);
             check(prior, true, true).unwrap();
@@ -718,6 +687,7 @@ mod cut_tests {
         };
         let plan = court::settlement::Plan { variants: std::array::from_fn(|_| vec![source]) };
         let exact = Prior { paid: 5, credited: 10, burned: 10, other_obligations: 5, ..Default::default() };
+        let balances = docket::service_balances(&book).unwrap();
         let observed = BTreeMap::from([(source.id, exact)]);
         let check_at = |p: Prior, history: bool, point| {
             let prior = BTreeMap::from([(source.id, p)]);
@@ -732,7 +702,7 @@ mod cut_tests {
                 prior: &prior,
                 unresolved: true,
             };
-            check_dedicated(&book, &input, history.then_some(&observed))
+            check_dedicated(&book, &balances, &input, history.then_some(&observed))
         };
         let later = court::Position { block: h(98), ..point };
         check_at(exact, true, later).unwrap();

@@ -278,7 +278,7 @@ impl State {
     pub(in super::super) fn gc2_failure_book_v3(
         &self,
         claim: Hash64,
-        at: Position,
+        input: &court::settlement::history::Input<'_>,
         cash: Option<&BTreeMap<Hash64, court::settlement::Prior>>,
     ) -> io::Result<Option<Book>> {
         let Some((j, _)) = self.checked_docket_v3(claim)? else {
@@ -288,19 +288,15 @@ impl State {
             return Ok(None);
         };
         if cash.is_none() {
-            queue::current(self, &j.book, &j.balances, at)?;
+            queue::current(self, &j.book, &j.balances, input.point)?;
         }
         if !j.book.releases.is_empty() {
-            visit_holds(&j.book, &j.accepted, &j.balances, None, |row| {
-                if let Some(priors) = cash {
-                    let prior = priors.get(&row.entry.start.source).ok_or_else(invalid)?;
-                    if row.balance.prior(prior.paid, prior.credited)? != *prior {
-                        return Err(invalid());
-                    }
-                }
-                Ok(())
-            })?;
+            visit_holds(&j.book, &j.accepted, &j.balances, None, |_| Ok(()))?;
         }
+        // history::check already compared all balances with the signed
+        // journal. Reconcile once per deposit, including open uploads and
+        // releases without a positive provider share.
+        liability::check_dedicated(&j.book, &j.balances, input, cash)?;
         Ok(Some(j.book))
     }
 
