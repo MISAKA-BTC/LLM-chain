@@ -91,11 +91,10 @@ pub(super) fn deposit(
     use crate::palw_tb1::winner_clock::Deadlines;
     let clock: Deadlines = get(route, public_key(CLOCKS, claim))?.ok_or_else(invalid)?;
     let case_key = material_key(claim, actor);
-    let case: PanelMaterialCase = get(route, case_key.clone())?.ok_or_else(invalid)?;
+    let case: PanelMaterialCase = get(route, case_key)?.ok_or_else(invalid)?;
     let reply = public_key(OPENING_REPLY, actor);
     let slot = opening_part_key(claim, actor);
-    if now.daa > clock.hard_until || route.aux.contains_key(&(TABLE, reply.clone())) || route.aux.contains_key(&(TABLE, slot.clone()))
-    {
+    if now.daa > clock.hard_until || route.aux.contains_key(&(TABLE, reply)) || route.aux.contains_key(&(TABLE, slot)) {
         return Err(invalid());
     }
     if let Some(duty) = prior {
@@ -112,8 +111,25 @@ pub(super) fn deposit(
     } else if case.pending || case.request != now.block || Some(case.deadline) != clock.hard_until.checked_add(1) {
         return Err(invalid());
     }
-    let payment = NativeFees::read(entries, now.block, claim, false)?;
-    if payment.last >= record || payment.fees != charges(route, now)? {
+    deposit_rows(route, entries, record, claim, actor, prior.is_some(), now.block)
+}
+
+// Shared with historical lookup. The retained case can already have
+// an inconclusive lock. Do not fabricate a RateClock to replay that lock.
+pub(super) fn deposit_rows(
+    route: &Route,
+    entries: &[Entry],
+    record: usize,
+    claim: Hash64,
+    actor: Hash64,
+    replacing: bool,
+    block: Hash64,
+) -> io::Result<Charges> {
+    let case_key = material_key(claim, actor);
+    let reply = public_key(OPENING_REPLY, actor);
+    let slot = opening_part_key(claim, actor);
+    let payment = NativeFees::read(entries, block, claim, false)?;
+    if payment.last >= record || payment.fees != charges(route, block)? {
         return Err(invalid());
     }
     let mut matched = false;
@@ -123,20 +139,13 @@ pub(super) fn deposit(
             return Err(invalid());
         }
         if key == &case_key {
-            if prior.is_some() || matched || old.is_some() || i <= record || new.as_ref() != route.aux.get(&(TABLE, case_key.clone()))
-            {
+            if replacing || matched || old.is_some() || i <= record || new.as_ref() != route.aux.get(&(TABLE, case_key.clone())) {
                 return Err(invalid());
             }
             matched = true;
         }
         if key == &slot {
-            if prior.is_none()
-                || matched
-                || !old.as_ref().is_some_and(Vec::is_empty)
-                || new.is_some()
-                || i <= payment.last
-                || i >= record
-            {
+            if !replacing || matched || !old.as_ref().is_some_and(Vec::is_empty) || new.is_some() || i <= payment.last || i >= record {
                 return Err(invalid());
             }
             matched = true;

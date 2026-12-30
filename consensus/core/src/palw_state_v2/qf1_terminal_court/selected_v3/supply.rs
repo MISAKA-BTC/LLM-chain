@@ -52,9 +52,9 @@ fn debit(p: MaterialPayment) -> io::Result<Debit> {
     }
     Ok((p.transaction, p.input, p.payer, p.fee))
 }
-fn charges(route: &Route, at: Observed) -> io::Result<Charges> {
-    let main = debit(get(route, public_key(MATERIAL_PAYMENT, at.block))?.ok_or_else(invalid)?)?;
-    let reference = get(route, public_key(REFERENCE_PAYMENT, at.block))?.map(debit).transpose()?;
+fn charges(route: &Route, block: Hash64) -> io::Result<Charges> {
+    let main = debit(get(route, public_key(MATERIAL_PAYMENT, block))?.ok_or_else(invalid)?)?;
+    let reference = get(route, public_key(REFERENCE_PAYMENT, block))?.map(debit).transpose()?;
     if reference.is_some_and(|other| main.0 == other.0 || main.1 == other.1) {
         return Err(invalid());
     }
@@ -157,7 +157,7 @@ fn derive(
         owner,
         deadline: case.deadline,
         request,
-        paid: charges(route, request)?,
+        paid: charges(route, request.block)?,
         reply: prior.and_then(|p| p.reply),
         inconclusive: prior.and_then(|p| p.inconclusive),
     };
@@ -180,7 +180,7 @@ fn derive(
             if duty.reply.is_none() {
                 check_kept_reply(route, claim, actor)?;
             }
-            Some((at, charges(route, at)?))
+            Some((at, charges(route, at.block)?))
         }
         _ => return Err(invalid()),
     };
@@ -679,6 +679,15 @@ mod tests {
             return;
         }
         check(&route, &rows, now).unwrap();
+        // The case still names the earlier request and its distinct
+        // payment. Reopen the replacement only on the actual deposit edge.
+        let interested = |c, a| (c, a) == (claim, actor);
+        let reopened = direct::replacement(&route, &rows, now.block, interested).unwrap();
+        assert_eq!(reopened, Some((claim, actor, bytes.as_slice())));
+        assert!(direct::replacement(&route, &rows, d.request.block, interested).is_err());
+        assert!(direct::replacement(&route, &rows[1..], now.block, interested).is_err());
+        assert!(direct::replacement(&route, &[rows[0].clone(), rows[2].clone()], now.block, interested).is_err());
+        assert!(direct::replacement(&route, &rows, now.block, |_, _| false).unwrap().is_none());
         route.aux.insert(registered(charge(76)), borsh::to_vec(&h(81)).unwrap());
         assert!(check(&route, &rows, now).is_err());
         route.aux.remove(&registered(charge(76)));

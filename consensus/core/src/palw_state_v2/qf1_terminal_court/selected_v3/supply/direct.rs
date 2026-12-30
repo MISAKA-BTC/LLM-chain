@@ -70,3 +70,70 @@ impl State {
         visit(route, claim, inspect)
     }
 }
+
+// A receipt without a selected record is not a replacement. The incoming
+// delta must contain the original empty-slot deletion and the same paid
+// legs in the order the native writer produced them. Reopen the signed
+// carrier and its accepted spend independently in the history reader.
+pub(super) fn replacement<'a>(
+    route: &Route,
+    entries: &'a [Entry],
+    block: Hash64,
+    include: impl Fn(Hash64, Hash64) -> bool,
+) -> io::Result<Option<(Hash64, Hash64, &'a [u8])>> {
+    use crate::palw_state_v2::qf1_terminal_court::shared_openings;
+    let mut found = None;
+    for (i, entry) in entries.iter().enumerate() {
+        let Entry::KernelRouteRow { table: TABLE, key, old, new: Some(bytes) } = entry else { continue };
+        let Some(position) = shared_openings::record_position(key) else { continue };
+        let claim = Hash64::from_bytes(key[8..72].try_into().map_err(|_| invalid())?);
+        let actor = position.key(claim);
+        if !include(claim, actor) {
+            continue;
+        }
+        let (length, record) = bytes.split_first_chunk::<2>().ok_or_else(invalid)?;
+        if old.is_some() || found.is_some() || usize::from(u16::from_be_bytes(*length)) != record.len() {
+            return Err(invalid());
+        }
+        payments::deposit_rows(route, entries, i, claim, actor, true, block)?;
+        found = Some((claim, actor, bytes.as_slice()));
+    }
+    Ok(found)
+}
+
+impl State {
+    /// The unresolved coordinate still names its first request, even
+    /// after a replacement. A retained empty slot excludes a deposit.
+    pub fn gc2_replacement_case_v3(
+        &self,
+        claim: Hash64,
+        actor: Hash64,
+        retained: bool,
+    ) -> io::Result<Option<(PanelMaterialCase, PublicOpening)>> {
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        let duty: Duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
+        let case: PanelMaterialCase = get(route, material_key(claim, actor))?.ok_or_else(invalid)?;
+        let position = case.public_position(claim, actor).ok_or_else(invalid)?;
+        if !case.pending || case.request != duty.request.block || case.deadline != duty.deadline || duty.reply.is_some() {
+            return Err(invalid());
+        }
+        if let Some(slot) = route.aux.get(&(TABLE, opening_part_key(claim, actor))) {
+            if !slot.is_empty() || self.qf1_retained_opening(claim, position).is_some() {
+                return Err(invalid());
+            }
+            return Ok(None);
+        }
+        if retained {
+            check_kept_reply(route, claim, actor)?;
+        }
+        Ok(Some((case, position)))
+    }
+
+    pub fn gc2_replacement_record_v3<'a>(
+        &self,
+        delta: &'a PalwStateDeltaV2,
+        include: impl Fn(Hash64, Hash64) -> bool,
+    ) -> io::Result<Option<(Hash64, Hash64, &'a [u8])>> {
+        replacement(self.kernel_route.as_ref().ok_or_else(invalid)?, &delta.entries, delta.point.block, include)
+    }
+}

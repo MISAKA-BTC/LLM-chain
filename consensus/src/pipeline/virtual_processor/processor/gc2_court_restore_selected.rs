@@ -36,6 +36,8 @@ mod direct;
 mod funding;
 #[path = "gc2_court_restore_material.rs"]
 mod material;
+#[path = "gc2_court_restore_replacements.rs"]
+mod replacements;
 
 pub(super) struct History<'a> {
     vp: &'a VirtualStateProcessor,
@@ -44,6 +46,7 @@ pub(super) struct History<'a> {
     clock: u64,
     payments: super::payments::Span,
     materials: material::Trail,
+    replacements: replacements::Pending,
     subject: Option<Hash64>,
     fee_basis: Option<MaterialFees>,
     ordinary: Option<OrdinaryFees>,
@@ -741,6 +744,7 @@ impl<'a> History<'a> {
             clock,
             payments: Default::default(),
             materials: Default::default(),
+            replacements: Default::default(),
             subject: None,
             fee_basis: None,
             ordinary: None,
@@ -789,7 +793,8 @@ impl<'a> History<'a> {
         self.walk(state, Settlement::Accepted(carriage))?.finish_ledger(claim, committed_root, parent_daa)
     }
 
-    fn walk(self, state: &super::NativeChainStateV1, settlement: Settlement<'_>) -> io::Result<CourtPaymentAuditV3> {
+    fn walk(mut self, state: &super::NativeChainStateV1, settlement: Settlement<'_>) -> io::Result<CourtPaymentAuditV3> {
+        self.reopen_replacements(state)?;
         let mut cash = self.cash;
         let mut payments = self.payments.open(self.vp, state);
         let mut trail = self.materials;
@@ -961,6 +966,7 @@ impl<'a> History<'a> {
         mut inspect: impl FnMut(&MaterialCharge, CourtPointV3, &Block, &[u8]) -> io::Result<usize>,
     ) -> io::Result<()> {
         let FilingClock { row, history_start: origin, through, .. } = *clock;
+        self.replacements.include(state, row, account, through, retained)?;
         self.direct_deposits(state, row, through, Some((reference, origin)), retained)?;
         // Each selected block has exactly one material transaction. Its
         // distinct ID and the canonical ordering within a request make
@@ -1250,6 +1256,7 @@ impl<'a> History<'a> {
     ) -> io::Result<()> {
         let floor = self.selected.court_history_floor_v3();
         let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
+        self.replacements.include(state, row, &account, through, false)?;
         self.direct_deposits(state, row, through, None, false)?;
         // Neither an unpublished failure nor an older funded book can
         // exclude a later selected ruling. No earlier carrier is assured

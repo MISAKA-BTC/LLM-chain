@@ -221,6 +221,10 @@ impl PaidEdge {
 }
 
 impl Trail {
+    pub(super) fn has_turn(&self, block: Hash64) -> bool {
+        self.turns.contains_key(&block)
+    }
+
     pub(super) fn scope(&mut self, claim: Hash64) {
         self.related = Some(related::Sources::new(claim));
     }

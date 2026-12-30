@@ -20,7 +20,7 @@ fn side((block, daa, blue): Point, floor: Point, deadline: u64) -> io::Result<Or
     Ok(order)
 }
 
-fn check_packet(
+pub(super) fn check_packet(
     state: &PalwChainStateV2,
     claim: Hash64,
     case: &PanelMaterialCase,
