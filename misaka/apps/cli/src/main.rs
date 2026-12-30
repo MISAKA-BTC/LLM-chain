@@ -2675,6 +2675,9 @@ enum PalwCmd {
     /// Apply a single private Case grant on paid Devnet. Retain the journal after a branch change.
     #[cfg(unix)]
     SourcePayment(paid_submission::source_payment::Args),
+    /// Quote a cancelled or expired unused Assignment at the committed parent. No signing or payment.
+    #[cfg(unix)]
+    AssignmentRefundQuote(paid_submission::source_payment::assignment::Args),
     /// Inspect one page of pending provider storage reservations on the selected GC2 Court ledger.
     #[cfg(unix)]
     Gc2CourtStorage(paid_submission::gc2_court::storage::Args),
@@ -4429,6 +4432,7 @@ async fn run_cli() -> std::process::ExitCode {
                     | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
                     | PalwCmd::DeliveryReceipt(_) | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionHoldings { .. }
                     | PalwCmd::TraceCache(_) | PalwCmd::PositionAccount { .. } | PalwCmd::Gc2Sync { .. } | PalwCmd::Gc2Materials { .. } | PalwCmd::Gc2CourtStorage(_)
+                    | PalwCmd::AssignmentRefundQuote(_)
                     | PalwCmd::PositionTransfer { .. } | PalwCmd::PositionApprove { .. } | PalwCmd::PositionTransferFrom { .. }
                     | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::SourcePayment(_) | PalwCmd::PositiveSourcePayment{..} | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::MarketCapacityContract
                     | PalwCmd::PositionResume { .. } | PalwCmd::PositionReceipt { .. } | PalwCmd::OrderReadContract | PalwCmd::OrderSettlement{..} | PalwCmd::AuctionStatus{..} | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
@@ -5486,6 +5490,8 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::MaterialSession(cmd)) => Box::pin(async move { palw_material_session::run(ctx, cmd) }),
         #[cfg(unix)]
         Command::Palw(PalwCmd::SourcePayment(args)) => Box::pin(paid_submission::source_payment::run(ctx,args)),
+        #[cfg(unix)]
+        Command::Palw(PalwCmd::AssignmentRefundQuote(args)) => Box::pin(paid_submission::source_payment::assignment::run(ctx, args)),
         #[cfg(unix)]
         Command::Palw(PalwCmd::Gc2Court(args)) => Box::pin(paid_submission::gc2_court::run(ctx, args)),
         #[cfg(unix)]

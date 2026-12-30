@@ -1,0 +1,83 @@
+//! Read-only pre-Case poster quote. Keep this separate from the C payer
+//! workflow so it cannot accept an outbox, signing key or submit flag.
+use super::super::{CliResult, Ctx, Hash64, error, selected_carriage, wallet, worker_sink};
+use misaka_palw_sdk::{
+    positive_source::{AssignmentStatusV2, committed_assignment_refund_quote},
+    resident_job::{checked_import, live_publication},
+};
+use serde_json::json;
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct Args {
+    /// Exact original Assignment ID.
+    #[arg(long)]
+    assignment: Hash64,
+}
+
+pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
+    let node = wallet::connect(ctx).await?;
+    let client = &node.client;
+    let params = &node.params;
+    let session = client.begin_observation("assignment-refund-quote").ok_or_else(|| error("Assignment read limit reached"))?;
+    let epoch = checked_import(client, params).await.map_err(error)?;
+    let tip = worker_sink(&node).await?;
+    let cut = live_publication(client, params, tip).await.map_err(error)?;
+    let (view, header) = selected_carriage(&node, tip).await?;
+    if cut.import_epoch() != epoch || cut.selected_daa().is_some_and(|daa| daa != header.daa_score) {
+        return Err(error("Assignment publication differs from the selected header or import"));
+    }
+    let quote = committed_assignment_refund_quote(params, &view, &header, args.assignment).map_err(error)?;
+    let reason = match quote.status {
+        AssignmentStatusV2::Cancelled => "cancelled",
+        AssignmentStatusV2::ExpiredUnconsumed => "expiredUnconsumed",
+        _ => return Err(error("Assignment has no selected unused closure")),
+    };
+    let origin = quote.receipt.origin;
+    let report = json!({
+        "kind":"unusedAssignmentRefundQuote", "readOnly":true, "account":"A", "assignment":args.assignment,
+        "network":params.net.to_string(), "genesis":params.genesis.hash,
+        "selectedBlock":tip, "selectedDaa":header.daa_score.to_string(),
+        "stateAt":"selectedParent", "committedBlock":view.parent, "committedDaa":view.parent_daa.to_string(),
+        "committedRoot":view.committed_root, "stateRoot":view.state_root,
+        "importEpoch":epoch.map(|e| e.to_string()), "virtualGeneration":cut.virtual_generation().map(|g|g.to_string()),
+        "reason":reason, "beforeDaa":quote.before_daa.to_string(),
+        "receipt": {
+            "digest":Hash64::from_bytes(quote.receipt.digest.0), "acceptedDaa":origin.accepted_daa.to_string(),
+            "acceptedBlueScore":origin.accepted_blue_score.to_string(),
+            "acceptingBlock":Hash64::from_bytes(origin.accepting_block.0),
+            "carrierBlock":Hash64::from_bytes(origin.carrier_block.0),
+            "transaction":Hash64::from_bytes(origin.carrier_transaction.0),
+            "txOrdinal":origin.accepted_tx_ordinal, "eventOrdinal":origin.event_ordinal
+        },
+        "debit":quote.debit, "recipient":quote.recipient,
+        "sompi":{"worker":quote.worker.to_string(),"surplus":quote.surplus.to_string(),
+                 "returned":quote.returned.to_string(),"continued":quote.continued.to_string()},
+        "liveUtxoChecked":false, "signedControlsReplayed":false, "signingAuthorized":false, "spendingAuthorized":false,
+        "submissionAuthorized":false, "fullSettlementAuthorized":false
+    });
+    drop(view);
+    if live_publication(client, params, tip).await.map_err(error)? != cut
+        || worker_sink(&node).await? != tip
+        || checked_import(client, params).await.map_err(error)? != epoch
+        || !client.same_read_session(&session)
+    {
+        return Err(error("Assignment selection or import changed during the read. Repeat the quote"));
+    }
+    println!("{report}");
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn assignment_refund_quote_requires_one_exact_id_and_has_no_payment_controls() {
+    use clap::Parser;
+    let h = Hash64::from_u64_word(1).to_string();
+    let args = ["misaka", "palw", "assignment-refund-quote", "--assignment", &h];
+    assert!(crate::Cli::try_parse_from(args).is_ok());
+    assert!(crate::Cli::try_parse_from(args[..3].iter().copied()).is_err());
+    for option in ["--assignment", "--grant", "--payer-key-file", "--journal"] {
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain([option, &h])).is_err());
+    }
+    assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--submit"])).is_err());
+    assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--series"])).is_err());
+}

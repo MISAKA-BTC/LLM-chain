@@ -102,6 +102,9 @@ async fn selected_fee_coin(
     fee::decode(&reply, report, point)
 }
 
+mod assignment;
+pub use assignment::{AssignmentStatusV2, committed_assignment_refund_quote};
+
 mod candidate;
 pub use candidate::{
     CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration, CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2, PaymentCandidate,

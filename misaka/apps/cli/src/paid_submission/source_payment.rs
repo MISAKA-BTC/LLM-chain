@@ -1,5 +1,6 @@
 //! A private grant covers one selected response, its op14 and one partial
 //! op12. The ordinary wallet's shared book survives an outbox rollback.
+pub(crate) mod assignment;
 mod scope;
 mod standing;
 use super::{
