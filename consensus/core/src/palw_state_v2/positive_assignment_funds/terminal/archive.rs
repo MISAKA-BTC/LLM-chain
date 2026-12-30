@@ -79,7 +79,35 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
         if selected.last_point()?.block != parent {
             return None;
         }
-        self.history.full_archive(selected)
+        let mut request = self.history.full_archive(selected)?;
+        request.history.phase.crossing = None;
+        Some(request)
+    }
+
+    /// Reopen the original cut before any database or IBD projection.
+    /// A failed read leaves an unbound request, never a monetary capability.
+    pub fn bind_retention_clock_v2(&mut self, parent: impl FnMut(BlockHash) -> Option<(BlockHash, u64, u64)>) -> Option<()> {
+        if self.images.is_some() || self.loaded.is_some() || self.history.phase.crossing.is_some() {
+            return None;
+        }
+        let mut history = self.history;
+        let rooted = PositiveRowsV2::new(history.prefix).assignment(history.open.assignment).ok()?;
+        let at =
+            rooted.assignment.source_consent.budget.retention_until.checked_sub(history.open.assignment_policy.check_window_daa)?;
+        if at <= history.open.origin.accepted_daa {
+            return None;
+        }
+        history.phase.crossing =
+            Some(metadata::selection::Crossing::trace(history.phase.close.origin, history.prefix.last_point()?, at, parent)?);
+        // close_record derives the entire window from the liability horizon
+        // and rechecks the crossing against it, including every actual receipt.
+        let closure = history.close_record()?;
+        let required = u64::try_from(borsh::object_length(&closure).ok()?).ok()?.checked_add(closure.posted_reservation()?)?;
+        if required > history.phase.reserved {
+            return None;
+        }
+        self.history = history;
+        Some(())
     }
 
     /// A closure without a single payment still has to be a selected
@@ -115,6 +143,7 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
         use NativeDecodeErrorV1 as E;
         let (heap_cap, work_cap) = self.archive_limits_v2(parent, selected).ok_or(E::Decode("terminal projection scope"))?;
         if self.images.is_some()
+            || self.history.phase.crossing.is_none()
             || heap == 0
             || work == 0
             || reserved == 0

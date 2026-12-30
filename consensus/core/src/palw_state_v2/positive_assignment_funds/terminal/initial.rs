@@ -241,13 +241,13 @@ impl<'a> History<'a, ()> {
             prefix: self.prefix,
             open: self.open,
             journal: self.journal,
-            phase: AtClose { context, close, fixed, reserved },
+            phase: AtClose { context, close, fixed, reserved, crossing: None },
         };
         let request = history.full_archive(self.prefix)?;
         request.native_terminal_headroom_v2()?;
-        let closure = history.close_record()?;
-        let required = u64::try_from(borsh::object_length(&closure).ok()?).ok()?.checked_add(closure.posted_reservation()?)?;
-        (required <= reserved).then_some(request)
+        // This request cannot project or pay. Reconstruct and size the
+        // closure only after the processor supplies the selected headers.
+        Some(request)
     }
 }
 

@@ -24,7 +24,7 @@ impl From<&PalwBlockContextV2> for Point {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Crossing {
+pub(in super::super) struct Crossing {
     before: Point,
     first: Point,
 }
@@ -33,6 +33,37 @@ impl Crossing {
     fn at(before: Point, first: Point, check_at: u64) -> Option<Self> {
         (before.block != first.block && before.blue < first.blue && before.daa < check_at && first.daa >= check_at)
             .then_some(Self { before, first })
+    }
+
+    // Consult the actual selected parent of every child, including when
+    // neither journal has an event in the confirmation window. No blocks
+    // or deltas are buffered. The processor meters each native lookup.
+    pub(in super::super) fn trace(
+        close: AcceptedOrigin,
+        prefix: &PalwBlockContextV2,
+        at: u64,
+        mut parent: impl FnMut(BlockHash) -> Option<(BlockHash, u64, u64)>,
+    ) -> Option<Self> {
+        let mut child = Point::from(close);
+        if at == 0 || child.daa < at {
+            return None;
+        }
+        let mut expected = Some(Point::from(prefix));
+        loop {
+            let (id, daa, blue) = parent(BlockHash::from_bytes(child.block.0))?;
+            let before = Point { block: NativeHash64(id.as_bytes()), daa, blue };
+            if expected.take().is_some_and(|p| p != before)
+                || before.block == child.block
+                || before.blue >= child.blue
+                || before.daa > child.daa
+            {
+                return None;
+            }
+            if before.daa < at {
+                return Self::at(before, child, at);
+            }
+            child = before;
+        }
     }
 
     fn from_carrier(carrier: &NativeAcceptedCaseCarriageV2, check_at: u64) -> Option<Option<Self>> {
@@ -56,9 +87,8 @@ pub(super) struct Selection {
 }
 
 impl Selection {
-    // The selected Assignment projection and (if present) the Case replay
-    // have already checked the journal order. No reconstructed DAA or
-    // substitute anchor when neither archive carries the actual crossing.
+    // The header walk is independent of journal activity. When a retained
+    // event also carries the crossing, both sources must agree.
     pub(super) fn read(history: &History<'_>, head: AssignmentJournalHeadRow, window: Window) -> Option<Self> {
         let (_, controls) = history.journal.admissions();
         let case = history.journal.case().map(|a| a.records()).unwrap_or_default();
@@ -76,7 +106,12 @@ impl Selection {
         {
             return None;
         }
-        let mut crossing = Crossing::at(parent.into(), close.origin.into(), at);
+        let crossing = history.phase.crossing?;
+        if Crossing::at(crossing.before, crossing.first, at)? != crossing
+            || Crossing::at(parent.into(), close.origin.into(), at).is_some_and(|actual| actual != crossing)
+        {
+            return None;
+        }
         for carrier in [
             controls.get(controls.partition_point(|r| r.carriage().origin().accepted_daa < at)).map(|r| r.carriage()),
             case.get(case.partition_point(|r| r.carriage().origin().accepted_daa < at)).map(|r| r.carriage()),
@@ -85,12 +120,12 @@ impl Selection {
         .flatten()
         {
             if let Some(actual) = Crossing::from_carrier(carrier, at)?
-                && crossing.replace(actual).is_some_and(|old| old != actual)
+                && crossing != actual
             {
                 return None;
             }
         }
-        Some(Self { crossing: crossing?, close, cursor: head.next_ordinal })
+        Some(Self { crossing, close, cursor: head.next_ordinal })
     }
 
     // Positive evidence is a verified receipt and its physical ordinal.
@@ -140,6 +175,48 @@ mod tests {
         assert!(Crossing::at(parent, first, 22).is_none());
         assert!(Crossing::at(parent, Point { block: parent.block, ..first }, 20).is_none());
         assert!(Crossing::at(parent, Point { blue: parent.blue, ..first }, 20).is_none());
+    }
+
+    #[test]
+    fn retention_walk_reopens_an_eventless_crossing_and_stops_at_the_first_lower_parent() {
+        let (f, ..) = fixture(&[17; PUBKEY_BYTES]);
+        let id = |i| BlockHash::from_bytes([i; 64]);
+        let mut close = f.funding_origin;
+        close.accepting_block = NativeHash64(id(5).as_bytes());
+        close.accepted_blue_score = 50;
+        close.accepted_daa = 26;
+        let prefix = PalwBlockContextV2 { block: id(4), blue_score: 46, daa_score: 25, subsidy: 0 };
+        let chain = |child| match child {
+            c if c == id(5) => Some((id(4), 25, 46)),
+            c if c == id(4) => Some((id(3), 21, 39)),
+            c if c == id(3) => Some((id(2), 21, 36)),
+            c if c == id(2) => Some((id(1), 18, 35)),
+            _ => panic!("read past first lower parent"),
+        };
+        let pair = Crossing::trace(close, &prefix, 20, chain).unwrap();
+        assert_eq!(pair.before.block.0, id(1).as_bytes());
+        assert_eq!(pair.first.block.0, id(2).as_bytes());
+        assert_eq!(Crossing::trace(close, &prefix, 21, chain), Some(pair));
+        let immediate = Crossing::trace(close, &prefix, 26, chain).unwrap();
+        assert_eq!(immediate.first, Point::from(close));
+        assert_eq!(immediate.before, Point::from(&prefix));
+        // A later close on a different branch must resolve its own anchor.
+        let fork = Crossing::trace(close, &prefix, 20, |c| {
+            if c == id(3) {
+                Some((id(7), 21, 36))
+            } else if c == id(7) {
+                Some((id(1), 18, 35))
+            } else {
+                chain(c)
+            }
+        })
+        .unwrap();
+        assert_ne!(fork, pair);
+        assert!(Crossing::trace(close, &PalwBlockContextV2 { block: id(7), ..prefix }, 20, chain).is_none());
+        for bad in [None, Some((id(4), 21, 39)), Some((id(3), 26, 39)), Some((id(3), 21, 46))] {
+            assert!(Crossing::trace(close, &prefix, 20, |c| if c == id(4) { bad } else { chain(c) }).is_none());
+        }
+        assert!(Crossing::trace(close, &prefix, 27, |_| unreachable!()).is_none());
     }
 
     #[test]

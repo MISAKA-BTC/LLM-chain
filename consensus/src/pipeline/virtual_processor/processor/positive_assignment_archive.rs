@@ -452,6 +452,25 @@ fn bound_terminal_request_v2(limits: &mut TerminalLimits, outer: (u64, u64), acc
     limits.work = limits.work.min(outer.1).min(accepted.1);
 }
 
+// One selected-parent link and one compact header. Debit the shared
+// counter before either store read, even if a pruned row is unavailable.
+fn retention_parent_v2(
+    work: &mut u64,
+    child: BlockHash,
+    link: impl FnOnce(BlockHash) -> Option<BlockHash>,
+    clock: impl FnOnce(BlockHash) -> Option<(u64, u64)>,
+) -> Result<(BlockHash, u64, u64), NativeAssignmentArchiveErrorV2> {
+    use NativeAssignmentArchiveErrorV2 as E;
+    charge_archive_work_v2(work, 1)?;
+    let parent = link(child).ok_or(E::Unavailable("retention selected parent"))?;
+    if parent == child {
+        return Err(E::Invalid("retention selected parent did not advance"));
+    }
+    charge_archive_work_v2(work, 1)?;
+    let (daa, blue) = clock(parent).ok_or(E::Unavailable("retention parent clock"))?;
+    Ok((parent, daa, blue))
+}
+
 fn charge_terminal_projection_v2(limits: &mut TerminalLimits, held: u64, scan: u64) -> Result<(), NativeAssignmentArchiveErrorV2> {
     let heap = limits.heap.checked_sub(held).ok_or(NativeAssignmentArchiveErrorV2::Unavailable("terminal projection heap cap"))?;
     charge_archive_work_v2(&mut limits.work, scan)?;
@@ -1508,9 +1527,14 @@ impl VirtualStateProcessor {
         parent: BlockHash,
         state: &PalwChainStateV2,
         source: &NativeAssignmentFullHistoryV2<'h>,
+        limits: &mut TerminalLimits,
+        remaining_heap: u64,
+        remaining_work: &mut u64,
     ) -> Result<NativeAssignmentFullHistoryV2<'h>, NativeAssignmentArchiveErrorV2> {
         use NativeAssignmentArchiveErrorV2 as E;
-        let history = source.fresh_request_v2(parent, state).ok_or(E::Invalid("full archive parent"))?;
+        let mut history = source.fresh_request_v2(parent, state).ok_or(E::Invalid("full archive parent"))?;
+        let caps = history.archive_limits_v2(parent, state).ok_or(E::Invalid("full archive selection"))?;
+        bound_terminal_request_v2(limits, (remaining_heap, *remaining_work), caps);
         let (block, origin) = history.native_closing_point_v2();
         if block.as_bytes() != origin.accepting_block.0
             || !self
@@ -1524,6 +1548,20 @@ impl VirtualStateProcessor {
         if header.daa_score != origin.accepted_daa || header.blue_score != origin.accepted_blue_score {
             return Err(E::Invalid("terminal close clock"));
         }
+        let before = limits.work;
+        let mut failure = None;
+        let bound = history.bind_retention_clock_v2(|child| {
+            retention_parent_v2(
+                &mut limits.work,
+                child,
+                |hash| self.ghostdag_store.get_selected_parent(hash).ok(),
+                |hash| self.headers_store.get_compact_header_data(hash).ok().map(|h| (h.daa_score, h.blue_score)),
+            )
+            .map_err(|e| failure = Some(e))
+            .ok()
+        });
+        charge_archive_work_v2(remaining_work, before - limits.work)?;
+        bound.ok_or_else(|| failure.unwrap_or(E::Unavailable("retention clock or selected closing originals")))?;
         Ok(history)
     }
 
@@ -1539,10 +1577,7 @@ impl VirtualStateProcessor {
         remaining_heap: &mut u64,
         remaining_work: &mut u64,
     ) -> Result<(NativeAssignmentFullHistoryV2<'h>, usize), NativeAssignmentArchiveErrorV2> {
-        use NativeAssignmentArchiveErrorV2 as E;
-        let mut history = self.selected_terminal_request_v2(parent, state, source)?;
-        let (heap_cap, work_cap) = history.archive_limits_v2(parent, state).ok_or(E::Invalid("full archive selection"))?;
-        bound_terminal_request_v2(&mut limits, (*remaining_heap, *remaining_work), (heap_cap, work_cap));
+        let mut history = self.selected_terminal_request_v2(parent, state, source, &mut limits, *remaining_heap, remaining_work)?;
         let store = self.palw_state_v2_store.read();
         let mut failure = None;
         let (held, scan) = history
@@ -1590,10 +1625,7 @@ impl VirtualStateProcessor {
         remaining_heap: &mut u64,
         remaining_work: &mut u64,
     ) -> Result<StagedAssignmentTerminalV2<'store, 'history>, NativeAssignmentArchiveErrorV2> {
-        use NativeAssignmentArchiveErrorV2 as E;
-        let mut history = self.selected_terminal_request_v2(parent, state, source)?;
-        let (heap_cap, work_cap) = history.archive_limits_v2(parent, state).ok_or(E::Invalid("full archive selection"))?;
-        bound_terminal_request_v2(&mut limits, (*remaining_heap, *remaining_work), (heap_cap, work_cap));
+        let mut history = self.selected_terminal_request_v2(parent, state, source, &mut limits, *remaining_heap, remaining_work)?;
         let (held, scan) = history
             .project_executed_v2(
                 parent,
@@ -2727,6 +2759,25 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod archive_fault_tests {
     use super::*;
+
+    #[test]
+    fn retention_walk_charges_each_read_and_never_treats_an_absent_header_as_a_negative_finding() {
+        use NativeAssignmentArchiveErrorV2 as E;
+        let child = BlockHash::from_u64_word(3);
+        let parent = BlockHash::from_u64_word(2);
+        let mut work = 3;
+        let step = retention_parent_v2(&mut work, child, |b| (b == child).then_some(parent), |p| (p == parent).then_some((20, 8)));
+        assert_eq!(step.unwrap(), (parent, 20, 8));
+        assert_eq!(work, 1);
+        assert!(matches!(retention_parent_v2(&mut work, child, |_| Some(parent), |_| unreachable!()), Err(E::Unavailable(_))));
+        assert_eq!(work, 0);
+        assert!(retention_parent_v2(&mut work, child, |_| unreachable!(), |_| unreachable!()).is_err());
+        work = 4;
+        assert!(matches!(retention_parent_v2(&mut work, child, |_| Some(parent), |_| None), Err(E::Unavailable(_))));
+        assert!(matches!(retention_parent_v2(&mut work, child, |_| None, |_| unreachable!()), Err(E::Unavailable(_))));
+        assert!(matches!(retention_parent_v2(&mut work, child, Some, |_| unreachable!()), Err(E::Invalid(_))));
+        assert_eq!(work, 0);
+    }
 
     #[test]
     fn terminal_replay_charges_earlier_debits_again_before_installing_later_slots() {

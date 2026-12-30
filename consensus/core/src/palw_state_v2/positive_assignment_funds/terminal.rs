@@ -759,6 +759,7 @@ pub(in crate::palw_state_v2) struct AtClose<'a> {
     close: AcceptedMaterial,
     context: &'a PalwBlockContextV2,
     fixed: metadata::Originals<'a>,
+    crossing: Option<metadata::selection::Crossing>,
     reserved: u64,
 }
 

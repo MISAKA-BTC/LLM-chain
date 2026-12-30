@@ -7,7 +7,7 @@ use crate::palw_positive_assignment_funds_v2::{AssignmentPhysicalProfileV2, Assi
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 use std::collections::BTreeSet;
 mod receipt;
-mod selection;
+pub(super) mod selection;
 
 pub(in super::super) struct Confirmation<'a> {
     pub before: AcceptedOrigin,
