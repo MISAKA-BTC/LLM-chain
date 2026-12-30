@@ -50,8 +50,16 @@ impl Widths {
         let case = (used, case_head, ([0u64; 5], 0u32), (0u64, 0u64, false, 0u64, 0u64), (0u64, pin, pin), Some(worker));
         let window = (0u64, 0u64, 0u64);
         let closure = width(&(pin, head, Some(case), pin, window, Outcome::Success(d), 0u32))?;
-        let account = width(&((purpose, d, point, point, d, d, pin, pin), legs, legs, 0u32, payment, 0u64))?;
+        let account =
+            width(&((purpose, d, point, point, d, d, pin, pin), legs, legs, 0u32, None::<metadata::RetentionFailure>, payment, 0u64))?;
         let service = width(&(point, 0u8, d, d, d, 0u64, pin, 0u64))?;
+        // Unprovided retention replaces a service, never an extra slot.
+        // The option tag is already counted above. Bound its payload by
+        // the omitted service and paid flag even at maximum occupancy.
+        let failure = metadata::RetentionFailure { manifest: d, finding: pin, position: 0 };
+        if width(&failure)? > service.checked_add(width(&false)?)? {
+            return None;
+        }
         let posted = width(&((id, purpose, d, pin, pin, legs, legs), (pin, point, point, origin, payment, 0u32)))?
             .checked_add(ASSIGNMENT_CONTROL_BOUNDARY_BYTES_V2 as u64)?
             .checked_add(width(&0u64)?)?;

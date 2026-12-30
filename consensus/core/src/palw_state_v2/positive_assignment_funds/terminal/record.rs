@@ -24,6 +24,7 @@ struct Slot {
     // Preserve even already paid units so a new identifier or reordered
     // admission cannot revive one after detach and replacement.
     services: Vec<(Unit, bool)>,
+    unprovided: Option<metadata::RetentionFailure>,
     payment: Payment,
     posted_bytes: u64,
 }
@@ -346,10 +347,11 @@ pub(super) fn posted_extent(a: &Account<'_>, payment: &Payment, services: &[(Uni
     u32::try_from(bytes.checked_add(lines.checked_mul(line)?)?).ok().map(u64::from)
 }
 
-fn inventory(accounts: &[Account<'_>], frozen: &batch::Frozen) -> Option<Vec<Slot>> {
+fn inventory(accounts: &[Account<'_>], frozen: &batch::Frozen, fixed: &metadata::Originals<'_>) -> Option<Vec<Slot>> {
     if accounts.is_empty() || accounts.len() != frozen.payments.len() || accounts.len() != frozen.issued.len() {
         return None;
     }
+    let mut originals = fixed.entries.iter();
     let mut slots = Vec::new();
     slots.try_reserve_exact(accounts.len()).ok()?;
     for ((a, paid), payment) in accounts.iter().zip(&frozen.issued).zip(&frozen.payments) {
@@ -369,10 +371,14 @@ fn inventory(accounts: &[Account<'_>], frozen: &batch::Frozen) -> Option<Vec<Slo
             after: a.final_legs()?,
             posted_bytes: posted_extent(a, payment, &services)?,
             services,
+            unprovided: match a.purpose {
+                Purpose::CaseC => None,
+                Purpose::PosterA | Purpose::ProverJoin => originals.next()?.retention_failure(a)?,
+            },
             payment: payment.clone(),
         });
     }
-    Some(slots)
+    originals.next().is_none().then_some(slots)
 }
 
 impl Closure {
@@ -403,7 +409,11 @@ impl Closure {
                 }
                 _ => return None,
             };
-            if slot.posted_bytes > bytes || slot.services.len() > units as usize {
+            let available = match slot.purpose {
+                Purpose::CaseC => slot.unprovided.is_none() && slot.services.len() <= units as usize,
+                _ => slot.services.len().checked_add(usize::from(slot.unprovided.is_some()))? == units as usize,
+            };
+            if slot.posted_bytes > bytes || !available {
                 return None;
             }
         }
@@ -462,6 +472,7 @@ impl Closure {
         window: Window,
         accounts: &[Account<'_>],
         frozen: &batch::Frozen,
+        fixed: &metadata::Originals<'_>,
     ) -> Option<Self> {
         let a = accounts.first()?;
         let close = a.close;
@@ -476,7 +487,7 @@ impl Closure {
         {
             return None;
         }
-        Some(Self { open, head, case, close, window, outcome, slots: inventory(accounts, frozen)? })
+        Some(Self { open, head, case, close, window, outcome, slots: inventory(accounts, frozen, fixed)? })
     }
 }
 
@@ -547,6 +558,7 @@ mod tests {
                 before: legs,
                 after: legs,
                 services: vec![(unit, false); count],
+                unprovided: None,
                 payment,
                 posted_bytes: expected,
             }
@@ -596,6 +608,17 @@ mod tests {
         };
         assert_eq!(closure.projection_heap().unwrap(), plan.maximum_projection().unwrap());
         assert_eq!(borsh::object_length(&closure).unwrap() as u64, plan.closure_bytes);
+        closure.check_terminal_plan(&plan).unwrap();
+        // One negative finding replaces the unpaid retention unit. It is
+        // neither a third fixed item nor an input to the Case account.
+        for i in [0, 1, 2] {
+            closure.slots[i].unprovided = Some(metadata::RetentionFailure { manifest: d, finding: pin, position: 3 });
+            assert!(closure.check_terminal_plan(&plan).is_none());
+            let omitted = closure.slots[i].services.pop().unwrap();
+            assert_eq!(closure.check_terminal_plan(&plan).is_some(), i != 1);
+            closure.slots[i].unprovided = None;
+            closure.slots[i].services.push(omitted);
+        }
         closure.check_terminal_plan(&plan).unwrap();
         closure.slots[0].posted_bytes -= 1;
         closure.slots[2].posted_bytes += 1;

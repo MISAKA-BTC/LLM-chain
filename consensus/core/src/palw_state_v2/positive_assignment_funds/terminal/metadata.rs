@@ -39,7 +39,36 @@ pub(in super::super) struct Original<'a> {
     pub confirmation: Option<Confirmation<'a>>,
 }
 
+// An unearned retention fee has no Unit or once marker. Retain the
+// native negative finding itself so equal payouts cannot substitute a
+// different manifest, event or decision position during recovery.
+#[derive(Debug, PartialEq, Eq, borsh::BorshSerialize)]
+pub(super) struct RetentionFailure {
+    pub manifest: Digest,
+    pub finding: AcceptedMaterial,
+    pub position: u64,
+}
+
 impl Original<'_> {
+    // Called after the selected journal and signed prices are reconciled.
+    // Never infer a negative finding from a missing second payment.
+    pub(super) fn retention_failure(&self, account: &Account<'_>) -> Option<Option<RetentionFailure>> {
+        let m = &self.measured;
+        let admission = account.service.first()?;
+        if m.original != account.original || admission.proof != m.admission || admission.position != m.admitted_position {
+            return None;
+        }
+        match (m.final_check, self.confirmation.is_some(), account.service) {
+            (ServiceEnd::Supplied(proof), true, [_, retained]) if retained.proof == proof && retained.position == m.check_position => {
+                Some(None)
+            }
+            (ServiceEnd::NotProvided(finding), false, [_]) => {
+                Some(Some(RetentionFailure { manifest: self.manifest, finding, position: m.check_position }))
+            }
+            _ => None,
+        }
+    }
+
     /// Only the literal Open body, its verification count and its owned
     /// writes are exact quote inputs. Retention and replay reserve a
     /// maximum, never bill that maximum for a smaller actual manifest.
@@ -429,6 +458,7 @@ mod tests {
             )
         };
         check(&account, &entry).unwrap();
+        assert_eq!(entry.retention_failure(&account), Some(None));
         let usage = AssignmentPhysicalUsageV2 {
             signatures: 1,
             admission_bytes: 2,
@@ -460,8 +490,13 @@ mod tests {
         assert!(check(&account, &entry).is_none());
         entry.measured.final_check = ServiceEnd::NotProvided(close);
         assert!(check(&account, &entry).is_none());
+        assert!(entry.retention_failure(&account).is_none());
         account.service = &units[..1];
         check(&account, &entry).unwrap();
+        assert_eq!(
+            entry.retention_failure(&account),
+            Some(Some(RetentionFailure { manifest: part.manifest, finding: close, position: 8 }))
+        );
         account.legs[1] = leg(107);
         assert!(check(&account, &entry).is_none());
         account.legs[1] = leg(108);

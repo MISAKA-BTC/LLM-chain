@@ -68,10 +68,6 @@ impl Paid {
                 return None;
             }
             let carrier = event.carrier;
-            let prefix = &carrier.prefix_state().ok()?.kernel_route_state_v1()?.aux;
-            // At this boundary the second refund's predecessor is still in
-            // this very payment. Only the first row can consult the old tail.
-            settlement::check_selected_payment_tail(prefix, group.first()?).ok()?;
             check_debit(
                 old,
                 &after,

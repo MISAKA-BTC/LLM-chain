@@ -74,27 +74,65 @@ impl<'a> Spends<'a> {
         {
             return None;
         }
-        let before_aux = &before.kernel_route_state_v1()?.aux;
-        let after_aux = &after.kernel_route_state_v1()?.aux;
-        let selected = &self.prefix.kernel_route_state_v1()?.aux;
-        for row in group {
-            let key = NativeRowKey::AssignmentSettlement { assignment, leg: row.leg, party: row.party, ordinal: row.ordinal };
-            let once = (PALW_SETTLEMENT_ONCE_TABLE_V1, row.once.digest.0.to_vec());
-            if row.assignment != assignment
-                || row.funding != first.funding
-                || row.origin != at
-                || row.debit != first.debit
-                || prior.read(key).ok()?.is_some()
-                || post.read(key).ok()??.body != NativeRowBody::AssignmentSettlement(*row)
-                || before_aux.contains_key(&once)
-            {
-                return None;
-            }
-            retained(after_aux, selected, once)?;
-        }
+        check_group(
+            &before.kernel_route_state_v1()?.aux,
+            &after.kernel_route_state_v1()?.aux,
+            &self.prefix.kernel_route_state_v1()?.aux,
+            group,
+        )?;
         self.remaining = self.remaining.checked_sub(1)?;
         Some(Event { prior, post, a, carrier, payload: frame.payload })
     }
+}
+
+// The ordinal belongs to (Assignment, leg, party), not to one payer.
+// In particular a J service can follow an A service or another J's.
+// Compare the actual preceding debit and its once marker, even when the
+// accounts are replayed separately and their coins have since rotated.
+fn check_group(before: &Aux, after: &Aux, selected: &Aux, group: &[AssignmentSettlementRow]) -> Option<()> {
+    let first = group.first()?;
+    let key = |ordinal| {
+        (
+            KERNEL_AUX_TABLE,
+            NativeRowKey::AssignmentSettlement { assignment: first.assignment, leg: first.leg, party: first.party, ordinal }.encode(),
+        )
+    };
+    let once = |row: &AssignmentSettlementRow| (PALW_SETTLEMENT_ONCE_TABLE_V1, row.once.digest.0.to_vec());
+
+    // Only the first row can depend on the old tail. A second refund
+    // tranche or service in the same carrier has no independent prefix.
+    settlement::check_selected_payment_tail(before, first).ok()?;
+    if let Some(ordinal) = first.ordinal.checked_sub(1) {
+        let prev = key(ordinal);
+        let NativeRowBody::AssignmentSettlement(row) = NativeRowValue::decode(&prev.1, selected.get(&prev)?).ok()?.body else {
+            return None;
+        };
+        for entry in [prev, once(&row)] {
+            retained(before, selected, entry.clone())?;
+            retained(after, selected, entry)?;
+        }
+    }
+    let mut previous = None;
+    for row in group {
+        if row.assignment != first.assignment
+            || row.funding != first.funding
+            || row.origin != first.origin
+            || row.debit != first.debit
+            || previous.is_some_and(|p| !crate::palw_positive_assignment_funds_v2::assignment_payment_follows_v2(p, row))
+        {
+            return None;
+        }
+        // Each input row was decoded from the closure prefix. Match its
+        // original bytes on the first post-spend image, never a later tip.
+        for entry in [key(row.ordinal), once(row)] {
+            if before.contains_key(&entry) {
+                return None;
+            }
+            retained(after, selected, entry)?;
+        }
+        previous = Some(row);
+    }
+    settlement::check_payment_tail(after, group.last()?).ok()
 }
 
 pub(super) fn relay(
@@ -111,4 +149,73 @@ pub(super) fn relay(
         return None;
     };
     Some((r, c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_positive_assignment_funds_v2::tentative_tests::fixture;
+    use misaka_palw_positive_contract::{identity::PUBKEY_BYTES, rows::NativeHash64};
+
+    fn add(aux: &mut Aux, row: AssignmentSettlementRow) {
+        let value = NativeRowValue::new(NativeRowBody::AssignmentSettlement(row)).unwrap();
+        let obligation = PalwSettlementObligationV1::assignment_service_v2(row.assignment, row.receipt.digest, row.party);
+        let marker = assignment_marker(obligation, row.debit, row.amount, row.origin.accepted_daa);
+        aux.insert((KERNEL_AUX_TABLE, value.body.key().encode()), value.encode().unwrap());
+        aux.insert((PALW_SETTLEMENT_ONCE_TABLE_V1, row.once.digest.0.to_vec()), borsh::to_vec(&marker).unwrap());
+    }
+
+    #[test]
+    fn joined_service_reopens_the_actual_poster_tail_and_both_debits_across_ordinal_rollover() {
+        let (f, _, _, auth) = fixture(&[21; PUBKEY_BYTES]);
+        let worker = auth.dues[0].party;
+        let coin = |n| NativeOutpoint { transaction: NativeHash64([n; 64]), index: 0 };
+        let service = |ordinal, tx: u8, unit, funding, debit| {
+            let mut origin = f.funding_origin;
+            origin.accepted_tx_ordinal = tx.into();
+            origin.carrier_transaction = NativeHash64([tx; 64]);
+            let receipt = AcceptedMaterial { digest: Digest([unit; 64]), ..f.reservation };
+            AssignmentSettlementRow {
+                assignment: f.assignment,
+                leg: AssignmentSettlementLegV2::ServiceFee,
+                funding,
+                debit,
+                origin,
+                ordinal,
+                party: worker,
+                recipient: auth.dues[0].recipient,
+                amount: 5,
+                receipt,
+                once: AcceptedMaterial { origin, digest: Digest(subject(f.assignment, receipt, worker)) },
+            }
+        };
+        let old = service(255, 9, 3, AssignmentSettlementFundingV2::Poster, f.original_outpoint);
+        let joined = |ordinal, unit| service(ordinal, 10, unit, AssignmentSettlementFundingV2::Prover(coin(7)), coin(8));
+        let first = joined(256, 4);
+        let last = joined(257, 5);
+        let group = [first, last];
+        let mut before = Aux::new();
+        add(&mut before, old);
+        let mut after = before.clone();
+        add(&mut after, first);
+        add(&mut after, last);
+        let mut selected = after.clone();
+        // A later payment is present only at closure, never at this boundary.
+        let later = service(258, 11, 6, AssignmentSettlementFundingV2::Poster, coin(9));
+        add(&mut selected, later);
+        check_group(&before, &after, &selected, &group).unwrap();
+        assert!(check_group(&before, &selected, &selected, &group).is_none());
+        assert!(check_group(&before, &after, &selected, &[first]).is_none());
+        assert!(check_group(&before, &after, &selected, &[last, first]).is_none());
+        assert!(check_group(&Aux::new(), &after, &selected, &group).is_none());
+        let mut wrong = before.clone();
+        add(&mut wrong, AssignmentSettlementRow { recipient: f.authorization.refund_payload, ..old });
+        assert!(check_group(&wrong, &after, &selected, &group).is_none());
+        let prior_marker = (PALW_SETTLEMENT_ONCE_TABLE_V1, old.once.digest.0.to_vec());
+        before.remove(&prior_marker);
+        assert!(check_group(&before, &after, &selected, &group).is_none());
+        add(&mut before, old);
+        after.remove(&prior_marker);
+        assert!(check_group(&before, &after, &selected, &group).is_none());
+    }
 }

@@ -267,29 +267,93 @@ mod tests {
         use misaka_palw_positive_contract::assignment::rows::AssignmentJournalHeadRow;
         let (f, ..) = fixture(&[17; PUBKEY_BYTES]);
         let mut close = f.reservation;
-        close.origin.accepted_tx_ordinal += 1;
+        close.origin.accepted_daa = 20;
+        close.origin.accepted_blue_score += 1;
+        close.origin.accepting_block.0[0] ^= 1;
+        close.origin.carrier_transaction.0[0] ^= 1;
+        close.digest.0[0] ^= 2;
         let head = AssignmentJournalHeadRow {
             assignment: f.assignment,
             next_ordinal: 1,
             last_frame: Digest([1; 64]),
             origin: f.funding_origin,
-            retention_until_daa: 20,
+            retention_until_daa: 30,
         };
-        let window = Window::new(10, 20, 10, 5, 20, 10, 9).unwrap();
-        let mut accounts = [poster(&f, f.authorization.quote, close, Outcome::Failure, &[]).unwrap()];
+        let window = Window::new(20, 30, 10, 5, 30, 20, 19).unwrap();
+        let tariff = AssignmentFeeScheduleV2 {
+            version: 2,
+            revision: 1,
+            admission: 1,
+            per_signature: 1,
+            per_admission_byte: 1,
+            per_retained_byte_daa: 1,
+            per_replay_byte: 1,
+            per_utxo_write: 1,
+            capital_per_retained_byte: 1,
+        };
+        let measured = Metadata {
+            original: f.original_outpoint,
+            provider: f.authorization.payer,
+            recipient: f.authorization.refund_payload,
+            tariff: &tariff,
+            signed_tariff: tariff.id(),
+            admission: f.reservation,
+            admitted_position: 0,
+            signatures: 1,
+            bytes: 1,
+            retained_bytes: 1,
+            replay: 1,
+            writes: 1,
+            final_check: ServiceEnd::NotProvided(close),
+            check_position: 1,
+            fee_limit: f.fee.initial,
+        };
+        let units = [measured.earned(window).unwrap().0];
+        let mut entry = metadata::Original {
+            join: None,
+            measured,
+            admission: b"x",
+            admission_receipt: None,
+            items: &[b"x"],
+            manifest: Digest([54; 64]),
+            split: &[b"x"],
+            confirmation: None,
+        };
+        let mut accounts = [poster(&f, f.authorization.quote, close, Outcome::Failure, &units).unwrap()];
         let frozen = batch::Frozen {
             payments: vec![accounts[0].distributions(&Issued::new()).unwrap()],
             issued: vec![Issued::new()],
             ordinals: Default::default(),
             worker: f.authorization.payer,
         };
-        let capture = |head, accounts: &[Account<'_>]| record::Closure::capture(f.reservation, head, None, window, accounts, &frozen);
-        let saved = capture(head, &accounts).unwrap();
-        assert!(capture(AssignmentJournalHeadRow { origin: close.origin, ..head }, &accounts).is_none());
-        assert_ne!(capture(AssignmentJournalHeadRow { last_frame: Digest([2; 64]), ..head }, &accounts).unwrap(), saved);
+        let capture = |head, accounts: &[Account<'_>], entry: &metadata::Original<'_>| {
+            let originals = metadata::Originals { entries: std::slice::from_ref(entry), catalogues: &[], limits: Default::default() };
+            record::Closure::capture(f.reservation, head, None, window, accounts, &frozen, &originals)
+        };
+        let saved = capture(head, &accounts, &entry).unwrap();
+        assert!(capture(AssignmentJournalHeadRow { origin: close.origin, ..head }, &accounts, &entry).is_none());
+        assert_ne!(capture(AssignmentJournalHeadRow { last_frame: Digest([2; 64]), ..head }, &accounts, &entry).unwrap(), saved);
+        // An independently reconstructed finding must match even when it
+        // changes no payment, marker or UTXO amount.
+        let mut other = close;
+        other.digest.0[0] ^= 1;
+        entry.measured.final_check = ServiceEnd::NotProvided(other);
+        let changed = capture(head, &accounts, &entry).unwrap();
+        assert_ne!(changed, saved);
+        assert_ne!(borsh::to_vec(&changed).unwrap(), borsh::to_vec(&saved).unwrap());
+        entry.measured.final_check = ServiceEnd::Unavailable;
+        assert!(capture(head, &accounts, &entry).is_none());
+        entry.measured.final_check = ServiceEnd::NotProvided(close);
+        entry.measured.check_position += 1;
+        assert_ne!(capture(head, &accounts, &entry).unwrap(), saved);
+        entry.measured.check_position -= 1;
+        entry.manifest.0[0] ^= 1;
+        assert_ne!(capture(head, &accounts, &entry).unwrap(), saved);
+        entry.manifest.0[0] ^= 1;
+        assert_eq!(capture(head, &accounts, &entry).unwrap(), saved);
         accounts[0].reservation.digest.0[0] ^= 1;
-        assert_ne!(capture(head, &accounts).unwrap(), saved);
-        assert!(capture(head, &[]).is_none());
+        assert_ne!(capture(head, &accounts, &entry).unwrap(), saved);
+        assert!(capture(head, &[], &entry).is_none());
     }
 
     #[test]
