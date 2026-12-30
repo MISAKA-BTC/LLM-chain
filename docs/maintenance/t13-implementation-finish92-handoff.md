@@ -2637,3 +2637,18 @@ kaspadは既定でevmを含み、標準DevnetはDAA 0発効。非搭載版は発
 料金上限に収まっても実再生量・保管履行の証拠にはならない。旧r1のsource_catalogはC口の資料に拘束される。A・Jの専用署名目録、初回受付と最終期間の署名済み再提示、全期間の保管・失権、各口の終端精算が未完。prepare_successor、first_archive、stage_assignment_full_ibd_v2の通常呼出元も未接続。未割当のwire番号や署名domainを作らず、旧署名を転用しない。承認済みの独立復帰条件・実際の既払原本も必要。旧停止印から過去の障害内容を推定しない。
 
 4efb5bee60からRust 25ファイル +815/−130、新規回帰6件。新しい金銭台帳、UTXO種別、DB・wire・署名形式の変更なし。ローカル停止証跡に障害原本を追加。構文確認はLLMarket Rust 1027、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージに競合なし。既存のAGENTS.md変更を保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足のためプレビューのみ。型検査・ビルド・回帰実行・実動、R19独立監査、R63資源実測、R66性能、EVM非搭載での一巡は①の判定待ち。公開署名、資金操作、配備、push、公開発効なし。
+
+<a id="handoff224"></a>
+## 第224回　EVMを使わない市場経路と選択履歴の復元
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。市場関連M01〜M04・S12・C03・R27の7件は静的確認。①は[全46項目の追加手順](t13-recovery-closure-drill.md#funds224)を参照する。
+
+通常市場は先頭入力をML-DSA-87で認証。新契約は成熟・必要な責任解除・内部購入後に元のpayout_payloadのwallet_positionへ直接加算する。旧Bond別残高の自動移行なし。中間Transfer、Falcon登録、EVM署名、Gas、ブリッジは通常売買に不要。既存回帰 `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`native_last_round_partial_fifo_restart_and_boundary_reorg`、`two_sales_of_one_owner_share_one_rounded_payment_after_the_bid_refund`、`native_only_build_requires_an_unscheduled_evm_lane_in_resolved_parameters`。kaspad既定はevmを含み、標準DevnetはDAA 0発効。非搭載版はEVM発効予定があると起動を拒否。T13新規Genesis未承認。自然受賞から売却代金の再利用、再編・再起動と両IBDまでの非搭載一巡は未実証。
+
+- ad8065ef14。validate_positive_aux_restore_v2とjournalの長さ計算で、同一取引の副票の親を通常処理と同じcheck_admission_parent_v2で確認。別取引の保持票、取消・期限切れ、R登録を既存の受付位置検査に含め、原資間の同一取引・同一位置とブロック内の時計不一致を拒否。既存の直前行を使い追加DB読取なし。新規 `restored_secondary_receipt_requires_the_original_admission_even_with_a_rebuilt_head`、拡張 `funding_restore_rejects_cross_account_carrier_reuse_and_conflicting_native_positions`。
+- f4ca4bea4f。GC2のSUPPLIER_DEFAULT_DUEの作成・消込と保存状態を、担当lot、観測ブロック、当初の実入力対と原期限に照合。新規 `funded_assessment_keeps_the_original_lot_and_retires_without_default_after_a_reply`。
+- f71a335a96。署名停止後の再起動で旧DBの読取ノードを観測専用で登録。中断時の停止原本を選択世代・取込世代・実DB行と再照合。新規 `a_stopped_processor_can_only_observe_its_own_selection_without_payment_authority`、`stopped_reopen_reacquires_only_the_selected_fault_matching_the_original_intent`。
+
+旧r1にA・Jの署名目録や支払権を追加していない。専用終了枠、Fullの初回生成・通常保存とIBD再取得の接続、全期間の提供者別履行・失権・返金、独立承認と既払原本が残る。原本不足は保留。未commitの一括書込みから原本を取得できる前提を置かない。
+
+301b8dfe2bからRust 13ファイル +441/−40、新規回帰4件。新しい残高台帳・UTXO種別・DB形式・wire・署名形式の変更なし。累積構文確認はLLMarket Rust 1027、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージは競合なし。既存AGENTS.mdを保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。①が型検査・ビルド・回帰実行・実動、R19独立監査、R63資源実測、R66性能を別判定。公開署名・資金操作・配備・push・公開発効なし。
