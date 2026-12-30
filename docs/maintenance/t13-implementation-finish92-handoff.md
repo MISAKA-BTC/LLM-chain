@@ -2754,3 +2754,14 @@ kaspadは既定でevmを含み標準DevnetはDAA 0発効。非搭載版の `nati
 通常市場のML-DSA-87認可、採掘POSITIONの直接付与、旧契約、D07は維持。EVM非搭載の有償全工程は未達。現行の占有検査は候補・再生のpalw_candidate_v3.rsと読取のread_selected_pq_accountで選択枝のEVM状態を要する。発効下限だけを外しても空きアドレスを判定できない。個別のEVM発効設定とモデル市場設定を含む元のGenesis・スケジュールを保持し、新規の公開値や権限を追加しない。
 
 99行は実装確認80、要修正16、検証のみ1、外部入力待ち2。交代時の署名済みA・J目録、閉鎖・再提示・Fullの通常受付、下限で入金済み又は両公開が下限前の照合、保管者別の全期間履行・失権・精算と返金、独立承認・既払原本と原因別解除は未完。R19・63・66は実証担当。e93a8451ad以降のRust 20ファイル +1114/−183、追加回帰13件。Studio 867deaeは変更なし。構文確認はRust 1055・旧復旧枝26・Studio 30、Python 116、TOML 7、lock 1、JSON 3、TS/TSX 30とproto。[合成API](t13-recovery-closure-api.md)は予算不足で9件のプレビューのみ。①が型検査・ビルド・対象回帰・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds231)を実施する。公開操作なし。
+
+<a id="handoff232"></a>
+## 232　旧Join、下限前の公開、再受理時の未払予約
+
+通常のML-DSA-87による市場操作と新規契約の採掘POSITION直接付与は第165・166回のまま。EVM非搭載ノードで有償チェーン全体を動かす条件は未達。kaspadの既定機能にevmがあり、consensus/src/consensus/mod.rsの起動検査はnative PQ登録でも選択枝のEVMアドレス占有確認を要求する。paid_pq_first_daaもEVM発効境界を含む。認可と旧資産保護を維持し、公開値を変更していない。
+
+- R01系、0074368dda。再起動と両IBDの逆順検査、Pruned送出で既存op13の固定長同意から任意のCaseを含む担当を特定。選択J口を1行読み、元受理位置と同意・署名の全文を通常の支払検査と同じ比較器で照合。署名検証・実UTXO・退任後の履歴は維持。欠けたフレームは再取得、選択行と不一致なら拒否。回帰 `retained_join_reopens_original_consent_signature_and_position_with_or_without_case`、拡張 `retained_journal_matches_each_literal_control_to_its_original_subject_and_operation`。新規交代の先行役務、通番、有限目録、終了枠への同意は旧署名から作らない。閉鎖・再提示・Fullの通常受付は未完。
+- R06系、bfc7fc7790。G14と経済公開が保存下限より古く、同世代で未入金・未解放・失権なしなら、同時刻のC1・旧通知期限を越える有償申請を認証済みの受理ヘッダーで順序付ける。曖昧な間は保留、確定後は元の支払・返金照合に戻る。回帰 `two_older_publications_resume_only_after_the_original_certificate_order_is_known`、`pinned_economic_retry_checks_each_paid_opening_without_charging_replies_or_references`。下限時点の既入金と提供者別の全期間履行・失権の照合は未完。
+- R05・17、8fe62a893d。再受理の予約を起動・独立審査と通常writerで受理時の未払行・DAAに照合。未払のままでも原本欠落は保留、同じ変更で支払済みなら予約・署名・実支払を個別照合。回帰 `unpaid_reacceptance_uses_the_exact_reviewed_reservation_or_reopens_its_native_block`、`writer_reopens_reaccepted_reservations_before_and_after_same_transition_payment`。独立配布・承認・既払の原本と原因別解除は未完。
+
+064df47670以降のRust 9ファイル +455/−69、追加回帰5件。Studio 867deaeは今回変更なし。99行は実装確認80、要修正16、検証のみ1、外部待ち2。R19・63・66は実証担当。構文確認はRust 1055・旧復旧枝26・Studio 30、Python 116、TOML 7、lock 1、JSON 3、TS/TSX 30とproto。合成APIは共通予算不足で8件のプレビュー照合のみ。①が型検査・ビルド・回帰・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds232)を行う。T13公開Genesis未承認。公開操作なし。
