@@ -1,0 +1,269 @@
+"""Extend the 46-case ledger for RFC-0006 succession. No node or public operations.
+
+Use init PATH --session NAME --commit FULL40 --binary-sha256 HEX64, then
+check PATH --ready, --close or --complete. Keep the full commit in profile.
+Each PASS row names a JSON receipt in its evidence list, alongside the raw
+artifacts. Its sources are those same {path,sha256} pairs excluding the receipt.
+C05 and D05 use their timing file as receipt. Additional group receipts have
+checks mapping each scenario to {outcome,source}, with source a raw path.
+See tests/test_tb1_session.py for the measured fields. Evidence review remains
+necessary even when all machine checks pass.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+import devnet_verification as matrix
+from devnet_verification import require, text, unique
+from devnet_network_parity import compare, digest
+from devnet_tb1_handover import identity
+
+# Keep the original 46 IDs and criteria intact. Associate each added group
+# with the original obligations that its traces have to document.
+GROUPS = {
+    "intent": ("A08 A10 A11", {
+        "accepted": "beforeCut stableRoster",
+        "rejected": "atCut afterCut withdrawn wrongKey duplicateOperator duplicateLaneBond sharedPaymentInput",
+    }),
+    "promotion": ("A09 A10 A11", {
+        "seated": "vacant0 vacant1 vacantMultiple vacant4 reverseArrival",
+        "rejected": "latePrimary skipReserve afterFour redraw",
+        "held": "exhausted missingHistory",
+    }),
+    "handover": ("A08 A09 A12", {
+        "startedOnce": "predecessorsOffline ordinary replay sameSuccessor",
+        "restored": "alreadyStarted",
+        "rejected": "twoVotes duplicateVote differentBody missingRegistration",
+    }),
+    "recovery": ("A09 A12 B06 B07", {
+        "final": "planAbsent registrationShort expired",
+        "rejected": "stillAuthorized sharedRelease changedPopulation",
+    }),
+    "halt": ("A12 B07", {
+        "held": "disconnect missingOrder expiredOrder insufficientQuorum noResources unstable conflicting",
+        "rejected": "directExec directPanel extendTerm recursiveRecovery",
+        "preserved": "priorObligations independentWork",
+    }),
+    "restore": ("A13 B07 D11", {
+        "matched": "competingStart alternateBranch preSign postSign preConsume postConsume "
+                   "restart reorg prunedIBD archivalIBD legacyDeadlines legacySingleUse",
+        "measured": "stoppedPalwTransport selectiveWithdrawal concentration commonFailure inclusionDelay",
+    }),
+}
+
+
+def extras():
+    return [dict(id=name, cases=cases.split(), expected={key: outcome for outcome, keys in outcomes.items()
+                                                        for key in keys.split()},
+                 plan="", status="NOT_RUN", result="", next="", evidence=[])
+            for name, (cases, outcomes) in GROUPS.items()]
+
+
+def create(session, commit, binary):
+    require(digest(commit, 40) and digest(binary), "invalid fixed candidate")
+    return dict(matrix.create(session), commit=commit, binarySha256=binary, tb1=extras())
+
+
+def paid_final(item):
+    require(identity(item["job"]) and identity(item["claim"]) and identity(item["finalBlock"])
+            and item["g14Claim"] == item["finalClaim"] == item["claim"]
+            and item["inference"] is True and item["fullReplay"] is True
+            and item["paid"] is True, "missing same-claim paid G14 Final")
+
+
+def outpoint(value):
+    return (type(value) is dict and identity(value["transactionId"])
+            and type(value["index"]) is int and 0 <= value["index"] < 2**32)
+
+
+def measured(case, receipt):
+    if case == "A09":
+        previous, seen = None, set()
+        chain = receipt["generations"]
+        require(type(chain) is list and len(chain) >= 7, "six consecutive handovers required")
+        for generation, row in enumerate(chain, 1):
+            current = row["assignment"]
+            require(type(row["generation"]) is int and row["generation"] == generation
+                    and row["predecessor"] == previous and identity(current) and current not in seen
+                    and row["accepted"] is True and type(row["registrations"]) is int and row["registrations"] == 4,
+                    "discontinuous committee generation")
+            previous = current
+            seen.add(current)
+        require(chain[6]["nextPrepared"] is True, "seventh generation not prepared")
+    elif case == "B01":
+        models = receipt["paidModels"]
+        require(type(models) is list and len(models) == 6, "six paid models required")
+        for item in models:
+            paid_final(item)
+            require(identity(item["model"]), "missing model ID")
+        for field in ("model", "claim", "job"):
+            require(len({item[field] for item in models}) == 6, "reused paid " + field)
+    elif case == "B06":
+        paid_final(receipt)
+        require(type(receipt["activeBftSeats"]) is int and receipt["activeBftSeats"] == 0
+                and receipt["previouslyAuthorized"] is True and receipt["votingDisabled"] is True,
+                "BFT outage not observed")
+    elif case == "C01":
+        paid_final(receipt)
+        require(identity(receipt["awardBlock"]) and receipt["naturalAward"] is True, "missing natural award")
+    elif case == "C03":
+        require(identity(receipt["awardBlock"]) and receipt["mature"] is True
+                and outpoint(receipt["settledOutput"]), "missing mature settlement")
+    elif case == "C05":
+        require(identity(receipt["job"]) and identity(receipt["nextJob"])
+                and receipt["job"] != receipt["nextJob"]
+                and outpoint(receipt["settledOutput"]) and outpoint(receipt["reinvestedInput"])
+                and receipt["reinvestedInput"] == receipt["settledOutput"]
+                and receipt["nextJobAccepted"] is True, "missing reinvestment or unattended follow-up")
+    elif case == "D05":
+        require(type(receipt["cycles"]) is int and receipt["cycles"] >= 5040, "missing consensus cycles")
+
+
+def check_group(row, receipt, sources):
+    checks = receipt["checks"]
+    require(type(checks) is dict and set(checks) == set(row["expected"]), "incomplete TB1 scenarios")
+    for key, expected in row["expected"].items():
+        sample = checks[key]
+        require(sample["outcome"] == expected and sample["source"] in sources, f"{row['id']}/{key} evidence mismatch")
+        if expected in ("startedOnce", "final", "held"):
+            require(type(sample["starts"]) is int and sample["starts"] == (0 if expected == "held" else 1),
+                    "unexpected start count")
+        if expected == "startedOnce":
+            voters = sample["voters"]
+            require(type(voters) is list and all(type(v) is int and 0 <= v < 4 for v in voters)
+                    and len(voters) == len(set(voters)) == 3 and type(sample["registrations"]) is int
+                    and sample["registrations"] == 4, "missing predecessor quorum or personal registration")
+        if expected == "final":
+            paid_final(sample)
+            require(sample["normalRightsExpired"] is True and sample["freshVss"] is True
+                    and type(sample["newRoleCount"]) is int and sample["newRoleCount"] == 1
+                    and sample["normalCommitteeStarted"] is True, "independent recovery did not return to service")
+        if expected == "matched":
+            roots = sample["roots"]
+            require(type(roots) is dict and len(roots) >= 4 and all(text(node) for node in roots)
+                    and all(identity(root) for root in roots.values()) and len(set(roots.values())) == 1,
+                    "four matching restored roots required")
+            for field in ("doubleStarts", "conflictingSignatures", "doubleSpends"):
+                require(type(sample[field]) is int and sample[field] == 0, "non-unique restored transition")
+
+
+def receipt_for(root, data, row):
+    case = row["id"]
+    name = row.get("timing") if case in ("C05", "D05") else row.get("receipt")
+    pins = {item["path"]: item["sha256"] for item in row["evidence"]}
+    require(text(name) and name in pins and len(pins) == len(row["evidence"]), f"{case} missing receipt or duplicate path")
+    raw = (root / name).read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == pins.pop(name), f"{case} changed receipt")
+    doc = json.loads(raw, object_pairs_hook=unique)
+    require(type(doc) is dict and doc["case"] == case and all(doc[k] == data[k] for k in
+            ("session", "profile", "commit", "binarySha256")), f"{case} different session or candidate")
+    require(doc["ordinary"] is True and all(doc[k] is False for k in (
+        "accelerated", "manualIntervention", "simulated", "forcedWinner", "deadlinesChanged", "signatureBypass")),
+        f"{case} diagnostic-only run")
+    sources = doc["sources"]
+    require(type(sources) is list and sources and len(sources) == len(pins)
+            and {s["path"]: s["sha256"] for s in sources} == pins, f"{case} raw evidence not bound to receipt")
+    if case in GROUPS:
+        check_group(row, doc, pins)
+    else:
+        measured(case, doc)
+    return doc
+
+
+def audit(path, *, ready=False, close=False, complete=False):
+    # Use the same checker, including independent C05 and D05 clock checks.
+    original = path.read_bytes()
+    report = matrix.audit(path, ready=ready, close=close or complete)
+    data = json.loads(original, object_pairs_hook=unique)
+    template = create(data["session"], data["commit"], data["binarySha256"])
+    root = path.resolve().parent
+    extra = data["tb1"]
+    require(type(extra) is list and len(extra) == len(GROUPS), "missing TB1 groups")
+    groups = {state: [] for state in matrix.STATES}
+    for row, expected in zip(extra, template["tb1"], strict=True):
+        require(all(row[k] == expected[k] for k in ("id", "cases", "expected")), "changed TB1 catalog")
+        case, status = row["id"], row["status"]
+        require(status in groups, f"{case} invalid status")
+        groups[status].append(case)
+        if ready or close or complete or status != "NOT_RUN":
+            require(text(row["plan"]), f"{case} missing plan")
+        if close or complete or status != "NOT_RUN":
+            require(text(row["result"]), f"{case} missing observation or reason")
+            require(status == "PASS" or text(row["next"]), f"{case} missing resumption condition")
+        require(type(row["evidence"]) is list and (row["evidence"] or status not in ("PARTIAL", "FAIL", "PASS")),
+                f"{case} missing evidence")
+        for item in row["evidence"]:
+            require(matrix.evidence_digest(root, item["path"]) == item["sha256"], f"{case} evidence digest mismatch")
+    rows = data["cases"] + extra
+    if ready or close or complete or any(row["status"] != "NOT_RUN" for row in rows):
+        require(text(data["profile"]) and re.search(r"(?<![0-9a-zA-Z])"+data["commit"]+r"(?![0-9a-zA-Z])",
+                                                    data["profile"]), "profile must include the fixed commit")
+    receipts = {row["id"]: receipt_for(root, data, row) for row in rows if row["status"] == "PASS"}
+    if {"C01", "C03", "C05"} <= receipts.keys():
+        award, payment, reinvest = (receipts[k] for k in ("C01", "C03", "C05"))
+        require(award["awardBlock"] == payment["awardBlock"] and award["job"] == reinvest["job"]
+                and payment["settledOutput"] == reinvest["reinvestedInput"], "different reward lineage")
+    passed = report["allReportedPass"] and len(groups["PASS"]) == len(GROUPS)
+    if passed:
+        parity = compare(path, receipts["D11"]["index"], data["commit"])
+        require(parity["profiles"]["devnet"]["binarySha256"] == data["binarySha256"], "different D11 binary")
+    require(path.read_bytes() == original, "ledger changed during audit")
+    return dict(report, commit=data["commit"], binarySha256=data["binarySha256"], tb1=groups,
+                allReportedPass=passed, activationAuthorized=False, requiresEvidenceReview=True)
+
+
+def ready_for_launch(path, manifest, *, launch_digest):
+    raw = path.read_bytes()
+    report = audit(path, ready=True)
+    require(path.read_bytes() == raw, "ledger changed during launch review")
+    require(report["commit"] == manifest["sourceCommit"]
+            and report["binarySha256"] == manifest["nodeBinary"]["sha256"]
+            and report["session"] == manifest["session"], "another Devnet session or candidate")
+    data = json.loads(raw, object_pairs_hook=unique)
+    require(digest(launch_digest) and data["launchSha256"] == launch_digest, "another launch manifest")
+    require(len(report["groups"]["NOT_RUN"]) == len(matrix.IDS)
+            and len(report["tb1"]["NOT_RUN"]) == len(GROUPS), "new launch requires a fresh ledger")
+    return report
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    init = commands.add_parser("init")
+    init.add_argument("path", type=Path)
+    init.add_argument("--session", required=True)
+    init.add_argument("--commit", required=True)
+    init.add_argument("--binary-sha256", required=True)
+    init.add_argument("--launch", type=Path, help="pin the exact ordinary paid launch manifest")
+    check = commands.add_parser("check")
+    check.add_argument("path", type=Path)
+    for flag in ("ready", "close", "complete"):
+        check.add_argument("--" + flag, action="store_true")
+    args = parser.parse_args(argv)
+    if args.action == "init":
+        data = create(args.session, args.commit, args.binary_sha256)
+        if args.launch:
+            raw = args.launch.read_bytes()
+            plan = json.loads(raw, object_pairs_hook=unique)
+            require((plan["session"], plan["sourceCommit"], plan["nodeBinary"]["sha256"]) ==
+                    (args.session, args.commit, args.binary_sha256), "launch candidate differs")
+            data["launchSha256"] = hashlib.sha256(raw).hexdigest()
+        with args.path.open("x", encoding="utf-8") as stream:
+            json.dump(data, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        report = audit(args.path)
+    else:
+        report = audit(args.path, ready=args.ready, close=args.close, complete=args.complete)
+    print(json.dumps(report, ensure_ascii=False))
+    return int(args.action == "check" and args.complete and not report["allReportedPass"])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        print(f"invalid TB1 session: {exc}", file=sys.stderr)
+        sys.exit(2)

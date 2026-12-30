@@ -53,6 +53,13 @@ class Compare(unittest.TestCase):
             items.append(dict(path=name,sha256=evidence_digest(self.root,name)))
         for row in self.ledger["cases"]:
             row["evidence"] = items if row["id"]=="D11" else items[:1]
+            if row["id"] in ("C05", "D05"):
+                name = row["id"] + "-synthetic-time.json"
+                timing = dict(session=self.ledger["session"], profile=self.ledger["profile"], case=row["id"],
+                              accelerated=False, clock="monotonic" if row["id"] == "C05" else "RateClock",
+                              startMs=100, endMs=604800100, dayOneMs=86400100, continuous=True, unattended=True)
+                (self.root/name).write_text(json.dumps(timing))
+                row.update(timing=name, evidence=[dict(path=name, sha256=evidence_digest(self.root, name))])
         self.path.write_text(json.dumps(self.ledger))
 
     def check(self):

@@ -25,7 +25,7 @@ def winner_report(v):
 
 class FinalCollectionTest(unittest.TestCase):
     def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False,
-                excluded=None, wrong_cut=False, swapped_publications=False, post_final=False, bad_notice=False, change=None, outage=None, tips=None):
+                excluded=None, wrong_cut=False, swapped_publications=False, post_final=False, bad_notice=False, change=None, outage=None, tips=None, evidence=None):
         state = dict(parent=h(2), root=h(3), bytes=12, sha256="ab" * 32)
         checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), parentDaa=103, palwCommitment=h(4), params="ab"*32, schedule="cd"*32)
         fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1, sink=h(30), selectedDaa=103, virtualDaa=103) for i in range(4)])
@@ -78,17 +78,55 @@ class FinalCollectionTest(unittest.TestCase):
               patch.object(t12, "block_read", side_effect=read_block),
               patch.object(t12.subprocess, "check_output",
                            side_effect=[json.dumps(report), json.dumps(verified)]) as reader):
+            if outage and outage.get("ordinary"):
+                target = dict(child=h(1), claim=h(6), marker=h(7), attempt=attempt,
+                              identities=[dict(peer=i, importEpoch=1) for i in range(4)])
+                with patch("t12_final_discovery.discover", return_value=target):
+                    return t12.collect_discovered([node]*4, evidence, Path(__file__), root,
+                                                  until=t12.time.monotonic()+60, isolated=outage)
             if outage:
                 result = t12._collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root, None, outage)
                 self.assertTrue(all(c.args[0][7:13] == outage["args"] for c in reader.call_args_list))
                 self.assertFalse((root / "report.json").exists())
                 return result
-            result = t12.collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root, root.parent / "profile.json")
+            result = t12.collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root, root.parent / "profile.json",
+                                 worker_evidence=evidence)
             self.assertTrue(all(call.args[0][2] == str((root.parent / "profile.json").resolve()) for call in reader.call_args_list))
             self.assertEqual(carriage.call_count, 4)
             self.assertEqual([call.kwargs for call in observe.call_args_list],
                              [dict(include_parent_daa=True, include_selected_daa=True)] * len(reads))
             return result
+
+    def test_ordinary_isolated_profile_has_no_outage_credit(self):
+        spec = dict(genesis=h(24), params="ab"*32, schedule="cd"*32, args=["wire","digest","profile"], ordinary=True)
+        with tempfile.TemporaryDirectory() as d, patch("t12_paid_replay.check_isolated", return_value={"matchingPositions":98}):
+            root = Path(d)
+            result = self.collect(root/"ordinary", outage=spec, evidence={},
+                                  change=lambda c,r,v,s: v.pop("restart"))
+            self.assertEqual(result["workerReplay"]["matchingPositions"], 98)
+            self.assertEqual(result["scope"], "isolated paid Final only")
+            self.assertEqual(result, json.loads((root/"ordinary/report.json").read_bytes()))
+            with self.assertRaisesRegex(ValueError, "different isolated launch"):
+                self.collect(root/"other", outage=dict(spec, params="de"*32), evidence={})
+            with self.assertRaisesRegex(ValueError, "different selected tips"):
+                self.collect(root/"split", outage=spec, evidence={}, tips=[[30]*4, [30,30,31,31]])
+            self.assertFalse((root/"split/report.json").exists())
+
+    def test_public_worker_binding_before_report_and_final_barrier(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "profile.json").write_text("{}")
+            with patch("t12_paid_replay.check_public", side_effect=ValueError("wrong trace")):
+                with self.assertRaisesRegex(ValueError, "wrong trace"):
+                    self.collect(root / "failed", evidence={})
+                self.assertFalse((root / "failed/report.json").exists())
+            with patch("t12_paid_replay.check_public", return_value={"matchingPositions":98}):
+                self.collect(root / "verified", evidence={})
+                report = json.loads((root / "verified/report.json").read_bytes())
+                self.assertEqual(report["workerReplay"]["matchingPositions"],98)
+                with self.assertRaises(ValueError):
+                    self.collect(root / "reorg", reorg=True, evidence={})
+                self.assertFalse((root / "reorg/report.json").exists())
 
     def test_public_final_requires_four_consistent_tips_after_a_change(self):
         old, new, newer = [30]*4, [31]*4, [32]*4

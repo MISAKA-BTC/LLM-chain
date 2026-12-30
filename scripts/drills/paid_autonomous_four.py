@@ -1180,10 +1180,11 @@ def spawn_node(argv, env):
     return subprocess.Popen([*prefix, *argv], env=env)
 
 
-def supervise(pin, nodes, specs, workers, award_workers, review, report, restart=None, delay=None, reorg=None, fresh=False, timing=None):
+def supervise(pin, nodes, specs, workers, award_workers, review, report, restart=None, delay=None, reorg=None, fresh=False, timing=None, *, first_final=None):
     observer_indices = observation_indices({'observation_nodes': pin.get('observationNodes', list(range(4)))}, len(nodes))
     observers = [nodes[index] for index in observer_indices]
     children = []
+    final_process = None
     roles = []
     observed = {}
     receipts = []
@@ -1214,6 +1215,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                     'worker failure reports need new output paths')
 
     def healthy():
+        if first_final is not None:
+            first_final.tick()
         for child in children:
             require(child.poll() is None, f'node process {child.pid} stopped')
         for _, _, store in specs:
@@ -1310,6 +1313,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             reward_watch = RewardWatch(timing.directory.parent, timing.fleet, pin, nodes, workers, review, admission)
         if delay is not None:
             resources.enter_context(delay)
+        if first_final is not None:
+            final_process = first_final.start()
         for index, command in enumerate(workers):
             if multiple:
                 observe_worker_exits(pin, roles, failures, report)
@@ -1507,6 +1512,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                 reward_watch.close()
         finally:
             processes = ([verifier] if verifier is not None else []) + roles + children
+            if final_process is not None:
+                processes.append(final_process)
             for child in processes:
                 if child.poll() is None:
                     child.terminate()
@@ -1537,6 +1544,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=('inspect', 'inspect-first-job', 'run'))
     parser.add_argument('manifest', type=Path)
+    parser.add_argument('--session-ledger', type=Path, help='fixed 46-case and TB1 plan for this run')
     parser.add_argument('--award-report', type=Path, help='save four-node evidence after one verified pair per named model (one pair for legacy manifests)')
     parser.add_argument('--inference-timing', type=Path, metavar='NEW_DIR',
                         help='measure fresh jobs on the local monotonic clock. For full-run capture use DIR/timing without --award-report and specify one model via modelIds or a complete fleetRegistry')
@@ -1561,17 +1569,35 @@ if __name__ == '__main__':
         parser.error('--require-reorg requires --award-report')
     if args.delay_builder and not args.award_report:
         parser.error('--delay-builder requires --award-report')
-    manifest = read(args.manifest)
+    started = time.monotonic()
+    manifest_bytes = args.manifest.read_bytes()
+    manifest = json.loads(manifest_bytes)
+    first_final = None
+    if args.mode == 'run':
+        if not args.session_ledger:
+            parser.error('run requires a fresh --session-ledger')
+        from tb1_session import ready_for_launch, unique
+        manifest = json.loads(manifest_bytes, object_pairs_hook=unique)
+        launch_digest = hashlib.sha256(manifest_bytes).hexdigest()
+        ready_for_launch(args.session_ledger, manifest, launch_digest=launch_digest)
+        if 'firstPaidFinal' in manifest:
+            from tb1_paid_watch import FirstFinal
+            first_final = FirstFinal(args.manifest, args.session_ledger, manifest, started)
     if args.mode == 'inspect-first-job':
         # Bounded diagnostic only. No session deadline or grant is issued.
         print(json.dumps(inspect_first_job(manifest, preparation_deadline=time.monotonic()+180), indent=2))
         raise SystemExit(0)
     if args.inference_timing:
         args.fresh_awards = bool(args.award_report)
-    pin, nodes, specs, workers, award_workers, review = prepare(manifest)
+    pin, nodes, specs, workers, award_workers, review = prepare(
+        manifest, preparation_deadline=first_final.prepare_until if first_final else None)
     if args.mode == 'inspect':
         print(json.dumps(pin, indent=2))
     else:
+        require(sha256_file(args.manifest) == launch_digest, 'manifest changed during preflight')
+        ready_for_launch(args.session_ledger, manifest, launch_digest=launch_digest)
+        if first_final is not None:
+            first_final.check_scope(pin, len(nodes))
         restart = MinerRestart(args.restart_miner, workers, pin['genesis']) if args.restart_miner is not None else None
         if args.delay_builder and args.delay_builder[0] not in award_workers:
             parser.error('--delay-builder must name an award worker')
@@ -1581,7 +1607,11 @@ if __name__ == '__main__':
         if args.inference_timing:
             timing = start_timing(args.inference_timing, manifest, pin, workers, args.award_report)
         try:
-            supervise(pin, nodes, specs, workers, award_workers, review, args.award_report, restart, delay, reorg, args.fresh_awards, timing)
+            supervise(pin, nodes, specs, workers, award_workers, review, args.award_report, restart, delay, reorg, args.fresh_awards, timing,
+                      first_final=first_final)
+            if first_final is not None:
+                require(first_final.child.returncode == 0, 'first Final not observed before supervisor exit')
+                first_final.tick()
         finally:
             if timing:
                 timing.check_capture(stopped=True)
