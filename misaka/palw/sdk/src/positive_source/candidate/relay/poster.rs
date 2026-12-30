@@ -196,7 +196,14 @@ pub(super) async fn selected_refund(
     if debit != &expected || now < selected.daa_score {
         return Err(unavailable());
     }
-    rebuild(client, params, view, publication, q, now, [expected, fee.clone()], fees, saved).await
+    rebuild(client, params, view, publication, q, now, [expected, fee.clone()], fees, RegistrationSource::Lookup(saved)).await
+}
+
+// Reuse only the Full registration carrier already verified in the same
+// historical receipt read. Local saved packets must still go through Lookup.
+pub(super) enum RegistrationSource<'a> {
+    Lookup(Option<&'a SavedAssignmentRegistration<'a>>),
+    Historical(AcceptedOrigin, &'a Transaction),
 }
 
 // The live planner and historical receipt reader supply different inputs.
@@ -210,7 +217,7 @@ pub(super) async fn rebuild(
     now: u64,
     entries: [UtxoEntry; 2],
     fees: AssignmentRefundFees,
-    saved: Option<&SavedAssignmentRegistration<'_>>,
+    source: RegistrationSource<'_>,
 ) -> io::Result<(AssignmentRefundDraft, [u8; PUBKEY_BYTES])> {
     view.state.gc2_court_ordinary_input_v3(fees.point)?;
     let spend = draft(params, now, &q, &entries, fees)?;
@@ -268,7 +275,7 @@ pub(super) async fn rebuild(
         read(NativeRowKey::FundingRelayAuthorization { funding: next, purpose })?,
         read(NativeRowKey::FundingRelayCustody { funding: next, purpose })?,
     ) {
-        (None, None) if saved.is_none() => {
+        (None, None) if matches!(source, RegistrationSource::Lookup(None)) => {
             let fence = params.palw_positive_funding_relay_v2_at(now).ok_or_else(unavailable)?;
             let p = &fence.policy;
             // Keep the whole A reservation, but never allow a partial
@@ -306,11 +313,20 @@ pub(super) async fn rebuild(
             {
                 return Err(unavailable());
             }
-            reopen_matching(client, params, publication, auth.origin, saved.map(|s| std::slice::from_ref(s.entry)), |tx| {
-                funding_relay_carrier_matches_v2(&custody.registration_body(&auth), &tx.payload)
-                    && saved.is_none_or(|s| s.check(params, &auth, &custody, tx, q.debit, fees.point).is_ok())
-            })
-            .await?;
+            let matches_body = |tx: &Transaction| funding_relay_carrier_matches_v2(&custody.registration_body(&auth), &tx.payload);
+            match source {
+                RegistrationSource::Lookup(saved) => {
+                    reopen_matching(client, params, publication, auth.origin, saved.map(|s| std::slice::from_ref(s.entry)), |tx| {
+                        matches_body(tx) && saved.is_none_or(|s| s.check(params, &auth, &custody, tx, q.debit, fees.point).is_ok())
+                    })
+                    .await?;
+                }
+                RegistrationSource::Historical(at, tx) => {
+                    if at != auth.origin || !matches_body(tx) {
+                        return Err(unavailable());
+                    }
+                }
+            }
             (t, auth.quote, Some(Hash64::from_bytes(auth.origin.carrier_transaction.0)))
         }
         _ => return Err(unavailable()),

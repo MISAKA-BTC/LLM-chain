@@ -1,14 +1,17 @@
 //! Read-only pre-Case poster quote. Keep this separate from the C payer
 //! workflow so it cannot accept an outbox, signing key or submit flag.
 use super::super::{CliResult, Ctx, Hash64, error, selected_carriage, wallet, worker_sink};
+use kaspa_consensus_core::tx::{Transaction, UtxoEntry};
 use misaka_palw_sdk::{
     positive_source::{
-        AssignmentRefundCoin, AssignmentRefundFees, AssignmentStatusV2, observed_assignment_refund_quote, plan_assignment_refund,
-        plan_assignment_registration, selected_assignment_refund_receipt,
+        AssignmentRefundCoin, AssignmentRefundFees, AssignmentRefundReceipt, AssignmentStatusV2, SavedAssignmentRegistration,
+        observed_assignment_refund_quote, plan_assignment_refund, plan_assignment_registration, resume_assignment_refund,
+        selected_assignment_refund_receipt,
     },
     resident_job::{checked_import, live_publication},
 };
 use serde_json::json;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -37,6 +40,81 @@ pub(crate) struct Args {
     /// Gross cap including metadata. The carrier may not reuse either refund input.
     #[arg(long, requires = "registration_txid", value_parser = clap::value_parser!(u64).range(1..))]
     max_registration_fee_sompi: Option<u64>,
+    /// File containing the saved signed op14 as canonical Borsh hex. Use
+    /// with the original registration input and cap, or with --paid-txid.
+    #[arg(long, requires = "registration_entry_hex")]
+    saved_registration: Option<PathBuf>,
+    /// Original entryHex from the registration quote, including DAA and coinbase flag.
+    #[arg(long, requires = "saved_registration")]
+    registration_entry_hex: Option<String>,
+    /// Check this signed op12 (Borsh hex file) against the pending or paid
+    /// return. Required for --paid-txid when supplying saved originals.
+    #[arg(long, requires = "saved_registration")]
+    saved_refund: Option<PathBuf>,
+}
+
+struct Originals {
+    registration: Transaction,
+    entry: UtxoEntry,
+    payment: Option<Transaction>,
+}
+
+fn packet(path: &Path) -> Result<Transaction, crate::CliError> {
+    let bytes = super::signing_journal::read_bytes(path, super::LIMIT)?.ok_or_else(|| error("missing signed Assignment packet"))?;
+    let text = std::str::from_utf8(&bytes).map_err(error)?.trim_end();
+    if text.len() % 2 != 0 {
+        return Err(error("truncated Assignment packet"));
+    }
+    super::decode(text)
+}
+
+fn entry_hex(entry: &UtxoEntry) -> Result<String, crate::CliError> {
+    Ok(faster_hex::hex_string(&borsh::to_vec(entry).map_err(error)?))
+}
+
+fn original_entry(hex: &str) -> Result<UtxoEntry, crate::CliError> {
+    if hex.is_empty() || hex.len() % 2 != 0 || hex.len() > super::LIMIT {
+        return Err(error("invalid Assignment registration input"));
+    }
+    let mut bytes = vec![0u8; hex.len() / 2];
+    faster_hex::hex_decode(hex.as_bytes(), &mut bytes).map_err(error)?;
+    let entry = borsh::from_slice(&bytes).map_err(error)?;
+    if entry_hex(&entry)? != hex {
+        return Err(error("noncanonical Assignment registration input"));
+    }
+    Ok(entry)
+}
+
+impl Originals {
+    fn load(args: &Args) -> Result<Option<Self>, crate::CliError> {
+        let Some(path) = &args.saved_registration else {
+            if args.saved_refund.is_some() || args.registration_entry_hex.is_some() {
+                return Err(error("missing saved op14"));
+            }
+            return Ok(None);
+        };
+        let original = Self {
+            registration: packet(path)?,
+            entry: original_entry(
+                args.registration_entry_hex.as_deref().ok_or_else(|| error("missing original registration input"))?,
+            )?,
+            payment: args.saved_refund.as_deref().map(packet).transpose()?,
+        };
+        if let Some(expected) = args.paid_txid {
+            if original.payment.as_ref().map(Transaction::id) != Some(expected) {
+                return Err(error("the saved op12 must match --paid-txid"));
+            }
+        } else {
+            let [input] = original.registration.inputs.as_slice() else {
+                return Err(error("expected a single registration input"));
+            };
+            let point = input.previous_outpoint;
+            if args.registration_txid != Some(point.transaction_id) || args.registration_index != Some(point.index) {
+                return Err(error("specify the exact fee input of the saved registration"));
+            }
+        }
+        Ok(Some(original))
+    }
 }
 
 fn observation(coin: &AssignmentRefundCoin) -> (bool, serde_json::Value) {
@@ -72,6 +150,7 @@ fn closure_receipt(quote: &kaspa_consensus_core::palw_state_v2::UnusedAssignment
 }
 
 pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
+    let originals = Originals::load(&args)?;
     let node = wallet::connect(ctx).await?;
     let client = &node.client;
     let params = &node.params;
@@ -84,9 +163,23 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         return Err(error("Assignment publication differs from the selected header or import"));
     }
     let report = if let Some(expected) = args.paid_txid {
-        let receipt = Box::pin(selected_assignment_refund_receipt(client, params, view, &header, args.assignment, expected, &cut))
+        let receipt = if let Some(saved) = originals.as_ref() {
+            Box::pin(AssignmentRefundReceipt::from_saved(
+                client,
+                params,
+                view,
+                &header,
+                args.assignment,
+                &cut,
+                &saved.registration,
+                &saved.entry,
+                saved.payment.as_ref().ok_or_else(|| error("missing saved refund"))?,
+            ))
             .await
-            .map_err(error)?;
+        } else {
+            Box::pin(selected_assignment_refund_receipt(client, params, view, &header, args.assignment, expected, &cut)).await
+        }
+        .map_err(error)?;
         let q = receipt.quote;
         let at = receipt.payment;
         let gross = receipt.registration_fee;
@@ -108,6 +201,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                 "continued":q.continued.to_string(), "spendFee":receipt.spend_fee.to_string(),
                 "registrationGross":gross.to_string(), "metadataIncluded":receipt.metadata_fee.to_string(),
                 "combinedFees":total.to_string()},
+            "savedOriginalsChecked":originals.is_some(),
             "status":"selected", "finalityChecked":false, "spendingAuthorized":false,
             "submissionAuthorized":false,"fullSettlementAuthorized":false
         })
@@ -127,17 +221,41 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                     args.registration_index.ok_or_else(|| error("missing registration index"))?,
                 );
                 let cap = args.max_registration_fee_sompi.ok_or_else(|| error("missing gross registration cap"))?;
-                let (draft, plan) =
-                    Box::pin(plan_assignment_registration(client, params, &view, &header, args.assignment, &cut, fees, point, cap))
-                        .await
-                        .map_err(error)?;
-                let gross = plan.gross_fee();
+                let (draft, gross, change, entry) = if let Some(saved) = originals.as_ref() {
+                    let original = SavedAssignmentRegistration { signed: &saved.registration, entry: &saved.entry, gross_cap: cap };
+                    let spend =
+                        Box::pin(resume_assignment_refund(client, params, &view, &header, args.assignment, &cut, fees, original))
+                            .await
+                            .map_err(error)?;
+                    if let Some(signed) = &saved.payment {
+                        spend.verify_payer_spend(signed).map_err(error)?;
+                    }
+                    let gross = spend.registration_gross_fee().map_err(error)?;
+                    let change = saved.registration.outputs.first().map_or(0, |o| o.value);
+                    (spend.into_draft(), gross, change, entry_hex(&saved.entry)?)
+                } else {
+                    let (draft, plan) = Box::pin(plan_assignment_registration(
+                        client,
+                        params,
+                        &view,
+                        &header,
+                        args.assignment,
+                        &cut,
+                        fees,
+                        point,
+                        cap,
+                    ))
+                    .await
+                    .map_err(error)?;
+                    (draft, plan.gross_fee(), plan.change(), entry_hex(plan.entry())?)
+                };
                 let total = gross.checked_add(fees.spend_fee).ok_or_else(|| error("combined fees overflow"))?;
                 (
                     draft,
                     Some(json!({
                         "feeInput":point, "grossFeeSompi":gross.to_string(), "grossCapSompi":cap.to_string(),
-                        "changeSompi":plan.change().to_string(), "includesMetadata":true,
+                        "changeSompi":change.to_string(), "includesMetadata":true,
+                        "entryHex":entry, "selectedRegistrationChecked": originals.is_some(),
                         "combinedFeesSompi": total.to_string()
                     })),
                 )
@@ -161,7 +279,8 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                 "depositOutputChecked": true, "closeBodyChecked": true,
                 "originalRegistrationBodyChecked": true,
                 "successorRegistrationBodyChecked": d.registration.is_some(),
-                "registrationFeesReplayed": false, "registrationCarrierReplayed": false,
+                "registrationFeesReplayed": originals.is_some(), "registrationCarrierReplayed": originals.is_some(),
+                "savedRefundSignatureChecked":originals.as_ref().is_some_and(|saved|saved.payment.is_some()),
                 "metadataFeeSompi": d.metadata.fee.to_string(),
                 "metadataCapSompi": fees.metadata_cap.to_string(),
                 "registerBeforeDaa": t.register_before_daa.to_string(),
@@ -295,4 +414,76 @@ fn selected_assignment_receipt_cannot_mix_a_paid_id_with_a_fresh_spend_or_submis
     for option in ["--submit", "--payer-key-file", "--registration-index", "--paid-txid"] {
         assert!(crate::Cli::try_parse_from(args.into_iter().chain([option, "1"])).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn assignment_resume_pins_the_separate_op14_input_without_granting_delivery() {
+    use clap::Parser;
+    use kaspa_consensus_core::tx::{TransactionInput, TransactionOutpoint};
+    #[derive(Parser)]
+    struct TestArgs {
+        #[command(flatten)]
+        args: Args,
+    }
+    let h = Hash64::from_u64_word;
+    let mut carrier = Transaction::default();
+    carrier.inputs.push(TransactionInput::new(TransactionOutpoint::new(h(2), 1), vec![3], 0, 1));
+    carrier.finalize();
+    let coin = UtxoEntry::new(77, Default::default(), 8, false);
+    let entry = entry_hex(&coin).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("op14.hex");
+    std::fs::write(&path, super::encode(&carrier).unwrap()).unwrap();
+    let file = path.to_str().unwrap();
+    let assignment = h(1).to_string();
+    let input = h(2).to_string();
+    let fee = h(3).to_string();
+    let args: [&str; 17] = [
+        "quote",
+        "--assignment",
+        &assignment,
+        "--fee-txid",
+        &fee,
+        "--fee-index",
+        "0",
+        "--fee-sompi",
+        "1",
+        "--max-metadata-fee-sompi",
+        "5",
+        "--registration-txid",
+        &input,
+        "--registration-index",
+        "1",
+        "--max-registration-fee-sompi",
+        "7",
+    ];
+    let packet: [&str; 4] = ["--saved-registration", file, "--registration-entry-hex", &entry];
+    let parse = |extra: &[&str]| TestArgs::try_parse_from(args.into_iter().chain(extra.iter().copied()));
+    let mut request = parse(&packet).unwrap().args;
+    let saved = Originals::load(&request).unwrap().unwrap();
+    assert_eq!(saved.registration, carrier);
+    assert_eq!(saved.entry, coin);
+    assert!(saved.payment.is_none());
+    request.registration_index = Some(0);
+    assert!(Originals::load(&request).is_err());
+    assert!(parse(&packet[..2]).is_err());
+    assert!(parse(&packet[2..]).is_err());
+    assert!(parse(&["--saved-refund", file]).is_err());
+    assert!(parse(&["--submit"]).is_err());
+    assert!(original_entry(&format!("{entry}00")).is_err());
+    let mut paid = Transaction::default();
+    paid.finalize();
+    let output = tmp.path().join("op12.hex");
+    std::fs::write(&output, super::encode(&paid).unwrap()).unwrap();
+    let id = paid.id().to_string();
+    let paid_args = ["quote", "--assignment", &assignment, "--paid-txid", &id];
+    let mut paid_request = TestArgs::try_parse_from(paid_args.into_iter().chain(packet)).unwrap().args;
+    assert!(Originals::load(&paid_request).is_err());
+    paid_request.saved_refund = Some(output);
+    assert_eq!(Originals::load(&paid_request).unwrap().unwrap().payment, Some(paid));
+    paid_request.paid_txid = Some(h(4));
+    assert!(Originals::load(&paid_request).is_err());
+    std::fs::write(&path, "bad").unwrap();
+    assert!(Originals::load(&parse(&packet).unwrap().args).is_err());
 }

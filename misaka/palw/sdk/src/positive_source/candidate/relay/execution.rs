@@ -9,7 +9,7 @@ use kaspa_consensus_core::{
     tx::PopulatedTransaction,
 };
 
-fn exact(expected: &Transaction, accepted: &Transaction) -> io::Result<()> {
+pub(super) fn exact(expected: &Transaction, accepted: &Transaction) -> io::Result<()> {
     if !expected.id_is_current() || expected != accepted || expected.mass() != accepted.mass() {
         return Err(held());
     }

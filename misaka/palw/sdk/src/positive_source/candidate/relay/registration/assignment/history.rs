@@ -35,7 +35,7 @@ fn missing() -> io::Error {
     )
 }
 
-fn actual_fee(tx: &Transaction, entries: &[UtxoEntry]) -> io::Result<u64> {
+pub(super) fn actual_fee(tx: &Transaction, entries: &[UtxoEntry]) -> io::Result<u64> {
     if entries.len() != tx.inputs.len()
         || entries.is_empty()
         || entries.iter().any(|e| e.amount == 0)
@@ -129,6 +129,55 @@ pub async fn selected_assignment_refund_receipt(
     expected: Hash64,
     publication: &PositionPublication,
 ) -> io::Result<AssignmentRefundReceipt> {
+    selected(client, params, latest, tip, assignment, expected, publication, None).await
+}
+
+struct Originals<'a> {
+    registration: &'a Transaction,
+    coin: &'a UtxoEntry,
+    payment: &'a Transaction,
+}
+
+impl Originals<'_> {
+    fn matches(&self, registration: &Transaction, coin: &UtxoEntry, payment: &Transaction) -> io::Result<()> {
+        if self.coin != coin {
+            return Err(invalid());
+        }
+        execution::exact(self.registration, registration)?;
+        execution::exact(self.payment, payment)
+    }
+}
+
+impl AssignmentRefundReceipt {
+    /// Match both complete signed packets and the original registration
+    /// input against the same two Full reads used for receipt replay.
+    /// Neither the transaction ID nor the current UTXO set binds them.
+    pub async fn from_saved(
+        client: &KaspaRpcClient,
+        params: &Params,
+        latest: PalwStateCarriageVerifiedV1,
+        tip: &RpcHeader,
+        assignment: Hash64,
+        publication: &PositionPublication,
+        registration: &Transaction,
+        coin: &UtxoEntry,
+        payment: &Transaction,
+    ) -> io::Result<Self> {
+        let originals = Originals { registration, coin, payment };
+        selected(client, params, latest, tip, assignment, payment.id(), publication, Some(originals)).await
+    }
+}
+
+async fn selected(
+    client: &KaspaRpcClient,
+    params: &Params,
+    latest: PalwStateCarriageVerifiedV1,
+    tip: &RpcHeader,
+    assignment: Hash64,
+    expected: Hash64,
+    publication: &PositionPublication,
+    originals: Option<Originals<'_>>,
+) -> io::Result<AssignmentRefundReceipt> {
     if !publication.matches_params(params)
         || publication.selected_block() != tip.hash
         || publication.selected_daa().is_some_and(|d| d != tip.daa_score)
@@ -161,6 +210,9 @@ pub async fn selected_assignment_refund_receipt(
     };
     let registration = auth.origin;
     let (registered, [coin], registration_fee) = populated::<1>(client, params, publication, registration).await?;
+    if let Some(local) = originals {
+        local.matches(&registered, &coin, &signed)?;
+    }
     // These values only replay the already accepted amounts. They never
     // grant a fee allowance or produce a spend request for the caller.
     let saved = SavedAssignmentRegistration { signed: &registered, entry: &coin, gross_cap: registration_fee };
@@ -169,8 +221,18 @@ pub async fn selected_assignment_refund_receipt(
     // Both spent inputs and the registration coin were just fetched in
     // full. No caller-supplied coin to reopen. restored_spend requires the
     // same pending registration and payment_at replays both consents.
-    let (draft, payer) =
-        Box::pin(poster::rebuild(client, params, &before, publication, q, payment.accepted_daa, entries, fees, None)).await?;
+    let (draft, payer) = Box::pin(poster::rebuild(
+        client,
+        params,
+        &before,
+        publication,
+        q,
+        payment.accepted_daa,
+        entries,
+        fees,
+        poster::RegistrationSource::Historical(registration, &registered),
+    ))
+    .await?;
     let spend = restored_spend(&before, draft, payer, fees, saved)?;
     let predecessor_root = before.committed_root;
     drop(before);
@@ -233,6 +295,29 @@ mod tests {
             input.verbose_data = Some(RpcOptionalTransactionInputVerboseData { utxo_entry: Some(e.clone().into()) });
         }
         (tx, coins, row)
+    }
+
+    #[test]
+    fn saved_refund_binds_both_signed_packets_and_the_original_registration_coin() {
+        let (payment, [coin, _], _) = accepted();
+        let mut registration = payment.clone();
+        registration.inputs.truncate(1);
+        registration.payload[7] = FUNDING_RELAY_OPERATION_V2;
+        registration.finalize();
+        let saved = Originals { registration: &registration, coin: &coin, payment: &payment };
+        saved.matches(&registration, &coin, &payment).unwrap();
+        let mut fork = coin.clone();
+        fork.block_daa_score += 1;
+        assert!(saved.matches(&registration, &fork, &payment).is_err());
+        fork = coin.clone();
+        fork.is_coinbase = true;
+        assert!(saved.matches(&registration, &fork, &payment).is_err());
+        let mut other = registration.clone();
+        other.inputs[0].signature_script[0] ^= 1;
+        assert!(saved.matches(&other, &coin, &payment).is_err());
+        let other = payment.clone();
+        other.set_mass(payment.mass() + 1);
+        assert!(saved.matches(&registration, &coin, &other).is_err());
     }
 
     #[test]

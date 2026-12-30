@@ -14,6 +14,11 @@ pub struct AssignmentRegistrationPlan {
 }
 
 impl AssignmentRegistrationPlan {
+    /// Preserve the entire selected fee entry for the later op14 replay.
+    pub fn entry(&self) -> &UtxoEntry {
+        self.priced.entry()
+    }
+
     pub fn gross_fee(&self) -> u64 {
         self.priced.gross_fee()
     }
@@ -180,6 +185,16 @@ pub struct AssignmentRefundSpend {
 }
 
 impl AssignmentRefundSpend {
+    /// Release the verified draft for a read-only client. Its registration
+    /// input was already consumed. Never select that coin a second time.
+    pub fn into_draft(self) -> AssignmentRefundDraft {
+        self.draft
+    }
+
+    pub fn registration_gross_fee(&self) -> io::Result<u64> {
+        history::actual_fee(&self.registration, std::slice::from_ref(&self.registration_coin))
+    }
+
     pub fn draft(&self) -> &AssignmentRefundDraft {
         &self.draft
     }
