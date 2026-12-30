@@ -191,12 +191,12 @@ fn pinned_book(
     }
     let mut publications = 1;
     if let Some(at) = economic {
-        // Leave an older economic opening to its own retained notice
-        // history. Rechecking an equal-time request requires its order.
-        if at.block != point.block {
-            return Ok(PinnedBook::Outside);
-        }
-        if at.ms != point.ms || accepted.next() != Some(at) || prior.certificate.is_none_or(|(c, _)| c.block == at.block) {
+        if at.ms < publication.ms
+            || at.ms > point.ms
+            || at.block == point.block && at.ms != point.ms
+            || accepted.next() != Some(at)
+            || prior.certificate.is_none_or(|(c, _)| c.block == at.block || c.block == point.block || c.ms > at.ms)
+        {
             return Err(invalid("pinned economic publication lacks an earlier certificate"));
         }
         publications += 1;
@@ -205,6 +205,64 @@ fn pinned_book(
         return Err(invalid("pinned Court book has an unaccounted payment"));
     }
     Ok(PinnedBook::BeforeFirst { point, publications, certified: prior.certificate.is_some() })
+}
+
+// Both signed publications and C1 are already in the checked checkpoint.
+// A strict monotonic time difference orders them without any older header.
+// For ties, resolve the accepting blocks, never the source transactions.
+// Missing pruned evidence leaves this book outside the full payment walk.
+fn earlier_economic(
+    floor: (Hash64, u64, u64),
+    certificate: CourtPointV3,
+    publication: Position,
+    notice_end: u64,
+    account: &MaterialAccount,
+    mut header: impl FnMut(Hash64) -> io::Result<(u64, u64)>,
+) -> io::Result<bool> {
+    if certificate.block == publication.block
+        || certificate.block == floor.0
+        || publication.block == floor.0
+        || certificate.ms > publication.ms
+        || certificate.daa > floor.1
+    {
+        return Err(invalid("pinned Court economic opening precedes certification"));
+    }
+    let mut requests = account
+        .charges
+        .values()
+        .filter(|fee| publication.ms > notice_end && tied_opening(publication, fee) && fee.block != floor.0 && fee.daa <= floor.1)
+        .peekable();
+    if certificate.ms < publication.ms && requests.peek().is_none() {
+        return Ok(true);
+    }
+    let Some((daa, blue)) = publication_header(publication.block, header(publication.block), || Ok(true))? else {
+        return Ok(false);
+    };
+    if daa < certificate.daa || daa > floor.1 || blue >= floor.2 {
+        return Err(invalid("pinned economic acceptance falls outside its selected interval"));
+    }
+    if certificate.ms == publication.ms && certificate.daa == daa {
+        let Some((issued, prior)) = publication_header(certificate.block, header(certificate.block), || Ok(true))? else {
+            return Ok(false);
+        };
+        if issued != daa || prior >= blue {
+            return Err(invalid("pinned economic publication did not follow end-of-block certification"));
+        }
+    }
+    for fee in requests {
+        if fee.daa < daa {
+            return Err(invalid("pinned material request predates the economic publication"));
+        }
+        if fee.daa == daa {
+            let Some((paid, score)) = publication_header(fee.block, header(fee.block), || Ok(daa < floor.1))? else {
+                return Ok(false);
+            };
+            if paid != daa || score <= blue || score == floor.2 || daa < floor.1 && score > floor.2 {
+                return Err(invalid("tied Court request precedes its pinned economic publication"));
+            }
+        }
+    }
+    Ok(true)
 }
 
 // A complete signed book can outlive its approval block. The first
@@ -288,6 +346,9 @@ struct FilingClock {
     // service-only replay. A lower bound is never a payment receipt.
     history_start: u64,
     boundary_publications: usize,
+    // Only populated after the checkpoint receipt and tied requests
+    // have independently opened. It is not an invented Blue score.
+    checked_economic: Option<Position>,
     approval: Option<ServiceOrder>,
     certified: Option<ServiceOrder>,
     through: u64,
@@ -349,6 +410,10 @@ fn check_publication_order(
     Ok(())
 }
 
+fn tied_opening(publication: Position, fee: &MaterialCharge) -> bool {
+    !fee.response && !fee.reference && fee.ms == publication.ms && fee.block != publication.block
+}
+
 // A paid request need not have a docket carrier. For ties that the
 // compact journal cannot order, recover the same notice cutoff that
 // MaterialOpened saw before the economic publication. Reopen one
@@ -364,7 +429,7 @@ fn check_tied_openings(
         return Ok(());
     }
     for fee in account.charges.values() {
-        if !fee.response && !fee.reference && fee.ms == publication.ms && fee.block != publication.block && score(fee.block)? <= blue {
+        if tied_opening(publication, fee) && score(fee.block)? <= blue {
             return Err(invalid("Court request preceded the publication needed to admit it"));
         }
     }
@@ -780,6 +845,7 @@ impl<'a> History<'a> {
             row,
             history_start: origin,
             boundary_publications: 0,
+            checked_economic: None,
             approval: approval.map(ServiceOrder::At),
             certified: certified.map(ServiceOrder::At),
             through,
@@ -970,6 +1036,7 @@ impl<'a> History<'a> {
         };
         let publication = book.times.g14.ok_or_else(|| invalid("missing G14 publication"))?.origin;
         let mut pinned = None;
+        let mut checked_economic = None;
         let (start, earliest, approval, boundary_publications) = if let Some(start) = retained_supplier_start(row, floor, score)? {
             let blue = self.position(start, row.original.daa, through)?;
             (start, blue, ServiceOrder::At(blue), 0)
@@ -1003,7 +1070,21 @@ impl<'a> History<'a> {
         })? {
             (start, blue, ServiceOrder::BeforeFloor, 0)
         } else if let Some(PinnedBook::BeforeFirst { point, publications, .. }) = pinned {
-            if book.entries.is_empty() && account.failure.is_none() || !self.anchor_service(floor, point)? {
+            if book.entries.is_empty() && account.failure.is_none() {
+                return Ok(());
+            }
+            if publications == 2
+                && let Some(window) = book.times.economic
+                && window.origin.block != floor.0
+            {
+                let (cert, _) = row.certificate.ok_or_else(|| invalid("pinned economic opening lost its C1 marker"))?;
+                let notice = book.times.g14.ok_or_else(|| invalid("missing G14 publication"))?.notice_end;
+                if !earlier_economic(floor, cert, window.origin, notice, &account, header)? {
+                    return Ok(());
+                }
+                checked_economic = Some(window.origin);
+            }
+            if !self.anchor_service(floor, point)? {
                 return Ok(());
             }
             (point, floor.2, ServiceOrder::BeforeFloor, publications)
@@ -1044,21 +1125,35 @@ impl<'a> History<'a> {
         if book.entries.values().any(|entry| entry.origin.block == start.block) {
             self.selected.court_debit_parent_v3(start.block, earliest)?;
         }
-        let clock = FilingClock { row, history_start: floor.2, boundary_publications, approval: Some(approval), certified, through };
+        let clock = FilingClock {
+            row,
+            history_start: floor.2,
+            boundary_publications,
+            checked_economic,
+            approval: Some(approval),
+            certified,
+            through,
+        };
         self.filings(state, &clock, &account, book, records, contract)
     }
 
-    fn check_publications(
-        &self,
-        book: &Book,
-        g14: ServiceOrder,
-        certified: Option<ServiceOrder>,
-        boundary_publications: usize,
-        account: &MaterialAccount,
-    ) -> io::Result<()> {
+    fn check_publications(&self, book: &Book, clock: &FilingClock, account: &MaterialAccount) -> io::Result<()> {
+        let FilingClock { boundary_publications, checked_economic, approval, certified, .. } = *clock;
+        let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
         let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
         let start = book.times.g14.ok_or_else(|| invalid("Court docket lost its first G14 publication"))?;
-        let economic = if let Some(window) = book.times.economic {
+        let economic = if let Some(checked) = checked_economic {
+            if boundary_publications != 2
+                || book.times.economic.map(|w| w.origin) != Some(checked)
+                || certified != Some(ServiceOrder::BeforeFloor)
+                || g14 != ServiceOrder::BeforeFloor
+            {
+                return Err(invalid("pinned economic order differs from the selected receipt"));
+            }
+            // Both publications precede this rewind. Their actual prefix
+            // and ordering were verified before the payment anchor opened.
+            None
+        } else if let Some(window) = book.times.economic {
             let blue = score(window.origin.block)?;
             check_tied_openings(start.notice_end, window.origin, blue, account, &score)?;
             Some(blue)
@@ -1097,11 +1192,10 @@ impl<'a> History<'a> {
         records: &[Carrier],
         contract: &Contract,
     ) -> io::Result<()> {
-        let FilingClock { row, history_start, boundary_publications, approval, certified, through } = *clock;
+        let FilingClock { row, history_start, boundary_publications, through, .. } = *clock;
         let from = row.original.daa;
         let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
-        let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
-        self.check_publications(book, g14, certified, boundary_publications, account)?;
+        self.check_publications(book, clock, account)?;
         let failure = account.failure;
         self.cash.include(state, book, records, contract, failure)?;
         // Even if every First came later, the empty inventory at the
@@ -1304,6 +1398,93 @@ mod tests {
         assert!(second(SelectedCourtV3 { certificate: Some((point, h(5))), ..prior }).is_err());
         let certified = SelectedCourtV3 { certificate: Some((at(38, 850), h(5))), ..prior };
         assert_eq!(second(certified).unwrap(), PinnedBook::BeforeFirst { point, publications: 2, certified: true });
+    }
+
+    #[test]
+    fn two_older_publications_resume_only_after_the_original_certificate_order_is_known() {
+        let h = Hash64::from_u64_word;
+        let point = |n, ms| CourtPointV3 { block: h(n), daa: 38, ms };
+        let prior = SelectedCourtV3 {
+            reservation: h(1),
+            claim: h(2),
+            original: point(30, 700),
+            work: h(3),
+            g14: Some((point(32, 720), h(4))),
+            certificate: Some((point(35, 800), h(5))),
+            adverse: None,
+            missed: None,
+            locked: None,
+        };
+        let floor = (h(40), 40, 90);
+        let boundary = CourtPointV3 { block: floor.0, daa: floor.1, ms: 900 };
+        let first = Position { block: h(34), ms: 770, group: 1, order: 2 };
+        let economic = Position { block: h(36), ms: 800, ..first };
+        let open = |has_first| pinned_book(boundary, prior, first, Some(economic), has_first, [first, economic].into_iter());
+        assert_eq!(open(false).unwrap(), PinnedBook::BeforeFirst { point: boundary, publications: 2, certified: true });
+        assert_eq!(open(true).unwrap(), PinnedBook::Outside);
+        let account = MaterialAccount::default();
+        assert!(earlier_economic(floor, point(35, 799), economic, 780, &account, |_| panic!("strict clock")).unwrap());
+        assert!(earlier_economic(floor, point(36, 800), economic, 780, &account, |_| panic!("same block")).is_err());
+        let missing = |id| reader_store_io_error(StoreError::KeyNotFound(DbKey::new(&[DatabaseStorePrefixes::Headers as u8], id)));
+        let cert = point(35, 800);
+        assert!(!earlier_economic(floor, cert, economic, 780, &account, |id| Err(missing(id))).unwrap());
+        for old_score in [84, 85, 86] {
+            let result = earlier_economic(floor, cert, economic, 780, &account, |id| {
+                if id == economic.block {
+                    Ok((38, 85))
+                } else {
+                    assert_eq!(id, cert.block);
+                    Ok((38, old_score))
+                }
+            });
+            if old_score < 85 {
+                assert!(result.unwrap());
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            }
+        }
+    }
+
+    #[test]
+    fn pinned_economic_retry_checks_each_paid_opening_without_charging_replies_or_references() {
+        let h = Hash64::from_u64_word;
+        let floor = (h(40), 40, 90);
+        let cert = CourtPointV3 { block: h(35), daa: 37, ms: 780 };
+        let economic = Position { block: h(36), ms: 800, group: 1, order: 2 };
+        let fee = MaterialCharge {
+            block: h(37),
+            daa: 38,
+            ms: 800,
+            response: false,
+            reference: false,
+            input: TransactionOutpoint::new(h(50), 0),
+            payer: h(51),
+            amount: 5,
+        };
+        let mut account = MaterialAccount::default();
+        account.charges.insert(h(1), MaterialCharge { response: true, ..fee });
+        account.charges.insert(h(2), MaterialCharge { reference: true, ..fee });
+        account.charges.insert(h(3), MaterialCharge { block: economic.block, ..fee });
+        account.charges.insert(h(4), MaterialCharge { block: h(45), daa: 42, ..fee });
+        assert!(earlier_economic(floor, cert, economic, 790, &account, |_| panic!("unrelated fee")).unwrap());
+        account.charges.insert(h(5), fee);
+        assert!(earlier_economic(floor, cert, economic, 800, &account, |_| panic!("first notice still open")).unwrap());
+        let retry = |reply| {
+            let mut reply = Some(reply);
+            earlier_economic(floor, cert, economic, 790, &account, |id| {
+                if id == economic.block {
+                    Ok((38, 85))
+                } else {
+                    assert_eq!(id, fee.block);
+                    reply.take().expect("one original request")
+                }
+            })
+        };
+        assert_eq!(retry(Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(retry(Ok((38, 86))).unwrap());
+        for pair in [(38, 84), (38, 85), (39, 86), (38, 90), (38, 91)] {
+            assert_eq!(retry(Ok(pair)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
     }
 
     #[test]
