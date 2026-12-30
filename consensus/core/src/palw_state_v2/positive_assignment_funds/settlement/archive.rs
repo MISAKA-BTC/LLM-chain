@@ -324,7 +324,7 @@ impl AssignmentControlBoundaryV2 {
             seen = true;
             Ok(())
         })?;
-        let [pairs @ .., funding, assignment, journal, _] = entries else { return Err(mismatch()) };
+        let [.., funding, _, journal, _] = entries else { return Err(mismatch()) };
         let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(bytes), .. } = journal else { return Err(mismatch()) };
         if native(key, bytes)? != NativeRowBody::AssignmentJournalFrame(frame) || !seen {
             return Err(mismatch());
@@ -344,34 +344,20 @@ impl AssignmentControlBoundaryV2 {
         ) {
             return Err(mismatch());
         }
-        let PalwDeltaEntryV2::KernelRouteRow { key, old: Some(bytes), .. } = assignment else { return Err(mismatch()) };
-        let NativeRowBody::Assignment(a) = native(key, bytes)? else { return Err(mismatch()) };
-        let case = match a.status {
-            misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2::Consumed { case, .. } => Some(case),
-            _ => None,
-        };
         let mut burned = 0u64;
         let mut returned = 0u64;
         let mut spend = conditional::Spend::new(tx);
-        for pair in pairs.chunks_exact(2) {
-            let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(bytes), .. } = &pair[1] else { return Err(mismatch()) };
-            let NativeRowBody::AssignmentSettlement(row) = native(key, bytes)? else { return Err(mismatch()) };
+        receipts::posted(tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(mismatch)?, entries, |a, row| {
             use AssignmentSettlementLegV2 as Leg;
-            if matches!(row.leg, Leg::WorkerPayment | Leg::Refund) {
-                // Both tranches of a failed r1 payment must reference the
-                // same single accepted Finish, Cancel or Expire.
-                let body = (2u16, 1u16, 12u8, self.assignment, case, std::slice::from_ref(&row.receipt));
-                if !crate::palw_positive_funding_relay_v2::canonical_equal(&body, tx.payload.get(3..).ok_or_else(mismatch)?) {
-                    return Err(mismatch());
-                }
-            }
             if row.leg == Leg::WorkerPayment {
                 let recipient = crate::palw_state_v2::positive_assignment_certification::worker_recipient_at_result_v2(
                     result_prefix.ok_or_else(mismatch)?,
                     a.bundle.terms.worker,
                     &a.worker_key,
                 )?;
-                if case.is_none() || recipient != row.recipient {
+                if !matches!(a.status, misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2::Consumed { .. })
+                    || recipient != row.recipient
+                {
                     return Err(mismatch());
                 }
             }
@@ -382,7 +368,8 @@ impl AssignmentControlBoundaryV2 {
                 Leg::Refund | Leg::CapitalReturn => plus(&mut returned, row.amount)?,
                 Leg::Burn => plus(&mut burned, row.amount)?,
             }
-        }
+            Ok(())
+        })?;
         let tail = spend.finish(populated.iter().map(|e| e.amount), &payer.0, returned, burned).map_err(|_| mismatch())?;
         let next = tail
             .continuation

@@ -193,8 +193,7 @@ fn check_debit(
     let mut spend = conditional::Spend::new(tx);
     let mut refunds = FailedPosterReturnV2::default();
     let mut returned = 0u64;
-    let mut receipts = [first.receipt; 2];
-    for (i, row) in group.iter().enumerate() {
+    for row in group {
         if row.debit != debit
             || row.leg != first.leg
             || row.assignment != old.assignment
@@ -217,7 +216,6 @@ fn check_debit(
         paid.record(old, *row, marker).ok()?;
         match row.leg {
             Leg::ServiceFee | Leg::WorkerPayment => {
-                receipts[i] = row.receipt;
                 spend.pay(&row.recipient.0, row.amount).ok()?;
             }
             Leg::Refund => {
@@ -227,21 +225,18 @@ fn check_debit(
             _ => return None,
         }
     }
-    // Two separate return subjects have a single decision receipt and
-    // one combined output. No service receipt can be collapsed this way.
-    let count = if first.leg == Leg::Refund {
+    if first.leg == Leg::Refund {
         refunds.complete(after).ok()??;
-        1
-    } else {
-        if first.leg == Leg::ServiceFee && spend.paid() > old.earned_service_due {
-            return None;
-        }
-        group.len()
-    };
-    let body = (2u16, 1u16, 12u8, old.assignment, case, &receipts[..count]);
-    if !crate::palw_positive_funding_relay_v2::canonical_equal(&body, tx.payload.strip_prefix(&[1, 0, 176])?) {
+    } else if first.leg == Leg::ServiceFee && spend.paid() > old.earned_service_due {
         return None;
     }
+    settlement::receipts::ordered(
+        tx.payload.strip_prefix(&[1, 0, 176])?,
+        old.assignment,
+        case,
+        group.iter().map(|row| Ok((row.leg, row.receipt))),
+    )
+    .ok()?;
     let tail = spend.finish(entries.iter().map(|e| e.amount), owner, returned, 0).ok()?;
     if tail.gross_fee != fee
         || tail.continued != after.remaining().ok()?

@@ -53,7 +53,7 @@ impl PositiveAssignmentAcceptedMaterialV2 {
     ) -> Result<(AssignmentControlBoundaryV2, &'a [PalwDeltaEntryV2]), PalwStateV2Error> {
         let mismatch = || PalwStateV2Error::DeltaMismatch("Assignment control is not paired with its exact native writes");
         let payload_limit = self.max_record_bytes.checked_sub(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64).ok_or_else(mismatch)?;
-        let (boundary, _) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(view, payload_limit).map_err(|_| mismatch())?;
+        let (boundary, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(view, payload_limit).map_err(|_| mismatch())?;
         let start = usize::try_from(boundary.before_delta_end).map_err(|_| mismatch())?;
         let event = entries.get(start..self.delta_end).ok_or_else(mismatch)?;
         let [.., frame_entry, head_entry] = event else { return Err(mismatch()) };
@@ -67,6 +67,9 @@ impl PositiveAssignmentAcceptedMaterialV2 {
             return Err(mismatch());
         }
         super::positive_assignment_funds::settlement::check_frame_head(&frame,head_entry).map_err(|_| mismatch())?;
+        if self.header.kind == AssignmentJournalEventKindV2::Settlement {
+            super::positive_assignment_funds::settlement::receipts::posted(body, event, |_, _| Ok(()))?;
+        }
         Ok((boundary, event))
     }
 
@@ -1242,6 +1245,19 @@ mod settlement_tests {
         ] {
             assert!(material.check_utxo_settlements_v2(&entries, &[candidate]).is_err());
         }
+        // Recomputing the write projection cannot move a service to a
+        // different in-window position. The carrier still names the first
+        // receipt even when the once digest and every amount are unchanged.
+        let mut shifted_receipt = row;
+        shifted_receipt.receipt.origin.accepted_tx_ordinal += 1;
+        detached.entries = entries.clone();
+        detached.entries[1] = append(NativeRowBody::AssignmentSettlement(shifted_receipt));
+        check(&detached).unwrap();
+        let accepted = material.records[0].payment;
+        material.records[0].payment = Some(AcceptedPayment::project(&tx, &detached.entries).unwrap());
+        assert!(material.validate_v2(&detached.entries).is_err());
+        assert!(material.check_assignment_payment_batch_v2(&detached).is_err());
+        material.records[0].payment = accepted;
         // A detached row may be shape-valid and conserve the same amount.
         // The previously accepted event cannot persist that replacement.
         detached.entries = entries.clone();

@@ -5,6 +5,7 @@ use super::*;
 pub(in crate::palw_state_v2) mod archive;
 mod handover;
 mod open;
+pub(in crate::palw_state_v2) mod receipts;
 #[cfg(test)]
 mod replay_tests;
 mod rotation;

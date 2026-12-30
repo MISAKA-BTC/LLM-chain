@@ -236,8 +236,7 @@ impl Cursor {
             return None;
         }
         let mut spend = conditional::Spend::new(tx);
-        let mut receipts = [event; 2];
-        for (index, row) in group.iter().enumerate() {
+        for row in group {
             if row.origin != at
                 || row.debit != self.current
                 || row.leg != AssignmentSettlementLegV2::ServiceFee
@@ -246,11 +245,15 @@ impl Cursor {
                 return None;
             }
             spend.pay(&row.recipient.0, row.amount).ok()?;
-            receipts[index] = row.receipt;
         }
-        let body = (2u16, 1u16, 12u8, f.assignment, case, &receipts[..group.len()]);
-        if spend.paid() > f.earned_service_due || !crate::palw_positive_funding_relay_v2::canonical_equal(&body, tx.payload.get(3..)?)
-        {
+        settlement::receipts::ordered(
+            tx.payload.strip_prefix(&[1, 0, 176])?,
+            f.assignment,
+            case,
+            group.iter().map(|row| Ok((row.leg, row.receipt))),
+        )
+        .ok()?;
+        if spend.paid() > f.earned_service_due {
             return None;
         }
         let paid = self.paid.checked_add(spend.paid())?;

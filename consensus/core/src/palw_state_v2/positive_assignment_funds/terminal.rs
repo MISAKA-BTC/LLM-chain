@@ -1201,8 +1201,7 @@ impl History<'_> {
             &self.open.native_preimages.assignment_fees,
             &self.open.native_preimages.physical,
         )?;
-        let payment_count =
-            self.phase.fixed.check_selected(self.journal, &rows, &accounts, (provider, recipient), p.max_frame_bytes)?;
+        let payment_count = self.phase.fixed.check_selected(self, &rows, &accounts, (provider, recipient), window)?;
         let (issued, ordinals) = closed.prior_payments(
             &rooted,
             window,
