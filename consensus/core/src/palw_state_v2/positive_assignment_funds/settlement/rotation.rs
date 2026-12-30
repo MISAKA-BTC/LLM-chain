@@ -11,6 +11,28 @@ use misaka_palw_positive_contract::assignment::{
     rows::AssignmentRow,
 };
 
+impl crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2 {
+    /// Use the settlement owner's full bound package checks at R2 as well.
+    /// The new registration cannot repair a detached or expired A reservation.
+    pub fn check_poster_predecessor_v2(
+        self,
+        a: &AssignmentRow,
+        f: &AssignmentFundingRow,
+        next: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
+        next_margin: u64,
+        auth: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
+    ) -> Result<(), PalwStateV2Error> {
+        if self.material != a.admission_material
+            || next.custody_until_daa.checked_sub(next_margin).is_none_or(|until| until < a.bundle.terms.reserve_until_daa)
+            || !poster_package(a, f, None, auth, custody)?
+        {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
+}
+
 fn expect_binding(
     a: &AssignmentRow,
     f: &AssignmentFundingRow,

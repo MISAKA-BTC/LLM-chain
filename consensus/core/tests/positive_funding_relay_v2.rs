@@ -399,7 +399,9 @@ fn native_fixed_row_scanner_matches_all_targets_and_optional_bound_package() {
             check(&next, &custody, bound_origin, amount).unwrap();
             let pending = FundingRelayCustodyRowV2 { binding: None, ..custody.clone() };
             assert!(check(&next, &pending, bound_origin, amount).is_err());
-            assert!(check(&next, &custody, AcceptedOrigin { accepting_block: NativeHash64([82; 64]), ..bound_origin }, amount).is_err());
+            assert!(
+                check(&next, &custody, AcceptedOrigin { accepting_block: NativeHash64([82; 64]), ..bound_origin }, amount).is_err()
+            );
             assert!(check(&next, &custody, bound_origin, amount + 1).is_err());
             for wrong in [
                 FundingRelayTermsV2 { expected_amount: amount, ..next },
@@ -475,14 +477,21 @@ fn case_relay_requires_original_open_and_registration_replay_budget() {
     let prior = terms.funding_outpoint;
     let spend = NativeHash64([86; 64]);
     terms.funding_outpoint = NativeOutpoint { transaction: spend, index: 1 };
-    terms.target = RelayTargetV2::Continuation {
-        original_funding: prior, predecessor: prior, parent_spend: spend, original_contract: d(87),
-    };
+    terms.target =
+        RelayTargetV2::Continuation { original_funding: prior, predecessor: prior, parent_spend: spend, original_contract: d(87) };
     physical.max_replay_work = u64::MAX;
-    for reads in 21..=24 {
-        physical.max_replay_reads = reads;
-        assert_eq!(check_case_relay_minimum_replay_v2(&terms, &physical, payload_bytes).is_ok(), reads == 24);
+    let case_heap = pending_funding_relay_payer_scratch_v2(&terms);
+    for (purpose, minimum) in [(RelayFundingPurposeV2::CaseC, 25), (RelayFundingPurposeV2::PosterA, 24)] {
+        terms.funding_purpose = purpose;
+        for reads in 21..=minimum {
+            physical.max_replay_reads = reads;
+            assert_eq!(check_case_relay_minimum_replay_v2(&terms, &physical, payload_bytes).is_ok(), reads == minimum);
+        }
     }
+    assert_eq!(
+        case_heap - pending_funding_relay_payer_scratch_v2(&terms),
+        (MAX_NATIVE_ROW_BYTES + MAX_NATIVE_KEY_BYTES + size_of::<NativeRowValue>()) as u64
+    );
 }
 
 #[test]

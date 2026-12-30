@@ -27,7 +27,7 @@ use kaspa_consensus_core::{
         AssignmentCaseBoundaryV2, assigned_case_native_carrier_matches_v2, rooted_initial_assigned_case_bind_v2,
     },
     palw_positive_assignment_material_v2::{
-        AssignmentAdmissionMaterialV2, AssignmentAdmissionMaterialViewV2, AssignmentRegisteredDescriptorV2,
+        AssignmentAdmissionMaterialV2, AssignmentAdmissionMaterialViewV2, AssignmentRegisteredDescriptorV2, AssignmentRelayOpenV2,
     },
     palw_positive_funding_relay_v2::{pending_funding_relay_payer_scratch_v2, pending_funding_relay_row_images_match_v2},
     palw_positive_journal_chain_v2::{
@@ -319,7 +319,7 @@ pub(in crate::pipeline::virtual_processor) struct RelayCarrierReplayV2<'a> {
     pub state: &'a PalwChainStateV2,
     pub authorization: &'a FundingRelayAuthorizationRowV2,
     pub custody: &'a FundingRelayCustodyRowV2,
-    pub case_contract_material: Option<AcceptedMaterial>,
+    pub case_contract_material: Option<AssignmentRelayOpenV2>,
 }
 
 impl RelayCarrierReplayV2<'_> {
@@ -368,7 +368,7 @@ impl RelayCaseHistoryRowV2 {
     }
 }
 
-/// Two independent rollback cursors. Even after the predecessor has
+/// Independent rollback cursors. Even after the predecessor has
 /// been collected, the registration must reopen its bound pair at R2.
 struct PreviousRelayV2 {
     key: Vec<u8>,
@@ -389,19 +389,17 @@ impl PreviousRelayV2 {
 
     fn read(&self, replay: &mut RelayCarrierReplayV2<'_>) -> Result<NativeRowBody, NativeAssignmentArchiveErrorV2> {
         use NativeAssignmentArchiveErrorV2 as E;
-        let bytes = self.image.raw().ok_or(E::Unavailable("original predecessor relay pair"))?;
+        let bytes = self.image.raw().ok_or(E::Unavailable("original predecessor or Case row"))?;
         replay.charge(0, 8 * bytes.len() as u64)?;
         Ok(NativeRowValue::decode(&self.key, bytes).map_err(|_| E::Invalid("predecessor relay codec"))?.body)
     }
 }
 
 #[inline(never)]
-fn check_previous_relay_v2(
+fn read_previous_relay_v2(
     pair: Option<&[PreviousRelayV2; 2]>,
     replay: &mut RelayCarrierReplayV2<'_>,
-    at: AcceptedOrigin,
-    balance: u64,
-) -> Result<(), NativeAssignmentArchiveErrorV2> {
+) -> Result<(FundingRelayAuthorizationRowV2, FundingRelayCustodyRowV2), NativeAssignmentArchiveErrorV2> {
     use NativeAssignmentArchiveErrorV2 as E;
     let [authorization, custody] = pair.ok_or(E::Unavailable("predecessor relay cursor"))?;
     let NativeRowBody::FundingRelayAuthorization(auth) = authorization.read(replay)? else {
@@ -410,15 +408,7 @@ fn check_previous_relay_v2(
     let NativeRowBody::FundingRelayCustody(package) = custody.read(replay)? else {
         return Err(E::Invalid("wrong predecessor custody row"));
     };
-    kaspa_consensus_core::palw_positive_assignment_funds_v2::check_predecessor_package_v2(
-        &replay.authorization.terms,
-        &auth,
-        &package,
-        &replay.authorization.payer_key,
-        at,
-        balance,
-    )
-    .map_err(|_| E::Invalid("successor does not follow its registered funding package"))
+    Ok((auth, package))
 }
 
 // Unlike the Assignment head, the A cursor advances only on a poster
@@ -1151,7 +1141,7 @@ impl VirtualStateProcessor {
         terms: &FundingRelayTermsV2,
         physical: &FundingRelayPhysicalProfileV2,
         outer_heap: u64,
-    ) -> Result<Option<(AcceptedMaterial, u64)>, NativeAssignmentArchiveErrorV2> {
+    ) -> Result<Option<(AssignmentRelayOpenV2, u64)>, NativeAssignmentArchiveErrorV2> {
         use NativeAssignmentArchiveErrorV2 as E;
         use kaspa_consensus_core::palw_positive_funding_relay_v2::{CASE_RELAY_OPEN_LOOKUP_READS_V2, CaseRelayOpenReplayQuoteV2};
         let scratch = CaseRelayOpenReplayQuoteV2::scratch_bytes();
@@ -1229,12 +1219,12 @@ impl VirtualStateProcessor {
                     body,
                     AssignmentOpenLimitsV2::within_payload(payload_bytes),
                 )
-                .map_err(|_| E::Invalid("Case relay original Open material"))?
-                .material;
+                .map_err(|_| E::Invalid("Case relay original Open material"))?;
                 material
+                    .material
                     .check_native_open_record_extent_v2(payload_bytes)
                     .map_err(|_| E::Invalid("Case relay original Open extent"))?;
-                Ok(material.funding_relay.requires_relay().then_some((row.admission_material, work)))
+                Ok(material.relay_open().map(|open| (open, work)))
             })
             .map_err(|error| archive_store_fault_v2(error, "Case relay original Open bytes"))?
     }
@@ -2019,6 +2009,7 @@ impl VirtualStateProcessor {
         let _lease = reserve_native_pending_requests_v1(scratch)
             .map_err(E::Resource)?
             .ok_or(E::Unavailable("relay payer replay workspace owner"))?;
+        let mut case_key = None;
         let mut continuation_assignment = None;
         let (contract_key, poster_nonce) = match terms.target {
             RelayTargetV2::InitialAssignment { poster_nonce, .. } => {
@@ -2050,9 +2041,10 @@ impl VirtualStateProcessor {
                     let AssignmentStatusV2::Consumed { case, .. } = assignment.status else {
                         return Err(E::Invalid("continuation Assignment was not consumed"));
                     };
+                    case_key = Some(NativeRowKey::Case(case));
                     NativeRowKey::Funding(case)
                 };
-                if replay.case_contract_material != Some(assignment.admission_material) {
+                if replay.case_contract_material.map(AssignmentRelayOpenV2::material) != Some(assignment.admission_material) {
                     return Err(E::Invalid("continuation differs from its original Assignment material"));
                 }
                 continuation_assignment = Some(assignment);
@@ -2096,6 +2088,7 @@ impl VirtualStateProcessor {
             if poster_nonce.is_some() { (read_nonce(raw)?, None) } else { (None, Some(RelayCaseHistoryRowV2::new(raw)?)) };
         // contract_key already tracks the actual account. Only rewind
         // distinct keys here, on the same walk up to the registration.
+        let mut prior_case = None;
         let mut prior_pair = if let RelayTargetV2::Continuation { predecessor, .. } = terms.target {
             let mut load = |key: NativeRowKey| -> Result<PreviousRelayV2, E> {
                 let key = (KERNEL_AUX_TABLE, key.encode());
@@ -2103,6 +2096,7 @@ impl VirtualStateProcessor {
                 replay.charge(1, bytes.map_or(0, |v| v.len() as u64))?;
                 Ok(PreviousRelayV2 { key: key.1, image: RelayCaseHistoryRowV2::new(bytes)? })
             };
+            prior_case = case_key.map(&mut load).transpose()?;
             Some([
                 load(NativeRowKey::FundingRelayAuthorization { funding: predecessor, purpose })?,
                 load(NativeRowKey::FundingRelayCustody { funding: predecessor, purpose })?,
@@ -2130,6 +2124,12 @@ impl VirtualStateProcessor {
                 return Err(E::Invalid("original relay payer delta clock differs"));
             }
             for (index, entry) in delta.entries.iter().enumerate().rev() {
+                if let Some(case) = &mut prior_case
+                    && let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new } = entry
+                    && case.rewind(key, old.as_deref(), new.as_deref())?
+                {
+                    continue;
+                }
                 if let Some([auth, custody]) = &mut prior_pair
                     && let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new } = entry
                     && (auth.rewind(key, old.as_deref(), new.as_deref())? || custody.rewind(key, old.as_deref(), new.as_deref())?)
@@ -2184,6 +2184,8 @@ impl VirtualStateProcessor {
                                 .and_then(RelayCaseHistoryRowV2::raw)
                                 .ok_or(E::Invalid("Case funding missing at successor registration"))?;
                             replay.charge(0, 8 * bytes.len() as u64)?;
+                            let open = replay.case_contract_material.ok_or(E::Unavailable("original successor Open"))?;
+                            let (auth, custody) = read_previous_relay_v2(prior_pair.as_ref(), &mut replay)?;
                             if terms.funding_purpose
                                 == misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA
                             {
@@ -2203,12 +2205,15 @@ impl VirtualStateProcessor {
                                     replay.origin,
                                 )
                                 .map_err(|_| E::Invalid("successor differs from historical Assignment cursor"))?;
-                                check_previous_relay_v2(
-                                    prior_pair.as_ref(),
-                                    &mut replay,
-                                    account.last_settlement.map_or(account.funding_origin, |m| m.origin),
-                                    account.remaining().map_err(|_| E::Invalid("Assignment cursor balance"))?,
-                                )?;
+                                open.check_poster_predecessor_v2(
+                                    assignment,
+                                    &account,
+                                    terms,
+                                    authorization.policy.rollback_margin_daa,
+                                    &auth,
+                                    &custody,
+                                )
+                                .map_err(|_| E::Invalid("successor differs from its bound poster reservation"))?;
                             } else {
                                 let NativeRowBody::Funding(account) = NativeRowValue::decode(&contract_key.1, bytes)
                                     .map_err(|_| E::Invalid("successor funding codec"))?
@@ -2226,14 +2231,13 @@ impl VirtualStateProcessor {
                                     replay.origin,
                                 )
                                 .map_err(|_| E::Invalid("successor differs from historical Case cursor"))?;
-                                let balance = kaspa_consensus_core::palw_positive_assignment_funds_v2::case_cursor_value_v2(&account)
-                                    .map_err(|_| E::Invalid("Case cursor balance"))?;
-                                check_previous_relay_v2(
-                                    prior_pair.as_ref(),
-                                    &mut replay,
-                                    account.last_settlement.map_or(account.funding_origin, |m| m.origin),
-                                    balance,
-                                )?;
+                                let NativeRowBody::Case(original_case) =
+                                    prior_case.as_ref().ok_or(E::Unavailable("successor Case history"))?.read(&mut replay)?
+                                else {
+                                    return Err(E::Invalid("successor Case row kind"));
+                                };
+                                open.check_case_predecessor_v2(assignment, &original_case, &account, &auth, &custody)
+                                    .map_err(|_| E::Invalid("successor differs from its bound case reservation"))?;
                             }
                         } else {
                             let raw = case_row
@@ -2246,7 +2250,9 @@ impl VirtualStateProcessor {
                             replay.charge(0, 8 * raw.len() as u64)?;
                             let assignment: misaka_palw_positive_contract::assignment::rows::AssignmentRow =
                                 borsh::from_slice(raw).map_err(|_| E::Invalid("Case relay Assignment codec"))?;
-                            if replay.case_contract_material != Some(assignment.admission_material) {
+                            if replay.case_contract_material.map(AssignmentRelayOpenV2::material)
+                                != Some(assignment.admission_material)
+                            {
                                 return Err(E::Invalid("Case relay original profile material differs at R event"));
                             }
                             use kaspa_consensus_core::palw_positive_assignment_funds_v2::{
@@ -2611,11 +2617,17 @@ mod archive_fault_tests {
         use NativeAssignmentArchiveErrorV2 as E;
         let mut auth = PreviousRelayV2 { key: vec![1], image: RelayCaseHistoryRowV2::new(None).unwrap() };
         let mut custody = PreviousRelayV2 { key: vec![2], image: RelayCaseHistoryRowV2::new(None).unwrap() };
-        for (key, old) in [([2], [3]), ([1], [4])] {
+        let mut case = PreviousRelayV2 { key: vec![3], image: RelayCaseHistoryRowV2::new(None).unwrap() };
+        for (key, old) in [([2], [3]), ([3], [6]), ([1], [4])] {
             let a = auth.rewind(&key, Some(&old), None).unwrap();
             let c = custody.rewind(&key, Some(&old), None).unwrap();
-            assert_ne!(a, c);
+            let original = case.rewind(&key, Some(&old), None).unwrap();
+            assert_eq!(u8::from(a) + u8::from(c) + u8::from(original), 1);
         }
+        assert!(matches!(case.rewind(&[3], Some(&[7]), Some(&[3])), Err(E::Invalid(_))));
+        assert_eq!(case.image.raw(), Some(&[6][..]));
+        assert!(case.rewind(&[3], Some(&[7]), Some(&[6])).unwrap());
+        assert_eq!(case.image.raw(), Some(&[7][..]));
         assert_eq!(auth.image.raw(), Some(&[4][..]));
         assert_eq!(custody.image.raw(), Some(&[3][..]));
         assert!(matches!(custody.rewind(&[2], None, Some(&[4])), Err(E::Invalid(_))));

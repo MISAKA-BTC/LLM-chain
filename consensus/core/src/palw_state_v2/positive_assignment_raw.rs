@@ -10,7 +10,7 @@ use crate::{
     },
     palw_native_resource_v1::{NativeCoverageV1, NativeDemandLeaseV1, NativeHeapV1},
     palw_positive_assignment_certification_v2::{AssignmentGateCClockErrorV2, AssignmentGateCClockV2},
-    palw_positive_assignment_material_v2::{AssignmentAdmissionMaterialV2, AssignmentRegisteredDescriptorV2},
+    palw_positive_assignment_material_v2::{AssignmentAdmissionMaterialV2, AssignmentRegisteredDescriptorV2, AssignmentRelayOpenV2},
     palw_positive_court_v2::coordinator::assignment_body::AssignmentBodyLimitsV2,
     palw_prompt_ids_v1::PalwPromptIdsFormV1,
 };
@@ -172,7 +172,7 @@ struct PositiveAssignmentRawDataV2 {
     pending_relay_replay: Option<NativePendingRelayReplayV2>,
     // Transient UTXO diff provenance. Never an authorization to settle.
     poster_debit: bool,
-    case_relay_contract: Option<(AssignmentId, AcceptedMaterial)>,
+    case_relay_contract: Option<(AssignmentId, AssignmentRelayOpenV2)>,
     _transport: Arc<NativeDemandLeaseV1>,
     _decode: Arc<NativeDemandLeaseV1>,
 }
@@ -346,27 +346,27 @@ impl PositiveAssignmentRawActionV2 {
             && replay.reservation == reservation
             && &replay.physical == physical
             && reservation.origin.in_earlier_block_than(self.origin()))
-            .then_some(replay.fees)
+        .then_some(replay.fees)
     }
 
     pub fn with_case_relay_contract_v2(
         mut self,
         assignment: AssignmentId,
-        material: AcceptedMaterial,
+        open: AssignmentRelayOpenV2,
     ) -> Result<Self, NativeCoverageV1> {
         let invalid = || NativeCoverageV1::unsupported::<Self>("Case relay contract", "wrong operation, clock or owner");
         let data = Arc::get_mut(&mut self.0).ok_or_else(invalid)?;
         if data.case_relay_contract.is_some()
             || data.body[data.index as usize].payload.get(7) != Some(&14)
-            || !material.origin.in_earlier_block_than(data.origin)
+            || !open.material().origin.in_earlier_block_than(data.origin)
         {
             return Err(invalid());
         }
-        data.case_relay_contract = Some((assignment, material));
+        data.case_relay_contract = Some((assignment, open));
         Ok(self)
     }
 
-    pub(super) fn case_relay_contract_v2(&self) -> Option<(AssignmentId, AcceptedMaterial)> {
+    pub(super) fn case_relay_contract_v2(&self) -> Option<(AssignmentId, AssignmentRelayOpenV2)> {
         self.0.case_relay_contract
     }
 

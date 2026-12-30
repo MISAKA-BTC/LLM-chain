@@ -189,7 +189,8 @@ pub fn pending_funding_relay_payer_scratch_v2(
     // The current account and both rows of its R coexist while walking
     // backwards. Leave the bounded delta reader a disjoint memory lease.
     let continuation = if matches!(terms.target, RelayTargetV2::Continuation { .. }) {
-        2 * (MAX_NATIVE_ROW_BYTES + MAX_NATIVE_KEY_BYTES) + 4 * size_of::<NativeRowValue>()
+        let extra = usize::from(terms.funding_purpose == RelayFundingPurposeV2::CaseC);
+        (2 + extra) * (MAX_NATIVE_ROW_BYTES + MAX_NATIVE_KEY_BYTES) + (4 + extra) * size_of::<NativeRowValue>()
     } else {
         0
     };
@@ -248,11 +249,13 @@ pub fn check_case_relay_minimum_replay_v2(
         .and_then(|n| n.checked_add(2 * payload))
         .and_then(|n| n.checked_add(6 * aux))
         .ok_or(ContractError::Budget)?;
-    // Original Assignment, predecessor authorization and custody.
-    let continuation_reads = 3 * u64::from(matches!(
-        terms.target,
-        misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2::Continuation { .. }
-    ));
+    // Assignment, predecessor authorization and custody, plus C's Case.
+    use misaka_palw_positive_contract::assignment::funding_relay::{RelayFundingPurposeV2, RelayTargetV2};
+    let continuation_reads = if matches!(terms.target, RelayTargetV2::Continuation { .. }) {
+        3 + u64::from(terms.funding_purpose == RelayFundingPurposeV2::CaseC)
+    } else {
+        0
+    };
     let minimum_reads =
         RELAY_ARCHIVE_LOOKUP_READS_V2 + CASE_RELAY_OPEN_LOOKUP_READS_V2 + MIN_RELAY_CARRIER_REPLAY_READS_V2 + continuation_reads;
     if physical.max_heap_bytes < minimum_heap || physical.max_replay_reads < minimum_reads || physical.max_replay_work <= minimum_work

@@ -696,14 +696,32 @@ fn measure_open(open: &AssignmentOpenViewV2<'_>, encoded: u64, payload: u64) -> 
     })
 }
 
+/// Local projection of a decoded Open. The refund end is taken from the
+/// checked liability preimage, never from today's registration policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssignmentRelayOpenV2 {
+    pub(crate) material: AcceptedMaterial,
+    pub(crate) refund_before: u64,
+}
+impl AssignmentRelayOpenV2 {
+    pub fn material(self) -> AcceptedMaterial {
+        self.material
+    }
+}
+
 /// Borrowed original material and literal carrier. No admission or replay-pass
 /// capability can be constructed from this DTO; native replay uses real owners.
 pub struct AssignmentAdmissionMaterialViewV2<'a> {
     pub material: AssignmentAdmissionMaterialV2,
     pub open: AssignmentOpenViewV2<'a>,
+    relay: Option<AssignmentRelayOpenV2>,
     encoded_bytes: u64,
 }
 impl<'a> AssignmentAdmissionMaterialViewV2<'a> {
+    pub fn relay_open(&self) -> Option<AssignmentRelayOpenV2> {
+        self.relay
+    }
+
     pub fn decode(
         row: &AssignmentRow,
         raw: &'a [u8],
@@ -744,7 +762,11 @@ impl<'a> AssignmentAdmissionMaterialViewV2<'a> {
         if actual != expected || material.custody.liability != liability_pin {
             return Err(ContractError::Identity);
         }
-        Ok(Self { material, open, encoded_bytes: u64::try_from(raw.len()).map_err(|_| ContractError::Budget)? })
+        let relay = material
+            .funding_relay
+            .requires_relay()
+            .then_some(AssignmentRelayOpenV2 { material: row.admission_material, refund_before: actual.horizon.refund_before_daa });
+        Ok(Self { material, open, relay, encoded_bytes: u64::try_from(raw.len()).map_err(|_| ContractError::Budget)? })
     }
 
     /// Share the same literal admission and reservation checks between

@@ -32,12 +32,53 @@ pub(in crate::palw_state_v2::positive_assignment_case::source) fn bound(
         (Some(NativeRowBody::FundingRelayAuthorization(auth)), Some(NativeRowBody::FundingRelayCustody(c))) => (auth, c),
         _ => return Err(mismatch()),
     };
-    c.check_pair(&auth).map_err(|_| mismatch())?;
+    case_package(a, case, funds, before, refund_before, &auth, &c)
+}
+
+impl crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2 {
+    fn matches_case_reservation(self, a: &AssignmentRow, case: &CaseRow, funds: &FundingRow) -> bool {
+        self.material == a.admission_material
+            && funds.liability == case.liability
+            && case.reservation
+                == crate::palw_positive_assignment_material_v2::assigned_case_reservation_v2(a, funds.funding_origin, case, funds)
+    }
+
+    /// R2 has no authority to shorten C's original refund window. Reopen
+    /// the selected Case at registration, including the first funding coin.
+    pub fn check_case_predecessor_v2(
+        self,
+        a: &AssignmentRow,
+        case: &CaseRow,
+        funds: &FundingRow,
+        auth: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
+    ) -> Result<(), PalwStateV2Error> {
+        if !self.matches_case_reservation(a, case, funds)
+            || !case_package(a, case, funds, None, Some(self.refund_before), auth, custody)?
+        {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
+}
+
+fn case_package(
+    a: &AssignmentRow,
+    case: &CaseRow,
+    funds: &FundingRow,
+    before: Option<&FundingRow>,
+    refund_before: Option<u64>,
+    auth: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+    c: &FundingRelayCustodyRowV2,
+) -> Result<bool, PalwStateV2Error> {
+    c.check_pair(auth).map_err(|_| mismatch())?;
     let Some(binding) = c.binding else { return Ok(false) };
     let t = &auth.terms;
     let contract = &a.bundle.terms;
     if a.status != (AssignmentStatusV2::Consumed { case: case.case, result: case.result })
         || case.case != funds.consent.case
+        || Some(c.funding_outpoint) != funds.current_outpoint
+        || c.purpose != RelayFundingPurposeV2::CaseC
         || t.assignment != a.id()
         || t.contract_network != contract.network
         || t.contract_ruleset != contract.ruleset
@@ -52,7 +93,7 @@ pub(in crate::palw_state_v2::positive_assignment_case::source) fn bound(
         || binding.original_funding != funds.original_outpoint
         || binding.original_contract != funds.consent.id().0
         || binding.origin != funds.last_settlement.map_or(funds.funding_origin, |m| m.origin)
-        || !retained_reservation(case.reservation, funds.last_settlement, &c)
+        || !retained_reservation(case.reservation, funds.last_settlement, c)
         || !prior_case_relay(auth.origin, binding.origin)
         || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
             c.retention_until_daa,
@@ -66,7 +107,7 @@ pub(in crate::palw_state_v2::positive_assignment_case::source) fn bound(
     if let Some(old) = before {
         check_case_relay_continuation_account_v2(t, a, old, auth.origin).map_err(|_| mismatch())?;
     } else if funds.last_settlement.is_none() {
-        check_bound_initial_case_relay_v2(&auth, a, case.result, funds).map_err(|_| mismatch())?;
+        check_bound_initial_case_relay_v2(auth, a, case.result, funds).map_err(|_| mismatch())?;
     } else {
         if t.expected_amount >= funds.initial_locked || !relay_origin_precedes_v2(funds.funding_origin, auth.origin) {
             return Err(mismatch());
@@ -127,6 +168,34 @@ mod tests {
     fn put(aux: &mut Aux, body: NativeRowBody) {
         let key = (KERNEL_AUX_TABLE, body.key().encode());
         aux.insert(key, NativeRowValue::new(body).unwrap().encode().unwrap());
+    }
+
+    #[test]
+    fn case_successor_reopens_the_original_reservation_even_when_the_balance_matches() {
+        use crate::palw_positive_assignment_material_v2::{AssignmentRelayOpenV2, assigned_case_reservation_v2};
+        let (_, _, mut case, mut f, _, _) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let (mut a, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
+        a.status = AssignmentStatusV2::Consumed { case: case.case, result: case.result };
+        let mut open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: a.bundle.terms.reserve_until_daa };
+        case.reservation = assigned_case_reservation_v2(&a, f.funding_origin, &case, &f);
+        assert!(open.matches_case_reservation(&a, &case, &f));
+        // A later Case event can change without rewriting the initial pin.
+        case.last_event.accepted_tx_ordinal ^= 1;
+        assert!(open.matches_case_reservation(&a, &case, &f));
+        let mut other = case;
+        other.reservation.digest.0[0] ^= 1;
+        assert!(!open.matches_case_reservation(&a, &other, &f));
+        other = case;
+        other.maturity_daa ^= 1;
+        assert!(!open.matches_case_reservation(&a, &other, &f));
+        f.original_outpoint.index ^= 1;
+        assert!(!open.matches_case_reservation(&a, &case, &f));
+        f.original_outpoint.index ^= 1;
+        f.liability.digest.0[0] ^= 1;
+        assert!(!open.matches_case_reservation(&a, &case, &f));
+        f.liability.digest.0[0] ^= 1;
+        open.material.digest.0[0] ^= 1;
+        assert!(!open.matches_case_reservation(&a, &case, &f));
     }
 
     #[test]
