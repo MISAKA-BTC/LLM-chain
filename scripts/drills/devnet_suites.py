@@ -103,7 +103,7 @@ def verify_live(case, doc):
                 "market and six paid workers did not overlap")
 
 
-def extract(bundle, data, case):
+def extract(bundle, data, case, *, root):
     """Validate a single case in a shared file. Called again on every audit."""
     name = bundle["suite"]
     require(bundle["kind"] == KIND and case in SUITES[name][1].split()
@@ -121,6 +121,9 @@ def extract(bundle, data, case):
             require(sample["source"] in pins and sample["ok"] is True, "unverified measurement "+key)
             require(sample["mode"] == "live" or (sample["mode"] == "regression" and key == REGRESSION.get(case)),
                     "real operation required for "+key)
+            if sample["mode"] == "regression":
+                import devnet_regression
+                devnet_regression.verify(root, data, doc, key, sample)
     verify_live(case, doc)
     if case == "A05":
         require(set(doc["finals"][0]["peers"]) == set(bundle["peers"]), "different live Final observers")
@@ -131,11 +134,18 @@ def overlap(root, data):
     """Bind the five observers to one fleet and a common live interval."""
     from tb1_paid_limits import _load
     start = _load(root/"paid-session-clock/operation.json")
+    require(start["session"] == data["session"] and start["launchSha256"] == data["launchSha256"]
+            and start["sessionSeconds"] == matrix.RUN_SECONDS and identity(start["genesis"]),
+            "different operation clock")
     begin = start["monotonicNs"] // 1_000_000
     end = begin + matrix.RUN_MS
     peers, models = None, None
     for name, spec in data["suites"].items():
+        matrix.evidence_digest(root,spec["file"])
         doc = json.loads((root/spec["file"]).read_bytes(), object_pairs_hook=unique)
+        require(doc["kind"] == KIND and doc["ledgerSha256"] == data["sourceLedgerSha256"]
+                and all(doc[k] == data[k] for k in ("session","profile","commit","binarySha256")),
+                "different observer run")
         group, window = doc["peers"], doc["activeMs"]
         require(doc["suite"] == name and doc["genesis"] == start["genesis"] and type(group) is list
                 and len(group) == 8 and all(text(p) for p in group) and len(set(group)) == 8
@@ -302,7 +312,9 @@ def collect(path, output, *, interrupted=False, trace=None):
             by_id["C03"].update(status="FAIL", result="別の受賞ブロックを決済")
         if spend["job"] != award["job"] or spend["reinvestedInput"] != payment["settledOutput"]:
             by_id["C05"].update(status="FAIL", result="再投資の原資が不一致")
-    if by_id["B01"]["status"] == "PASS" and all(os.path.lexists(root/v["file"]) for v in catalog.values()):
+    if by_id["B01"]["status"] == "PASS" and any(not os.path.lexists(root/v["file"]) for v in catalog.values()):
+        by_id["B01"].update(status="PARTIAL", result="5試験の同時稼働を確認する原本が不足")
+    elif by_id["B01"]["status"] == "PASS":
         try:
             overlap(root, data)
         except (KeyError, ValueError, TypeError, OSError) as exc:

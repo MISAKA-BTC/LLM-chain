@@ -1,4 +1,4 @@
-"""G5/G6 local payer custody and unsigned funding handoff. No signatures, RPC or submission."""
+"""G1/G2 or G5/G6 local payer custody and unsigned funding handoff. No signatures, RPC or submission."""
 from hashlib import blake2b, sha256, sha3_512
 import os
 from pathlib import Path
@@ -19,6 +19,7 @@ import testnet12_tb1_trial_local as local
 PAYERS = (0,*jobs.OWNERS)
 RECORD = 'paired-inventory.json'
 FIRST_RECORD = 'first-inventory.json'
+ORDERED_RECORD = 'ordered-inventory.json'
 
 
 def identities(wire,native):
@@ -137,6 +138,16 @@ def derive(root,wire,native,source,economics,listing,public):
     return _assemble(root,wire,native,source,listing,public,plan,clock,post)
 
 
+def derive_ordered(root,wire,native,source,economics,listing,public):
+    """The original split pays for two independent Jobs, including in G1/G2."""
+    from testnet12_tb1_edge_worker.scope import FIRST
+    plan,clock,post = jobs.derive(native,source,economics,first_window=True)
+    require(plan['observation'] == FIRST and same(plan['maximumRequestsTotal'],3)
+            and same([[j['slot'],j['producer'],j['supplier']] for j in plan['jobs']],[[0,6,4],[1,7,5]]),
+            'wrong initial pair')
+    return _assemble(root,wire,native,source,listing,public,plan,clock,post)
+
+
 def _assemble(root,wire,native,source,listing,public,plan,clock,post):
     # Shared setup costs and custody only. The caller must derive the exact Job contract.
     keys,_ = identities(wire,native)
@@ -164,45 +175,61 @@ def _assemble(root,wire,native,source,listing,public,plan,clock,post):
 
 
 def _snapshot(inv):
-    return dict(version=1,genesis=inv.plan['genesis'],source=jobs.funding.pin(inv.source),
+    return dict(**({'clockReview':inv.clock_review} if hasattr(inv,'clock_review') else {}),
+                version=1,genesis=inv.plan['genesis'],source=jobs.funding.pin(inv.source),
                 plan=jobs.funding.pin(inv.plan),admission=inv.admission_pin,
                 wallets=inv.wallets,models=inv.model_rows,workers=inv.worker_rows,
                 public={p:sha256(key).hexdigest() for p,key in inv.public.items()})
 
 
-def _inventory(watch,cfg,wire,native,source,*,create):
+def _inventory(watch,cfg,wire,native,source,*,create,ordered=False):
     root = watch.root
     def guard():
         require(watch.guard() is True and watch.authority.check_setup()
                 and not os.path.lexists(root/'run/diagnostic.json'),'inactive private inventory')
     guard()
+    from testnet12_tb1_paired_inputs import ORDERED_REPORT, REPORT, FIRST_REPORT, generation_bytes
+    report,other,foreign = (ORDERED_REPORT, REPORT, RECORD) if ordered else (REPORT, ORDERED_REPORT, ORDERED_RECORD)
     require(cfg['build']['commit']==native['build']['sourceCommit']==jobs.provider.COMMIT
             and cfg['profile'][1]==str(root/'paid-genesis-v2.borsh')
-            and canonical(source)==read(root/'job-inputs/two-fresh-job-inputs.json',private=True),
+            and canonical(source)==read(root/'job-inputs'/report,private=True),
             'foreign paired session')
-    require(not any(os.path.lexists(p) for p in (root/FIRST_RECORD,root/'job-inputs/first-job-inputs.json')),
-            'first inventory in paired session')
+    require(not any(os.path.lexists(p) for p in (root/FIRST_RECORD,root/foreign,
+                root/'job-inputs'/FIRST_REPORT,root/'job-inputs'/other)), 'conflicting paid inventory')
     economics = read(root/'economics.json',private=True)
-    jobs.derive(native,source,economics)
+    if ordered:
+        require(cfg.get('clock') == {'mode':'wall'}
+                and read(root/'generation.json',private=True) == generation_bytes(native['tb1Generation']),
+                'ordered initial pair needs original generation and ordinary clock')
+        from testnet12_tb1_edge_worker.ordered_preflight import estimate
+        review = estimate(native)
+    jobs.derive(native,source,economics,first_window=ordered)
     listing = document(root/'first-listing.json')
     public = custody(root,wire,native,guard,create=create)
-    return derive(root,wire,native,source,economics,listing,public)
+    build = derive_ordered if ordered else derive
+    inv = build(root,wire,native,source,economics,listing,public)
+    if ordered:
+        inv.clock_review = review
+    return inv
 
 
-def stage(watch,cfg,wire,native,source):
-    inv = _inventory(watch,cfg,wire,native,source,create=True)
+def stage(watch,cfg,wire,native,source,*,ordered=False):
+    require(type(ordered) is bool,'invalid initial pair scope')
+    inv = _inventory(watch,cfg,wire,native,source,create=True,ordered=ordered)
     data = _snapshot(inv)
-    issue_once(watch.root/RECORD,data)
+    issue_once(watch.root/(ORDERED_RECORD if ordered else RECORD),data)
     return canonical(data)
 
 
-def prepare(watch,cfg,wire,native,funded,peers,*,source,staged):
+def prepare(watch,cfg,wire,native,funded,peers,*,source,staged,ordered=False):
     root = watch.root
     require(same(document(root/'runtime/active.json')['peers'],peers)
             and same(document(root/'runtime/observer-report.json')['peers'],peers)
             and not os.path.lexists(root/'paid-input-plan.json'),'different or reused paid restart')
-    inv = _inventory(watch,cfg,wire,native,source,create=False)
-    require(canonical(_snapshot(inv))==staged==read(root/RECORD,private=True)
+    require(type(ordered) is bool,'invalid initial pair scope')
+    record = ORDERED_RECORD if ordered else RECORD
+    inv = _inventory(watch,cfg,wire,native,source,create=False,ordered=ordered)
+    require(canonical(_snapshot(inv))==staged==read(root/record,private=True)
             and same(local.job_listing(root,root/'job-inputs'),inv.opening),'changed paired inventory')
     require(watch.guard() is True and watch.authority.check_setup(),'lost funding supervision')
     request,inv.plan_pin = opening.prepare_paid(root,funded,peers,inv.model_rows,inv.worker_rows,inv.owners)

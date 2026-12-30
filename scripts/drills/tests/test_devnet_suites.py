@@ -88,7 +88,57 @@ class Integrated(unittest.TestCase):
         for case in self.fixture.rows:
             self.add(case, **terms.get(case, {}))
         self.add_clock(self.fixture.artifacts["C05"])
-        self.fixture.artifacts["D05"]["signals"]["rollingLimit"]["mode"] = "regression"
+        self.regression = dict(kind="devnet-regression-v1", ledgerSha256=self.open_hash, exitCode=0,
+                               runner="unittest", log="regression.log", tests={},
+                               **{k:self.fixture.data[k] for k in ("session","profile","commit","binarySha256")})
+        raw = b"test_limit (limits.test_limit) ... ok\ntest_fee (rewards.test_fee) ... ok\nRan 2 tests in 1.2s\nOK\n"
+        (self.fixture.root/"regression.log").write_bytes(raw)
+        self.regression["logSha256"] = sha256(raw).hexdigest()
+        for case, test in (("D05","limits.test_limit"),("C04","rewards.test_fee")):
+            self.regression["tests"][case] = {suites.REGRESSION[case]:[test]}
+        self.bind_regression()
+
+    def bind_regression(self):
+        manifest = self.fixture.pin("regression.json",self.regression)
+        for case in ("C04","D05"):
+            row = self.fixture.artifacts[case]
+            row["signals"][suites.REGRESSION[case]].update(mode="regression",source="regression.json")
+            row["sources"][1:] = [manifest, dict(path="regression.log",sha256=self.regression["logSha256"])]
+
+    def test_foreign_regression_is_not_live_or_same_candidate(self):
+        self.populate()
+        self.regression["commit"] = "7"*40
+        self.bind_regression()
+        self.assertEqual(self.close()["groups"]["FAIL"], ["C04","D05"])
+
+    def test_wrong_subcheck_does_not_erase_other_results(self):
+        self.populate()
+        self.regression["tests"]["D05"]["rollingLimit"] = ["unrun"]
+        self.bind_regression()
+        self.assertEqual(self.close()["groups"]["FAIL"], ["D05"])
+
+    def test_regression_cannot_prove_live_event(self):
+        self.populate()
+        self.fixture.artifacts["D05"]["signals"]["burn"]["source"] = "regression.log"
+        self.assertEqual(self.close()["groups"]["FAIL"], ["D05"])
+
+    def test_libtest_regression(self):
+        from devnet_regression import passed_tests
+        raw = (b"test check::fee ... ok\ntest check::ignored ... ignored\n"
+               b"test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s\n")
+        self.assertEqual(passed_tests(raw,"libtest"),{"check::fee"})
+        self.assertEqual(passed_tests(raw.replace(b"... ok",b"... timing=1s\nok"),"libtest"),{"check::fee"})
+        with self.assertRaises(ValueError):
+            passed_tests(raw.replace(b"... ok",b"... missing"),"libtest")
+        for value in (raw.replace(b"1 passed",b"2 passed"),raw.replace(b"0 failed",b"1 failed"),raw[:30]):
+            with self.assertRaises(ValueError):
+                passed_tests(value,"libtest")
+
+    def test_missing_live_suite_means_incomplete_overlap(self):
+        self.populate()
+        del self.files["recovery"]
+        self.assertIn("B01",self.close()["groups"]["PARTIAL"])
+
 
     def test_all_cases_from_five_files(self):
         self.populate()

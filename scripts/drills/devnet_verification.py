@@ -68,7 +68,7 @@ def check_duration(root, data, row):
     sample = json.loads((root / name).read_bytes(), object_pairs_hook=unique)
     if "sourceLedgerSha256" in data:
         from devnet_suites import extract
-        sample = extract(sample, data, key)
+        sample = extract(sample, data, key, root=root)
     require(type(sample) is dict and sample.get("case") == key and sample.get("session") == data["session"]
             and sample.get("profile") == data["profile"] and sample.get("accelerated") is False,
             f"{key} timing profile mismatch")

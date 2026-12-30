@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+## 2026-12-30　5試験の回帰原本と旧G1-316の無署名検査
+
+[回帰原本の共用](docs/devnet/suite-regression.md)・[旧契約の起動前検査と時間試算](docs/maintenance/t12-devnet-succession-progress.md#ordered-preflight)。同じ候補の回帰を複数の行で照合し、実機必須の信号を分ける。旧初回復旧のG1→G2用入力、引継ぎと台帳生成は合成回帰で確認。新規Genesisの初代直接起動、同じ任期の2回の独立Job、通常6交代とは区別する。
+
 ## 2026-12-30　5試験の終了処理と市場の観測
 
 通常経路の後続Job修正は `21fd5351f6`。型検査と対象回帰の[記録](docs/maintenance/t12-devnet-succession-progress.md#clock-observation)。8台の共通原本から市場の経過時間と欠落を集計し、終了後の再監査でも照合する。連続Final記録の例外時も46行と追加6群を閉じる。実機で未観測の行は合格にしない。

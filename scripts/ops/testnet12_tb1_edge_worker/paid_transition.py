@@ -194,7 +194,7 @@ class Prepare:
                       predecessor=previous,confirmed=confirmed,views=views,
                       **{k:deepcopy(live[k]) for k in ('aux','model','capital','quotes')})
         inputs['requirements']['roles']=w.ordinary_roles(
-            **{k:inputs[k] for k in ('plan','source','predecessor','committee','cut','proposal','aux','native','clock','post')})
+            **{k:inputs[k] for k in ('plan','source','predecessor','committee','cut','proposal','aux','native','clock','post','model')})
         prepared=w.assemble(**inputs)
         require(prepared[3]==self.owner.inventory and len(prepared[3])==layout(inputs['plan']).fees,
                 'funding changed before miner inspection')

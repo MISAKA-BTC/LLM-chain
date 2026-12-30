@@ -1,4 +1,4 @@
-"""Unsigned G1 or G5/G6 material for one MSKPDW09 (legacy MSKPDV09) session. No keys or RPC."""
+"""Unsigned G1, ordered G1/G2 or G5/G6 material for one MSKPDW09 (legacy MSKPDV09) session. No keys or RPC."""
 from dataclasses import dataclass
 from hashlib import file_digest, sha256
 import os
@@ -9,7 +9,7 @@ import subprocess
 from testnet12_mad2_payments import private_directory, retained, sync_directory
 from testnet12_public_fence_preflight import require
 from testnet12_tb1_edge_worker import job_plan, paired_candidate
-from testnet12_tb1_edge_worker.scope import ONE, PAIR, layout, FIRST_MODE
+from testnet12_tb1_edge_worker.scope import ONE, PAIR, layout, FIRST_MODE, FIRST
 from testnet12_tb1_edge_worker.paid_observer import parse, same
 from testnet12_tb1_isolated_rules import generation_bytes
 from testnet12_tb1_trial_progress import canonical, issue_once, read
@@ -19,6 +19,7 @@ FIRST_TEXT = ((b'Blue',23390),)
 TEXT = FIRST_TEXT + ((b'Green',15420),)
 FIRST_REPORT = 'first-job-inputs.json'
 REPORT = 'two-fresh-job-inputs.json'
+ORDERED_REPORT = 'ordered-job-inputs.json'
 OPENING = 'a60adc8cadd1e28769c30f791c6843fa01e9bc4fdf9083b589e3132e07e47924'
 TOKENIZER_ID = ('57c55fb228e8bb272c1d3e3a75eb8e7a238fe2e6a7ccc5e4cd6b874c1278fbc7'
                 '9342c2d466bc52d53000bb0de6de57cb196fc0a413c2751d45cfb69551615ac2')
@@ -74,6 +75,8 @@ def verify_inspector(assets, records, commit):
 
 
 def _contract(shape):
+    if shape == FIRST:
+        return TEXT, ORDERED_REPORT
     if shape is ONE:
         return FIRST_TEXT, FIRST_REPORT
     require(shape is PAIR, 'unknown paid input contract')
@@ -82,14 +85,16 @@ def _contract(shape):
 
 def _derive(root,native,source,shape):
     _contract(shape)
-    first = shape is ONE
+    first = shape is ONE or shape == FIRST
     economics = read(root/'economics.json',private=True)
     if first:
         require(read(root/'generation.json',private=True) == generation_bytes(native['tb1Generation']),
                 'changed initial generation rules')
-    plan,_,_ = job_plan.derive(native,source,economics,first_window=first,single_final=first)
-    require(layout(plan) == shape and len(plan['jobs']) == shape.jobs
-            and (plan.get('observation') == FIRST_MODE if first else 'observation' not in plan),
+    plan,_,_ = job_plan.derive(native,source,economics,first_window=first,single_final=shape is ONE)
+    expected = PAIR if shape == FIRST else shape
+    mode = FIRST if shape == FIRST else FIRST_MODE if first else None
+    require(layout(plan) == expected and len(plan['jobs']) == expected.jobs
+            and plan.get('observation') == mode,
             'different paid input contract')
     return plan
 
@@ -120,7 +125,8 @@ def _geometry(native,token):
 def _source(dest,native,assets,shape=PAIR):
     jobs = [dict(job=str(dest/f'fresh-job-{i}.txt'),sha256=sha256(text).hexdigest(),geometry=_geometry(native,token))
             for i,(text,token) in enumerate(_contract(shape)[0],1)]
-    return dict(genesis=native['genesis'],candidate=native['build']['sourceCommit'],jobs=jobs,
+    scope = dict(selectedSeries=True) if shape == FIRST else {}
+    return dict(**scope,genesis=native['genesis'],candidate=native['build']['sourceCommit'],jobs=jobs,
                 sha256=job_plan.ARTIFACT,artifact=str(assets.artifact),tokenizer=str(assets.tokenizer),
                 inspector=str(assets.inspector))
 
@@ -150,9 +156,9 @@ def _recheck(root,native,wire,assets,records,approved,shape):
     dest = root/'job-inputs'
     private_directory(root)
     private_directory(dest)
-    _,report = _contract(shape)
+    texts,report = _contract(shape)
     files = _materials(wire,assets,shape)
-    names = set(files) | {report} | {f'decoded-{i}.json' for i in range(1,shape.jobs+1)}
+    names = set(files) | {report} | {f'decoded-{i}.json' for i in range(1,len(texts)+1)}
     require({p.name for p in dest.iterdir()} == names, 'unexpected paid input inventory')
     source = _source(dest,native,assets,shape)
     require(canonical(source) == approved == read(dest/report,private=True)
@@ -207,5 +213,17 @@ def prepare_first(root,native,wire,assets,records,guard):
 def recheck_first(root,native,wire,assets,records,approved,guard):
     guard()
     result = _recheck(root,native,wire,assets,records,approved,ONE)
+    guard()
+    return result
+
+
+def prepare_ordered(root,native,wire,assets,records,guard):
+    """Pin both ordinary Jobs before the initial recovery. Never reuse G5/G6 material."""
+    return _prepare(root,native,wire,assets,records,guard,FIRST)
+
+
+def recheck_ordered(root,native,wire,assets,records,approved,guard):
+    guard()
+    result = _recheck(root,native,wire,assets,records,approved,FIRST)
     guard()
     return result

@@ -1,5 +1,5 @@
 """Read-only adapter for worker_path.followers and PairCuts. No launch, RPC or signing."""
-from .scope import layout, ONE, source_plan
+from .scope import layout, ONE, source_plan, FIRST
 from copy import deepcopy
 from hashlib import blake2b, sha256, sha3_512
 from pathlib import Path
@@ -171,11 +171,19 @@ class Observer:
         current=committee['currentGeneration']
         generation=w.integer(current['generation'],'generation',1)
         self.first_authority=current['authority']
+        self.ordered = manifest.get('clock') == {'mode':'wall'}
+        successor = dict(successor_of=self.first_authority)
+        if self.ordered:
+            require(generation == 1 and shape.jobs == 2,'ordered initial pair required')
+            accepted = parse(files[Path(rows[0]['request'])])['accepted']
+            successor = w.ordered_selector(supervisor.plan,source,self.first_authority,accepted)
+        else:
+            require(getattr(supervisor,'plan',{}).get('observation') != FIRST,'initial pair requires ordinary clock')
         require(source['genesis']==series['genesis']==self.genesis and len(source['jobs'])==len(rows)==shape.jobs and
-                rows[0]['assignment']==current['assignment'] and (shape==ONE or rows[1]['assignment']==dict(successor_of=current['authority']))
+                rows[0]['assignment']==current['assignment'] and (shape==ONE or rows[1]['assignment']==successor)
                 and all(j['shared_exec'] is False and 'producer_rpc' not in j for j in rows)
-                and commands[0]==w.arg_prefix(candidate,native,topology,0)+['mine-paid-series',
-                    '--manifest',str(series_path),'--outbox',str(self.root)],'different launch or selector')
+                and commands[0]==w.miner_command(w.arg_prefix(candidate,native,topology,0),miner,self.ordered),
+                'different launch or selector')
         # The provider is independent of the eleven worker_path commands.
         prefix=panel_argv[:-9]
         flags=panel_argv[-9:]
@@ -205,6 +213,8 @@ class Observer:
             dict(assignment=j['assignment'],minerPath=j['mine_request'],provider=j['panel_archive_provider'],
                  registration=journal_digest(files[Path(j['request'])]),miner=journal_digest(files[Path(j['mine_request'])]),
                  signers=journal_digest(files[Path(j['panel_signers'])])) for j in rows])
+        if self.ordered:
+            self.binding['afterSelectedFinal']=True
         # Only a fresh award plan has an award continuation. Inspection
         # scopes stop at their original cut even if a worker wrote a packet.
         self.continuous = getattr(supervisor.rounds.fleet,'source_turns',False) is True
@@ -278,7 +288,7 @@ class Job:
         require(sha256(job_bytes).hexdigest()==item['sha256'] and blob(job_bytes)==opening['source']
                 and token_commitment(tok)==opening['tokenizer'] and digest64(opening['tokenRoot']),
                 'Job or tokenizer differs from native inspection')
-        name=w.launch.job_selector(job['assignment']).replace(':','-')
+        name=w.launch.job_directory(w.launch.job_selector(job['assignment']))
         self.directory=session.root/name
         self.paths={'EXEC':[self.directory/'registration.json'],'Original':[self.directory/'original.json'],
                     'PANEL':[session.archives/'.panel-close'/name/'packet.json'],'G14':[],'Final':[]}
@@ -330,7 +340,7 @@ class Job:
                 and digest64(assignment) and digest64(authority) and self.assignment in (None,assignment)
                 and self.authority in (None,authority),'wrong selected assignment or clock')
         if self.index:
-            require(assignment!=s.jobs[0].job['assignment'] and authority!=self.job['assignment']['successor_of'],
+            require(assignment!=s.jobs[0].job['assignment'] and authority!=s.first_authority,
                     'reused assignment')
         else:
             require(assignment==self.job['assignment'] and authority==s.first_authority,
@@ -462,8 +472,11 @@ class Job:
             self._registration(path,point,items,rows)
         if self.index and purpose!='Original':
             binding=parse(read(successor_path(path),1024))
-            require(same(binding,dict(genesis=s.genesis,predecessor=self.job['assignment']['successor_of'],
-                         assignment=self.assignment,authority=self.authority)),'foreign successor pin')
+            expected=dict(genesis=s.genesis,predecessor=s.first_authority,
+                          assignment=self.assignment,authority=self.authority)
+            if s.ordered:
+                expected.update(accepted=self.reg['accepted'],max_hops=1)
+            require(same(binding,expected),'foreign successor pin')
         if purpose=='Original':
             self._attempt()
             _,reference,producer,supplier=items

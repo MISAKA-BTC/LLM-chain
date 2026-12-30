@@ -161,7 +161,7 @@ def receipt_for(root, data, row):
     doc = json.loads(raw, object_pairs_hook=unique)
     if "sourceLedgerSha256" in data:
         require(name == data["suites"][doc["suite"]]["file"], "wrong suite file")
-        doc = suites.extract(doc, data, case)
+        doc = suites.extract(doc, data, case, root=root)
         if case == "C05":
             require(digest(data.get("launchSha256")), "missing launch pin")
             suites.verify_clock(root, data, doc)
