@@ -2554,3 +2554,22 @@ M01〜04・S12・C03・R27は静的確認。moe3_orderのaccepted_for_marketが�
 - R05・R17 `807c4d5662`。writer_vetoからVerifiedPaymentsの既払区間と候補を照合。`recovered_writer_cannot_backdate_a_new_payment_into_the_committed_unpaid_prefix`、`recovered_writer_checks_both_sides_of_a_replacement_even_with_equal_daa`。独立承認後の全writer復帰は未完。隔離専用範囲を維持。
 
 LLMarket `df4ab6d5c2` からRust 12ファイル +406/−88、新規回帰5件。署名形式、DB、UTXO種別とwireの変更なし。累積構文確認はLLMarket Rust 1019、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio `867deae` 据置。型検査・ビルド・回帰実行は①。R19・R63・R66の独立監査・実測は別判定。GPT APIの合成8件は予算予約不足で未送信、採用なし。
+
+<a id="handoff219"></a>
+## 第219回　受領票の原取引・保管履歴・独立承認記録
+
+[①の検証手順](t13-recovery-closure-drill.md#funds219)。実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。新規Genesis前提。旧契約の適用版、公開未発効、隔離専用境界を維持。
+
+### R01系9行
+
+- `c0726d2bb0` と `ccc45e7531`。assignment_control_follows_v2 と is_receipt_of で通常受付、交代前の履歴走査、支払delta、復元の判定を共通化。交代・精算は別取引。後続の受付票だけが同じ取引の受理位置を使う場合、元の受理位置・取引ID・搬送ブロックと両時計を保持する。`assignment_history_only_shares_an_acceptance_slot_with_a_writer_receipt_of_the_same_transaction`、`all_six_join_orders_keep_retired_work_and_reject_same_daa_stale_heads`。
+- `ccc45e7531` と `37198f4cf4`。従来のダミー票のサイズ見積りを固定長エンコードと統一。予約と再構成に同じ長さを使う。受領票のデータ、直前のheadから再構成したframe、当初の取引と入力、受理順、支払先を照合。stage_positive_assignment_journal_batch_v2 は同一batchのOpen／Joinと受付票を突合し、既存の孤立レコードからの後付けを拒否。visit_positive_assignment_journal_v2 は読み手へ渡す前に元の担当、同一取引の入力、手数料、選択親、更新前後の境界を再確認。報酬の支払実績は既存の支払原本から取得する。
+- 対象回帰は `retained_admission_must_reopen_the_identical_open_or_join_carrier`、`assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_batch`、`retention_reopens_exact_typed_receipt_and_pays_only_unsettled_units`、`open_leaves_room_for_both_receipts_per_account_and_one_closing_control`、`assignment_material_survives_actual_database_close_reopen_and_raw_tamper_fails`。
+- RFC-0010 §11.1は新しいwire番号・署名domainを割り当てていない。新しい目録、交代の直前担当・ordinal、最終再提示を旧版の署名で代用しない。専用搬送と署名の採択後に、通常の受付と事前見積りで後続イベントの保存枠を確保し、原取引の適用直後のrootとdelta位置から受付票を発行する必要がある。現在のemit_assignment_material_v2とload_positive_assignment_carriage_v2は新しい受領票を発行・認可しない。交代原本と全額精算への接続は未完。DBの構造回帰だけでは支払成立を示せない。
+
+### R06系5行とR05・R17
+
+- `82a0b7a98a`。History::post_custody から保存下限より後のG14承認と署名済み公開・提出の原取引、実入力を再取得。同一DAAはBlue scoreで判定。原本欠落時は保留。支払開始点を新設せず、全期間履行と失権未確定分は留保。`pruned_original_still_reopens_a_retained_supplier_approval_without_creating_a_payment_anchor`。
+- `bd91bcf10d`。trust/review のlookupで同じ修正版の承認記録を照合し、paymentsで再計算用の同一記録を異なる版の組へ割り当てることを拒否。既払参照、同じ物理世代の既払値、状態、認証集合、未決債権を確認する。`both_recovery_readers_reject_competing_paid_pins_before_the_second_opening_arrives`、`one_independent_payment_record_cannot_reopen_under_two_manifest_pairs`。正規の独立承認、支払原本、版別再計算器と発効情報は未提供。全writer復帰は未確認。
+
+LLMarket `ee4166e31c` からRust 16ファイル +662/−94、新規回帰6件。変更は既存形式内。Studio `867deae` 据置。累積構文確認はLLMarket Rust 1020、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。GPT API合成8件は予算の必要予約額未満で未送信・回答採用なし。型検査、ビルド、実証は①。R19・R63・R66の監査・資源・性能は別判定。
