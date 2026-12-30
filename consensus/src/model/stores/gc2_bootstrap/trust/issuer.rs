@@ -243,6 +243,28 @@ impl Guard {
         self.publish_checked_companion(|| Ok(()))
     }
 
+    pub(super) fn publish_writer(&self, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        use super::super::recovery::availability::Wait;
+        use super::Ordering;
+
+        // Only a temporary refusal from the final selected read may leave
+        // the cold candidate pending. The gate drops both leases and checks
+        // custody even on that error. The factory retries the full binding
+        // under its original deadline. Never clear a concurrent stop.
+        let mut pending_read = false;
+        self.publish_checked_companion(|| {
+            confirm().inspect_err(|error| {
+                pending_read = matches!(Wait::classify(error), Some(Wait::Memory | Wait::Storage));
+            })
+        })
+        .inspect_err(|_| {
+            if !pending_read || self.published.load(Ordering::Acquire) || self.is_held() {
+                self.held.store(true, Ordering::Release);
+                self.withdraw_companion();
+            }
+        })
+    }
+
     pub(super) fn publish_checked_companion(&self, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let mut gate = self.companion.lock().map_err(|_| unavailable("issuer gate unavailable"))?;
         if self.is_held() {
@@ -406,6 +428,74 @@ impl Guard {
         // where the first observed physical issuer can change.
         self.retain_issuer(&owner)?;
         Ok(owner)
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn cold_writer_waits_for_a_fresh_selected_read_without_granting_either_lease() {
+    use super::super::recovery::availability::Wait;
+    use super::{Ordering, tests::local};
+    for wait in [Wait::Memory, Wait::Storage] {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(dir.path());
+        q.seal(true).unwrap();
+        q.prepare_initial_issuer().unwrap();
+        let owner = File::open(q.evidence.join(companion::OWNER)).unwrap();
+        let refused = || {
+            if wait == Wait::Memory {
+                let denied = kaspa_database::prelude::StoreError::LocalResourceUnavailable("selected row".into());
+                Err(crate::consensus::reader_store_io_error(denied))
+            } else {
+                Err(io::ErrorKind::StorageFull.into())
+            }
+        };
+        let error = q.publish_writer(refused).unwrap_err();
+        assert_eq!(Wait::classify(&error), Some(wait));
+        assert!(!q.is_held() && !q.published.load(Ordering::Acquire));
+        assert!(q.permit().is_err());
+        owner.try_lock().unwrap();
+        owner.unlock().unwrap();
+
+        q.seal_publication().unwrap();
+        let mut rechecked = false;
+        q.publish_writer(|| {
+            rechecked = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(rechecked && owner.try_lock_shared().is_err());
+        drop(q.permit().unwrap());
+
+        // The same refusal after activation revokes the live owner.
+        assert!(q.publish_writer(refused).is_err());
+        assert!(q.is_held() && q.permit().is_err());
+        owner.try_lock().unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn cold_writer_never_treats_a_changed_selection_or_lost_original_as_resource_pressure() {
+    use super::super::recovery::availability::{Wait, generation_changed};
+    use super::tests::local;
+    for lost in [false, true] {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let q = local(dir.path());
+        q.seal(true).unwrap();
+        q.prepare_initial_issuer().unwrap();
+        let error = q.publish_writer(|| {
+            if lost {
+                fs::write(q.evidence.join("another-stop"), b"retained")?;
+                return Err(Wait::Memory.error("selected row temporarily unavailable"));
+            }
+            Err(generation_changed("selected generation advanced"))
+        });
+        assert!(error.is_err() && q.is_held());
+        assert!(q.permit().is_err() && q.companion.lock().unwrap().is_none());
+        if lost {
+            assert!(q.evidence.join("lost-custody-v1").is_file());
+        }
     }
 }
 

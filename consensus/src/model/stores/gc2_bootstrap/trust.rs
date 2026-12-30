@@ -655,10 +655,7 @@ fn published(params: &Params, confirm: impl FnOnce() -> io::Result<()>) -> io::R
             guard.seal_publication()?;
         }
         if !guard.is_held() {
-            guard.publish_checked_companion(confirm).inspect_err(|_| {
-                guard.held.store(true, Ordering::Release);
-                guard.withdraw_companion();
-            })?;
+            guard.publish_writer(confirm)?;
         }
         // A held reader still needs the origin to validate new causes.
         // Active readers are published under the issuer marker lock.
