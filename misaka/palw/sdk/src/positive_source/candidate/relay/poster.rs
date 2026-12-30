@@ -181,7 +181,7 @@ pub(super) async fn reopen_matching(
         .ok_or_else(unavailable)
     })
     .await
-    .map_err(|_| unavailable())?;
+    .map_err(|e| history_context(e, unavailable))?;
     Ok(())
 }
 

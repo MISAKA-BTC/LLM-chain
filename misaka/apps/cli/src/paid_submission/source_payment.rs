@@ -290,18 +290,27 @@ impl Read<'_> {
         }
         Ok(())
     }
-    async fn ready(&self, g: &Grant, plan: &CaseRelayPlan, registration: Option<&Transaction>) -> CliResult {
+    // History can disappear between planning and a signing or dispatch
+    // boundary. Return no clearance, even for a journaled transaction.
+    async fn ready(&self, g: &Grant, plan: &CaseRelayPlan, registration: Option<&Transaction>) -> Result<Option<()>, CliError> {
         let node = self.node;
         let client = &node.client;
         let (fee, entry, _) = plan.payer_fee_coin().map_err(error)?;
         let mut ordinary = vec![fee];
         if let Some(tx) = registration {
-            plan.check_exact_registration(client, &node.params, &self.report, tx).await.map_err(error)?;
+            if receipt::history(plan.check_exact_registration(client, &node.params, &self.report, tx).await)?.is_none() {
+                self.current().await?;
+                return Ok(None);
+            }
         } else {
             plan.check_unregistered(client, &self.report).await.map_err(error)?;
-            plan.check_payer_registration_cost(client, &node.params, &self.report, g.max_registration_fee, Some(g.registration_input))
-                .await
-                .map_err(error)?;
+            let priced = plan
+                .check_payer_registration_cost(client, &node.params, &self.report, g.max_registration_fee, Some(g.registration_input))
+                .await;
+            if receipt::history(priced)?.is_none() {
+                self.current().await?;
+                return Ok(None);
+            }
             ordinary.push(g.registration_input);
         }
         wallet::ordinary_locks::check_node(node, None, ordinary.iter().copied()).await?;
@@ -317,7 +326,7 @@ impl Read<'_> {
         }) {
             return Err(error("Case input already pending"));
         }
-        self.current().await
+        self.current().await.map(Some)
     }
 }
 
@@ -529,7 +538,7 @@ async fn selected_step(
             return Err(held());
         }
         pass.record(g.preflight_unit())?;
-        read.ready(g, &plan, None).await?;
+        let Some(()) = read.ready(g, &plan, None).await? else { return Ok("paymentHistoryUnavailable") };
     }
     let pair = if args.submit {
         let path = args.payer_key_file.as_ref().ok_or_else(held)?;
@@ -577,7 +586,7 @@ async fn selected_step(
         let payload = if let Some(saved) = consent {
             saved
         } else {
-            read.ready(g, &plan, None).await?;
+            let Some(()) = read.ready(g, &plan, None).await? else { return Ok("paymentHistoryUnavailable") };
             pass.record(out.once(node, g, "consents", || {
                 let a = sign(key, purpose, FUNDING_RELAY_REGISTER_CONTEXT_V2)?;
                 let b = sign(key, template, MLDSA87_TX_CONTEXT)?;
@@ -596,12 +605,15 @@ async fn selected_step(
                 g.max_registration_fee,
                 Some(g.registration_input),
             )
-            .await
-            .map_err(error)?;
+            .await;
+        let Some(quote) = receipt::history(quote)? else {
+            read.current().await?;
+            return Ok("paymentHistoryUnavailable");
+        };
         let tx = if let Some(tx) = reg.as_ref() {
             tx.clone()
         } else {
-            read.ready(g, &plan, None).await?;
+            let Some(()) = read.ready(g, &plan, None).await? else { return Ok("paymentHistoryUnavailable") };
             decode(&pass.record(
                 out.once(node, g, "registration", || encode(&authorize(key, quote.transaction(), &[quote.signing_hash()])?)),
             )?)?
@@ -612,7 +624,7 @@ async fn selected_step(
         let tx = if let Some(tx) = payment {
             tx
         } else {
-            read.ready(g, &plan, previous).await?;
+            let Some(()) = read.ready(g, &plan, previous).await? else { return Ok("paymentHistoryUnavailable") };
             decode(&pass.record(
                 out.once(node, g, "payment", || encode(&authorize(key, plan.spend(), &plan.payer_spend_hashes().map_err(error)?)?)),
             )?)?
@@ -620,7 +632,7 @@ async fn selected_step(
         plan.verify_payer_spend(&tx).map_err(error)?;
         ("send-payment", tx)
     };
-    read.ready(g, &plan, previous).await?;
+    let Some(()) = read.ready(g, &plan, previous).await? else { return Ok("paymentHistoryUnavailable") };
     // Consume the sole delivery right before the first RPC poll. Loss of
     // the response leaves the exact signed packet for selection checks.
     pass.stopped = true;

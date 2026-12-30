@@ -235,9 +235,11 @@ impl Series {
             return Err(invalid());
         }
         plan.check_unregistered(client, o).await.map_err(error)?;
-        plan.check_payer_registration_cost(client, params, o, item.max_registration_fee, Some(item.registration_input))
-            .await
-            .map_err(error)?;
+        let priced =
+            plan.check_payer_registration_cost(client, params, o, item.max_registration_fee, Some(item.registration_input)).await;
+        if receipt::history(priced)?.is_none() {
+            return Ok(None);
+        }
         let terms = plan.terms();
         let g = Grant {
             genesis: self.genesis,

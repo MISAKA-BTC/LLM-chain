@@ -46,6 +46,13 @@ pub fn source_history_unavailable(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|cause| cause.is::<HistoryUnavailable>())
 }
 
+// Keep the typed read failure across account-specific diagnostics.
+// A conflicting row, signature or selected position must stay unconfirmed,
+// even when the account reader represents that condition as WouldBlock.
+fn history_context(error: io::Error, unconfirmed: fn() -> io::Error) -> io::Error {
+    if source_history_unavailable(&error) { error } else { unconfirmed() }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaymentCandidate {
     pub carrier: Hash64,
@@ -161,6 +168,19 @@ impl InputScope {
     }
 }
 
+// A High projection can carry a coin without its creation DAA. Detect
+// all four missing Full fields before checking same-acceptance outputs,
+// so an omitted field is not reported as a conflicting amount or owner.
+fn require_history_coins(row: &kaspa_rpc_core::RpcOptionalTransaction) -> io::Result<()> {
+    for input in &row.inputs {
+        let coin = input.verbose_data.as_ref().and_then(|data| data.utxo_entry.as_ref()).ok_or_else(missing_history)?;
+        if coin.block_daa_score.is_none() || coin.amount.is_none() || coin.is_coinbase.is_none() || coin.script_public_key.is_none() {
+            return Err(missing_history());
+        }
+    }
+    Ok(())
+}
+
 // Compare just the first selected edge. Later pages may have grown by
 // the second RPC. The chained ID root alone does not commit to order.
 async fn locate(
@@ -217,11 +237,8 @@ async fn locate(
         if !scope.allows(accepted.inputs.len(), params.max_tx_inputs) {
             return Err(held());
         }
-        if accepted.mass.is_none()
-            || accepted.inputs.iter().any(|i| i.verbose_data.as_ref().and_then(|v| v.utxo_entry.as_ref()).is_none())
-        {
-            return Err(missing_history());
-        }
+        accepted.mass.ok_or_else(missing_history)?;
+        require_history_coins(accepted)?;
     }
     // Bound the Full row retained for input reconstruction. The raw
     // block below must still match all signed fields.
@@ -651,4 +668,16 @@ fn history_read_failure_is_not_a_general_retry_for_invalid_receipts() {
     assert!(source_history_unavailable(&missing));
     assert!(!source_history_unavailable(&held()));
     assert!(!source_history_unavailable(&io::Error::new(missing.kind(), missing.to_string())));
+}
+
+#[cfg(test)]
+#[test]
+fn nested_account_reads_preserve_only_the_typed_history_hold() {
+    let wrap = |error| history_context(history_context(error, held), held);
+    assert!(source_history_unavailable(&wrap(missing_history())));
+    for error in [held(), io::Error::new(io::ErrorKind::WouldBlock, missing_history().to_string()), io::ErrorKind::NotFound.into()] {
+        let context = wrap(error);
+        assert_eq!(context.kind(), io::ErrorKind::WouldBlock);
+        assert!(!source_history_unavailable(&context));
+    }
 }

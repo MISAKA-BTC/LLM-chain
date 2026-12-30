@@ -6,7 +6,7 @@ use misaka_palw_sdk::{
     positive_source::{
         AssignmentRefundCoin, AssignmentRefundFees, AssignmentRefundReceipt, AssignmentStatusV2, SavedAssignmentRegistration,
         observed_assignment_join, observed_assignment_refund_quote, plan_assignment_refund, plan_assignment_registration,
-        resume_assignment_refund, selected_assignment_refund_receipt,
+        resume_assignment_refund, selected_assignment_refund_receipt, source_history_unavailable,
     },
     resident_job::{checked_import, live_publication},
 };
@@ -20,11 +20,15 @@ pub(crate) struct Args {
     assignment: Hash64,
     /// Inspect a personal J account using its original op13 transaction.
     /// Reports recorded balances and the live cursor, never payment authority.
-    #[arg(long, conflicts_with_all = ["fee_txid", "paid_txid", "saved_registration"])]
+    #[arg(long, group = "assignment_receipt", conflicts_with_all = ["fee_txid", "paid_txid", "saved_registration"])]
     join_txid: Option<Hash64>,
     /// Recheck a selected refund after restart, without a live fee coin or signing authority.
-    #[arg(long, conflicts_with = "fee_txid")]
+    #[arg(long, group = "assignment_receipt", conflicts_with = "fee_txid")]
     paid_txid: Option<Hash64>,
+    /// Observe again only while the historical bodies for --join-txid or
+    /// --paid-txid are unavailable. No signing, dispatch or quote renewal.
+    #[arg(long, requires = "assignment_receipt", value_parser = clap::value_parser!(u16).range(0..=600))]
+    follow_seconds: Option<u16>,
     /// Also price a cooperative return using this separate poster-owned fee coin.
     #[arg(long, requires_all = ["fee_index", "fee_sompi", "max_metadata_fee_sompi"])]
     fee_txid: Option<Hash64>,
@@ -153,21 +157,82 @@ fn closure_receipt(quote: &kaspa_consensus_core::palw_state_v2::UnusedAssignment
     })
 }
 
+enum MissingHistory {
+    Join(Hash64),
+    Refund(Hash64),
+}
+
+impl MissingHistory {
+    // Name only the requested transaction. No receipt, balances or
+    // successful checks can be inferred from an incomplete read.
+    fn report(self, assignment: Hash64) -> serde_json::Value {
+        let (account, kind, tx) = match self {
+            Self::Join(tx) => ("J", "selectedAssignmentJoin", tx),
+            Self::Refund(tx) => ("A", "selectedAssignmentRefund", tx),
+        };
+        let mut report = json!({
+            "kind":kind,"readOnly":true,"account":account,"assignment":assignment,
+            "status":"held","reason":"paymentHistoryUnavailable","requestedTransaction":tx,
+            "signingAuthorized":false,"spendingAuthorized":false,
+            "submissionAuthorized":false,"fullSettlementAuthorized":false
+        });
+        if let Self::Join(_) = self {
+            report["joinTransaction"] = json!(tx);
+        }
+        report
+    }
+}
+
 pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
+    use std::time::Duration;
+    use tokio::time::Instant;
+    // Pin saved originals once. Never reload a substituted file on retry.
     let originals = Originals::load(&args)?;
     let node = wallet::connect(ctx).await?;
+    let deadline = Instant::now() + Duration::from_secs(args.follow_seconds.unwrap_or(0).into());
+    loop {
+        let (report, retry) = Box::pin(observe(&node, &args, originals.as_ref())).await?;
+        println!("{report}");
+        if !retry || Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if Instant::now() > deadline {
+            break;
+        }
+    }
+    Ok(())
+}
+
+async fn observe(
+    node: &wallet::NodeView,
+    args: &Args,
+    originals: Option<&Originals>,
+) -> Result<(serde_json::Value, bool), crate::CliError> {
     let client = &node.client;
     let params = &node.params;
     let session = client.begin_observation("assignment-refund-quote").ok_or_else(|| error("Assignment read limit reached"))?;
     let epoch = checked_import(client, params).await.map_err(error)?;
-    let tip = worker_sink(&node).await?;
+    let tip = worker_sink(node).await?;
     let cut = live_publication(client, params, tip).await.map_err(error)?;
-    let (view, header) = selected_carriage(&node, tip).await?;
+    let (view, header) = selected_carriage(node, tip).await?;
     if cut.import_epoch() != epoch || cut.selected_daa().is_some_and(|daa| daa != header.daa_score) {
         return Err(error("Assignment publication differs from the selected header or import"));
     }
+    let mut retry = false;
+    let mut unavailable = |missing: MissingHistory| {
+        retry = true;
+        let mut report = missing.report(args.assignment);
+        report["network"] = json!(params.net.to_string());
+        report["genesis"] = json!(params.genesis.hash);
+        report["selectedBlock"] = json!(tip);
+        report["importEpoch"] = json!(epoch.map(|e| e.to_string()));
+        report["virtualGeneration"] = json!(cut.virtual_generation().map(|g| g.to_string()));
+        report
+    };
     let report = if let Some(join) = args.join_txid {
         match Box::pin(observed_assignment_join(client, params, &view, &header, args.assignment, &cut, join)).await {
+            Err(e) if source_history_unavailable(&e) => unavailable(MissingHistory::Join(join)),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => json!({
                 "kind":"selectedAssignmentJoin", "readOnly":true, "account":"J", "assignment":args.assignment,
                 "joinTransaction":join, "status":"held", "reason":"selectedJoinHistoryUnconfirmed",
@@ -249,7 +314,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
             }
         }
     } else if let Some(expected) = args.paid_txid {
-        let receipt = if let Some(saved) = originals.as_ref() {
+        let receipt = if let Some(saved) = originals {
             Box::pin(AssignmentRefundReceipt::from_saved(
                 client,
                 params,
@@ -264,35 +329,39 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
             .await
         } else {
             Box::pin(selected_assignment_refund_receipt(client, params, view, &header, args.assignment, expected, &cut)).await
+        };
+        match super::receipt::history(receipt)? {
+            None => unavailable(MissingHistory::Refund(expected)),
+            Some(receipt) => {
+                let q = receipt.quote;
+                let at = receipt.payment;
+                let gross = receipt.registration_fee;
+                let total = gross.checked_add(receipt.spend_fee).ok_or_else(|| error("combined fees overflow"))?;
+                json!({
+                    "kind":"selectedAssignmentRefund", "account":"A", "readOnly":true,
+                    "network":params.net.to_string(), "genesis":params.genesis.hash,
+                    "assignment":args.assignment, "selectedBlock":tip, "selectedDaa":header.daa_score.to_string(),
+                    "importEpoch":epoch.map(|n| n.to_string()), "virtualGeneration":cut.virtual_generation().map(|g|g.to_string()),
+                    "predecessorRoot":receipt.predecessor_root, "paymentRoot":receipt.payment_root,
+                    "transaction":expected, "acceptedDaa":at.accepted_daa.to_string(), "txOrdinal":at.accepted_tx_ordinal,
+                    "acceptingBlock":Hash64::from_bytes(at.accepting_block.0), "carrierBlock":Hash64::from_bytes(at.carrier_block.0),
+                    "registration":Hash64::from_bytes(receipt.registration.carrier_transaction.0),
+                    "registrationDaa":receipt.registration.accepted_daa.to_string(),
+                    "closure":Hash64::from_bytes(q.receipt.origin.carrier_transaction.0),
+                    "closureReceipt":closure_receipt(&q), "closeBodyChecked":true, "signedControlsReplayed":false,
+                    "originalRefundBeforeDaa":receipt.original_refund_before_daa.map(|n|n.to_string()),
+                    "originalRefundBoundChecked":receipt.original_refund_before_daa.is_some(),
+                    "debit":q.debit, "recipient":q.recipient, "continuation":receipt.continuation,
+                    "sompi":{"worker":q.worker.to_string(),"surplus":q.surplus.to_string(),"returned":q.returned.to_string(),
+                        "continued":q.continued.to_string(), "spendFee":receipt.spend_fee.to_string(),
+                        "registrationGross":gross.to_string(), "metadataIncluded":receipt.metadata_fee.to_string(),
+                        "combinedFees":total.to_string()},
+                    "savedOriginalsChecked":originals.is_some(),
+                    "status":"selected", "finalityChecked":false, "spendingAuthorized":false,
+                    "submissionAuthorized":false,"fullSettlementAuthorized":false
+                })
+            }
         }
-        .map_err(error)?;
-        let q = receipt.quote;
-        let at = receipt.payment;
-        let gross = receipt.registration_fee;
-        let total = gross.checked_add(receipt.spend_fee).ok_or_else(|| error("combined fees overflow"))?;
-        json!({
-            "kind":"selectedAssignmentRefund", "account":"A", "readOnly":true,
-            "network":params.net.to_string(), "genesis":params.genesis.hash,
-            "assignment":args.assignment, "selectedBlock":tip, "selectedDaa":header.daa_score.to_string(),
-            "importEpoch":epoch.map(|n| n.to_string()), "virtualGeneration":cut.virtual_generation().map(|g|g.to_string()),
-            "predecessorRoot":receipt.predecessor_root, "paymentRoot":receipt.payment_root,
-            "transaction":expected, "acceptedDaa":at.accepted_daa.to_string(), "txOrdinal":at.accepted_tx_ordinal,
-            "acceptingBlock":Hash64::from_bytes(at.accepting_block.0), "carrierBlock":Hash64::from_bytes(at.carrier_block.0),
-            "registration":Hash64::from_bytes(receipt.registration.carrier_transaction.0),
-            "registrationDaa":receipt.registration.accepted_daa.to_string(),
-            "closure":Hash64::from_bytes(q.receipt.origin.carrier_transaction.0),
-            "closureReceipt":closure_receipt(&q), "closeBodyChecked":true, "signedControlsReplayed":false,
-            "originalRefundBeforeDaa":receipt.original_refund_before_daa.map(|n|n.to_string()),
-            "originalRefundBoundChecked":receipt.original_refund_before_daa.is_some(),
-            "debit":q.debit, "recipient":q.recipient, "continuation":receipt.continuation,
-            "sompi":{"worker":q.worker.to_string(),"surplus":q.surplus.to_string(),"returned":q.returned.to_string(),
-                "continued":q.continued.to_string(), "spendFee":receipt.spend_fee.to_string(),
-                "registrationGross":gross.to_string(), "metadataIncluded":receipt.metadata_fee.to_string(),
-                "combinedFees":total.to_string()},
-            "savedOriginalsChecked":originals.is_some(),
-            "status":"selected", "finalityChecked":false, "spendingAuthorized":false,
-            "submissionAuthorized":false,"fullSettlementAuthorized":false
-        })
     } else {
         let (quote, coin, draft) = if let Some(txid) = args.fee_txid {
             let fees = AssignmentRefundFees {
@@ -309,7 +378,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                     args.registration_index.ok_or_else(|| error("missing registration index"))?,
                 );
                 let cap = args.max_registration_fee_sompi.ok_or_else(|| error("missing gross registration cap"))?;
-                let (draft, gross, change, entry) = if let Some(saved) = originals.as_ref() {
+                let (draft, gross, change, entry) = if let Some(saved) = originals {
                     let original = SavedAssignmentRegistration { signed: &saved.registration, entry: &saved.entry, gross_cap: cap };
                     let spend =
                         Box::pin(resume_assignment_refund(client, params, &view, &header, args.assignment, &cut, fees, original))
@@ -406,14 +475,13 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         })
     };
     if live_publication(client, params, tip).await.map_err(error)? != cut
-        || worker_sink(&node).await? != tip
+        || worker_sink(node).await? != tip
         || checked_import(client, params).await.map_err(error)? != epoch
         || !client.same_read_session(&session)
     {
         return Err(error("Assignment selection or import changed during the read. Repeat the quote"));
     }
-    println!("{report}");
-    Ok(())
+    Ok((report, retry))
 }
 
 #[cfg(test)]
@@ -592,4 +660,39 @@ fn assignment_join_observation_cannot_price_sign_or_submit_an_a_return() {
     let plan = ["--fee-txid", &join, "--fee-index", "0", "--fee-sompi", "3", "--max-metadata-fee-sompi", "5"];
     assert!(crate::Cli::try_parse_from(args.into_iter().chain(plan)).is_err());
     assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--submit"])).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn assignment_history_follow_is_bounded_and_never_extends_a_live_quote() {
+    use clap::Parser;
+    let assignment = Hash64::from_u64_word(1).to_string();
+    let id = Hash64::from_u64_word(2).to_string();
+    let args = ["misaka", "palw", "assignment-refund-quote", "--assignment", &assignment];
+    let parse = |extra: &[&str]| crate::Cli::try_parse_from(args.into_iter().chain(extra.iter().copied())).is_ok();
+    assert!(!parse(&["--follow-seconds", "5"]));
+    for flag in ["--join-txid", "--paid-txid"] {
+        assert!(parse(&[flag, &id, "--follow-seconds", "600"]));
+        assert!(!parse(&[flag, &id, "--follow-seconds", "601"]));
+        assert!(!parse(&[flag, &id, "--follow-seconds", "1", "--submit"]));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn missing_assignment_history_is_not_a_refund_receipt_or_a_new_permission() {
+    let h = Hash64::from_u64_word;
+    for (kind, account) in [(MissingHistory::Join(h(1)), "J"), (MissingHistory::Refund(h(2)), "A")] {
+        let report = kind.report(h(3));
+        assert_eq!(report["status"], "held");
+        assert_eq!(report["account"], account);
+        assert_eq!(report["reason"], "paymentHistoryUnavailable");
+        assert_eq!(report.get("joinTransaction").is_some(), account == "J");
+        for key in ["signingAuthorized", "spendingAuthorized", "submissionAuthorized", "fullSettlementAuthorized"] {
+            assert_eq!(report[key], false);
+        }
+        for key in ["transaction", "receipt", "sompi", "full", "cooperativeDraft", "continuation"] {
+            assert!(report.get(key).is_none());
+        }
+    }
 }

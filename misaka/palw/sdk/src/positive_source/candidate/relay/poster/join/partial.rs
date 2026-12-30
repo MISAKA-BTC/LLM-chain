@@ -172,7 +172,7 @@ pub(super) async fn check(
             Ok(next)
         }))
         .await
-        .map_err(|_| missing())?;
+        .map_err(|e| history_context(e, missing))?;
         Box::pin(trace.step(client, params, publication, before, view, a, f, open, cursor, next, frame.payload, group)).await?;
         cursor = next;
         last = Some(frame.payload);

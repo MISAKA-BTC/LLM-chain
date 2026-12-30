@@ -185,7 +185,7 @@ pub async fn observed_assignment_join(
             account(&rows, &a, &frame, tx)
         }))
         .await
-        .map_err(|_| missing())?;
+        .map_err(|e| history_context(e, missing))?;
     let remaining = f.remaining().map_err(|_| missing())?;
     let creation = f.last_settlement.map_or(f.funding_origin, |m| m.origin);
     if creation.accepted_daa > view.parent_daa {
@@ -219,8 +219,9 @@ pub async fn observed_assignment_join(
         if event.digest.0 != creation.carrier_transaction.0 || remaining != 0 {
             return Err(missing());
         }
-        let (prior, paid) =
-            Box::pin(full::check(client, params, publication, view, &a, &f, admission, event)).await.map_err(|_| missing())?;
+        let (prior, paid) = Box::pin(full::check(client, params, publication, view, &a, &f, admission, event))
+            .await
+            .map_err(|e| history_context(e, missing))?;
         (Some(prior), Some(paid))
     };
     let current = if let Some(point) = f.current_outpoint {

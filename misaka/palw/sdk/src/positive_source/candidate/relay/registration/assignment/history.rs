@@ -69,7 +69,7 @@ async fn populated<const N: usize>(
         Ok((tx.clone(), entries.try_into().map_err(|_| invalid())?, fee))
     })
     .await
-    .map_err(|_| missing())?;
+    .map_err(|e| history_context(e, missing))?;
     Ok(populated)
 }
 
@@ -252,15 +252,8 @@ async fn selected(
 
     // A later settlement can rotate the current cursor again. Reconcile
     // the original two tranches at the first committed post-state only.
-    let path = client.get_virtual_chain_from_block(accepting, false, Some(0)).await.map_err(|_| missing())?;
-    if !path.removed_chain_block_hashes.is_empty() {
-        return Err(missing());
-    }
-    let child = path.added_chain_block_hashes.first().copied().ok_or_else(missing)?;
-    let (after, child_header) = checkpoint(client, params, child).await?;
-    if after.parent != accepting
-        || after.parent_daa != payment.accepted_daa
-        || receipt_rows(&after, id, expected)? != retained
+    let (after, child_header) = Box::pin(after_with_header(client, params, accepting, payment.accepted_daa)).await?;
+    if receipt_rows(&after, id, expected)? != retained
         || spend.payment_at(params, &after, &child_header, publication, &signed)? != (payment, registration)
         || &crate::resident_job::live_publication(client, params, publication.selected_block()).await? != publication
     {
@@ -335,6 +328,19 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_full_coins_can_be_reread_but_changed_signed_packets_cannot() {
+        let (tx, coins, mut row) = accepted();
+        let mut incomplete = row.clone();
+        incomplete.inputs[1].verbose_data.as_mut().unwrap().utxo_entry.as_mut().unwrap().block_daa_score = None;
+        let error = history_context(require_history_coins(&incomplete).unwrap_err(), missing);
+        assert!(source_history_unavailable(&error));
+        require_history_coins(&row).unwrap();
+        assert_eq!(populated_entries(row.clone(), &tx).unwrap(), coins);
+        row.inputs[0].signature_script.as_mut().unwrap()[0] ^= 1;
+        assert!(!source_history_unavailable(&history_context(populated_entries(row, &tx).unwrap_err(), missing)));
+    }
+
+    #[test]
     fn refund_history_requires_complete_spent_inputs_and_the_exact_signed_carrier() {
         let (tx, coins, row) = accepted();
         assert_eq!(populated_entries(row.clone(), &tx).unwrap(), coins);
@@ -351,6 +357,7 @@ mod tests {
                     2 => entry.amount = None,
                     _ => entry.script_public_key = None,
                 }
+                assert!(source_history_unavailable(&require_history_coins(&bad).unwrap_err()));
                 assert!(populated_entries(bad, &tx).is_err());
             }
         }
