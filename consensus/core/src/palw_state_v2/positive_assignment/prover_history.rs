@@ -144,7 +144,7 @@ impl NativeAssignmentRulesV2 {
         let controls = backing.assignment_records();
         let cases = backing.records();
         let schedule = &backing.material().native_preimages.source_policy.work;
-        let mut charge = |signatures, reads, bytes| -> Result<(), PalwStateV2Error> {
+        let charge = |remaining: &mut u64, signatures, reads, bytes| -> Result<(), PalwStateV2Error> {
             let work = schedule.court_operation_work(signatures, reads, 0, 0).map_err(refusal)?;
             let wire = if bytes == 0 { 0 } else { schedule.court_body_work(bytes).map_err(refusal)? };
             *remaining = remaining.checked_sub(work).and_then(|n| n.checked_sub(wire)).ok_or_else(capacity)?;
@@ -154,7 +154,7 @@ impl NativeAssignmentRulesV2 {
             return Err(refusal("prover history exceeds the original journal limits"));
         }
         let reads = (controls.len() as u64).checked_add(cases.len() as u64).and_then(|n| n.checked_add(4)).ok_or_else(capacity)?;
-        charge(0, reads, 0)?;
+        charge(remaining, 0, reads, 0)?;
         let workspace = (2 * MAX_NATIVE_KEY_BYTES + 2 * size_of::<NativeRowValue>()) as u64;
         let available = available.checked_sub(workspace).ok_or_else(capacity)?;
         let workspace_lease =
@@ -204,8 +204,8 @@ impl NativeAssignmentRulesV2 {
             let prefix = c.prefix_state().map_err(|_| missing_assignment_history())?;
             let before = PositiveRowsV2::new(prefix);
             let relay = self.funding_relay_profile().requires_relay();
-            // The funded path also checks the initial R purpose and the
-            // retained pair of purpose and relay signatures.
+            // The initial R pair includes the purpose signature. Each
+            // actual R2 is metered by the shared package reader below.
             // Two bounded inventory entries, three role reads, two
             // personal funding reads and the registered key. R also
             // opens its two rows, four Assignment rows, C and four
@@ -215,7 +215,7 @@ impl NativeAssignmentRulesV2 {
             // the Use and the two Case rows bracketing the handover.
             let bound_before = before_handover(bound, Some(at))?;
             let reads = if relay { 19 } else { 8 };
-            charge(if relay { 4 } else { 1 }, reads + if bound_before { 7 } else { 4 }, tx.payload.len() as u64)?;
+            charge(remaining, if relay { 3 } else { 1 }, reads + if bound_before { 7 } else { 4 }, tx.payload.len() as u64)?;
             let Some(NativeRowBody::AssignmentJournalHead(head)) =
                 before.read(NativeRowKey::AssignmentJournalHead(id)).map_err(refusal)?.map(|v| v.body)
             else {
@@ -298,17 +298,17 @@ impl NativeAssignmentRulesV2 {
                 return Err(refusal("prover handover differs from the original accepted control"));
             }
             next.authenticate(a).map_err(refusal)?;
-            close::check_join_carriage(self, &rows, prefix, a, &next, tx, spare, |selected| {
-                // selected_join_capital additionally checks the current
-                // R2 purpose and both selected rows when J has rotated.
-                charge(1, 2, 0)?;
+            close::check_join_carriage(self, &rows, prefix, a, &next, tx, spare, |selected, refund_before| {
+                // The structural capital check also reads the tip pair.
+                charge(remaining, 0, 2, 0)?;
+                let mut post = state;
                 let mut account = selected.clone();
                 let mut end = controls.len();
                 for _ in 0..2 {
                     let Some(last) = account.last_settlement else { break };
                     // At most admission and one completed retention. Price
                     // the bounded search, exact frame and predecessor row.
-                    charge(0, u64::from(usize::BITS - end.leading_zeros()) + 3, 0)?;
+                    charge(remaining, 0, u64::from(usize::BITS - end.leading_zeros()) + 3, 0)?;
                     let pos = controls[..end].partition_point(|r| precedes(r.carriage().origin(), last.origin));
                     if pos <= index || pos >= end {
                         return Err(missing_assignment_history());
@@ -323,12 +323,29 @@ impl NativeAssignmentRulesV2 {
                         return Err(refusal("personal payment differs from retained carrier"));
                     }
                     let before = debit.prefix_state().map_err(|_| missing_assignment_history())?;
-                    account = super::super::positive_assignment_funds::settlement::archive::join_step(
+                    let prior = super::super::positive_assignment_funds::settlement::archive::join_step(
                         before,
                         debit.transaction(),
                         &frame,
                         &account,
                     )?;
+                    let predecessor = prior.current_outpoint.ok_or_else(missing_assignment_history)?;
+                    if prior.last_settlement.is_none() != (predecessor == prior.original_outpoint) {
+                        return Err(refusal("personal payment skips the selected predecessor"));
+                    }
+                    *remaining = super::super::positive_assignment_case::check_recovered_join_rotation_v2(
+                        (before, post),
+                        a,
+                        &account,
+                        predecessor,
+                        refund_before,
+                        (spare, *remaining),
+                        schedule,
+                    )?;
+                    // At the earlier debit its successor was still live in
+                    // this prefix. The final tip may already have collected it.
+                    post = before;
+                    account = prior;
                     end = pos;
                 }
                 if account.last_settlement.is_some() || account.current_outpoint != Some(account.original_outpoint) {

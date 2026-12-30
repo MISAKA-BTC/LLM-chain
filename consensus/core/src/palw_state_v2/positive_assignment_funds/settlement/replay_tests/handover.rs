@@ -692,9 +692,16 @@ fn signed_personal_registration(
     terms: FundingRelayTermsV2,
     origin: AcceptedOrigin,
 ) -> (FundingRelayAuthorizationRowV2, FundingRelayCustodyRowV2) {
+    personal_rows(signed_personal_body(terms), origin)
+}
+
+fn personal_rows(
+    body: FundingRelayRegistrationBodyV2,
+    origin: AcceptedOrigin,
+) -> (FundingRelayAuthorizationRowV2, FundingRelayCustodyRowV2) {
     let fence = relay_probe::relay_fence(0);
     let key = *ml::generate_key_pair([31; 32]).verification_key.as_ref();
-    let body = signed_personal_body(terms);
+    let terms = body.terms;
     let fee = fence.fees.registration_quote(&fence.policy, &fence.physical, &terms, origin.accepted_daa).unwrap().fee;
     FundingRelayAuthorizationRowV2::registration_rows(
         &body,
@@ -843,6 +850,123 @@ fn personal_relay_prefix() -> PersonalRelay {
     };
     let r2 = at(43, 2, 11);
     PersonalRelay { installed, a, prior, role, f, auth, custody, next, r2, spend }
+}
+
+#[test]
+fn personal_case_replay_reopens_both_signed_images_at_the_original_rotation_budget() {
+    use crate::{
+        palw_native_resource_v1::{NativeSnapshotResourceLimitsV1, arm_native_logical_limits_v1},
+        palw_positive_assignment_resources_v2::AssignmentWorkScheduleV2,
+        palw_state_v2::positive_assignment_case::check_recovered_join_rotation_v2,
+    };
+    arm_native_logical_limits_v1(Some(NativeSnapshotResourceLimitsV1 { memory_bytes: 64 << 20, database_bytes: 1 << 20 }));
+    let PersonalRelay { installed, a, f, next, r2, spend, .. } = personal_relay_prefix();
+    let schedule = AssignmentWorkScheduleV2 {
+        version: 2,
+        revision: 1,
+        per_codec_step: 1,
+        per_hash_byte: 1,
+        per_signature: 20,
+        per_element: 1,
+        per_term: 1,
+        per_io_byte: 1,
+        per_control: 1,
+    };
+    let mut current = f.clone();
+    current.fee.paid = 2;
+    current.fee.remaining = 3;
+    current.earned_service_due = 0;
+    current.current_outpoint = Some(next.funding_outpoint);
+    current.last_settlement = Some(AcceptedMaterial { origin: spend, digest: Digest([62; 64]) });
+    let images = |body| {
+        // Rebuild the material digest and both reservations, so the
+        // literal pair is consistent even for a wrong signature.
+        let (auth, pending) = personal_rows(body, r2);
+        let mut bound = pending.clone();
+        personal::bind(&mut bound, &f, next.funding_outpoint, spend).unwrap();
+        bound.check_pair(&auth).unwrap();
+        let mut prefix = installed.clone();
+        let rows = &mut prefix.kernel_route.as_mut().unwrap().aux;
+        insert(rows, Body::FundingRelayAuthorization(auth));
+        insert(rows, Body::FundingRelayCustody(pending));
+        let mut post = prefix.clone();
+        let rows = &mut post.kernel_route.as_mut().unwrap().aux;
+        insert(rows, Body::FundingRelayCustody(bound));
+        insert(rows, Body::AssignmentProverFunding(current.clone()));
+        (prefix, post)
+    };
+    let check = |pre: &PalwChainStateV2, post: &PalwChainStateV2, prior, work| {
+        check_recovered_join_rotation_v2((pre, post), &a, &current, prior, 500, (16 << 20, work), &schedule)
+    };
+    let (prefix, post) = images(signed_personal_body(next));
+    let old = f.original_outpoint;
+    let budget = 16 << 20;
+    let used = budget - check(&prefix, &post, old, budget).unwrap();
+    assert!(used > 2 * schedule.per_signature);
+    assert_eq!(check(&prefix, &post, old, used).unwrap(), 0);
+    assert!(check(&prefix, &post, old, used - 1).is_err());
+    assert!(check(&prefix, &post, next.funding_outpoint, budget).is_err());
+    assert!(check(&installed, &post, old, budget).is_err());
+    assert!(check(&prefix, &installed, old, budget).is_err());
+
+    // A second service consumes the first R2. Its pre-event state is
+    // the witness for the earlier binding after collection at the tip.
+    let at = |n: u8| AcceptedOrigin {
+        accepting_block: NativeHash64([n; 64]),
+        carrier_block: NativeHash64([n; 64]),
+        carrier_transaction: NativeHash64([n + 60; 64]),
+        accepted_blue_score: u64::from(n),
+        ..spend
+    };
+    let later = at(14);
+    let latest = NativeOutpoint { transaction: later.carrier_transaction, index: 1 };
+    let terms = FundingRelayTermsV2 {
+        funding_outpoint: latest,
+        expected_amount: 17,
+        target: RelayTargetV2::Continuation {
+            original_funding: old,
+            predecessor: next.funding_outpoint,
+            parent_spend: later.carrier_transaction,
+            original_contract: f.consent.id(),
+        },
+        ..next
+    };
+    let (auth, mut pending) = signed_personal_registration(terms, at(13));
+    let mut second = post.clone();
+    let rows = &mut second.kernel_route.as_mut().unwrap().aux;
+    insert(rows, Body::FundingRelayAuthorization(auth));
+    insert(rows, Body::FundingRelayCustody(pending.clone()));
+    personal::bind(&mut pending, &current, latest, later).unwrap();
+    let mut last = current.clone();
+    last.fee.paid += 1;
+    last.fee.remaining -= 1;
+    last.current_outpoint = Some(latest);
+    last.last_settlement = Some(AcceptedMaterial { origin: later, digest: Digest([63; 64]) });
+    let mut tip = second.clone();
+    let rows = &mut tip.kernel_route.as_mut().unwrap().aux;
+    insert(rows, Body::FundingRelayCustody(pending));
+    insert(rows, Body::AssignmentProverFunding(last.clone()));
+    let funding = next.funding_outpoint;
+    let purpose = next.funding_purpose;
+    for key in [NativeRowKey::FundingRelayAuthorization { funding, purpose }, NativeRowKey::FundingRelayCustody { funding, purpose }] {
+        rows.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
+    }
+    let rest = check_recovered_join_rotation_v2((&second, &tip), &a, &last, funding, 500, (16 << 20, used * 2), &schedule).unwrap();
+    assert_eq!(rest, used);
+    assert_eq!(check(&prefix, &second, old, rest).unwrap(), 0);
+    assert!(check(&prefix, &tip, old, rest).is_err());
+    for purpose in [true, false] {
+        let mut wrong = signed_personal_body(next);
+        if purpose {
+            wrong.purpose_signature[0] ^= 1;
+        } else {
+            wrong.relay_signature[0] ^= 1;
+        }
+        let (before, after) = images(wrong);
+        assert!(check(&before, &post, old, budget).is_err());
+        assert!(check(&prefix, &after, old, budget).is_err());
+        assert!(check(&before, &after, old, budget).is_err());
+    }
 }
 
 #[test]

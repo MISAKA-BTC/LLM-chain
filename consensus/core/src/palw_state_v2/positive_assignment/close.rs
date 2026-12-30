@@ -24,9 +24,9 @@ pub(super) fn check_join_carriage(
     role: &AssignmentRoleRow,
     tx: &Transaction,
     available: u64,
-    check_paid: impl FnOnce(&AssignmentProverFundingRow) -> Result<(), PalwStateV2Error>,
+    check_paid: impl FnOnce(&AssignmentProverFundingRow, u64) -> Result<(), PalwStateV2Error>,
 ) -> Result<(), PalwStateV2Error> {
-    use super::super::positive_assignment_funds::successor::{join_refund_before, selected_join_capital};
+    use super::super::positive_assignment_funds::successor::{join_capital_links, join_refund_before};
     use crate::palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2};
     use misaka_palw_positive_contract::{CONTRACT_REVISION, CONTRACT_VERSION, assignment::funding_relay::FUNDING_RELAY_OPERATION_V2};
     let require_relay = rules.funding_relay_profile().requires_relay();
@@ -47,16 +47,18 @@ pub(super) fn check_join_carriage(
     if !require_relay {
         return crate::palw_positive_assignment_funds_v2::check_join_owner_v2(a, role, &f).map_err(refusal);
     }
-    if f.last_settlement.is_some() {
-        check_paid(&f)?;
-    }
     let end = join_refund_before(
         a.source_consent.budget.retention_until,
         rules.assignment_policy().refund_window_daa,
         a.bundle.terms.reserve_until_daa,
     )
     .ok_or_else(missing_assignment_history)?;
-    selected_join_capital(rows, a, end, role, &f).ok_or_else(missing_assignment_history)?;
+    // Signature ownership stays with the complete archived packages:
+    // every rotation below and the initial pair at F, even after retirement.
+    join_capital_links(rows, a, end, role, &f).ok_or_else(missing_assignment_history)?;
+    if f.last_settlement.is_some() {
+        check_paid(&f, end)?;
+    }
     let auth_key = NativeRowKey::FundingRelayAuthorization { funding, purpose };
     let custody_key = NativeRowKey::FundingRelayCustody { funding, purpose };
     let prior = before.read(auth_key).map_err(refusal)?.ok_or_else(missing_assignment_history)?;
@@ -234,7 +236,7 @@ impl NativeAssignmentRulesV2 {
                 .map_err(refusal)?;
                 // The cooperative profile also needs the original registered
                 // key and F output. Only RequiresR has a prior relay pair.
-                check_join_carriage(&self, &rows, prefix, a, &role, tx, material.assignment_policy.max_heap_bytes, |_| {
+                check_join_carriage(&self, &rows, prefix, a, &role, tx, material.assignment_policy.max_heap_bytes, |_, _| {
                     Err(refusal("unused first return cannot follow a personal debit"))
                 })?;
                 incumbent = role;

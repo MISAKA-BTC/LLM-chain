@@ -881,6 +881,23 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
     role: &AssignmentRoleRow,
     f: &AssignmentProverFundingRow,
 ) -> Option<()> {
+    let (initial, rotated) = join_capital_links(rows, a, refund_before, role, f)?;
+    for auth in std::iter::once(&initial).chain(rotated.as_ref()) {
+        auth.terms.authenticate_purpose(&auth.payer_key, &auth.purpose_signature).ok()?;
+    }
+    Some(())
+}
+
+// Structural half only. Live callers above check both purposes. The
+// archive reader verifies the complete signed pairs at the original
+// prefixes instead, including each intermediate R2.
+pub(in crate::palw_state_v2) fn join_capital_links(
+    rows: &PositiveRowsV2<'_>,
+    a: &AssignmentRow,
+    refund_before: u64,
+    role: &AssignmentRoleRow,
+    f: &AssignmentProverFundingRow,
+) -> Option<(FundingRelayAuthorizationRowV2, Option<FundingRelayAuthorizationRowV2>)> {
     check_join_owner_v2(a, role, f).ok()?;
     let purpose = RelayFundingPurposeV2::ProverJoin;
     let funding = f.original_outpoint;
@@ -893,7 +910,7 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
     // instead of trusting a caller-supplied list of occupied outpoints.
     let selected = rows.assignment(a.id()).ok()?;
     let current = f.current_outpoint?;
-    if let Some(last) = f.last_settlement {
+    let rotated = if let Some(last) = f.last_settlement {
         let NativeRowBody::FundingRelayAuthorization(next) =
             rows.read(NativeRowKey::FundingRelayAuthorization { funding: current, purpose }).ok()??.body
         else {
@@ -908,8 +925,10 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
         if hold.binding?.origin != last.origin || hold.binding?.predecessor.is_none() {
             return None;
         }
-        next.terms.authenticate_purpose(&next.payer_key, &next.purpose_signature).ok()?;
-    }
+        Some(next)
+    } else {
+        None
+    };
     let aliases = |p| p == funding || p == current;
     if &selected.assignment != a
         || aliases(selected.funding.original_outpoint)
@@ -930,7 +949,7 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
             return None;
         }
     }
-    auth.terms.authenticate_purpose(&auth.payer_key, &auth.purpose_signature).ok()
+    Some((auth, rotated))
 }
 
 /// A partial payment cannot release any part of the personal capital.

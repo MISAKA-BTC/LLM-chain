@@ -344,7 +344,9 @@ impl Quote<'_> {
         // Ordinary inputs and Full capture both pay. Only the immutable
         // close (Open, roles, controls) is shared with the two folds.
         self.charge(self.direct, 1)?;
-        self.roles(a, relay, true)?;
+        // The unused-return reader reopens each Join's full signed pair
+        // below. Its structural capital scan never verifies a second purpose.
+        self.roles(a, false, true)?;
         self.full(a.origin, work, 1)?;
         for ordinal in 1..head.next_ordinal {
             let Row::AssignmentJournalFrame(frame) =

@@ -1340,6 +1340,7 @@ impl CaseJournalSourceV2 for NativeAssignedArchiveV2<'_> {
 // purpose, reservation and horizon before sharing signature verification.
 enum RelayOrigin<'a> {
     Poster(&'a PalwChainStateV2),
+    JoinRotation(&'a PalwChainStateV2),
     InitialCase(&'a NativeCommittedAssignedCaseV2),
 }
 
@@ -1378,6 +1379,7 @@ fn check_recovered_relay_v2(
     use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2;
     let (purpose, bind_prefix, original) = match origin {
         RelayOrigin::Poster(prefix) => (RelayFundingPurposeV2::PosterA, prefix, None),
+        RelayOrigin::JoinRotation(prefix) => (RelayFundingPurposeV2::ProverJoin, prefix, None),
         RelayOrigin::InitialCase(backing) => {
             if funding != backing.anchor().funding.original_outpoint {
                 return Err(refuse("foreign Case relay original"));
@@ -1423,8 +1425,8 @@ fn check_recovered_relay_v2(
         })
         .map_err(refuse)?;
     let remaining_work = maximum_work.checked_sub(work).ok_or_else(|| match purpose {
-        misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA => unavailable(),
-        _ => refuse("Case relay replay work cap"),
+        RelayFundingPurposeV2::CaseC => refuse("Case relay replay work cap"),
+        _ => unavailable(),
     })?;
     let maximum = signature_heap.min(auth.quote.usage.heap_bytes);
     let fault = |why| match why {
@@ -1442,6 +1444,37 @@ fn check_recovered_relay_v2(
         }
     }
     Ok(remaining_work)
+}
+
+/// A paid J may have rotated again. Reopen each R2 at its own creator
+/// and at its next spend (or at the selected tip for the last payment).
+/// The latter still has the bound pair even if an old R2 was later collected.
+pub(super) fn check_recovered_join_rotation_v2(
+    (prefix, post): (&PalwChainStateV2, &PalwChainStateV2),
+    assignment: &AssignmentRow,
+    current: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
+    predecessor: misaka_palw_positive_contract::rows::NativeOutpoint,
+    refund_before: u64,
+    limits: (u64, u64),
+    schedule: &crate::palw_positive_assignment_resources_v2::AssignmentWorkScheduleV2,
+) -> Result<u64, PalwStateV2Error> {
+    let next = current.current_outpoint.ok_or_else(missing)?;
+    let last = current.last_settlement.ok_or_else(missing)?;
+    check_recovered_relay_v2(post, RelayOrigin::JoinRotation(prefix), next, limits, schedule, |auth, custody| {
+        super::positive_assignment_funds::successor::check_bound_join_relay_v2(
+            assignment,
+            current,
+            auth,
+            custody,
+            Some(refund_before),
+        )
+        .map_err(refuse)?;
+        let binding = custody.binding.ok_or_else(missing)?;
+        if binding.origin != last.origin || binding.predecessor != Some(predecessor) || next == predecessor {
+            return Err(refuse("personal R2 differs from its actual debit"));
+        }
+        Ok(())
+    })
 }
 
 /// Rebind the original C relay against both its pending pre-op9 rows and

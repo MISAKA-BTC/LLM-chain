@@ -51,10 +51,18 @@ pub(super) fn initial_usage(direct: Usage, relay: bool, open: Usage, result: Usa
     add(direct, used, result, 2)
 }
 
-// Role signature, plus the original purpose and R pair on a relay Open.
-// A rotated R2 is counted separately from the selected personal row.
+// The original R pair includes its purpose signature. Each distinct
+// personal debit also reopens its own pending and bound R2 pair.
 fn join_checks(relay: bool) -> u64 {
-    if relay { 4 } else { 1 }
+    if relay { 3 } else { 1 }
+}
+
+fn rotation_checks(original: NativeOutpoint, current: NativeOutpoint, predecessor: NativeOutpoint) -> Option<u64> {
+    if current == original || current == predecessor {
+        return None;
+    }
+    // Admission and retention can share one debit or use one each.
+    Some(if predecessor == original { 2 } else { 4 })
 }
 
 // BindResult is already included in the two journal reads above (or
@@ -288,7 +296,7 @@ impl Quote<'_> {
             |kind, at| {
                 if kind == Kind::JoinProver {
                     // check_prover_history_v2 verifies the signed role and,
-                    // on a relay Open, initial purpose and the R pair.
+                    // on a relay Open, both signatures in the initial R.
                     self.per_pass(join_checks(relay), passes)?;
                     joins = joins.checked_add(1).ok_or_else(unavailable)?;
                 }
@@ -369,12 +377,27 @@ impl Quote<'_> {
                     else {
                         return Err(unavailable());
                     };
-                    // History checks the current R2 even for retired roles.
-                    // find_prover_step independently opens the active pair.
+                    // The reverse walk checks the bound predecessor before
+                    // following a second debit, including for retired roles.
                     let rotated = f.last_settlement.is_some();
-                    if before.is_none() && rotated {
-                        self.per_pass(1, passes)?;
+                    if before.is_none()
+                        && let Some(last) = f.last_settlement
+                    {
+                        let funding = f.current_outpoint.ok_or_else(unavailable)?;
+                        let Row::FundingRelayCustody(custody) =
+                            self.row(Key::FundingRelayCustody { funding, purpose: Purpose::ProverJoin }).map_err(|_| unavailable())?
+                        else {
+                            return Err(unavailable());
+                        };
+                        let binding = custody.binding.ok_or_else(unavailable)?;
+                        if binding.origin != last.origin || binding.original_funding != f.original_outpoint {
+                            return Err(unavailable());
+                        }
+                        let checks = rotation_checks(f.original_outpoint, funding, binding.predecessor.ok_or_else(unavailable)?)
+                            .ok_or_else(unavailable)?;
+                        self.per_pass(checks, passes)?;
                     }
+                    // find_prover_step independently opens the active pair.
                     if matching && !frame && (!role.retired || before.is_some()) {
                         self.per_pass(1 + u64::from(rotated), passes)?;
                     }
@@ -425,6 +448,21 @@ mod tests {
     }
 
     #[test]
+    fn personal_replay_prices_each_bound_pair_once_per_case_pass_even_after_retirement() {
+        let coin = |n| NativeOutpoint { transaction: NativeHash64([n; 64]), index: 1 };
+        let checks = |previous| rotation_checks(coin(1), coin(3), coin(previous));
+        assert_eq!(join_checks(true), 3);
+        assert_eq!(checks(1), Some(2));
+        assert_eq!(checks(2), Some(4));
+        assert_eq!(checks(3), None);
+        assert_eq!(rotation_checks(coin(1), coin(1), coin(2)), None);
+        let ml = Scheme::MlDsa87.cost();
+        let price = |n| add(ml, Usage::default(), ml, (join_checks(true) + checks(n).unwrap()) * PAYMENT_PASSES);
+        assert!(price(1).is_some());
+        assert!(price(2).is_none());
+    }
+
+    #[test]
     fn retained_debit_controls_use_their_actual_full_inputs_on_either_side_of_result() {
         let at = |n: u8| AcceptedOrigin {
             accepting_block: NativeHash64([1; 64]),
@@ -459,7 +497,7 @@ mod tests {
         );
         // Another Full input or an additional live relay cannot fit.
         assert!(add(ml, usage, ml, 1).is_none());
-        assert_eq!(join_checks(true), 4);
+        assert_eq!(join_checks(true), 3);
         let both = poster_reads(ml, initial_usage(ml, true, ml, ml).unwrap(), true, 1).unwrap();
         assert!(add(ml, both, ml, CASE_PASSES * join_checks(true)).is_none());
         // A retained debit is not an alternative Result binding.
