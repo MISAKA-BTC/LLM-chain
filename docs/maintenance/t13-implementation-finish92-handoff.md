@@ -2389,3 +2389,31 @@ T13のcheck_baseはEVM未発効を要求し、APPROVEDはNone。標準Devnetで�
 ### 統合
 
 `c7c2606aa7` からRust 23ファイル +889/−88。統合枝に対する仮マージ前後の実増減は17ファイル +634/−64。新規回帰9件のうち2件は統合枝から再利用。DB・wire・新規台帳の変更なし。累積構文確認はLLMarket Rust 921、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。supply.rsとsupply/spent.rsの既存整形差、AGENTS.mdの既存変更を保全。LLMarket `6172117cb8`、Studio `44faee8` への仮マージは競合なし。Studio専用枝は `0a3d95b` のまま。[合成入力8件](t13-recovery-closure-api.md)は予約予算不足でプレビューのみ。①に型検査・ビルド・対象回帰・実動、R19独立監査、R63資源実測、R66性能を引き継ぐ。公開操作・実資金操作・配備・pushなし。
+
+<a id="handoff212"></a>
+## 第212回　交代前の試行と継続提出、応答枠の既払照合、復旧時の未払予約
+
+99行は静的な実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。要修正3群を更新。①の[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds212)の実動結果は未判定。
+
+### R01系9件、主にR20・R22〜R25
+
+`5fadb2c768`。positive_assignment_caseのfind_prover_stepは同じ鍵を使う別Bondの役務を、署名照合後に試行の原本で区別する。新規試行は現職、継続提出は認証して保持した開始時点・登録原本と同じ役務だけを選ぶ。役務上限・署名・本人確認は維持。check_replay_tailではWitness挿入直前のAssignment、Use、役務、Caseの試行順を両方向で確認。検査中の別試行を拒否する。validate_positive_aux_restore_v2では実受理順にProver・Use・Witnessを突合し、担当別上限、通算連番、期限、記録・生成物の位置、最後の成功試行を復元する。Assignmentのない単独Caseでは従来の試行照合を維持。復元用の一時索引は該当行で未使用のnonce索引予算内に制限。差分の照合は対象Assignmentの役務範囲に限定。計算結果・実提出bytes・より短いCourt期限は引き続き元journalで検証する。
+
+- `same_key_handover_resolves_only_the_opening_role_for_frames_and_incumbent_for_new_work`
+- `restored_attempts_keep_the_original_admission_across_a_same_key_handover`
+- `assigned_attempts_restore_the_personal_cap_and_exclusive_service_deadline`
+- `replay_uses_the_witness_predecessor_on_both_sides_of_a_role_change`
+
+回帰は署名付き行と前後の状態を使う。実際の新規op13受付を証明しない。RFC-0010 §11.1の未割当wireとdomainを追加しない。旧r1に三者署名付き目録・直前の役務と交代順への同意・終了専用枠がないため、旧版の空き領域でMetadataReceipt・first_archiveを生成しない。前記新版の原本生成、Jの実支出、終端での一口全額精算と両IBDまでの接続は未完。
+
+### R06系5件
+
+`407b2cb259`。gc2_court_response_inputs_v3とselected_v3の通常更新、supplyの両方向再生で、追加の応答枠・実支払入力・取引IDを旧世代も含めて照合。現在の処理自身だけを除外する。同じ時刻の別ブロックを除外しない。新規支出・割当を含む更新でDutyの追加走査があり、原本受付時にも照合する。回帰は `response_edge_excludes_only_its_own_receipts_and_matches_restore_after_detach`、`original_grant_rejects_retired_material_debits_but_accepts_unspent_change`。提供者別の全期間保管と失権の原本、外部原資と回収lot・既払を結ぶ原本は未完。未取得のまま失権を認定しない。
+
+### R05・R17
+
+`b579ba1e7f`。独立した復旧審査と再起動・選択枝更新後のwriter判定では、全世代で保護した修正前・修正後・書出時点の支払原本を先に収集。既払署名が参照したブロックが既知なら、元の未払い予約・時間順・原本間の一致を要求する。回帰は `recovered_payout_requires_the_exact_unpaid_lock_at_every_known_signed_prefix`、`protected_payout_lookup_uses_native_request_key_order_and_never_a_neighbouring_lock`、`shared_recovery_points_cannot_disagree_on_pending_payouts_or_their_clock`。中間位置は正規の履歴再生が必要。独立承認と原本・再計算器、原因別解除条件、全writer復帰が残る。
+
+### 検査・統合
+
+`d6e5ab1125` からRust 14ファイル +914/−95、回帰9件追加。既存journal、登録原本、既払照合、実予約を再利用。新規台帳、署名形式、DB・wireの変更なし。累積構文確認はLLMarket Rust 923、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。差分検査とLLMarket `6172117cb8`、Studio `44faee8` への仮マージは競合なし。Studio専用枝は `0a3d95b` のまま。AGENTS.mdの既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予約予算不足でプレビューのみ。①が型検査、ビルド、回帰・実動、R19独立監査、R63資源実測、R66性能を別判定。EVM不要の市場一巡、初代直接起動と同一任期の後続Jobは未実証。公開操作、実資金操作、配備、pushなし。
