@@ -225,14 +225,10 @@ impl Archive {
             return Err(invalid("archive no longer describes a resolved distribution conflict"));
         }
         remediation::retained(old, approved)?;
-        let checked = opening.check_archive(old.manifest, target, payments::PaymentCut::from_approved(approved, &export))?;
-        old.with_drained_writers(|| originals.confirm(old, input, approved))?;
-        if let Err(later) = self.payments.set(checked)
-            && self.payments.get() != Some(&later)
-        {
-            return Err(invalid("reviewed payment inventory changed on reopen"));
-        }
-        Ok(())
+        // The files contain no observation of the old native signing
+        // root. Check the inventory now but never publish it as reviewed.
+        opening.preflight(old, target, payments::PaymentCut::from_approved(approved, &export))?;
+        old.with_drained_writers(|| originals.confirm(old, input, approved))
     }
 
     pub(super) fn live_payments(&self) -> io::Result<&payments::Live<'static>> {
@@ -335,30 +331,31 @@ impl Guard {
             rows.extend([Selected(opening.prior_external, old.manifest.block), Selected(opening.corrected_external, target.block)]);
             // Keep the archived approval across reorgs, but never present
             // an orphaned export to the selected verifier as a live tip.
-            let (prior_root, authenticated) = if export.block == cut.tip || reader.ancestor(export.block, cut.tip)? {
+            let checked = if export.block == cut.tip || reader.ancestor(export.block, cut.tip)? {
                 let replay = opening.replay(old, target, approved, &export, cut, params, reader)?;
-                let checked = replay.verify(publication(reader)?)?;
-                let (root, clock) = checked.consume(approved, export.block, publication(reader)?)?;
                 if let Some((_, external)) = opening.exported_external {
                     rows.push(Selected(external, export.block));
                 }
-                (root, clock)
+                replay.verify(publication(reader)?)?
             } else {
-                let (prefix, root, clock) = opening.replay_protected_prefix(old, target, approved, original, cut, params, reader)?;
+                let (prefix, checked) = opening.replay_protected_prefix(old, target, approved, original, cut, params, reader)?;
                 rows.push(prefix);
-                confirm_publication(cut, publication(reader)?)?;
-                (root, clock)
+                checked
             };
+            let (prior_root, authenticated, required) = checked.consume(approved, export.block, publication(reader)?)?;
             archive.confirm_adoption_header(authenticated)?;
             if self.archived.is_some() {
                 self.confirm_recovered_time(target, authenticated)?;
             }
-            settlements.bind_replay(
-                opening.points(old.manifest, target, original.roots(), export.daa)?,
-                prior_root,
-                opening.payments,
-            )?;
+            let points = opening.points(old.manifest, target, original.roots(), export.daa)?;
+            settlements.bind_replay(points, prior_root, opening.payments)?;
             archive.confirm()?;
+            let live = opening.reviewed_archive(points, required)?;
+            if let Err(later) = archive.payments.set(live)
+                && archive.payments.get() != Some(&later)
+            {
+                return Err(invalid("reviewed payment inventory changed on reopen"));
+            }
         }
         Ok(rows)
     }

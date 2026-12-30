@@ -101,7 +101,7 @@ pub(super) struct Opening<'a> {
     pub(super) exported_external: Option<(Hash64, External<'a>)>,
 }
 
-// Include the reviewed order, heads and both signing roots even if the
+// Include the reviewed order, heads and all three signing roots even if the
 // terminal block and drains recur on a later selection. Do not pass the
 // requested commitment, a balance or an operator's verdict.
 type Recompute = fn(
@@ -200,7 +200,7 @@ impl<'a> Opening<'a> {
     // On a stopped reader check that all originals can be opened before
     // requesting native history. Never run the corrected verifier here.
     pub(super) fn preflight(self, owner: &Guard, corrected: ManifestV1, export: PaymentCut) -> io::Result<()> {
-        self.inventory(owner.manifest, corrected, export)?;
+        self.reconstruct(owner.manifest, corrected, export)?;
         let _ = self.require_verifier().inspect_err(|_| owner.reviewing(Progress::PaymentReader))?;
         Ok(())
     }
@@ -231,12 +231,16 @@ impl<'a> Opening<'a> {
         Ok((paid, path, installed))
     }
 
-    fn recompute(self, old: ManifestV1, corrected: ManifestV1, export: PaymentCut) -> io::Result<usize> {
-        // The final inventory is reconstructed from the selected reader.
-        // Do not reuse a preflight result from the independent originals.
+    // A file-only check can replay the declared changes and detect
+    // duplicate spends. It cannot supply the old native signing root.
+    fn reconstruct(
+        self,
+        old: ManifestV1,
+        corrected: ManifestV1,
+        export: PaymentCut,
+    ) -> io::Result<(usize, BTreeMap<usize, recompute::Changes<'a>>)> {
         let (paid, path, installed) = self.payment_path(old, corrected, export)?;
-        let compute = self.require_verifier()?;
-        let history = recompute::History::reconstruct(
+        let changes = recompute::History::reconstruct(
             self.payments,
             &path,
             corrected.block,
@@ -244,6 +248,27 @@ impl<'a> Opening<'a> {
             self.corrected_external,
             installed,
         )?;
+        Ok((paid, changes))
+    }
+
+    fn recompute(self, old: ManifestV1, prior_root: Hash64, corrected: ManifestV1, export: PaymentCut) -> io::Result<usize> {
+        // Rebuild from this selected replay, never from a cached preflight.
+        let compute = self.require_verifier()?;
+        let (paid, changes) = self.reconstruct(old, corrected, export)?;
+        let prior = v2::Prefix { block: old.block, root: prior_root };
+        let roots = export.roots();
+        let mut pins = BTreeMap::new();
+        for point in [prior, roots.anchor, roots.export] {
+            pin_root(&mut pins, point)?;
+        }
+        // On a displaced export the release function runs before the
+        // ordinary writer collects its snapshots. Check every signed
+        // receipt against the opened endpoints before invoking it.
+        let installed = self.exported_external.map_or(self.corrected_external, |(_, rows)| rows);
+        for payment in installed.payouts.iter().filter_map(|row| row.paid) {
+            pin_root(&mut pins, payment.prefix)?;
+        }
+        let history = recompute::History { prior, edges: self.payments, changes };
         let observed =
             compute(old, corrected, export, &history, self.prior_external, self.corrected_external, self.exported_external)?;
         if observed == Hash64::default() || observed != self.key.commitment {
@@ -406,10 +431,13 @@ fn recovery_resolves_both_reviewed_readers_before_opening_the_record_or_recomput
     let path = dir.path().join("record");
     fs::write(&path, raw).unwrap();
     approved.check_record(&path, old.manifest, target).unwrap();
-    ready.recompute(old.manifest, target, PaymentCut::at(target.block, target.block)).unwrap();
+    ready.recompute(old.manifest, h(16), target, PaymentCut::at(target.block, target.block)).unwrap();
     let wrong = Opening { verifier: Some(|_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(66))), ..complete };
     assert!(
-        resolve(&[wrong], &approved).unwrap().recompute(old.manifest, target, PaymentCut::at(target.block, target.block)).is_err()
+        resolve(&[wrong], &approved)
+            .unwrap()
+            .recompute(old.manifest, h(16), target, PaymentCut::at(target.block, target.block))
+            .is_err()
     );
     assert!(!approved.local_handoff);
 }
@@ -551,9 +579,12 @@ fn matching_record_pins_do_not_replace_recomputation_on_the_corrected_reader() {
     let empty = External { locks: &[], payouts: &[] };
     let opening =
         Opening { key, verifier: None, payments: &[], prior_external: empty, corrected_external: empty, exported_external: None };
-    assert_eq!(opening.recompute(old, later, PaymentCut::at(later.block, later.block)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(
+        opening.recompute(old, h(16), later, PaymentCut::at(later.block, later.block)).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
     let different = Opening { verifier: Some(|_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(11))), ..opening };
-    assert!(different.recompute(old, later, PaymentCut::at(later.block, later.block)).is_err());
+    assert!(different.recompute(old, h(16), later, PaymentCut::at(later.block, later.block)).is_err());
     let same = Opening {
         verifier: Some(|_, _, at, history, _, _, suffix| {
             assert!(history.edges.is_empty() && history.changes.is_empty() && suffix.is_none() && at.block != Hash64::default());
@@ -561,9 +592,9 @@ fn matching_record_pins_do_not_replace_recomputation_on_the_corrected_reader() {
         }),
         ..opening
     };
-    same.recompute(old, later, PaymentCut::at(later.block, later.block)).unwrap();
-    assert!(same.recompute(later, old, PaymentCut::at(later.block, later.block)).is_err());
-    assert!(same.recompute(old, later, PaymentCut::at(later.block, h(99))).is_err());
+    same.recompute(old, h(16), later, PaymentCut::at(later.block, later.block)).unwrap();
+    assert!(same.recompute(later, h(16), old, PaymentCut::at(later.block, later.block)).is_err());
+    assert!(same.recompute(old, h(16), later, PaymentCut::at(later.block, h(99))).is_err());
 }
 
 // Require even zero-drain edges. The native reader checks each direct parent,
@@ -994,6 +1025,13 @@ pub(super) struct Settlements<'a> {
     spent: recompute::Spent,
 }
 
+fn pin_root(roots: &mut BTreeMap<Hash64, Hash64>, prefix: v2::Prefix) -> io::Result<()> {
+    if [prefix.block, prefix.root].contains(&Hash64::default()) || *roots.entry(prefix.block).or_insert(prefix.root) != prefix.root {
+        return Err(invalid("recovery payment history disagrees on the signed protected state"));
+    }
+    Ok(())
+}
+
 impl<'a> Settlements<'a> {
     // Collect every generation before inspecting the first receipt. This
     // keeps the check independent of which archive contained it first.
@@ -1002,24 +1040,15 @@ impl<'a> Settlements<'a> {
             return Err(invalid("reviewed payment snapshots changed during settlement checks"));
         }
         let predecessor = reviewed.snapshots[0].block;
-        self.pin(v2::Prefix { block: predecessor, root: prior_root })?;
-        self.pin(reviewed.roots.anchor)?;
-        self.pin(reviewed.roots.export)?;
+        pin_root(&mut self.roots, v2::Prefix { block: predecessor, root: prior_root })?;
+        pin_root(&mut self.roots, reviewed.roots.anchor)?;
+        pin_root(&mut self.roots, reviewed.roots.export)?;
         for point in reviewed.snapshots {
             if *self.snapshots.entry(point.block).or_insert(point) != point {
                 return Err(invalid("recovery approvals disagree on the external obligations of one block"));
             }
         }
         self.prior_roots.insert(predecessor, prior_root);
-        Ok(())
-    }
-
-    fn pin(&mut self, prefix: v2::Prefix) -> io::Result<()> {
-        if [prefix.block, prefix.root].contains(&Hash64::default())
-            || *self.roots.entry(prefix.block).or_insert(prefix.root) != prefix.root
-        {
-            return Err(invalid("recovery payment history disagrees on the signed protected state"));
-        }
         Ok(())
     }
 
@@ -1052,7 +1081,7 @@ impl<'a> Settlements<'a> {
             };
         }
         self.spent.consume(locked.intent_tx, &receipt)?;
-        self.pin(receipt.prefix)?;
+        pin_root(&mut self.roots, receipt.prefix)?;
         self.receipts.insert(request, (receipt, locked.daa));
         Ok(())
     }
@@ -1653,7 +1682,7 @@ fn same_export_payment_recomputation_receives_original_heads_order_and_signing_r
         exported_external: Some((tip.block, empty)),
     };
     let original = PaymentCut::from_approved(&approved, &tip);
-    opening.recompute(old, target, original).unwrap();
+    opening.recompute(old, h(16), target, original).unwrap();
     // Each alternative remains a well-ordered path with the very same
     // payments. The release function must be able to tell them apart.
     for changed in [
@@ -1665,7 +1694,7 @@ fn same_export_payment_recomputation_receives_original_heads_order_and_signing_r
         PaymentCut { inner: tip.palw, ..original },
     ] {
         opening.inventory(old, target, changed).unwrap();
-        assert!(opening.recompute(old, target, changed).is_err());
+        assert!(opening.recompute(old, h(16), target, changed).is_err());
     }
 }
 
@@ -1708,7 +1737,7 @@ fn archived_payment_heads_must_fit_the_original_edges_even_after_the_export_is_d
         PaymentCut { secure: Hash64::default(), ..original },
     ] {
         assert!(opening.preflight(&owner, target, wrong).is_err());
-        assert!(opening.recompute(old, target, wrong).is_err());
+        assert!(opening.recompute(old, h(16), target, wrong).is_err());
         assert!(opening.read_displaced_prefix(old, target, wrong, |_| panic!(), |_| panic!()).is_err());
     }
     // A correct archival order need not still be selected above the
@@ -1784,7 +1813,7 @@ fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_r
     };
     // Both receipts have the same DAA. The independent edge order fixes
     // the last mandatory child and excludes only the displaced tail.
-    assert_eq!(opening.recompute(old, target, PaymentCut::at(target.block, h(24))).unwrap(), 4);
+    assert_eq!(opening.recompute(old, h(16), target, PaymentCut::at(target.block, h(24))).unwrap(), 4);
     let mut invalid_rows = rows;
     let moved = invalid_rows.iter_mut().find(|row| row.request == other.request).unwrap();
     moved.paid.as_mut().unwrap().prefix.block = h(24);

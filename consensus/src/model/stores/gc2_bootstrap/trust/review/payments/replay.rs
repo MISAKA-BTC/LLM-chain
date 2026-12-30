@@ -204,10 +204,16 @@ pub(in super::super) struct Recomputed<'a> {
     roots: ReviewedRoots,
     prior_root: Hash64,
     authenticated: u64,
+    required: usize,
 }
 
 impl Recomputed<'_> {
-    pub(in super::super) fn consume(self, approved: &Approved<'_>, export: Hash64, current: Publication) -> io::Result<(Hash64, u64)> {
+    pub(in super::super) fn consume(
+        self,
+        approved: &Approved<'_>,
+        export: Hash64,
+        current: Publication,
+    ) -> io::Result<(Hash64, u64, usize)> {
         confirm_publication(self.cut, current)?;
         if self.key != Binding::of(approved)
             || self.roots.export.block != export
@@ -215,7 +221,7 @@ impl Recomputed<'_> {
         {
             return Err(invalid("payment replay belongs to another independent approval or export"));
         }
-        Ok((self.prior_root, self.authenticated))
+        Ok((self.prior_root, self.authenticated, self.required))
     }
 }
 
@@ -243,13 +249,14 @@ impl<'a> Replay<'a> {
         {
             return Err(invalid("native payment openings changed before verification"));
         }
-        observed.recompute(self.old, self.corrected, self.export)?;
+        let required = observed.recompute(self.old, self.prior_root, self.corrected, self.export)?;
         Ok(Recomputed {
             key: self.opening.key,
             cut: current,
             roots: self.export.roots(),
             prior_root: self.prior_root,
             authenticated: self.authenticated,
+            required,
         })
     }
 
@@ -357,7 +364,7 @@ impl<'a> Opening<'a> {
         cut: Publication,
         params: &Params,
         reader: Reader<'_>,
-    ) -> io::Result<(Inherited<'a>, Hash64, u64)> {
+    ) -> io::Result<(Inherited<'a>, Recomputed<'a>)> {
         let (prior, corrected, authenticated, prior_root) = self.read_anchors(guard, target, approved, cut, params, reader)?;
         guard.reviewing(Progress::PaidCommitment);
         let _ = self.require_verifier()?;
@@ -395,8 +402,9 @@ impl<'a> Opening<'a> {
             exported_external: Some((export.block, observed_rows.rows())),
         };
         guard.reviewing(Progress::PaidCommitment);
-        observed.recompute(guard.manifest, target, export)?;
-        Ok((prefix, prior_root, authenticated))
+        let required = observed.recompute(guard.manifest, prior_root, target, export)?;
+        let checked = Recomputed { key: self.key, cut, roots: export.roots(), prior_root, authenticated, required };
+        Ok((prefix, checked))
     }
 
     pub(in super::super) fn replay(
@@ -479,6 +487,9 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
             commitment: h(12),
         },
         verifier: Some(|old, corrected, export, history, _, _, suffix| {
+            if history.prior != (v2::Prefix { block: old.block, root: PalwChainStateV2::genesis().state_root() }) {
+                return Err(invalid("replayed old signing root changed"));
+            }
             let rows = history.edges;
             assert_eq!(rows.len(), 2);
             assert_eq!((rows[0].parent, rows[0].block, rows[1].block), (old.block, corrected.block, export.block));
@@ -516,7 +527,10 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
         installed: empty.exact(&native).unwrap(),
         authenticated: 10,
     };
-    assert!(observed().verify(cut).is_ok());
+    assert_eq!(observed().verify(cut).unwrap().required, 1);
+    let mut stale_root = observed();
+    stale_root.prior_root = old.roots.state;
+    assert!(stale_root.verify(cut).is_err());
     assert!(observed().verify(Publication { import_epoch: 7, ..cut }).is_err());
     let mut skipped = observed();
     skipped.edges.remove(0);
@@ -549,6 +563,7 @@ fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_r
     let name = format!("conflicting-manifest-{}", rejected.digest().unwrap());
     let digest = sha256_reader(pair.as_slice()).unwrap();
     let causes = [Cause { name: &name, original: Original { sha256: &digest, bytes: pair.len() as u64 } }];
+    let native = PalwChainStateV2::genesis();
     let approved = Approved {
         old: guard.release,
         corrected: Release { digest: corrected.digest().unwrap(), ..guard.release },
@@ -557,7 +572,7 @@ fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_r
         record: Original { sha256: "record", bytes: 42 },
         generation_sha256: "generation",
         original_end_ms: corrected.expires_ms,
-        paid_reference: h(16),
+        paid_reference: native.state_root(),
         profile: corrected.roots.policy,
         anchor: corrected.block,
         state: corrected.roots.state,
@@ -567,7 +582,6 @@ fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_r
         causes: &causes,
     };
     let cut = Publication { tip: corrected.block, generation: 5, import_epoch: 6 };
-    let native = PalwChainStateV2::genesis();
     let empty = External { locks: &[], payouts: &[] };
     let replay = |selection| {
         Replay {
@@ -582,7 +596,11 @@ fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_r
                 corrected_external: empty,
                 exported_external: None,
             },
-            export: PaymentCut::at(corrected.block, corrected.block),
+            export: PaymentCut {
+                anchor: v2::Prefix { block: corrected.block, root: native.state_root() },
+                inner: native.state_root(),
+                ..PaymentCut::at(corrected.block, corrected.block)
+            },
             edges: vec![],
             prior: empty.exact(&native).unwrap(),
             prior_root: native.state_root(),
@@ -851,7 +869,7 @@ fn displaced_recomputation_reopens_paid_and_pending_rows_at_the_join_and_retains
     let observed = inspect(&pending, &current).unwrap();
     assert_eq!(observed.rows(), archive);
     let merged = Opening { exported_external: Some((export.block, observed.rows())), ..opening };
-    assert_eq!(merged.recompute(old, target, export).unwrap(), 3);
+    assert_eq!(merged.recompute(old, h(16), target, export).unwrap(), 3);
     assert!(inspect(&[], &current).is_err());
     assert!(inspect(&locks, &current).is_err());
     assert!(inspect(&pending, &current[1..]).is_err());
@@ -945,7 +963,10 @@ fn detached_export_replays_shared_native_drains_and_empty_edges_without_external
             generation_sha256: "export",
             commitment: h(20),
         },
-        verifier: Some(|_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(20))),
+        verifier: Some(|old, _, _, history, _, _, _| {
+            assert_eq!(history.prior, v2::Prefix { block: old.block, root: Hash64::from_u64_word(16) });
+            Ok(Hash64::from_u64_word(20))
+        }),
         payments: &edges,
         prior_external: empty,
         corrected_external: empty,
@@ -988,9 +1009,9 @@ fn detached_export_replays_shared_native_drains_and_empty_edges_without_external
         let parent = next_drain(drain.iter().copied())?;
         let actual = displaced_edges(cut, cut, old.block, through, &edges, &native, &parent)?;
         let observed = Opening { payments: &actual, ..opening };
-        observed.recompute(old, target, PaymentCut::at(target.block, h(7)))?;
+        observed.recompute(old, h(16), target, PaymentCut::at(target.block, h(7)))?;
         let wrong = Opening { key: Binding { commitment: h(30), ..opening.key }, ..observed };
-        assert!(wrong.recompute(old, target, PaymentCut::at(target.block, h(7))).is_err());
+        assert!(wrong.recompute(old, h(16), target, PaymentCut::at(target.block, h(7))).is_err());
         Ok::<_, io::Error>(visited)
     };
     assert_eq!(replay(h(99)).unwrap(), [target.block, h(4), h(5)]);

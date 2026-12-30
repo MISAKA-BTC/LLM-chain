@@ -25,6 +25,8 @@ impl Reservation<'_> {
 }
 
 pub(super) struct History<'a> {
+    // From the old native state, not the manifest's wrapped commitment.
+    pub(super) prior: v2::Prefix,
     pub(super) edges: &'a [Edge<'a>],
     pub(super) changes: BTreeMap<usize, Changes<'a>>,
 }
@@ -122,7 +124,7 @@ impl<'a> History<'a> {
         prior: External<'a>,
         corrected: External<'a>,
         installed: External<'a>,
-    ) -> io::Result<Self> {
+    ) -> io::Result<BTreeMap<usize, Changes<'a>>> {
         let mut book = Book::default();
         // These payments are already recorded at the prior origin. Consume
         // their inputs once, but never add them to a later block's flow.
@@ -150,13 +152,12 @@ impl<'a> History<'a> {
                 changes.entry(at).or_default().settlements.push(row);
             }
         }
-        let history = Self { edges, changes };
         let boundary = *path.get(&anchor).ok_or_else(|| invalid("missing recovery anchor in direct payment history"))?;
         if boundary == 0 {
             book.compare(corrected)?;
         }
-        for at in 1..=history.edges.len() {
-            if let Some(batch) = history.changes.get(&at) {
+        for at in 1..=edges.len() {
+            if let Some(batch) = changes.get(&at) {
                 for &row in &batch.legacy {
                     book.legacy(row)?;
                 }
@@ -172,8 +173,50 @@ impl<'a> History<'a> {
             }
         }
         book.compare(installed)?;
-        Ok(history)
+        Ok(changes)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reviewed_replay_uses_the_old_inner_signing_root_and_rejects_another_root_before_attestation() {
+    use super::super::super::tests::local;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let owner = local(dir.path());
+    let old = owner.manifest;
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let prefix = v2::Prefix { block: old.block, root: h(90) };
+    let paid = v2::LockRow { paid: Some(v2::Payment { prefix, ..receipt }), ..lock };
+    let target = ManifestV1 { generation: 2, previous: old.digest().unwrap(), block: receipt.block, daa: receipt.daa, ..old };
+    let export = PaymentCut::at(target.block, target.block);
+    let opening = Opening {
+        key: Binding {
+            old: old.digest().unwrap(),
+            corrected: target.digest().unwrap(),
+            record_sha256: "review",
+            generation_sha256: "export",
+            commitment: h(51),
+        },
+        payments: &[Edge { parent: old.block, block: target.block, coinbase: h(41), drain: &[] }],
+        prior_external: External { locks: &[], payouts: &[lock] },
+        corrected_external: External { locks: &[], payouts: &[paid] },
+        exported_external: None,
+        verifier: Some(|_, _, _, _, _, _, _| panic!("must not attest a file-only or mismatching replay")),
+    };
+    opening.preflight(&owner, target, export).unwrap();
+    for stale in [Hash64::default(), old.roots.state, export.anchor.root] {
+        assert!(opening.recompute(old, stale, target, export).is_err());
+    }
+    let checked = Opening {
+        verifier: Some(|old, _, _, history, _, _, _| {
+            assert_eq!(history.prior, v2::Prefix { block: old.block, root: Hash64::from_u64_word(90) });
+            assert_eq!(history.changes[&1].settlements[0].paid.unwrap().prefix, history.prior);
+            Ok(Hash64::from_u64_word(51))
+        }),
+        ..opening
+    };
+    assert_eq!(checked.recompute(old, prefix.root, target, export).unwrap(), 1);
 }
 
 #[cfg(test)]
@@ -232,7 +275,7 @@ fn recompute_carries_prior_payments_once_and_replays_each_later_settlement_befor
                 Ok(Hash64::from_u64_word(50))
             }),
         };
-        opening.recompute(old, target, cut)
+        opening.recompute(old, h(16), target, cut)
     };
     // The two payouts spend distinct outputs of one fee transaction.
     assert_eq!(run(pending.intent_tx, receipt).unwrap(), 3);

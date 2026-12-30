@@ -15,12 +15,11 @@ pub(in super::super) struct Live<'a> {
 }
 
 impl<'a> Opening<'a> {
-    pub(in super::super) fn check_archive(self, old: ManifestV1, corrected: ManifestV1, export: PaymentCut) -> io::Result<Live<'a>> {
-        let reviewed = self.points(old, corrected, export.roots(), export.daa)?;
-        let required = self.recompute(old, corrected, export)?;
+    pub(in super::super) fn reviewed_archive(self, reviewed: ReviewedPoints<'a>, required: usize) -> io::Result<Live<'a>> {
+        let [old, corrected, export] = reviewed.snapshots;
         let rows = self.corrected_external.installed(corrected.block, export.block, self.exported_external)?;
-        let end = required.checked_sub(1).map(|i| self.payments[i].block).unwrap_or(old.block);
-        let suffix = &self.payments[required..];
+        let suffix = self.payments.get(required..).ok_or_else(|| invalid("reviewed payment prefix exceeds its archive"))?;
+        let end = self.payments[..required].last().map_or(old.block, |edge| edge.block);
         let pending = rows.selected_locks(suffix);
         let index = suffix.iter().enumerate().filter_map(|(i, e)| pending.contains(&e.block).then_some((e.block, i))).collect();
         Ok(Live { reviewed, rows, last_paid: (end != corrected.block).then_some(end), mandatory: end, suffix, index })
@@ -144,8 +143,12 @@ fn recovered_writers_recheck_paid_points_and_only_still_selected_locks_after_reo
         export: v2::Prefix { block: later.block, root: h(93) },
     };
     let cut = PaymentCut { anchor: reviewed.anchor, inner: reviewed.export.root, ..PaymentCut::at(target.block, later.block) };
-    assert!(opening.check_archive(old, target, PaymentCut { block: reviewed_fixture().export.block, ..cut }).is_err());
-    let live = opening.check_archive(old, target, cut).unwrap();
+    let check = |export: PaymentCut| {
+        let points = opening.points(old, target, export.roots(), export.daa)?;
+        opening.reviewed_archive(points, opening.recompute(old, h(16), target, export)?)
+    };
+    assert!(check(PaymentCut { block: reviewed_fixture().export.block, ..cut }).is_err());
+    let live = check(cut).unwrap();
     assert_eq!(live.last_paid, Some(receipt.block));
     assert_eq!(live.index, BTreeMap::from([(later.block, 0)]));
     let read = |id| Ok(locks.iter().find(|row| row.request.id().unwrap() == id).copied());

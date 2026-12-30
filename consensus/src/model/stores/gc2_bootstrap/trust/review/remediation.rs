@@ -143,7 +143,7 @@ impl<'a> Assessment<'a> {
     ) -> io::Result<(Option<u64>, Progress)> {
         // Archived replays may end below the current selection. Only the
         // newly reviewed physical export at this very tip can be switched.
-        let (_, authenticated) = payments.consume(approved, cut.tip, cut)?;
+        let (_, authenticated, _) = payments.consume(approved, cut.tip, cut)?;
         let (resolved, reason) = self.causes(approved.causes, cut)?;
         Ok(((resolved && approved.local_handoff).then_some(authenticated), reason))
     }
