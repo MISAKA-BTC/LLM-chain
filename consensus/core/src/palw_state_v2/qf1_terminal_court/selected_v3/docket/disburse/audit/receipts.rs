@@ -109,6 +109,13 @@ impl Receipts {
         if after.book.entries.is_empty() {
             return if self.carriers.contains_key(&claim) { Err(invalid()) } else { Ok(()) };
         }
+        // A carrier fingerprint does not include the cached lease and
+        // receipts consumed by the next First. Check the parent too,
+        // even when the first deposit ends this payment walk.
+        after.check_storage_receipts()?;
+        if let Some(parent) = before {
+            parent.check_storage_receipts()?;
+        }
         let expected = self.carriers.get_mut(&claim).ok_or_else(invalid)?;
         let prefix = before.map_or(&[][..], |j| j.accepted.as_slice());
         let added = after.accepted.strip_prefix(prefix).ok_or_else(invalid)?;
@@ -448,6 +455,45 @@ mod tests {
         assert!(!held(row));
         assert!(held(Selected { locked: None, ..row }));
         assert!(!held(row));
+    }
+
+    #[test]
+    fn original_supply_start_and_provider_lease_gate_both_refund_and_material_unlock() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        use crate::palw_state_v2::qf1_terminal_court::selected_v3::{release_hold, split_pending};
+        let h = Hash64::from_u64_word;
+        let (book, part, records) = reserved_filing();
+        let claim = book.times.claim;
+        let source = book.entries[&part.case].start.source;
+        let cut = Observed { block: h(124), daa: 4, ms: part.accepted.ms + 1 };
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let mut held = |j: &Journal| {
+            let raw = borsh::to_vec(&borsh::to_vec(j).unwrap()).unwrap();
+            route.aux.insert((TABLE, key(DOCKET, claim)), raw);
+            release_hold(split_pending(&route, claim)).unwrap()
+        };
+        let open = journal(&book, &money::derive(&book).unwrap(), &records);
+        let mut closed = open.clone();
+        closed.finish(cut).unwrap();
+        for change in 0..4 {
+            let alter = |j: &mut Journal| match change {
+                0 => j.lease.retained_until_ms -= 1,
+                1 => j.lease.providers[2] = h(132),     // zero share, still a provider
+                2 => j.g14.supply_start.block = h(133), // same clock, different acceptance
+                _ => j.economic.as_mut().unwrap().supply_start.block = h(134),
+            };
+            let mut prior = open.clone();
+            alter(&mut prior);
+            assert!(prior.finish(cut).is_err());
+            let mut detached = closed.clone();
+            alter(&mut detached);
+            assert_eq!(detached.accepted, closed.accepted);
+            assert_eq!(detached.balances, closed.balances);
+            assert!(held(&detached));
+            assert!(!held(&closed));
+        }
+        assert_eq!(closed.balances[&source].refund.unwrap().1, 15);
+        assert_eq!(closed.balances[&source].retained().unwrap(), 5);
     }
 
     #[test]
@@ -1096,7 +1142,19 @@ mod tests {
             assert!(new.accepted.starts_with(&old.accepted));
             assert!(setup().rewind_carriers(part.accepted.block, claim, Some(&old), &new).is_err());
         }
+        // The same carriers also have to support the stored custody
+        // terms in both directions. A failed join must leave the cursor
+        // usable with the restored original pair.
         let mut audit = setup();
+        let mut old = opening.clone();
+        old.lease.until_ms -= 1;
+        assert!(audit.rewind_carriers(part.accepted.block, claim, Some(&old), &ready).is_err());
+        let mut missing = opening.clone();
+        missing.economic = None;
+        assert!(audit.rewind_carriers(part.accepted.block, claim, Some(&missing), &ready).is_err());
+        let mut changed = ready.clone();
+        changed.economic.as_mut().unwrap().supply_start.block = part.origin.block;
+        assert!(audit.rewind_carriers(part.accepted.block, claim, Some(&opening), &changed).is_err());
         audit.rewind_carriers(part.accepted.block, claim, Some(&opening), &ready).unwrap();
         assert!(setup().finish().is_err());
         audit.rewind_carriers(part.origin.block, claim, None, &opening).unwrap();

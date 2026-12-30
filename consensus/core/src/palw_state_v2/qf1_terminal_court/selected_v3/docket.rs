@@ -295,6 +295,32 @@ impl Journal {
         }
         Ok(())
     }
+    // The journal keeps a price table for First and two supply receipts
+    // separately from the accepted carriers. Window replay alone allows
+    // an earlier supply start. Native Publish fixes it to the first
+    // acceptance, including when an economic publication follows later.
+    // Check both projections before releasing funds or custody.
+    fn check_storage_receipts(&self) -> io::Result<()> {
+        let first = self.accepted.first().ok_or_else(invalid)?;
+        let Record::Publish(a, _) = &first.record else { return Err(invalid()) };
+        let economic = self.accepted.iter().find_map(|c| match &c.record {
+            Record::Publish(p, _) => p.economic.map(|(id, start)| (id, start, c.at)),
+            _ => None,
+        });
+        if a.economic.is_some()
+            || (a.claim, a.original, a.lease.manifest) != (self.g14.claim, self.g14.original, self.g14.manifest)
+            || a.lease != self.lease
+            || self.g14.accepted != first.at
+            || self.g14.supply_start != first.at
+            || self.economic.is_some_and(|p| p.supply_start != first.at)
+            || self.economic.map(|p| (p.certificate, p.supply_start, p.accepted)) != economic
+        {
+            return Err(invalid());
+        }
+        let times = &self.book.times;
+        times.check_receipts(Some(self.g14), self.economic, times.failure == Some(Failure::Inconclusive))
+    }
+
     fn finish(&mut self, now: Observed) -> io::Result<()> {
         let cut = terminal_position(now.block, now.ms);
         // Pending provider shares remain exclusively bound and cannot be
@@ -303,6 +329,7 @@ impl Journal {
         let pending = self.book.slots.values().filter(|s| s.released.is_none()).map(|s| (s.case, BTreeSet::new())).collect();
         self.book.sweep(cut, &pending)?;
         self.book.check_snapshot()?;
+        self.check_storage_receipts()?;
         self.balances = money::derive(&self.book)?;
         // Before posting any refund, bind this edge's residual custody
         // charges to the signed Publish and the actual First debit. Reuse
@@ -400,6 +427,7 @@ pub(super) fn pending(route: &Route, claim: Hash64) -> io::Result<bool> {
         selected::check_dispositions(&j.book, &row)?;
         liability::locked_cases(&row, &j.book)?;
     }
+    j.check_storage_receipts()?;
     disburse::visit_holds(&j.book, &j.accepted, &j.balances, None, |_| Ok(()))?;
     // Correctly segregated reserves survive material release. They are
     // neither provider performance nor grounds for a second payer refund.
