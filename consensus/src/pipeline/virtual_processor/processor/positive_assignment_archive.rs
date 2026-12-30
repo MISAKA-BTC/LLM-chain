@@ -145,7 +145,10 @@ enum NativeArchiveBoundaryV2<'a> {
         Option<AssignmentRelayOpenV2>,
     ),
     // Only an already reconstructed Open/Join can own this secondary event.
-    Admission(AssignmentControlBoundaryV2, AssignmentJournalFrameRow, AssignmentMetadataReceiptV2, &'a NativeAcceptedCaseCarriageV2),
+    Admission(
+        AssignmentControlBoundaryV2, AssignmentJournalFrameRow, AssignmentMetadataReceiptV2,
+        &'a NativeAcceptedCaseCarriageV2, &'a AssignmentAdmissionMaterialV2,
+    ),
     Case(AssignmentCaseBoundaryV2, CaseJournalRecordView<'a>),
     // A sealed request may retain the very same delta used by this loader.
     // No journal opcode or empty receipt dispatches to this branch.
@@ -847,6 +850,9 @@ impl VirtualStateProcessor {
         lease.materialized_v1();
         let mut remaining_storage =
             maximum_storage.checked_sub(open.raw.len() as u64).ok_or(E::Invalid("original Open exceeds Assignment journal extent"))?;
+        // Recorded work belongs to one original budget for A and all J.
+        // The cost of restoring their actual transactions is metered apart.
+        let mut receipt_work = open.material.custody.replay_work.min(policy.max_replay_work);
         let mut prior = open.frame.append_to(None, head.retention_until_daa).map_err(|_| E::Invalid("retained Open head"))?;
         for ordinal in 1..head.next_ordinal {
             charge_archive_work_v2(remaining_work, open.material.native_preimages.source_policy.work.per_control)?;
@@ -890,12 +896,13 @@ impl VirtualStateProcessor {
                 if receipt.purpose != AssignmentMetadataPurposeV2::Admission {
                     return Err(E::Unavailable("signed fixed catalogue and final presentation required"));
                 }
+                receipt_work = receipt_work.checked_sub(receipt.work).ok_or(E::Invalid("admissions exceed original work budget"))?;
                 let (bytes, original) = controls.last().map_or((open.raw.as_slice(), &open.carriage), |r| (r.raw(), r.carriage()));
                 let work = (bytes.len() as u64).checked_mul(2).ok_or(E::Invalid("admission input work overflow"))?;
                 charge_archive_work_v2(remaining_work, work)?;
                 let previous = AssignmentJournalRecordViewV2::decode(bytes, maximum_record)
                     .map_err(|_| E::Invalid("missing original admission carrier"))?;
-                boundary.check_admission_inputs_v2(&frame.header, &previous)
+                boundary.check_admission_inputs_v2(&frame.header, &receipt, &previous)
                     .map_err(|_| E::Invalid("admission differs from preceding Open or Join"))?;
                 if previous.header().origin != original.origin() || original.origin().event_ordinal != 0 {
                     return Err(E::Invalid("admission predecessor is not the original native operation"));
@@ -903,7 +910,7 @@ impl VirtualStateProcessor {
                 // Reconstruct the new prefix with its own leases and Full
                 // check. Never clone the original lease or reuse its root.
                 self.load_positive_accepted_carriage_v2(
-                    parent, state, NativeArchiveBoundaryV2::Admission(boundary, frame, receipt, original),
+                    parent, state, NativeArchiveBoundaryV2::Admission(boundary, frame, receipt, original, &open.material),
                     *remaining_heap, *remaining_work,
                 )?
             } else {
@@ -1895,7 +1902,7 @@ impl VirtualStateProcessor {
             || actual_header.blue_score != origin.accepted_blue_score
             || selected_parent.as_bytes() != expected_parent
             || match &boundary {
-                NativeArchiveBoundaryV2::Admission(_, frame, receipt, original) => {
+                NativeArchiveBoundaryV2::Admission(_, frame, receipt, original, _) => {
                     receipt.purpose != AssignmentMetadataPurposeV2::Admission
                         || frame.header.origin != origin || !frame.header.is_receipt_of(original.origin())
                 }
@@ -2075,14 +2082,14 @@ impl VirtualStateProcessor {
                 b.check_archived_case_debit_v2((&prefix, current_state), &delta, *record, tx, &populated.entries)
                     .map_err(|e| debit_fault_v2(e, "retained Case debit differs from original Full carrier"))?;
             }
-            NativeArchiveBoundaryV2::Admission(b, frame, receipt, original) => {
+            NativeArchiveBoundaryV2::Admission(b, frame, receipt, original, material) => {
                 charge_debit(4)?;
                 if original.transaction() != tx || original.entries() != populated.entries.as_slice()
                     || original.fee() != actual_fee || original.selected_parent() != selected_parent
                 {
                     return Err(E::Invalid("admission differs from the original signed transaction or inputs"));
                 }
-                b.check_archived_admission_v2(&prefix, frame, receipt, &delta)
+                b.check_archived_admission_v2(&prefix, frame, receipt, &delta, material, original)
                     .map_err(|e| debit_fault_v2(e, "admission differs from actual writer prefix or delta"))?;
             }
             NativeArchiveBoundaryV2::Full(_, _, _, passes) => charge_debit(*passes)?,

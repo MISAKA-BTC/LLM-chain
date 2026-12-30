@@ -296,7 +296,7 @@ impl PositiveAssignmentMaterialOutcomeV2 {
                 if receipt.purpose == AssignmentMetadataPurposeV2::Admission {
                     let parent = self.records[..index].last().filter(|p| p.delta_end == start).ok_or_else(invalid)?;
                     let raw = AssignmentJournalRecordViewV2::decode(&parent.raw, parent.max_record_bytes).map_err(|_| invalid())?;
-                    boundary.check_admission_inputs_v2(&record.header, &raw)?;
+                    boundary.check_admission_inputs_v2(&record.header, &receipt, &raw)?;
                 }
                 previous = record.delta_end;
                 continue;

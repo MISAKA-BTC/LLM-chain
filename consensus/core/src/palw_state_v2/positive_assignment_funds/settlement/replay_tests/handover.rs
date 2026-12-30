@@ -537,8 +537,9 @@ fn join_batch_binds_the_signed_carrier_retirement_and_personal_lock_without_a_de
     let tail = frame.append_to(Some(&head), head.retention_until_daa).unwrap();
     entries[4] = write(None, Body::AssignmentJournalFrame(frame));
     entries[5] = write(Some(Body::AssignmentJournalHead(head)), Body::AssignmentJournalHead(tail));
-    check_join_material(&entries, body, Some(&tx)).unwrap();
-    check_join_material(&entries, body, None).unwrap();
+    let original = (f.fee.initial, f.earned_service_due);
+    assert_eq!(check_join_material(&entries, body, Some(&tx)).unwrap(), original);
+    assert_eq!(check_join_material(&entries, body, None).unwrap(), original);
     assert!(check_join_material(&entries, &body[..body.len() - 1], None).is_err());
     let mut other = tx.clone();
     other.outputs[0].value -= 1;
@@ -788,6 +789,7 @@ struct PersonalRelay {
 
 #[path = "../../../../../tests/support/positive_assignment.rs"]
 mod assignment_probe;
+mod metadata;
 mod poster_service;
 mod rotation;
 

@@ -250,6 +250,11 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
         BothWorkers,
         BothHeads,
         SwappedFrameAndHead,
+        WrongBlock,
+        WrongDaa,
+        WrongBlueScore,
+        InvoiceEnvelope,
+        EmptyFee,
         GapBeforeParentHead,
         GapBeforeFrame,
         GapBeforeHead,
@@ -262,9 +267,9 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
             assignment: head.assignment,
             purpose: AssignmentMetadataPurposeV2::Admission,
             provider,
-            bytes: 42,
+            bytes: if matches!(change, Change::InvoiceEnvelope) { first.len() as u64 } else { 5 },
             work: 100,
-            fee: 10,
+            fee: if matches!(change, Change::EmptyFee) { 0 } else { 10 },
             schedule: d(53),
         };
         let max = ASSIGNMENT_METADATA_CONTROL_BYTES_V2 as u64;
@@ -295,6 +300,7 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
             PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(row(old).1), new: Some(bytes) }
         };
         let (_, _, mut delta) = fixture();
+        delta.point.block = BlockHash::from_bytes(at.accepting_block.0);
         delta.entries[1] = entry(NativeRowBody::AssignmentJournalFrame(open));
         delta.entries[2] = entry(NativeRowBody::AssignmentJournalHead(head));
         delta.entries.extend([
@@ -306,6 +312,9 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
             ),
         ]);
         match change {
+            Change::WrongBlock => delta.point.block = BlockHash::from_u64_word(1),
+            Change::WrongDaa => delta.point.daa_score += 1,
+            Change::WrongBlueScore => delta.point.blue_score += 1,
             Change::SwappedFrameAndHead => delta.entries.swap(4, 5),
             Change::GapBeforeParentHead | Change::GapBeforeFrame | Change::GapBeforeHead => {
                 let index = if matches!(change, Change::GapBeforeParentHead) { 2 }
@@ -340,7 +349,11 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
     for change in [Change::NewWorker, Change::BothWorkers] {
         assert!(!attempt(&mut store, principal(&replaced), change, false, boundary));
     }
-    for change in [Change::BothHeads, Change::SwappedFrameAndHead, Change::GapBeforeFrame, Change::GapBeforeHead] {
+    for change in [
+        Change::WrongBlock, Change::WrongDaa, Change::WrongBlueScore,
+        Change::BothHeads, Change::InvoiceEnvelope, Change::EmptyFee, Change::SwappedFrameAndHead,
+        Change::GapBeforeFrame, Change::GapBeforeHead,
+    ] {
         assert!(!attempt(&mut store, worker, change, false, boundary));
     }
     let shifted = AssignmentControlBoundaryV2 { before_delta_end: 4, ..boundary };

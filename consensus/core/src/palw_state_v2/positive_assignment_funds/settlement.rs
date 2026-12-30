@@ -890,13 +890,24 @@ fn visit_entries(
     let mut join = handover::Handover::default();
     let mut registration = None;
     let mut prior_ordinal = None;
-    let mut observe = |origin: AcceptedOrigin| {
-        if origin.event_ordinal != 0
-            || prior_ordinal.is_some_and(|at| origin.accepted_tx_ordinal <= at)
-            || origin.accepting_block.0 != point.block.as_bytes()
+    let mut observe = |origin: AcceptedOrigin, receipt_parent: Option<AcceptedOrigin>| {
+        if origin.accepting_block.0 != point.block.as_bytes()
             || origin.accepted_daa != point.daa_score
             || origin.accepted_blue_score != point.blue_score
+            || (receipt_parent.is_none() && origin.event_ordinal != 0)
         {
+            return Err(mismatch());
+        }
+        // check_frame_head already requires an exact secondary event
+        // or an independent later transaction. Only the latter consumes
+        // another accepted ordinal. Both must belong to this block.
+        if receipt_parent.is_some_and(|p| p.carrier_transaction == origin.carrier_transaction) {
+            if prior_ordinal != Some(origin.accepted_tx_ordinal) {
+                return Err(mismatch());
+            }
+            return Ok(());
+        }
+        if prior_ordinal.is_some_and(|at| origin.accepted_tx_ordinal <= at) {
             return Err(mismatch());
         }
         prior_ordinal = Some(origin.accepted_tx_ordinal);
@@ -928,7 +939,7 @@ fn visit_entries(
             NativeRowKey::FundingRelayAuthorization { funding, purpose } => {
                 let (None, Some(bytes)) = (old, new) else { return Err(mismatch()) };
                 let NativeRowBody::FundingRelayAuthorization(auth) = native(key, bytes)? else { return Err(mismatch()) };
-                observe(auth.origin)?;
+                observe(auth.origin, None)?;
                 if registration.replace((i.checked_add(1).ok_or_else(mismatch)?, funding, purpose)).is_some() {
                     return Err(mismatch());
                 }
@@ -952,7 +963,7 @@ fn visit_entries(
                 let NativeRowBody::Funding(after) = native(key, new.as_deref().ok_or_else(mismatch)?)? else {
                     return Err(mismatch());
                 };
-                observe(after.last_settlement.ok_or_else(mismatch)?.origin)?;
+                observe(after.last_settlement.ok_or_else(mismatch)?.origin, None)?;
             }
             NativeRowKey::AssignmentProverFunding { assignment, .. } if old.is_some() => {
                 if opening.is_some() || join.incomplete() || pending.is_some() {
@@ -966,7 +977,7 @@ fn visit_entries(
                     return Err(mismatch());
                 };
                 let event = after.last_settlement.ok_or_else(mismatch)?;
-                observe(event.origin)?;
+                observe(event.origin, None)?;
                 let previous = personal::payment(&entries[from..i], before, &after, entries.get(i + 1))?;
                 pending = Some((assignment, event, previous, i + 2, from));
             }
@@ -992,7 +1003,7 @@ fn visit_entries(
                     return Err(mismatch());
                 };
                 let event = after.last_settlement.ok_or_else(mismatch)?;
-                observe(event.origin)?;
+                observe(event.origin, None)?;
                 if before.current_outpoint.is_none_or(|p| p.transaction == event.origin.carrier_transaction)
                     || !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(
                         before.last_settlement.map_or(before.funding_origin, |m| m.origin),
@@ -1053,7 +1064,7 @@ fn visit_entries(
                     if opening.take() != Some(i) {
                         return Err(mismatch());
                     }
-                    observe(frame.header.origin)?;
+                    observe(frame.header.origin, None)?;
                 }
                 let group = std::mem::take(&mut join);
                 if group.pending() && frame.header.kind != AssignmentJournalEventKindV2::JoinProver {
@@ -1061,20 +1072,21 @@ fn visit_entries(
                 }
                 let prior = check_frame_head(&frame, entries.get(i + 1).ok_or_else(mismatch)?)?;
                 if frame.header.kind == AssignmentJournalEventKindV2::MetadataReceipt {
-                    let change = i.checked_sub(1).and_then(|index| entries.get(index)).ok_or_else(mismatch)?;
-                    crate::palw_state_v2::positive_assignment_materials::metadata::check_metadata_change(
-                        &frame, prior.ok_or_else(mismatch)?, change,
+                    let previous = prior.ok_or_else(mismatch)?;
+                    observe(frame.header.origin, Some(previous))?;
+                    crate::palw_state_v2::positive_assignment_materials::metadata::check_metadata_group(
+                        &frame, previous, entries, i.checked_sub(1).ok_or_else(mismatch)?,
                     )?;
                     continue;
                 }
                 let (previous, interval) = match frame.header.kind {
                     AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire => {
-                        observe(frame.header.origin)?;
+                        observe(frame.header.origin, None)?;
                         let from = i.checked_sub(1).ok_or_else(mismatch)?;
                         (group.close(&frame, &entries[from])?, from)
                     }
                     AssignmentJournalEventKindV2::JoinProver => {
-                        observe(frame.header.origin)?;
+                        observe(frame.header.origin, None)?;
                         group.finish(&frame, &entries[..i])?
                     }
                     AssignmentJournalEventKindV2::Settlement => {

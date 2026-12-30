@@ -37,9 +37,10 @@ fn metadata(
 fn admission_inputs(
     header: &AssignmentJournalHeaderV2,
     boundary: &AssignmentControlBoundaryV2,
+    receipt: &AssignmentMetadataReceiptV2,
     previous: &AssignmentJournalRecordViewV2<'_>,
 ) -> StoreResult<()> {
-    boundary.check_admission_inputs_v2(header, previous).map_err(|_| corrupt("inconsistent metadata admission parent or inputs"))
+    boundary.check_admission_inputs_v2(header, receipt, previous).map_err(|_| corrupt("inconsistent metadata admission parent or inputs"))
 }
 
 fn key(id: Digest) -> [u8; 66] {
@@ -276,7 +277,7 @@ impl DbPalwStateV2Store {
                 return Err(corrupt("duplicate immutable frame"));
             }
             if let Some((boundary, r)) = receipt {
-                boundary.check_metadata_writes_v2(&frame, &r, &delta.entries)
+                boundary.check_metadata_delta_v2(&frame, &r, delta)
                     .map_err(|_| corrupt("metadata differs from executed Assignment/frame/head"))?;
             }
             // Keep borrowed images in the existing bounded walk. A receipt
@@ -330,7 +331,7 @@ impl DbPalwStateV2Store {
                         return Err(corrupt("head differs from frame"));
                     }
                     if let Some(prior) = prior {
-                        if let Some((boundary, _)) = admission {
+                        if let Some((boundary, registration)) = admission {
                             // Opening the account and recording its admission
                             // are one transaction. Orphan DB bytes cannot
                             // supply the first half of this batch.
@@ -338,7 +339,7 @@ impl DbPalwStateV2Store {
                             if parent.header().id() != prior.last_frame {
                                 return Err(corrupt("wrong same-batch admission"));
                             }
-                            admission_inputs(&header, &boundary, parent)?;
+                            admission_inputs(&header, &boundary, &registration, parent)?;
                         }
                         if let Some(pre) = views.iter().find(|v| v.header().id() == prior.last_frame) {
                             if pre.header().assignment != prior.assignment
@@ -530,7 +531,7 @@ impl DbPalwStateV2Store {
             return Err(capacity("frame index capacity exceeds reservation"));
         }
         let mut expected = head.last_frame;
-        let mut pending_receipt = None;
+        let mut pending_receipt: Option<(_, _, AssignmentMetadataReceiptV2)> = None;
         let mut raw_bytes = 0;
         for ordinal in (0..head.next_ordinal).rev() {
             let (previous, origin, kind) =
@@ -542,12 +543,13 @@ impl DbPalwStateV2Store {
                     if h.id() != expected || h.assignment != assignment || h.ordinal != ordinal {
                         return Err(corrupt("persisted frame chain identity"));
                     }
-                    if let Some((child, boundary, purpose)) = pending_receipt.take() {
+                    if let Some((child, boundary, child_receipt)) = pending_receipt.take() {
+                        let purpose = child_receipt.purpose;
                         if !AssignmentControlBoundaryV2::metadata_position_v2(purpose, &child, h.origin) {
                             return Err(corrupt("metadata purpose differs from selected predecessor"));
                         }
                         if purpose == AssignmentMetadataPurposeV2::Admission {
-                            admission_inputs(&child, &boundary, &view)?;
+                            admission_inputs(&child, &boundary, &child_receipt, &view)?;
                         }
                     }
                     if let Some((boundary, receipt)) = metadata(&view)? {
@@ -558,7 +560,7 @@ impl DbPalwStateV2Store {
                         if Some(receipt.provider) != worker {
                             return Err(corrupt("persisted metadata provider differs from original worker"));
                         }
-                        pending_receipt = Some((h, boundary, receipt.purpose));
+                        pending_receipt = Some((h, boundary, receipt));
                     }
                     Ok((h.previous, h.origin, h.kind))
                 })??;

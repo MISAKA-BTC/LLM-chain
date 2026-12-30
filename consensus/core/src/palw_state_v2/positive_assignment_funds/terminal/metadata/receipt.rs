@@ -8,6 +8,8 @@ use misaka_palw_positive_contract::assignment::{
     rows::{AssignmentJournalFrameRow, AssignmentJournalHeadRow},
 };
 
+mod admission;
+
 fn selected(
     frame: &AssignmentJournalFrameRow,
     raw: &[u8],
@@ -182,7 +184,6 @@ pub(super) fn retained(
     (writer_frame(&boundary, &head, &receipt, max_payload)? == *frame).then_some(receipt)
 }
 
-#[cfg(test)]
 pub(super) fn checks(bytes: u64) -> AssignmentWorkQuantitiesV2 {
     AssignmentWorkQuantitiesV2 {
         codec_steps: bytes,
@@ -197,7 +198,7 @@ pub(super) fn checks(bytes: u64) -> AssignmentWorkQuantitiesV2 {
 
 #[cfg(test)]
 mod tests {
-    const RATES: AssignmentWorkScheduleV2 = AssignmentWorkScheduleV2 {
+    pub(super) const RATES: AssignmentWorkScheduleV2 = AssignmentWorkScheduleV2 {
         version: 2,
         revision: 1,
         per_codec_step: 1,

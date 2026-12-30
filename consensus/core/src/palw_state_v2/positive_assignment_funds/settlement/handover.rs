@@ -163,7 +163,7 @@ pub(in crate::palw_state_v2) fn check_join_material(
     entries: &[PalwDeltaEntryV2],
     body: &[u8],
     tx: Option<&Transaction>,
-) -> Result<(), PalwStateV2Error> {
+) -> Result<(u64, u64), PalwStateV2Error> {
     use crate::palw_positive_assignment_funds_v2::{matches_join_funding_body_v2, matches_join_funding_tx_v2};
     if !matches!(entries.len(), 6 | 7) {
         return Err(mismatch());
@@ -173,7 +173,9 @@ pub(in crate::palw_state_v2) fn check_join_material(
         if matches!(key_kind(key)?, NativeRowKey::AssignmentProverFunding { .. }) {
             let NativeRowBody::AssignmentProverFunding(f) = fresh(Some(entry))? else { return Err(mismatch()) };
             return if tx.map_or_else(|| matches_join_funding_body_v2(&f, body), |tx| matches_join_funding_tx_v2(&f, tx)) {
-                Ok(())
+                // Initial fee and any already recorded admission accrual.
+                // Never substitute the remaining balance at the selected tip.
+                Ok((f.fee.initial, f.earned_service_due))
             } else {
                 Err(mismatch())
             };
