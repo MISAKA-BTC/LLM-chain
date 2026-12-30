@@ -1644,6 +1644,29 @@ def start_timing(directory, manifest, pin, workers, report):
     return PaidInferenceTiming(directory, workers, fleet=manifest if capture else None, report=report)
 
 
+def close_integrated(observer, completed, long_run):
+    """Always audit independent rows, including when the pair reader cannot close."""
+    from devnet_suites import collect
+    pair_checked = False
+    saved = False
+    try:
+        if observer.series:
+            from devnet_short_observer import close_series
+            pair_checked = close_series(observer, completed)
+        saved = True
+    finally:
+        output = observer.ledger.with_name(f"integrated-{time.time_ns()}.json")
+        report = collect(observer.ledger, output, interrupted=not (completed and saved), trace=observer.shared_trace)
+        print(json.dumps(dict(ledger=str(output), suites=report["suites"], passed=report["allReportedPass"],
+                              marketClockObservation=report.get("marketClockObservation")),
+                         ensure_ascii=False), flush=True)
+    if long_run and completed:
+        require(report["allReportedPass"], "incomplete integrated Devnet verification")
+    elif completed:
+        require(pair_checked and 'A05' in report['groups']['PARTIAL'],
+                'incomplete two-Job Devnet observation')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=('inspect', 'inspect-first-job', 'run'))
@@ -1735,16 +1758,4 @@ if __name__ == '__main__':
             completed = True
         finally:
             if long_run or first_final.series:
-                from devnet_suites import collect
-                if first_final.series:
-                    from devnet_short_observer import close_series
-                    pair_checked = close_series(first_final, completed)
-                output = args.session_ledger.with_name(f"integrated-{time.time_ns()}.json")
-                report = collect(args.session_ledger, output, interrupted=not completed, trace=first_final.shared_trace)
-                print(json.dumps(dict(ledger=str(output), suites=report["suites"], passed=report["allReportedPass"]),
-                                 ensure_ascii=False), flush=True)
-                if long_run and completed:
-                    require(report["allReportedPass"], "incomplete integrated Devnet verification")
-                elif completed:
-                    require(pair_checked and 'A05' in report['groups']['PARTIAL'],
-                            'incomplete two-Job Devnet observation')
+                close_integrated(first_final, completed, long_run)

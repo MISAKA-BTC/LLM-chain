@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import devnet_shared_trace as trace
 import devnet_suites
+from devnet_market_clock import MarketWindow
 import test_tb1_session as fixture
 from test_devnet_tb1_handover import h
 
@@ -88,6 +89,16 @@ class Shared(unittest.TestCase):
         data = json.loads(out.read_bytes())
         for name in report['suites']:
             self.assertTrue(set(report['suites'][name]['cases']).intersection(trace.ROWS))
+        clock = report['marketClockObservation']
+        self.assertEqual(clock['longest']['startMs'], 3)
+        self.assertEqual(clock['longest']['fullPeriods'], 0)
+        self.assertFalse(clock['qualification'])
+        self.assertEqual(fixture.session.audit(out, close=True), report)
+        data['marketClockObservation']['longest']['fullPeriods'] = 360
+        wrong = self.f.root/'wrong-clock.json'
+        wrong.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'changed market clock'):
+            fixture.session.audit(wrong, close=True)
         job.path.write_bytes(b'changed')
         with self.assertRaises(ValueError):
             fixture.session.audit(out, close=True)
@@ -121,3 +132,45 @@ class Shared(unittest.TestCase):
         report = devnet_suites.collect(self.f.path, self.f.root/'other.json', trace=record)
         self.assertEqual(set(report['groups']['BLOCKED']), set(trace.ROWS))
         self.assertEqual(len(report['groups']['NOT_RUN']), 46-len(trace.ROWS))
+
+
+class MarketProgress(unittest.TestCase):
+    def setUp(self):
+        self.clock = MarketWindow(dict(models=[h(1), h(2)]))
+
+    def observe(self, tip, now, *, epoch=1, model=1):
+        opened = 0 if model == 1 else 200
+        self.clock.observe(dict(
+            observers=[dict(peer=str(i), importEpoch=epoch if not i else 1) for i in range(8)],
+            values=dict(tip=h(tip), listing=dict(model=h(model), openedMs=opened, elapsedMs=now-opened))))
+
+    def test_360_boundaries_need_a_full_twelve_hours(self):
+        self.observe(1, 119999)
+        for i in range(1, 361):
+            self.observe(i+1, i*120000, model=1+i%2)
+        best = self.clock.report()['longest']
+        self.assertEqual((best['observedBoundaries'], best['fullPeriods']), (360, 359))
+        self.observe(362, 43_319_999)
+        report = self.clock.report()
+        self.assertEqual(report['longest']['durationMs'], 43_200_000)
+        self.assertEqual(report['longest']['fullPeriods'], 360)
+        self.assertFalse(report['qualification'])
+
+    def test_gaps_rollbacks_and_imports_do_not_accumulate(self):
+        for tip, now in enumerate([0,120000,480000,600000,100,120100], 1):
+            self.observe(tip, now)
+        self.observe(7,240100,epoch=2)
+        self.observe(8,360100,epoch=2)
+        report = self.clock.report()
+        self.assertEqual([report[k] for k in ('gaps','rollbacks','importChanges')], [1,1,1])
+        self.assertEqual(report['longest']['fullPeriods'], 1)
+
+    def test_foreign_model_inconsistent_tip_and_overflow(self):
+        self.observe(10, 200)
+        self.observe(10, 200, model=2)
+        with self.assertRaises(ValueError):
+            self.observe(10, 201, model=2)
+        with self.assertRaises(ValueError):
+            self.observe(11, 203, model=3)
+        with self.assertRaises(ValueError):
+            self.observe(12, 2**64, model=2)

@@ -174,6 +174,7 @@ def verify_clock(root, data, receipt):
 
 
 def check_trace(root, data, trace, rows):
+    from devnet_market_clock import MarketWindow
     name = trace['path']
     require(matrix.evidence_digest(root, name) == trace['sha256'], 'changed shared observations')
     with (root/name).open('rb') as stream:
@@ -181,6 +182,7 @@ def check_trace(root, data, trace, rows):
         require(head['ledgerSha256'] == data['sourceLedgerSha256'] and head['session'] == data['session']
                 and head['launchSha256'] == data['launchSha256'] and head['qualification'] is False
                 and len(head['peers']) == len(set(head['peers'])) == 8, 'different live trace')
+        clock = MarketWindow(head)
         counts = {case: 0 for case in rows}
         sample = {}
         for line in stream:
@@ -191,10 +193,12 @@ def check_trace(root, data, trace, rows):
                 nodes = sample['observers']
                 require(len(nodes) == 8 and {n['peer'] for n in nodes} == set(head['peers'])
                         and all(n['genesis'] == head['genesis'] for n in nodes), 'different shared observers')
+                clock.observe(sample)
                 for case, (field, _, _) in rows.items():
                     counts[case] += int(field in sample['values'])
-        require(counts == trace['counts'] == sample['counts'], 'incomplete shared observations')
-    return counts
+        require(counts == sample['counts'] and ('counts' not in trace or counts == trace['counts']),
+                'incomplete shared observations')
+    return counts, clock.report()
 
 
 def collect(path, output, *, interrupted=False, trace=None):
@@ -271,7 +275,7 @@ def collect(path, output, *, interrupted=False, trace=None):
         from devnet_shared_trace import ROWS
         pin = {key: trace[key] for key in ('path', 'sha256')}
         try:
-            counts = check_trace(root, data, trace, ROWS)
+            counts, market = check_trace(root, data, trace, ROWS)
         except (OSError, KeyError, ValueError, TypeError, StopIteration) as exc:
             for case in ROWS:
                 row = by_id[case]
@@ -280,9 +284,14 @@ def collect(path, output, *, interrupted=False, trace=None):
                                next='同一会期の8台の原本、起動台帳と保存時のハッシュを照合')
         else:
             data['sharedTrace'] = pin
+            data['marketClockObservation'] = market
             for case, (_, message, resume) in ROWS.items():
                 row = by_id[case]
                 if counts[case] and row['status'] == 'NOT_RUN' and not row['evidence']:
+                    if case == 'D05':
+                        longest = market['longest']
+                        message += (f"。最長区間 {longest['durationMs']} ms、120秒単位で {longest['fullPeriods']} 周期分"
+                                    f"。周期の欠落 {market['gaps']} 回、巻戻し {market['rollbacks']} 回、取込世代の変更 {market['importChanges']} 回")
                     row.update(status='PARTIAL', result=f"{message}（8台一致 {counts[case]}回）",
                                next=resume, evidence=[pin])
     # Preserve independent results when a cross-suite lineage or the final

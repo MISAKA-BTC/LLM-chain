@@ -77,6 +77,21 @@ class ShortObserver(unittest.TestCase):
         self.assertFalse(close_series(self.w, True))
         self.assertEqual(devnet_suites.collect(self.w.ledger, self.out)['groups']['FAIL'], ['A05'])
 
+    def test_observer_failure_preserves_all_other_rows(self):
+        from unittest.mock import patch
+        from paid_autonomous_four import close_integrated
+        self.w.series = True
+        self.w.shared_trace = None
+        with patch('devnet_short_observer.close_series', side_effect=ValueError('pair unavailable')):
+            with redirect_stdout(StringIO()) as out, self.assertRaisesRegex(ValueError, 'pair unavailable'):
+                close_integrated(self.w, True, False)
+        entry = json.loads(out.getvalue())
+        report = tb1_session.audit(Path(entry['ledger']), close=True)
+        self.assertEqual(len(report['suites']), 5)
+        self.assertEqual(sum(map(len, report['groups'].values())), 46)
+        self.assertEqual(sum(map(len, report['tb1'].values())), 6)
+        self.assertFalse(entry['passed'] or report['groups']['PASS'])
+
     def test_other_opening(self):
         self.marker['workerStart'] = 'f'*128
         with self.assertRaises(ValueError):

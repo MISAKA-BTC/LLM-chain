@@ -221,6 +221,11 @@ def audit(path, *, ready=False, close=False, complete=False):
         if "sharedTrace" in data:
             trace = data["sharedTrace"]
             require(matrix.evidence_digest(root, trace["path"]) == trace["sha256"], "changed shared trace")
+        if "marketClockObservation" in data:
+            from devnet_shared_trace import ROWS
+            _, clock = suites.check_trace(root, data, data["sharedTrace"], ROWS)
+            require(clock == data["marketClockObservation"], "changed market clock observation")
+            report["marketClockObservation"] = clock
     passed = report["allReportedPass"] and len(groups["PASS"]) == len(GROUPS)
     if passed:
         if data["schema"] == matrix.SCHEMA and "launchSha256" in data:

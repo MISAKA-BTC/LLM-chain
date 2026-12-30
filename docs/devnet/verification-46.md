@@ -32,6 +32,7 @@
 
 - 各ファイルの `kind` は `devnet-suite-v1`。担当名 `suite`、`session`、`profile`、`commit`、`binarySha256`、開始台帳の `ledgerSha256`、`genesis`、8台の `peers`、単調時計の稼働区間 `activeMs`、行ID別の `observations` を含む。総合判定で全5試験とB01各モデルの `activeMs`、市場の `marketActiveMs` の重なりを検査する。
 - 各行は従来のTB1実測receiptに `mode=live` と `signals` を加える。各測定は `source`（同じ行の `sources` にSHA256と共に載せた相対パス）、`mode`、`ok` を持つ。対象の副検査だけ `mode=regression` を許す。TB1追加6群は従来の `checks` を使う。合格の自己申告を受け付けない。未実施等は `status`、`result`、`next` を残す。
+- 終了時の `marketClockObservation` は8台が同じ選択点で返した上場情報から市場の経過時間を再計算する。`listing_status` の `openedMs + elapsedMs` はモデルごとの上場時刻を足し戻した値で、`batch_elapsed_ms` と同じ市場時計になる。120秒境界の通過数と区間の実長を別に記録する。未観測の周期、巻戻し、取込世代の変更で区切り、最長区間だけを示す。選択履歴の確定、成熟Burn、予約、発行、失効、上限照合が残るため、この観測単独でD05の合格を出さない。
 - C05の原本に起動監督の `paid-session-clock/operation.json` と `elapsed-43200.json` を含め、単調時計と壁時計、開始時のmanifest、8台と初回Finalを照合する。A05の `finals`、A13・C06の再編前後の照合、D11の履歴比較を含む形式は `scripts/drills/tests/test_devnet_suites.py` に例がある。例は合成データであり実測に使わない。
 - `paid_autonomous_four.py run` の長期会期と短時間の `selectedSeries` は監督終了時に自動集計する。別途読取検査を行う場合は `python3 -B scripts/drills/devnet_suites.py "$RUN/ledger.json" "$RUN/result.json"` で新しい結果を保存し、`python3 -B scripts/drills/tb1_session.py check "$RUN/result.json" --complete` で再照合する。これらの検査はノードを起動せず、公開操作を許可しない。原本の内容と独立監査は別途確認する。
 

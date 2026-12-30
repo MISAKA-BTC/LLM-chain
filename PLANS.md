@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+## 2026-12-30　5試験の終了処理と市場の観測
+
+通常経路の後続Job修正は `21fd5351f6`。型検査と対象回帰の[記録](docs/maintenance/t12-devnet-succession-progress.md#clock-observation)。8台の共通原本から市場の経過時間と欠落を集計し、終了後の再監査でも照合する。連続Final記録の例外時も46行と追加6群を閉じる。実機で未観測の行は合格にしない。
+
 ## 2026-12-30　初回Final後の通常予算と追従先
 
 [通常配賦と世代の照合](docs/maintenance/t12-devnet-succession-progress.md#ordered-budget)。初回の選択済みFinalを確認後、Minerが通常配賦と見積を照合し、2件目の委員会と権限を保存する。再実行・Final・受賞の各workerは同じ承認済み系列の保存先と選択枝を照合する。PANEL署名時は既存の権限ファイルを保持する。回帰と8台の無人運転を別に判定する。
