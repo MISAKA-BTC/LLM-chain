@@ -171,7 +171,7 @@ pub(super) fn preflight(root: &Path, params: &Params) -> io::Result<()> {
     };
     jobs::JobSource::read_authority(root, params, &authority)?;
     leases::LeaseSource::read_authority(root, params, &key)?;
-    jobs::planned_sources(root)?;
+    jobs::planned_sources(root, params)?;
     Ok(())
 }
 
@@ -718,6 +718,23 @@ pub(super) struct Worker {
     authority_wait: super::timing::Wait,
     new_payload_allowed: bool,
 }
+// Job and Original material can arrive together after initial Ready. Keep
+// all earlier reservations and exclude the supplier's response stock from
+// ordinary fee selection before installing the late Job source.
+fn reserve_direct_stock(
+    root: &Path,
+    params: &Params,
+    retained: &mut Vec<kaspa_consensus_core::tx::TransactionOutpoint>,
+    lease: &mut crate::palw_tb1_holder::fee_scope::Lease,
+) -> io::Result<()> {
+    let next = jobs::planned_sources(root, params)?;
+    lease.extend(next.iter().copied())?;
+    retained.extend(next);
+    retained.sort_by_key(|p| (p.transaction_id, p.index));
+    retained.dedup();
+    Ok(())
+}
+
 impl Worker {
     pub(super) fn protects_job_source(&self, point: kaspa_consensus_core::tx::TransactionOutpoint) -> bool {
         self.protected_sources.contains(&point)
@@ -732,7 +749,7 @@ impl Worker {
         if params.palw_fast_final600.is_none() {
             return Ok(None);
         }
-        let protected_sources = jobs::planned_sources(root)?;
+        let protected_sources = jobs::planned_sources(root, params)?;
         let job_inputs = crate::palw_tb1_holder::fee_scope::Lease::ordinary(params.genesis.hash, protected_sources.iter().copied())?;
         Ok(Some(Self { params: params.clone(), root: root.into(), active: None, protected_sources, job_inputs,
             last_progress: None, authority_wait: Default::default(), new_payload_allowed: false }))
@@ -794,6 +811,9 @@ impl Worker {
                     // The signed Job template may become available after
                     // initial startup. Check it before installing the worker.
                     if let Some(jobs) = active.as_ref().and_then(|a| a.jobs.as_ref()) {
+                        if self.params.is_paid_devnet() && self.params.palw_tb1_direct.is_some() {
+                            reserve_direct_stock(&self.root, &self.params, &mut self.protected_sources, &mut self.job_inputs)?;
+                        }
                         self.job_inputs.extend(jobs.protected_sources())?;
                     }
                     self.active = active;
@@ -809,6 +829,7 @@ impl Worker {
                     // cold-start verifier and reserve its inputs before intake.
                     let jobs = jobs::JobSource::open(&self.root, &self.params, &mut active.authority)?
                         .ok_or_else(|| bad("direct Job template disappeared during installation"))?;
+                    reserve_direct_stock(&self.root, &self.params, &mut self.protected_sources, &mut self.job_inputs)?;
                     self.job_inputs.extend(jobs.protected_sources())?;
                     active.jobs = Some(jobs);
                 }
@@ -968,6 +989,43 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_late_original_stock_prevents_reuse_before_job_intake() {
+        use kaspa_consensus_core::tx::TransactionOutpoint;
+        use misaka_palw_remote::tb1_exposure::minimal_producer::{Supplier, template::*};
+        let root = tempfile::tempdir().unwrap();
+        let h = Hash64::from_u64_word;
+        let params = kaspa_consensus_core::config::params::DEVNET_PARAMS;
+        let genesis = h(700_019);
+        let input = |index| TransactionOutpoint::new(h(71), index);
+        let mut held = vec![input(1)];
+        let mut lease = crate::palw_tb1_holder::fee_scope::Lease::ordinary(genesis, held.iter().copied()).unwrap();
+        let supplier = Supplier {
+            bond: input(2), lot: 1, principal: 5, maximum_total_fee: 2, max_until_exclusive: 100,
+            response_inputs: [input(3), input(4)], response_fees: [1, 1], reuse_response_change: false,
+        };
+        // Exclusion never grants a spend. Even pending, unsigned stock
+        // cannot become the ordinary payer's next fee input.
+        let plan = SignedOriginalTemplateV3 {
+            terms: OriginalTemplateTermsV3 {
+                version: 3, genesis, profile: h(2), base_authority: h(3), job_template: h(4),
+                owner: h(5), producer: h(6), supplier: h(7),
+                jobs: vec![TemplateJobV3 { ordinal: 0, prompt: vec![1], supplier }],
+                maximum_total_supplier_principal_sompi: 5, maximum_total_supplier_fees_sompi: 2,
+                maximum_total_response_fees_sompi: 2,
+            },
+            owner_signature: String::new(), producer_signature: String::new(), supplier_signature: String::new(),
+        };
+        let file = root.path().join(FILE);
+        std::fs::write(&file, serde_json::to_vec(&plan).unwrap()).unwrap();
+        reserve_direct_stock(root.path(), &params, &mut held, &mut lease).unwrap();
+        reserve_direct_stock(root.path(), &params, &mut held, &mut lease).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        reserve_direct_stock(root.path(), &params, &mut held, &mut lease).unwrap();
+        assert_eq!(held, vec![input(1), input(2), input(3), input(4)]);
+        assert!(held.iter().all(|p| lease.contains(genesis, *p)));
+    }
+
     #[test]
     fn only_the_original_historical_registration_can_request_a_channel() {
         let h = Hash64::from_u64_word;

@@ -109,6 +109,21 @@ def a05(root, data, peers):
             raise FileNotFoundError(PAIR)
         require(digest(close["selectedPairSha256"]), "missing pair digest")
         pair = read(PAIR, 128 << 10, expected=close["selectedPairSha256"])
+        if 'directService' in launch or 'directGenesis' in data:
+            from devnet_genesis_service import checked_snapshots
+            from tb1_selected_series import direct_targets
+            require(data['directGenesis']==launch['genesis'],'missing direct opening ledger')
+            scope = dict(direct_targets(launch),launchSha256=data['launchSha256'],ledgerSha256=close['ledgerSha256'],
+                         baseline=hash64(pair['workerStart']))
+            finals = checked_snapshots(read,scope,peers,read('first-selected.json'),pair)
+            clean = (close['completed'] is True and len(close['nodeExits']) == 8
+                     and len(close['workerExits']) == len(launch['workers'])
+                     and all(type(c) is int and c == 0 for c in [*close['nodeExits'],*close['workerExits'],close['readerExit']]))
+            reason = '初代の同一任期で、初回Final選択後に受理した別JobのFinalを8台で照合。'
+            result.update(status='PARTIAL',finals=finals,assignment=finals[0]['assignment'],
+                          result=reason+('' if clean else '終了記録を要確認。')+'実推論・再実行の原本、実費と無人性は別判定',
+                          next='同一会期で署名、実費、全終了記録と人手介入の有無を照合')
+            return result
         require(pair["scope"] == "two isolated paid Finals" and pair["qualification"] is False
                 and pair["launchSha256"] == data["launchSha256"] and hash64(pair["workerStart"])
                 and text(pair["selector"]), "wrong series, selector or launch")

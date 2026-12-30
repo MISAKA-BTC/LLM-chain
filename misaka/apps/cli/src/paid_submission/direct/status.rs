@@ -205,6 +205,9 @@ pub(super) async fn run(ctx: &Ctx, tip: Hash64) -> CliResult {
         rows.push(json!({"seat":i,"id":*id,"stable":status.stable,"transactionId":row.transaction,"block":row.block,
             "acceptedChild":child,"daa":row.daa,"blue":row.blue,"paidSompi":row.paid,"payer":app.mandate.payer}));
     }
+    // The original selected child authenticates historical G1. A later
+    // assignment never re-opens that cohort's signing or intake authority.
+    let handed_over = state.tb1_current_common_handover().map_err(error)?.is_some();
     let start = if let Some(start) = state.tb1_common_direct_start().map_err(error)? {
         if !all_stable
             || start.network != scope.network
@@ -214,7 +217,15 @@ pub(super) async fn run(ctx: &Ctx, tip: Hash64) -> CliResult {
         {
             return Err(error("direct start is missing its four stable selected registrations"));
         }
-        selected_start(&view, &node.params, &start)?;
+        if handed_over {
+            let current = CommonVssEpoch::from_state(state).map_err(error)?
+                .ok_or_else(|| error("missing selected successor after direct start"))?;
+            if current.epoch_number <= 1 || current.direct_initial() || current.assignment == start.assignment {
+                return Err(error("invalid direct successor"));
+            }
+        } else {
+            selected_start(&view, &node.params, &start)?;
+        }
         let debit = state
             .tb1_direct_registration(0)
             .map_err(error)?
@@ -283,11 +294,12 @@ pub(super) async fn run(ctx: &Ctx, tip: Hash64) -> CliResult {
     let result = json!({"version":1,"action":"status","signed":false,"submitted":false,"readOnly":true,
         "network":node.params.net.to_string(),"sourceCommit":commit,"manifestSha256":pin,
         "genesis":node.params.genesis.hash,"consensusParamsId":node.params.consensus_params_id(),
-        "consensusScheduleId":node.params.consensus_schedule_id(),"configuration":c.id(),"assignment":scope.assignment,
+        "consensusScheduleId":node.params.consensus_schedule_id(),"configuration":c.id(),"assignment":scope.assignment,"rulesId":c.registration_rules(),"registrationCut":anchor.parent_finality_point,
         "block":tip,"pinnedBlock":tip,"parent":view.parent,"committedParent":view.parent,"parentDaa":view.parent_daa,
         "stateRoot":view.state_root,"committedParentStateRoot":view.state_root,"capacityPolicy":c.policy,"committedRoot":view.committed_root,"daa":head.daa_score,"blue":head.blue_score,
         "virtualDaa":first.1,"coinbaseSpendMaturity":node.params.coinbase_spend_maturity(),"importEpoch":first.0,
-        "legacyRecoveryUsed":false,"registrations":rows,"start":start});
+        "legacyRecoveryUsed":false,"registrations":rows,"start":start,
+        "historicalOnly":handed_over || first.1 >= c.service_until_exclusive});
     println!("{result}");
     Ok(())
 }
@@ -333,7 +345,7 @@ mod tests {
 
     #[test]
     fn observations_need_full_build_identity_but_stability_is_a_separate_gate() {
-        let mut row = Stability { point: h(1), anchor: h(2), parent_finality_point: h(3), source_commit: None, stable: false };
+        let mut row = Stability { point: h(1), anchor: h(2), parent_finality_point: h(3), rules_id: None, source_commit: None, stable: false };
         assert!(source(&row).is_err());
         for bad in ["0".repeat(40), "a".repeat(10), "g".repeat(40)] {
             row.source_commit = Some(bad);

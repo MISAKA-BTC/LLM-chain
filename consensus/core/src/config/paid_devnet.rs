@@ -192,6 +192,11 @@ impl std::fmt::Debug for GenesisManifest {
 }
 
 impl GenesisManifest {
+    fn deferred_duty(&self) -> bool {
+        self.calendar_magic() == *b"MSKPDV03"
+            || self.direct.as_ref().is_some_and(|c| c.version == crate::palw_tb1::direct::AUTHENTICATED)
+    }
+
     fn equal_allocation(&self) -> bool {
         self.magic.starts_with(b"MSKPDW")
     }
@@ -361,7 +366,7 @@ impl GenesisManifest {
         params.palw_tb1_common_capacity = Some((predecessor, manifest.stage_policy()));
         if manifest.short_court() {
             configure_short_court(&params, &mut duty, cut)?;
-        } else if manifest.calendar_magic() == *b"MSKPDV03" {
+        } else if manifest.deferred_duty() {
             configure_deferred_award_duty(&params, &mut duty, cut)?;
         }
         let mut local = OverrideParams::from(params.clone());
@@ -563,7 +568,7 @@ impl GenesisManifest {
             "premineTxid": self.premine_txid(), "bondCount": self.registry().len(),
             "predecessorPlan": self.predecessor.id(), "capacityPolicy": self.stage_policy().id(),
             "fullDaa": self.full_daa, "recoveryDaa": self.recovery_daa,
-            "deferredAwardProfile": self.calendar_magic() == *b"MSKPDV03" || self.short_court(),
+            "deferredAwardProfile": self.deferred_duty() || self.short_court(),
             "shortCourtProfile": self.short_court(),
             "panelMaxOriginals": self.panel().max_originals
         });
@@ -572,7 +577,7 @@ impl GenesisManifest {
             map.remove("predecessorPlan");
             map.remove("recoveryDaa");
             summary["tb1DirectService"] = serde_json::json!({
-                "configuration": config.id(), "rulesId": DirectConfig::rules_id(), "openDaa": config.open_daa
+                "configuration": config.id(), "rulesId": config.registration_rules(), "openDaa": config.open_daa
             });
         }
         if self.equal_allocation() {

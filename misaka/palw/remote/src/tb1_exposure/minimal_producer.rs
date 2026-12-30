@@ -27,6 +27,19 @@ pub struct Job{pub offer:Hash64,pub prompt:Vec<u32>,pub supplier:Supplier}
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct Settings{pub version:u16,pub genesis:Hash64,pub profile:Hash64,pub model:PathBuf,
     pub owner_seed:PathBuf,pub producer_seed:PathBuf,pub supplier_seed:PathBuf,pub jobs:Vec<Job>}
+impl Settings {
+    /// The three-owner policy commits to the exact settings bytes. V2 keeps
+    /// its fixed inventory and optional extension. V3 has no preselected offer:
+    /// every execution must match a signed ordinal and a selected native Job.
+    pub fn valid_job_inventory(&self) -> bool {
+        match self.version {
+            2 => (1..=512).contains(&self.jobs.len()),
+            3 => self.jobs.is_empty() && [&self.model, &self.owner_seed, &self.producer_seed, &self.supplier_seed]
+                .iter().all(|path| !path.as_os_str().is_empty()),
+            _ => false,
+        }
+    }
+}
 #[derive(serde::Serialize,serde::Deserialize,borsh::BorshSerialize,borsh::BorshDeserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct Terms{
@@ -59,8 +72,8 @@ fn verify_policy(root:&Path,params:&Params,cfg:&Settings,raw:&[u8],daa:u64)
     let bytes=optional_file(&root.join("autonomous-minimal-original-policy-v2.json"),65536)?
         .ok_or_else(||invalid("explicit three-owner Original production authority is missing"))?;
     let auth:Authority=serde_json::from_slice(&bytes)?;let t=&auth.terms;
-    if cfg.version!=2||cfg.genesis!=params.genesis.hash||params.palw_fast_final600.is_none_or(|p|p.id()!=cfg.profile)
-        ||cfg.jobs.is_empty()||cfg.jobs.len()>512||cfg.jobs.iter().enumerate().any(|(i,j)|j.offer==Hash64::default()
+    if !cfg.valid_job_inventory()||cfg.genesis!=params.genesis.hash||params.palw_fast_final600.is_none_or(|p|p.id()!=cfg.profile)
+        ||cfg.jobs.iter().enumerate().any(|(i,j)|j.offer==Hash64::default()
             ||j.prompt.len()>1<<20||cfg.jobs[..i].iter().any(|x|x.offer==j.offer))
         ||t.version!=2||t.genesis!=cfg.genesis||t.profile!=cfg.profile||t.params!=params.consensus_params_id()
         ||t.schedule!=params.consensus_schedule_id()||t.configuration!=hash(raw)||t.maximum_jobs==0||t.maximum_jobs>512

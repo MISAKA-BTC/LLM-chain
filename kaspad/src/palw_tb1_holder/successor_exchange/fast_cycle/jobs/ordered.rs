@@ -26,6 +26,25 @@ impl Order {
         Ok(())
     }
 
+    // The order is installed before the template so no restart can
+    // accidentally mount a parallel source. Staging is evidence for the
+    // read-only preflight only, and only before a Job has ever been bound.
+    pub(super) fn unpublished(root: &Path) -> io::Result<Option<SignedTemplate>> {
+        if bounded_packet(&root.join(FILE), 1024)?.is_none() {
+            return Ok(None);
+        }
+        if bounded_packet(&root.join(MARKER), 64)?.is_some() {
+            return Err(bad("ordered Job lost its bound template"));
+        }
+        let stage = root.join("direct-resident");
+        if !stage.symlink_metadata()?.is_dir() {
+            return Err(bad("invalid direct Job staging directory"));
+        }
+        let raw = bounded_packet(&stage.join("job-template.signed"), MAX_TEMPLATE_BYTES)?
+            .ok_or_else(|| bad("ordered Job lacks its signed source"))?;
+        Ok(Some(borsh::from_slice(&raw)?))
+    }
+
     pub(super) fn read(root: &Path, genesis: Hash64, template: Hash64, eligible: bool) -> io::Result<Option<Self>> {
         let order = bounded_packet(&root.join(FILE), 1024)?.map(|bytes| serde_json::from_slice::<Self>(&bytes)).transpose()?;
         if order.as_ref().is_some_and(|o| !eligible || o.version != 1 || o.genesis != genesis || o.template != template) {
@@ -213,6 +232,25 @@ mod tests {
         config(dir.path(), true);
         assert!(preflight().is_err());
         assert!(!dir.path().join(MARKER).exists());
+    }
+
+    #[test]
+    fn interrupted_direct_order_only_exposes_unbound_staging_to_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let stage = root.join("direct-resident");
+        fs::create_dir(&stage).unwrap();
+        let path = stage.join("job-template.signed");
+        let staged = SignedTemplate { body: vec![0], keys: [[0; 2592]; 3], signatures: [[0; 4627]; 3] };
+        assert!(Order::unpublished(root).unwrap().is_none());
+        config(root, true);
+        assert!(Order::unpublished(root).is_err());
+        fs::write(&path, borsh::to_vec(&staged).unwrap()).unwrap();
+        assert!(Order::unpublished(root).unwrap().unwrap().minimal().is_err());
+        assert!(read_template(root).unwrap().is_none());
+        let order = Order::read(root, h(1), h(2), true).unwrap();
+        Order::bind(root, h(2), order.as_ref()).unwrap();
+        assert!(Order::unpublished(root).is_err());
     }
 
     #[test]

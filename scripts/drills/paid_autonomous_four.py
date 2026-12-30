@@ -490,6 +490,45 @@ def prepare_isolated_job(manifest, plan, *, authority_inspections, preparation_d
     return prepared
 
 
+def _resident_imports():
+    # Running this script directly only places scripts/drills on sys.path.
+    # Resolve the adjacent operations package from the same checkout.
+    import sys
+    ops = Path(__file__).resolve().parents[1] / 'ops'
+    if str(ops) not in sys.path:
+        sys.path.insert(0, str(ops))
+    import testnet12_tb1_edge_worker as package
+    require(Path(package.__file__).resolve().parent == ops / 'testnet12_tb1_edge_worker',
+            'resident worker package is outside the pinned checkout')
+
+
+def resident_pair_inventory(manifest, service, resident):
+    """Short W10 only. The pinned native workers own both Jobs and their single award lane."""
+    from testnet12_tb1_edge_worker.job_plan import SMOL
+    model = hash64(resident['model'])
+    decision = hash64(resident['decision'])
+    inventory = service['pin']
+    require(manifest['workers'] == [] and manifest['clock'] == {'mode':'wall'}
+            and manifest['sourceProducer'] == 0 and manifest['firstPaidFinal']['selectedSeries'] is True
+            and not {'longRunLimits','fleetRegistry'}.intersection(manifest)
+            and 'continuationSha256' not in resident, 'W10 short run needs only resident workers')
+    require(model == SMOL == service['firstModel'] and set(service['models']) == {model}
+            and decision == service['models'][model]['decision']
+            and inventory['modelJobCounts'] == {model:2} and inventory['modelDecisions'] == {model:decision},
+            'different resident paid pair')
+    source = inventory['awardSource']
+    purposes = resident['publication']['publisher']['purposes']
+    awards = [v['award'] for v in purposes if isinstance(v,dict)]
+    limit = unsigned(source['sessionMaxRequests'])
+    require(unsigned(source['node']) == 0 and (source['peer'] is None or
+            (type(source['peer']) is str and bool(source['peer'].strip())))
+            and 0 < limit <= 3 and len(awards) == 1 and unsigned(awards[0]['session_max_requests']) == limit
+            and len(source['maxRequests']) == 2 and all(0 < unsigned(awards[0]['max_requests']) <= unsigned(n) <= limit
+                                                        for n in source['maxRequests']),
+            'resident award publication differs from the two approved requests')
+    return dict(modelJobCounts={model:2}, modelDecisions={model:decision}, awardSource=source)
+
+
 def _prepare(manifest, authority_inspections, preparation_deadline, inspection_workers, *, single, parent=False):
     require(type(inspection_workers) is int and inspection_workers in (1, 2)
             and (inspection_workers == 1 or preparation_deadline is not None),
@@ -547,8 +586,20 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
     require(pin.get('falconTrial') == falcon_metadata, 'native Falcon metadata differs')
     check_role_release_metadata(pin, role_metadata)
     check_generation_metadata(pin, generation_metadata)
+    publisher_env = {}
     if direct is not None:
         direct.check_native(pin)
+        _resident_imports()
+        from testnet12_tb1_edge_worker import direct_holder
+        direct_holder.validate(Path(wire).parent, manifest, topology, pin)
+        if 'directRegistration' in pin:
+            from testnet12_tb1_edge_worker.direct_preflight import require_supply
+            require_supply(pin,direct.service)
+            from testnet12_tb1_edge_worker import direct_launch, direct_publication
+            root = Path(wire).parent
+            resident = direct_launch._json(root,dict(path=str(root/'direct-resident-plan.json'),
+                sha256=manifest['directService']['residentSha256']),32<<20)
+            publisher_env = direct_publication.environment(root,resident)
     for key in ('network', 'manifestSha256', 'genesis', 'consensusParamsId', 'consensusScheduleId'):
         expected = network if key == 'network' else manifest[key]
         require(pin[key] == expected, f'node inspection differs for {key}')
@@ -557,7 +608,7 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
             and build['privateIntegrationConfig'] is True, 'unexpected node build')
     clock = manifest['clock']
     env = os.environ.copy()
-    for key in ('MISAKA_MOE3_SOURCE_REQUEST', 'MISAKA_T12_MOE3_SOURCE_REQUEST', 'MISAKA_PAID_DEVNET_CLOCK',
+    for key in ('MISAKA_HEARTBEAT_PALW_PACKET', 'MISAKA_PRIVATE_SOURCE_ONLY', 'MISAKA_MOE3_SOURCE_REQUEST', 'MISAKA_T12_MOE3_SOURCE_REQUEST', 'MISAKA_PAID_DEVNET_CLOCK',
                 'MISAKA_PAID_DEVNET_CLOCK_FROM_MS', 'KASPA_TEST_CLOCK_ISOLATED', 'MISAKA_PRIVATE_HEARTBEAT_PERMIT',
                 'MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR', 'MISAKA_HEARTBEAT_MAD2_PACKET', 'MISAKA_T12_HEARTBEAT_MAD2_PACKET',
                 'MISAKA_PRIVATE_MOE3_SOURCE_REQUEST', 'MISAKA_PRIVATE_MOE3_LAUNCH_DIR', 'MISAKA_PRIVATE_MOE3_SIGNED_AWARD',
@@ -606,6 +657,7 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
             if fee is not None:
                 pin['producerFeeInspection'] = dict(producer=index, tip=fee[0], entry=fee[1])
             local_env['MISAKA_MOE3_SOURCE_REQUEST'] = str(directory)
+            local_env.update(publisher_env)
         specs.append(([exe, *argv], local_env, store))
     cli = checked_file(manifest['workerBinary'])
     version = _preflight_output([cli, '--version'], 30, preparation_deadline, text=True).split()
@@ -615,6 +667,18 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
             and all(flag in help_text for flag in gc2_client[::3])
             and (not falcon_args or FALCON_FLAG in help_text) and (not generation_args or GENERATION_FLAG in help_text),
             'worker lacks the pinned paid-devnet profile options')
+    review = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[observers[0]]['ports']['borsh']}",
+              '--paid-devnet-profile', *profile[1:], *gc2_client, *falcon_args, *role_args, *generation_args, 'mining', 'review-continuous-awards', '--peers',
+              *(f"127.0.0.1:{nodes[index]['ports']['borsh']}" for index in observers[1:])]
+    if direct is not None and 'directRegistration' in pin and not long_run:
+        from testnet12_tb1_edge_worker import direct_resident
+        require(not single and ordered and len(nodes) == 8 and pin['directRegistration']['version'] == 2
+                and authority_inspections is None, 'expected the W10 resident two-Job supervisor')
+        inventory = resident_pair_inventory(manifest, direct.service, resident)
+        direct_resident.verify_inputs(root, manifest['directService']['residentSha256'])
+        pin.update(inventory, observationNodes=observers, chainClockMode=clock['mode'], residentPair=True)
+        _remaining(preparation_deadline)
+        return pin, nodes, specs, [], set(), review
     workers = []
     award_jobs = {}
     award_sources = []
@@ -823,9 +887,6 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
                         signingAuthorized=False, launchAuthorized=False, qualification=False)
     else:
         require(independent_worker_funding(grants, reserved), 'authorized workers have conflicting carrier funding inputs')
-    review = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[observers[0]]['ports']['borsh']}",
-              '--paid-devnet-profile', *profile[1:], *gc2_client, *falcon_args, *role_args, *generation_args, 'mining', 'review-continuous-awards', '--peers',
-              *(f"127.0.0.1:{nodes[index]['ports']['borsh']}" for index in observers[1:])]
     pin['awardJobs'] = {str(i): dict(slot=job[1], model=models[job]) for i, job in award_jobs.items()}
     if decisions:
         require(all(models.values()), 'cannot mix identified and unidentified award jobs')
@@ -1430,6 +1491,10 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             if long_clock or selected_series:
                 from devnet_shared_trace import Trace
                 trace = Trace(first_final, pin, nodes)
+                if long_clock:
+                    # Sample the selected opening concurrently with worker
+                    # startup. Never borrow the earlier preparation snapshot.
+                    trace.tick()
         for index, command in enumerate(workers):
             if long_clock:
                 first_final.tick()
@@ -1626,6 +1691,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             delay_seconds = .05 if restart is not None and restart.record is None else 1
             if long_clock:
                 delay_seconds = min(delay_seconds, max(0, long_clock.until - time.monotonic()))
+                if trace is not None:
+                    delay_seconds = trace.delay(delay_seconds)
             time.sleep(delay_seconds)
     except BaseException as exc:
         # Snapshot before sending termination signals. A cleanup SIGTERM
@@ -1764,6 +1831,8 @@ if __name__ == '__main__':
         args.fresh_awards = bool(args.award_report)
     pin, nodes, specs, workers, award_workers, review = prepare(
         manifest, preparation_deadline=first_final.prepare_until if first_final else None)
+    if pin.get('residentPair') and (args.inference_timing or args.award_report):
+        parser.error('resident pairs use selected observations, not external worker reports')
     if args.mode == 'inspect':
         print(json.dumps(pin, indent=2))
     else:

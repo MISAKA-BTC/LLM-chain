@@ -22,6 +22,9 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use sha3::{Digest, Sha3_512};
 use std::io;
 
+mod registration;
+pub use registration::{AUTHENTICATED, REGISTRATION_BLUE, REGISTRATION_DAA, REGISTRATION_EDGES};
+
 pub const REGISTER: &[u8; 8] = b"TB1G1R01";
 pub const START: &[u8; 8] = b"TB1G1S01";
 pub const GENESIS: &[u8; 8] = b"TB1G1C01";
@@ -95,7 +98,7 @@ impl Config {
         digest(b"MISAKA/TB1/direct/rules/v1", &(GENESIS, REGISTER, START, 1u16))
     }
     pub fn id(&self) -> Hash64 {
-        digest(b"MISAKA/TB1/direct/genesis/v1", &(Self::rules_id(), self))
+        digest(b"MISAKA/TB1/direct/genesis/v1", &(self.registration_rules(), self))
     }
     pub fn commitment(&self) -> Vec<u8> {
         [GENESIS.as_slice(), self.id().as_byte_slice()].concat()
@@ -103,7 +106,7 @@ impl Config {
     pub fn validate(&self) -> io::Result<()> {
         let zero = Hash64::default();
         check(
-            self.version == 1
+            matches!(self.version, 1 | AUTHENTICATED)
                 && self.generation == 1
                 && self.fault_bound <= 1
                 && self.policy != zero

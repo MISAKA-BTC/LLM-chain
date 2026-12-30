@@ -49,9 +49,11 @@ def snapshot(cli, native, tip):
     def observe(i):
         row = cli(i,'mining','tb1-direct','--pinned-block',tip,'--action','status')
         require(row['action'] == 'status' and row['readOnly'] is True and row['signed'] is False
+                and row['historicalOnly'] is False
                 and row['submitted'] is False and row['block'] == row['pinnedBlock'] == tip
                 and row['stateRoot'] == row['committedParentStateRoot']
                 and row['parent'] == row['committedParent'] and hash64(row['committedRoot'])
+                and row['rulesId'] == native['tb1DirectService']['rulesId'] and hash64(row['registrationCut'])
                 and hash64(row['capacityPolicy']) == native['capacityPolicy']
                 and row['configuration'] == native['tb1DirectService']['configuration']
                 and unsigned(row['coinbaseSpendMaturity']) == unsigned(native['coinbaseSpendMaturity'])
@@ -149,7 +151,7 @@ class LocalCli:
             if args[-2:] == ('--action','status') and any(reason in proc.stderr for reason in (
                     b'awaiting the selected child of a pending direct control',
                     b'waiting for immediate selected acceptance of direct TB1 transaction',
-                    b'direct status tip or acceptance read changed',
+                    b'direct status tip or acceptance read changed', b'resident observation selected point or import epoch advanced',
                     b'selected tip, virtual DAA or import session changed',b'recovery review tip changed')):
                 raise Pending('uncommitted or moving direct selection')
             raise RuntimeError(f'W10 CLI {args[:2]} exited {proc.returncode}')
@@ -281,12 +283,14 @@ class Fleet:
             if not path.exists():
                 retained(path,canonical(dict(**self.binding,observations=dict(zip(peers,rows,strict=True)))))
             retained(self.directory/'start.json',canonical(dict(**self.binding,
+                peerIds=dict(zip(self.plan['peers'],peers,strict=True)),
                 peers=dict(zip(self.plan['peers'],records,strict=True)))))
             require(view['daa'] < self.fixed['serviceUntilDaa'], 'first service already expired')
             result = direct_resident.drive(self.network,self.native,view,self.auth['residentSha256'],cli,check)
             check()
-            require(result['kind'] in ('await-lease','await-ready','resident-ready'), 'unexpected resident preparation status')
+            require(result['kind'] in ('await-lease','await-operators','await-ready','resident-ready'), 'unexpected resident preparation status')
             if result['kind'] == 'resident-ready':
+                retained(self.directory/'resident.json',canonical(dict(**self.binding,resident=result)))
                 return True
         self.last = peers,tip
         return False

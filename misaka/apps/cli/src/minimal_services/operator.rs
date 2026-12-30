@@ -32,6 +32,36 @@ async fn preflight(node:&NodeView,tip:Hash64,bytes:&[u8],body:&MinimalOperatorRe
     }
     Ok((d,bond_key))
 }
+// Only the pinned direct Devnet enrollment can reference the raw
+// Genesis operator and owner files. Other callers retain KeySource.
+fn enrollment_key(path: &Path, direct: bool) -> Result<ValidatorKey, CliError> {
+    if direct {
+        misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(path)
+            .map(ValidatorKey::from_seed)
+            .map_err(fail)
+    } else {
+        key(path)
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn enrollment_key_reads_the_original_private_seed_and_hex() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owner.seed");
+    let seed = [0x91u8; 32];
+    let mut file = create_output(&path).unwrap();
+    file.write_all(&seed).unwrap();
+    drop(file);
+    let expected = ValidatorKey::from_seed(seed);
+    assert_eq!(enrollment_key(&path, true).unwrap().public_key(), expected.public_key());
+    assert!(enrollment_key(&path, false).is_err());
+    std::fs::write(&path, faster_hex::hex_string(&seed)).unwrap();
+    assert_eq!(enrollment_key(&path, true).unwrap().public_key(), expected.public_key());
+    std::fs::write(&path, [0x91u8; 33]).unwrap();
+    assert!(enrollment_key(&path, true).is_err());
+}
+
 pub(crate) async fn run(ctx:&Ctx,a:OperatorArgs)->CliResult{
     let bytes=crate::natural_target::read_bounded(&a.registration,operator::MAX_PAYLOAD_BYTES)?;
     let body:MinimalOperatorRegistrationV1=decode(&bytes)?;
@@ -46,9 +76,11 @@ pub(crate) async fn run(ctx:&Ctx,a:OperatorArgs)->CliResult{
     ).await?;
     #[cfg(not(unix))]
     let mut output=create_output(&a.out)?;
-    let operator_key=key(&a.operator_key_file)?;
-    let bond_key=key(&a.bond_key_file)?;
-    let payer=key(&a.payer_key_file)?;
+    let direct = nv.params.is_paid_devnet() && nv.params.palw_tb1_direct.as_deref().is_some_and(|c|
+        c.version == kaspa_consensus_core::palw_tb1::direct::AUTHENTICATED);
+    let operator_key=enrollment_key(&a.operator_key_file,direct)?;
+    let bond_key=enrollment_key(&a.bond_key_file,direct)?;
+    let payer=enrollment_key(&a.payer_key_file,direct)?;
     if operator_key.public_key()!=body.operator_pubkey||bond_key.public_key()!=bond_public{
         return Err(fail("explicit operator or Bond key does not match native ownership"))
     }

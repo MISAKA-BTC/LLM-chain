@@ -234,6 +234,50 @@ mod tests {
     }
 
     #[test]
+    fn original_template_only_config_never_grants_an_unlisted_or_unsigned_job() {
+        struct NoLedger;
+        impl ConsensusApi for NoLedger {}
+        let h = Hash64::from_u64_word;
+        let root = tempfile::tempdir().unwrap();
+        let params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+        let mut cfg = Settings {
+            version: 3, genesis: h(1), profile: h(2), model: "model".into(),
+            owner_seed: "owner".into(), producer_seed: "producer".into(), supplier_seed: "supplier".into(), jobs: Vec::new(),
+        };
+        assert!(cfg.valid_job_inventory());
+        let bytes = serde_json::to_vec(&cfg).unwrap();
+        cfg.version = 2;
+        assert!(!cfg.valid_job_inventory());
+        cfg.jobs.push(fixed_job(6, 20));
+        assert!(cfg.valid_job_inventory());
+        assert_ne!(hash(&serde_json::to_vec(&cfg).unwrap()), hash(&bytes));
+        cfg.version = 3;
+        assert!(!cfg.valid_job_inventory());
+        let restored: Settings = serde_json::from_slice(&bytes).unwrap();
+        assert!(restored.valid_job_inventory() && restored.jobs.is_empty());
+        let keys = std::array::from_fn(|i| ml_dsa_87::generate_key_pair([70+i as u8;32]));
+        let (mut grant, _) = signed();
+        let mut terms = super::super::tests::terms();
+        [terms.owner, terms.producer, terms.supplier] = [grant.terms.owner, grant.terms.producer, grant.terms.supplier];
+        let poll = |base: &Terms| selected(&NoLedger, &params, h(5), 1, h(6), root.path(), &restored, base, h(3), &keys);
+        assert!(poll(&terms).unwrap().is_none());
+        let path = root.path().join(FILE);
+        std::fs::write(&path, serde_json::to_vec(&grant).unwrap()).unwrap();
+        terms.maximum_jobs = 1;
+        assert!(poll(&terms).err().unwrap().to_string().contains("total job allowance"));
+        terms.maximum_jobs = 2;
+        // Even a correct three-party template has no authority without
+        // the signed native Job template and the selected ledger.
+        assert!(poll(&terms).is_err());
+        grant.supplier_signature.clear();
+        std::fs::write(&path, serde_json::to_vec(&grant).unwrap()).unwrap();
+        assert!(poll(&terms).is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert!(poll(&terms).unwrap().is_none());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn conflicting_fixed_jobs_do_not_consume_the_next_jobs_response_stock() {
         let root = tempfile::tempdir().unwrap();
         let h = Hash64::from_u64_word;

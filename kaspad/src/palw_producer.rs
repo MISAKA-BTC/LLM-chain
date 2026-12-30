@@ -43,6 +43,7 @@
 #[path = "palw_producer/private_source.rs"]
 mod private_source;
 pub(crate) mod generation;
+pub(crate) mod identity;
 #[path = "palw_producer/local_publish.rs"]
 pub(crate) mod local_publish;
 #[path = "palw_producer/source_request.rs"]
@@ -1438,7 +1439,7 @@ impl PalwProducerService {
         // The first startup refusal, kept for `getPalwNodeStatus` (ADR-0122 §6.5) beside the line
         // that logs it.
         let mut refusal: Option<String> = None;
-        let (keypair, key_seed) = match kaspa_pq_validator_core::load_validator_seed(&config.key_path) {
+        let (keypair, key_seed) = match crate::palw_producer::identity::load_seed(&config.key_path, Some(&config.bond), &consensus_config.params) {
             Ok(seed) => (Some(Box::new(libcrux_ml_dsa::ml_dsa_87::generate_key_pair(seed))), Some(seed)),
             Err(err) => {
                 warn!("[{PALW_PRODUCER}] {err} — production disabled");

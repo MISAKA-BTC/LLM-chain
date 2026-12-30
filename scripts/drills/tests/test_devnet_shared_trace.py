@@ -1,4 +1,5 @@
 """Synthetic read-only RPC sampling and post-stop accounting."""
+from concurrent.futures import Future
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -120,6 +121,80 @@ class Shared(unittest.TestCase):
             trace.read_local(0, dict(self.pin, genesis=h(88)), h(8), None)
         with self.assertRaises(ValueError):
             trace.Trace(self.w, dict(self.pin, chainClockMode='accelerated'), self.nodes)
+
+    def long_trace(self, key):
+        self.w.output = self.f.root/key
+        self.w.stop = 43_210
+        self.w.stopped_ns = self.w.stop*trace.NS+500
+        self.w.clock = SimpleNamespace(long=True, seconds=43_200, until=self.w.stop,
+            operation=dict(monotonicNs=10*trace.NS, wallNs=100*trace.NS), wall_stop=43_300*trace.NS)
+        return trace.Trace(self.w, self.pin, self.nodes)
+
+    def measured(self, job, at, market, *, wall_delta=0, late_delta=0):
+        # All clocks below are fixed observations from a synthetic record.
+        # The last peer can finish later than the other seven.
+        job.started = (10+at)*trace.NS-1 if at else 10*trace.NS
+        job.wall_started = (100+at)*trace.NS-1 if at else 100*trace.NS
+        job.endpoint = 'closing' if at == 43200 else 'opening' if not at else None
+        for i in range(8):
+            peer = dict(peer=str(i), genesis=h(2), importEpoch=1)
+            result = dict(tip=h(at+1), listing=dict(model=h(8),openedMs=0,elapsedMs=market))
+            task = Future()
+            task.set_result(((peer,result), (10+at)*trace.NS+(late_delta if i == 7 else 0),
+                             (100+at)*trace.NS+(wall_delta if i == 7 else 0)))
+            job.batch.append(task)
+
+    def test_elapsed_boundary_drains_validated_pre_stop_results_and_no_new_period(self):
+        for final_ms, expected in [(43_200_000,360), (43_199_999,359)]:
+            job = self.long_trace(f'window-{expected}')
+            for sec in range(0,43_200,30):
+                self.measured(job,sec,sec*1000)
+                job._collect()
+            self.measured(job,43_200,final_ms)
+            # No further tick after the supervisor observes the 12h cap.
+            result = job.close()
+            report = devnet_suites.collect(self.f.path,self.f.root/f'out-{expected}.json',trace=result)
+            observation = report['marketClockObservation']
+            self.assertEqual(observation['longest']['fullPeriods'], expected)
+            self.assertEqual(observation['longest']['durationMs'], final_ms)
+            self.assertFalse(observation['qualification'])
+            self.assertIn('D05', report['groups']['PARTIAL'])
+            self.assertNotIn('C05', report['groups']['PARTIAL'])
+            self.assertFalse(report['groups']['PASS'])
+
+    def test_late_wall_steady_cancelled_or_after_shutdown_are_discarded(self):
+        for key, kwargs in [('wall',dict(wall_delta=1)), ('steady',dict(late_delta=1)),
+                            ('cancelled',{}), ('early-stop',{})]:
+            job = self.long_trace(key)
+            self.measured(job,43_200,43_200_000,**kwargs)
+            if key == 'cancelled':
+                job.batch[0] = Future()
+                job.batch[0].cancel()
+            elif key == 'early-stop':
+                self.w.stopped_ns = job.window[0]-1
+            self.assertEqual(job.close()['counts']['D05'],0)
+            self.assertTrue(json.loads(job.path.read_bytes().splitlines()[-1])['discardedBatch'])
+
+    def test_opening_and_closing_reads_skip_optional_work_and_do_not_start_after_limit(self):
+        job = self.long_trace('bounded')
+        try:
+            for elapsed in (0,43_199.75):
+                with patch.object(trace.time,'monotonic_ns',return_value=int((elapsed+10)*trace.NS)), \
+                     patch.object(trace.time,'time_ns',return_value=int((elapsed+100)*trace.NS)):
+                    job.tick()
+                    for task in job.batch:
+                        task.result(timeout=3)
+                    self.assertEqual(job.endpoint,'opening' if not elapsed else 'closing')
+                    if elapsed:
+                        self.assertLess(job.delay(1),.25)
+            with patch.object(trace.time,'monotonic_ns',return_value=job.window[0]), \
+                 patch.object(trace.time,'time_ns',return_value=job.window[1]):
+                job.tick()
+                self.assertFalse(job.batch)
+        finally:
+            result = job.close()
+        self.assertEqual(result['counts']['D05'],2)
+        self.assertEqual(result['counts']['A09'],0)
 
     def test_no_partial_from_unread_or_foreign_trace(self):
         job = trace.Trace(self.w, self.pin, self.nodes)

@@ -141,3 +141,70 @@ fn direct_seven_proofs_cannot_be_replayed_as_another_seat_or_an_ordinary_intent(
     assert!(verify_registration_payload(&a, public(0), &raw).is_err());
     assert!(framed(&start_payload(assignment, [h(1), h(2), h(3), h(4)])));
 }
+
+#[test]
+fn direct_registration_requires_real_selected_history_and_matching_rules() {
+    use crate::{
+        api::ConsensusApi,
+        block::Block,
+        config::genesis::PALW_T12_GENESIS,
+        errors::consensus::{ConsensusError, ConsensusResult},
+        header::Header,
+    };
+    use std::sync::Arc;
+    struct History(Vec<(Arc<Header>, Hash64)>);
+    impl ConsensusApi for History {
+        fn get_header(&self, id: Hash64) -> ConsensusResult<Arc<Header>> {
+            self.0.iter().find(|(head, _)| head.hash == id).map(|(head, _)| head.clone()).ok_or(ConsensusError::MissingData(id))
+        }
+        fn get_selected_parent_hash(&self, id: Hash64) -> ConsensusResult<Hash64> {
+            self.0.iter().find(|(head, _)| head.hash == id).map(|(_, p)| *p).ok_or(ConsensusError::MissingData(id))
+        }
+        fn is_chain_ancestor_of(&self, ancestor: Hash64, mut block: Hash64) -> ConsensusResult<bool> {
+            while block != ancestor && block != Hash64::default() {
+                block = self.get_selected_parent_hash(block)?;
+            }
+            Ok(block == ancestor)
+        }
+    }
+    let base = Block::from(&PALW_T12_GENESIS);
+    let mut history = History(vec![]);
+    let mut extend = |parent, blue, daa| {
+        let mut head = (*base.header).clone();
+        head.blue_score = blue;
+        head.daa_score = daa;
+        head.parents_by_level = if parent == Hash64::default() { vec![] } else { vec![vec![parent]] }.try_into().unwrap();
+        head.finalize();
+        let id = head.hash;
+        history.0.push((Arc::new(head), parent));
+        id
+    };
+    let origin = extend(Hash64::default(), 4, 4);
+    let one = extend(origin, 5, 4);
+    let two = extend(one, 6, 4);
+    let jumped = extend(one, 18, 6);
+    let stalled = extend(two, 7, 4);
+    let three = extend(two, 7, 5);
+    let four = extend(three, 8, 5);
+    let other = extend(origin, 6, 4);
+    let mut c = config();
+    let legacy = c.id();
+    assert!(c.registration_cut(&history, three, origin).is_err());
+    c.version = AUTHENTICATED;
+    c.validate().unwrap();
+    assert_ne!(c.id(), legacy);
+    assert_eq!(
+        c.registration_rules().to_string(),
+        "4ee44936fef167aa3b19b154aca72c147f84bece302bfc69b0b6ffac6fbbd5f0121fea3f5a7e42894e4888feaf2cdd66aca8ecfe7a63b93e5007842cdf69bca2"
+    );
+    assert!(!c.registration_cut(&history, jumped, origin).unwrap().1);
+    assert!(!c.registration_cut(&history, stalled, origin).unwrap().1);
+    assert_eq!(c.registration_cut(&history, three, origin).unwrap(), (origin, true));
+    assert_eq!(c.registration_cut(&history, four, origin).unwrap(), (one, true));
+    assert!(!c.registration_cut(&history, four, other).unwrap().1);
+    assert!(c.registration_cut(&history, four, h(500)).is_err());
+    history.0[6].1 = other;
+    assert!(c.registration_cut(&history, four, origin).is_err());
+    c.version = 3;
+    assert!(c.validate().is_err());
+}

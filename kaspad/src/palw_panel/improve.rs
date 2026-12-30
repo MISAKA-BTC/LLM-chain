@@ -685,7 +685,7 @@ impl PalwPanelService {
         };
         let claim = palw_eval_claim_v1(work, held, &claim_facts)?;
         let claim_id = claim.claim_id();
-        let seed = kaspa_pq_validator_core::load_validator_seed(&self.config.key_path)?;
+        let seed = crate::palw_producer::identity::load_seed(&self.config.key_path, Some(&self.config.bond), &self.consensus_config.params)?;
         let key = kaspa_pq_validator_core::ValidatorKey::from_seed(seed);
         let build = |fee: u64| {
             key.build_fp_eval_commitment_tx(

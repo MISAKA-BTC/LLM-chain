@@ -267,7 +267,10 @@ fn registration(journal: &Journal, app: &Application, owner: &[u8; 2592], keys: 
 struct Stability {
     point: Hash64,
     anchor: Hash64,
+    #[serde(alias = "selectedCut")]
     parent_finality_point: Hash64,
+    #[serde(default)]
+    rules_id: Option<Hash64>,
     #[serde(default)]
     source_commit: Option<String>,
     stable: bool,
@@ -276,17 +279,19 @@ struct Stability {
 impl Stability {
     fn require(&self, tip: Hash64, block: Hash64) -> CliResult {
         if self.point != tip || self.anchor != block || self.parent_finality_point == Hash64::default() || !self.stable {
-            return Err(error("registration has not reached native finality at this parent"));
+            return Err(error("registration has not reached the committed stability condition"));
         }
         Ok(())
     }
 }
 
 async fn observe_stability(node: &NodeView, tip: Hash64, block: Hash64) -> Result<Stability, CliError> {
+    let config = direct::Config::selected(&node.params).map_err(error)?;
+    let rules = (config.version == direct::AUTHENTICATED).then(|| config.registration_rules());
     let result = node
         .client
         .get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
-            view: "tb1-recovery-anchor".into(),
+            view: if rules.is_some() { "tb1-direct-registration" } else { "tb1-recovery-anchor" }.into(),
             key: format!("{tip}/{block}"),
         })
         .await
@@ -295,7 +300,7 @@ async fn observe_stability(node: &NodeView, tip: Hash64, block: Hash64) -> Resul
         return Err(error("native registration stability unavailable"));
     }
     let status = serde_json::from_str::<Stability>(&result.view_json).map_err(error)?;
-    if status.point != tip || status.anchor != block || status.parent_finality_point == Hash64::default() {
+    if status.rules_id != rules || status.point != tip || status.anchor != block || status.parent_finality_point == Hash64::default() {
         return Err(error("different selected finality observation"));
     }
     Ok(status)
@@ -653,7 +658,7 @@ mod tests {
     #[test]
     fn old_genesis_and_stale_or_unstable_anchors_are_not_start_authority() {
         assert!(Scope::new(&kaspa_consensus_core::config::params::palw_t12_shipped_params()).is_err());
-        let mut status = Stability { point: h(1), anchor: h(2), parent_finality_point: h(3), source_commit: None, stable: true };
+        let mut status = Stability { point: h(1), anchor: h(2), parent_finality_point: h(3), rules_id: None, source_commit: None, stable: true };
         status.require(h(1), h(2)).unwrap();
         assert!(status.require(h(2), h(2)).is_err());
         assert!(status.require(h(1), h(1)).is_err());

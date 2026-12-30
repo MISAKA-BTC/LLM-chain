@@ -15,6 +15,8 @@ from tb1_session import unique
 
 def targets(plan, *, fresh=False, planning=False):
     from paid_autonomous_four import eligible_after, job_directory, job_selector, checked_file, series_selectors
+    if 'directService' in plan:
+        return direct_targets(plan)
     spec = plan['firstPaidFinal']
     require(spec.get('selectedSeries') is True and set(spec) == {
         'selectedSeries', 'reader', 'preparationSeconds', 'sessionSeconds', 'dedicatedEstimateSompi'}
@@ -231,7 +233,208 @@ def verify_fleets(reports, fleets, expected_peers=None):
     return sorted(previous)
 
 
-def run(launch, digest, root, deadline, inputs_digest, baseline):
+def latency_reader():
+    directory = str(Path(__file__).resolve().parents[1]/'ops')
+    if directory not in sys.path:
+        sys.path.append(directory)
+    import t13_resident_latency
+    return t13_resident_latency
+
+
+def direct_targets(plan):
+    from paid_direct_profile import direct_profile, _pinned
+    from tb1_paid_limits import durations
+    from paid_model_admission_fleet import BASE
+    topology = pinned_json(plan['topology'])
+    profile = direct_profile(plan,topology)
+    require(profile and plan['clock'] == {'mode':'wall'} and plan['firstPaidFinal']['selectedSeries'] is True,
+            'expected a pinned W10 market release')
+    durations(plan)
+    root = Path(profile.profile[1]).parent
+    auth = plan['directService']
+    config = json.loads(_pinned(root,dict(path=str(root/'direct-resident-plan.json'),
+                                         sha256=auth['residentSha256']),32<<20),object_pairs_hook=unique)
+    service = profile.service
+    model = hash64(config['model'])
+    require(model == service['firstModel'] != BASE and config['decision'] == service['models'][model]['decision']
+            and 2 <= len(config['job']['original_fee_inputs']) == len(config['job']['review_fee_inputs'])
+            and len(service['peers']) == len(set(service['peers'])) == 8,
+            'incomplete resident first-pair approval')
+    extension = config.get('continuationSha256')
+    if 'continuationSha256' in config:
+        import re
+        require('longRunLimits' in plan and isinstance(extension,str)
+                and re.fullmatch('[0-9a-f]{64}',extension) and int(extension,16),
+                'unapproved resident continuation')
+    # The launch already pins both plans. A digest of the launch inside its own service plan is circular.
+    return dict(genesis=plan['genesis'],model=model,decision=hash64(config['decision']),profile=hash64(config['profile']),
+                slots=len(config['job']['original_fee_inputs']),peers=service['peers'],residentSha256=auth['residentSha256'],
+                otherDecisions={hash64(m):hash64(d['decision']) for m,d in service['models'].items()
+                                if 'longRunLimits' in plan and m not in (model,BASE)},
+                params=plan['consensusParamsId'],schedule=plan['consensusScheduleId'],continuationSha256=extension)
+
+
+def _resident_read(peer, scope, tip, first, count, start, check):
+    """No transactions. Query the exact same selected sink throughout the native reads."""
+    from palw_fleet_pin import identity, selected
+    from devnet_genesis_service import native_digest,target_offers
+    latency = latency_reader()
+    pin = identity(peer)
+    require(all(pin[k] == scope[k] for k in ('genesis','params','schedule')), 'different W10 observer')
+    roots = set()
+
+    def query(kind, suffix):
+        check()
+        response = peer.call('getPalwFenceSchedule',dict(view=kind,key=tip['block']+'/'+suffix))
+        require(response['available'] is True and response['found'] is True
+                and unsigned(response['nowDaa']) == tip['daa'], 'unavailable selected resident view')
+        doc = json.loads(response['viewJson'],object_pairs_hook=unique)
+        require(doc['found'] is True and doc['selectedBlock'] == tip['block'] and doc['kind'] == kind
+                and doc['readOnly'] is True and unsigned(doc['version']) == 1
+                and doc['genesis'] == pin['genesis'] and doc['consensusParamsId'] == pin['params']
+                and doc['consensusScheduleId'] == pin['schedule'] and doc['importEpoch'] == str(pin['importEpoch'])
+                and doc['selectedBlue'] == str(tip['blue']) and doc['selectedDaa'] == str(tip['daa'])
+                and hash64(doc['nativeMinimalActivation']) == doc['configuredMinimalActivation'],
+                'foreign selected W10 state')
+        roots.add((hash64(doc['nativePostStateRoot']),doc['nativeMinimalActivation']))
+        return doc['state']
+
+    cycles,claims = [],{}
+    lease = scope['lease']
+    jobs = 0
+    for seq in range(first,scope['initialEnd']):
+        c = query(latency.CYCLE,f'{lease}/{seq}')
+        cycles.append(c)
+        wanted = {o['id'] for o in target_offers(c,scope)}
+        jobs += len(wanted)
+        for slot in (c.get('exec') or {}).get('slots',[]):
+            if slot['offer'] in wanted and slot['claim'] is not None:
+                key = hash64(slot['claim'])
+                require(key not in claims and len(claims)<2, 'unexpected extra resident Claim')
+                claims[key] = query(latency.CLAIM,key)
+        if jobs >= 2 and scope['continuationSha256']:
+            break
+    if len([r for r in claims.values() if r['nativeFinal']]) < count:
+        return None
+    require(len(roots)==1 and selected(peer,tip['block'])==tip, 'mixed selected snapshots')
+    root,activation = roots.pop()
+    points = set()
+    for c in cycles:
+        points.add(c['lease']['acceptedBlock'])
+        if c['ready']:
+            points.add(c['ready']['accepted']['block'])
+        points.update(o['accepted']['block'] for o in c['offers'])
+        points.update(cert['accepted']['block'] for cert in c['certificates'])
+    for row in claims.values():
+        if row['dualApproval']:
+            points.add(row['dualApproval']['accepted']['block'])
+        if row['nativeFinal']:
+            block = row['nativeFinal']['block']
+            if block == tip['block']:
+                return None
+            points.add(block)
+    check()
+    chain = peer.call('getVirtualChainFromBlock',dict(startHash=start,includeAcceptedTransactionIds=False))
+    added = chain['addedChainBlockHashes']
+    require(not chain['removedChainBlockHashes'] and tip['block'] in added and identity(peer) == pin,
+            'selected path lost direct start or changed import epoch')
+    blocks = [start,*added[:added.index(tip['block'])+1]]
+    points.add(blocks[1])
+    for claim in claims.values():
+        if claim['nativeFinal']:
+            block = claim['nativeFinal']['block']
+            require(block in blocks[:-1], 'missing Final in selected ancestry')
+            points.update((block,blocks[blocks.index(block)+1]))
+    headers = []
+    for block in sorted(points):
+        check()
+        headers.append(selected(peer,block))
+    body = dict(cycles=cycles,claims=claims,blocks=blocks,tip=tip,points=headers,
+                nativePostStateRoot=root,activation=activation)
+    return pin['peer'],dict(importEpoch=pin['importEpoch'],selectedSha256=native_digest(body)),body
+
+
+def _resident_pair(local, root, scope, guard, pins):
+    from concurrent.futures import ThreadPoolExecutor
+    from devnet_genesis_service import START,RESIDENT,HISTORY,DIRECT_PAIR,native_series,bound_observers
+    from palw_fleet_pin import selected, identity
+    from misaka_wrpc_json import WsRpcError
+    from tb1_short_plan import _publish, _encode
+    def load(name):
+        return json.loads(_file(root/name,4<<20),object_pairs_hook=unique)
+    def save(name,value):
+        path = root/name
+        raw = _encode(value)
+        _publish(path,raw,lambda _:None)
+        return sha256(raw).hexdigest()
+
+    start,resident = load(START),load(RESIDENT)
+    grant = resident['resident']
+    first = unsigned(grant['firstSequence'])
+    require(grant['endSequenceExclusive']-first == scope['slots'], 'wrong approved initial intake range')
+    scope.update(lease=hash64(grant['lease']),initialEnd=min(unsigned(grant['leaseEndSequenceExclusive']),
+                                                              unsigned(grant['endSequenceExclusive'])))
+    anchor = hash64(grant['initialSourceAnchor'])
+    binding = {k:scope[k] for k in ('genesis','launchSha256','ledgerSha256')}
+    observers = [identity(p) for p in local]
+    peers = [o['peer'] for o in observers]
+    bound_observers(start,peers,scope['peers'],live=True)
+    def sink(p):
+        return hash64(p.call('getBlockDagInfo')['sink'])
+    saved = []
+    previous = None
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for count in (1,2):
+            while True:
+                guard()
+                head = sink(local[0])
+                if head == previous or any(sink(p)!=head for p in local[1:]):
+                    time.sleep(.5)
+                    continue
+                tip = selected(local[0],head)
+                def observe(p):
+                    return _resident_read(p,scope,tip,first,count,anchor,guard)
+                tasks = []
+                try:
+                    # Only the first observer scans for readiness. A hit requires all eight actual reads.
+                    initial = observe(local[0])
+                    if initial is None:
+                        previous = head
+                        continue
+                    tasks = [pool.submit(observe,p) for p in local[1:]]
+                    rows = [initial,*[task.result() for task in tasks]]
+                except (WsRpcError,ValueError):
+                    for task in tasks:
+                        task.exception()
+                    guard()
+                    if any(sink(p)!=head for p in local):
+                        continue
+                    raise
+                if any(row is None for row in rows):
+                    continue
+                require(all(selected(p,head)==tip for p in local) and [identity(p) for p in local] == observers and [r[0] for r in rows] == peers,
+                        'changed initial observer or import generation')
+                evidence = dict(**binding,scope=scope,selected=initial[2],observers={p:r for p,r,_ in rows})
+                finals = native_series(evidence,start,resident,scope,peers,count)
+                pins()
+                require(load(START)==start and load(RESIDENT)==resident,'changed direct setup evidence')
+                if count == 1:
+                    (root/'first-paid-final').mkdir(mode=0o700)
+                    first_digest = save('first-paid-final/report.json',evidence)
+                    saved = finals
+                    save('first-selected.json',dict(launchSha256=scope['launchSha256'],workerStart=scope['baseline'],
+                         reportSha256=first_digest,claim=finals[0]['claim'],finalBlock=finals[0]['finalBlock'],
+                         observedNs=time.monotonic_ns(),qualification=False))
+                else:
+                    require(finals[:1] == saved,'first native Final left the selected path')
+                    second_digest = save(HISTORY,evidence)
+                    save('selected-pair.json',dict(scope=DIRECT_PAIR,launchSha256=scope['launchSha256'],
+                         workerStart=scope['baseline'],reports=[first_digest,second_digest],
+                         claims=[j['claim'] for j in finals],qualification=False))
+                break
+
+
+def run(launch, digest, root, deadline, inputs_digest, baseline, ledger_digest=None):
     from misaka_wrpc_json import WsRpc
     from paid_autonomous_four import checked_file
     from paid_model_admission_fleet import observer_ports
@@ -243,7 +446,8 @@ def run(launch, digest, root, deadline, inputs_digest, baseline):
     rows = targets(plan)
     require(target_digest(rows) == inputs_digest, 'different authorized series')
     reader = checked_file(plan['firstPaidFinal']['reader'])
-    isolated, ports = ordinary_profile(launch)
+    if 'directService' not in plan:
+        isolated, ports = ordinary_profile(launch)
     all_ports = observer_ports(pinned_json(plan['topology'])['node'], eight=True)
 
     def check():
@@ -257,6 +461,10 @@ def run(launch, digest, root, deadline, inputs_digest, baseline):
     names = ('first-paid-final', 'second-paid-final')
     with ExitStack() as stack:
         connections = {port: stack.enter_context(closing(WsRpc(port=port, timeout=30))) for port in all_ports}
+        if 'directService' in plan:
+            require(ledger_digest and len(ledger_digest)==64, 'missing initial ledger pin')
+            scope = dict(rows,launchSha256=digest,baseline=hash64(baseline),ledgerSha256=ledger_digest)
+            return _resident_pair(list(connections.values()),root,scope,check,pins)
         peers = [connections[port] for port in ports]
         local = list(connections.values())
         reports = []
@@ -321,5 +529,5 @@ def run(launch, digest, root, deadline, inputs_digest, baseline):
 
 
 if __name__ == '__main__':
-    _, launch, digest, root, until, inputs, baseline = sys.argv
-    run(Path(launch), digest, Path(root), float(until), inputs, baseline)
+    _, launch, digest, root, until, inputs, baseline, *ledger = sys.argv
+    run(Path(launch), digest, Path(root), float(until), inputs, baseline,*ledger)

@@ -263,6 +263,7 @@ impl IsolatedMinimalActivationV1 {
             "minimalProfileId": self.profile.id(),
             "jobClass": self.profile.job_class,
             "admittedClassesPolicyId": self.profile.admitted_classes_policy_id(),
+            "admittedResourcesPolicyId": self.profile.admitted_resources_policy_id(),
             "usesAdmittedClasses": self.profile.uses_admitted_classes(),
             "reviewLimitBytes": limit,
             "protectedCourtBytesPerJob": protected,
@@ -280,6 +281,9 @@ impl IsolatedMinimalActivationV1 {
             "priorParamsId": self.prior_params_id, "priorScheduleId": self.prior_schedule_id,
             "priorIdentityId": self.prior_identity_id, "minimalProfileId": self.profile.id(),
             "carrierPolicyId": Params::fast_final600_schedule_id(&self.schedule),
+            "jobClass": self.profile.job_class,
+            "admittedClassesPolicyId": self.profile.admitted_classes_policy_id(),
+            "admittedResourcesPolicyId": self.profile.admitted_resources_policy_id(),
             "canonicalBytes": borsh::object_length(self)?, "publicDeployment": false,
             "preActivationReplay": {
                 "syncOnly": true, "requiresLocalFourDbAudit": true,

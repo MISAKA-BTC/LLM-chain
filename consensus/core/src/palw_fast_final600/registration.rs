@@ -80,6 +80,41 @@ pub fn minimal_expiry_commitment(
         .finalize().into())
 }
 
+/// Keep the complete GC2 resource commitment in the individually signed
+/// pre-EXEC contract. The outer cycle envelope remains common to the queue.
+pub(crate) fn bind_job_resources(expiry: crate::Hash64, resources: crate::Hash64) -> crate::Hash64 {
+    crate::palw_canonical_ccu_v1::digest(b"MISAKA/PALW/MinimalGC2/pre-EXEC-resources/v2", &(expiry, resources))
+}
+
+impl super::offer::StaticJobV1 {
+    pub fn pre_exec_expiry(&self, profile: crate::Hash64, individual: bool) -> crate::Hash64 {
+        let expiry = minimal_expiry_commitment(profile, self.deadline_exclusive_daa, &self.quote, self.court, self.local, self.split);
+        if !individual { return expiry; }
+        let geometry = (crate::palw_gc2::runtime::SEED_TOKENS, self.job_tokens, self.vocab,
+                        self.max_positions, self.decode_tokens, self.max_leaves);
+        let resources = crate::palw_canonical_ccu_v1::digest(b"MISAKA/PALW/GC2/resource-envelope/v1",
+            &(geometry, Some(self.court), Some(self.local), Some(self.split), self.quote.limits));
+        bind_job_resources(expiry, resources)
+    }
+}
+
+impl super::offer::JobOfferV1 {
+    /// Both live drafting and recovery start with the same signed template.
+    /// Preserve its encoding when filling the native reward. Admission checks
+    /// the selected profile independently of the template's encoding.
+    pub fn freeze_economics(&mut self, economics: crate::palw_minimal_economics_v1::FrozenJobEconomicsV1) {
+        let individual = self.version == 2 && self.job.gc2.expiry_policy == self.job.pre_exec_expiry(self.profile, true);
+        self.job.economics = Some(economics);
+        self.job.target = economics.target33();
+        self.job.difficulty = economics.target_snapshot;
+        self.job.accounting = economics.id();
+        self.job.quote.limits.max_reward = economics.reserved_reward;
+        if self.version == 2 {
+            self.job.gc2.expiry_policy = self.job.pre_exec_expiry(self.profile, individual);
+        }
+    }
+}
+
 /// Deterministic projection of an already accepted, three-owner-signed Job.
 /// The result is a context, never a forged legacy owner/funder signature.
 pub fn from_frozen_offer(
@@ -97,8 +132,9 @@ pub fn from_frozen_offer(
         || ready.lease != offer.lease || ready.cycle_sequence != offer.cycle_sequence
         || !(job.earliest_open_daa..=job.latest_open_daa).contains(&ready.accepted.daa_score)
         || terms.funding_reservation != offer.reward_reservation()
-        || job.gc2.expiry_policy != minimal_expiry_commitment(
-            offer.profile, job.deadline_exclusive_daa, &job.quote, job.court, job.local, job.split)
+        || job.gc2.expiry_policy != job.pre_exec_expiry(offer.profile,
+            params.palw_fast_final600_at(ready.accepted.daa_score)
+                .is_some_and(|p| p.id() == offer.profile && p.uses_job_resources()))
     { return Err(bad("new EXEC context differs from its pre-randomness Job authority")); }
     let post = job.post_final.terms(ready.accepted.daa_score, job.court, job.quote.limits.max_reward).map_err(bad)?;
     let award = job.post_final.deferred_award.map(|policy| policy.signed_terms(

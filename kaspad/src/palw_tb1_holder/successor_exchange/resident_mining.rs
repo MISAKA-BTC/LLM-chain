@@ -404,7 +404,10 @@ impl Worker{
         if path.as_deref()!=Some(root.join(&cfg.packet_name).as_path()){
             return Err(invalid("resident group publisher requires the same explicitly configured heartbeat packet path"));
         }
-        if bounded_packet(&root.join("minimal-original-producer-v2.json"),8<<20)?.is_some(){
+        // Direct Genesis installs the signed Original only after Joint Ready.
+        // Its own evidence root must already have been reserved at startup.
+        if bounded_packet(&root.join("minimal-original-producer-v2.json"),8<<20)?.is_some()
+            || (params.is_paid_devnet() && params.palw_tb1_direct.is_some() && cfg.purposes.contains(&Purpose::Original)) {
             let raw=bounded_packet(&root.join("managed-court-archives-v1.json"),32<<10)?.ok_or_else(||invalid("resident producer requires its explicit managed evidence retention authority"))?;
             let gc:serde_json::Value=serde_json::from_slice(&raw)?;let current=root.canonicalize()?;
             let covered=gc.get("pairs").and_then(serde_json::Value::as_array).is_some_and(|pairs|pairs.iter().any(|pair|

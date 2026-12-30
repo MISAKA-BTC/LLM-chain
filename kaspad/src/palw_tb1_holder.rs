@@ -36,6 +36,8 @@ mod gc2_panel_gateway;
 mod minimal_review_gateway;
 mod minimal_miner_gateway;
 mod managed_gc;
+mod direct_gateway;
+mod direct_pending;
 mod claim_scan;
 mod fee_scope;
 
@@ -377,6 +379,8 @@ pub(super) struct ConfiguredHolder {
 }
 
 enum Worker {
+    WaitingGateway(Box<direct_gateway::Waiting>),
+    WaitingDirect(Box<direct_pending::Waiting>),
     KeyRelay(Box<successor_exchange::KeyRelay>),
     Successor(Box<successor_exchange::Exchange>),
     Panel(gc2_panel_gateway::Gateway),
@@ -454,6 +458,22 @@ impl ConfiguredHolder {
     // the entire service lifetime, without a release/reacquire interval.
     fn open_locked(params: &Params, root: &Path, file: std::fs::File, common_only: bool) -> io::Result<Self> {
         let lease = Some(file);
+        if !common_only && let Some(waiting) = direct_gateway::waiting(root, params)? {
+            return Ok(Self {
+                service_name: waiting.name(),
+                worker: Worker::WaitingGateway(Box::new(waiting)),
+                managed_gc: None,
+                _directory_lease: lease,
+            });
+        }
+        if !common_only && let Some(waiting) = direct_pending::waiting(root, params)? {
+            return Ok(Self {
+                service_name: "palw-tb1-common-duty",
+                worker: Worker::WaitingDirect(Box::new(waiting.reserve(params)?)),
+                managed_gc: managed_gc::Controller::open(root, params)?,
+                _directory_lease: lease,
+            });
+        }
         if !common_only && let Some(relay) = successor_exchange::KeyRelay::open(root, params)? {
             return Ok(Self {
                 service_name: "palw-tb1-key-relay", worker: Worker::KeyRelay(Box::new(relay)),
@@ -472,6 +492,9 @@ impl ConfiguredHolder {
             exchange.require_operation_policy(params, managed_gc.is_some())?;
             if fees.is_some() {
                 return Err(io::Error::other("successor exchange requires a separate holder directory"));
+            }
+            if !common_only {
+                direct_pending::seal_installed(root, params)?;
             }
             return Ok(Self {
                 service_name: "palw-tb1-common-duty",
@@ -564,6 +587,9 @@ impl AsyncService for HolderService {
     }
     fn start(self: Arc<Self>) -> AsyncServiceFuture {
         Box::pin(async move {
+            if !direct_gateway::mount(&self).await? || !direct_pending::mount(&self).await? {
+                return Ok(());
+            }
             let evaluation = match &self.holder.lock().unwrap().worker {
                 Worker::Material { evaluation, .. } => evaluation.clone(),
                 _ => None,
@@ -624,6 +650,7 @@ impl AsyncService for HolderService {
                         };
                         let mut holder = holder.lock().unwrap();
                         let (release, fees) = match &mut holder.worker {
+                            Worker::WaitingDirect(_) | Worker::WaitingGateway(_) => return (None, false, Vec::new(), None, None),
                             Worker::KeyRelay(_) => return (None, true, Vec::new(), None, None),
                             Worker::MinimalMiner(worker) => {
                                 return (None, false, Vec::new(), None, worker.poll(api, &config.params, head.hash));

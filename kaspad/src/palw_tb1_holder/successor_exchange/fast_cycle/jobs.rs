@@ -119,9 +119,25 @@ fn read_template(root: &Path) -> io::Result<Option<(SignedTemplate, bool)>> {
     }
 }
 
-pub(super) fn planned_sources(root:&Path)->io::Result<Vec<TransactionOutpoint>> {
-    let mut out=misaka_palw_remote::tb1_exposure::minimal_producer::template::protected_sources(root)?;
+// Inventory may exclude inputs from ordinary fees before publication.
+// The last flag is checked after full verification, before granting a Job.
+fn read_inventory(root: &Path, params: &Params) -> io::Result<Option<(SignedTemplate, bool, bool)>> {
     if let Some((signed, minimal)) = read_template(root)? {
+        return Ok(Some((signed, minimal, false)));
+    }
+    if root.join("resident-job-order-v1.json").try_exists()?
+        && crate::palw_tb1_holder::direct_pending::job_publication_pending(root, params)?
+    {
+        let signed = ordered::Order::unpublished(root)?.ok_or_else(|| bad("interrupted Job publication lost its order"))?;
+        return Ok(Some((signed, true, true)));
+    }
+    ordered::Order::require_absent(root)?;
+    Ok(None)
+}
+
+pub(super) fn planned_sources(root:&Path,params:&Params)->io::Result<Vec<TransactionOutpoint>> {
+    let mut out=misaka_palw_remote::tb1_exposure::minimal_producer::template::protected_sources(root)?;
+    if let Some((signed, minimal, _)) = read_inventory(root, params)? {
         let terms:Template=if minimal {
             let t=signed.minimal()?;out.extend(t.review_fee_inputs);out.push(t.review.miner_bond.0);t.base
         }else{borsh::from_slice(&signed.body)?};
@@ -208,16 +224,7 @@ fn ordinal(first: u64, end: u64, slots: u64, sequence: u64, slot: u64) -> io::Re
 }
 
 fn freeze_economics(offer: &mut JobOfferV1, economics: kaspa_consensus_core::palw_minimal_economics_v1::FrozenJobEconomicsV1) {
-    offer.job.economics = Some(economics);
-    offer.job.target = economics.target33();
-    offer.job.difficulty = economics.target_snapshot;
-    offer.job.accounting = economics.id();
-    offer.job.quote.limits.max_reward = economics.reserved_reward;
-    if offer.version == 2 {
-        offer.job.gc2.expiry_policy = kaspa_consensus_core::palw_fast_final600::registration::minimal_expiry_commitment(
-            offer.profile, offer.job.deadline_exclusive_daa, &offer.job.quote,
-            offer.job.court, offer.job.local, offer.job.split);
-    }
+    offer.freeze_economics(economics);
 }
 fn check_frozen_trial(old: &Trial, next: &Trial) -> io::Result<()> {
     let before = old.offer.job.economics.ok_or_else(|| bad("retained job lost fixed economics"))?;
@@ -316,10 +323,7 @@ impl JobSource {
     pub(super) fn read_authority(
         root: &Path, params: &Params, authority: &authority::Authority,
     ) -> io::Result<Option<(SignedTemplate, Option<TemplateV2>, Template, usize, Hash64, Option<ordered::Order>)>> {
-        let Some((signed, minimal_version)) = read_template(root)? else {
-            ordered::Order::require_absent(root)?;
-            return Ok(None);
-        };
+        let Some((signed, minimal_version, staged)) = read_inventory(root, params)? else { return Ok(None) };
         let minimal: Option<TemplateV2> = if minimal_version { Some(borsh::from_slice(&signed.body)?) } else { None };
         let terms: Template = match &minimal { Some(m) => m.base.clone(), None => borsh::from_slice(&signed.body)? };
         let count = match &minimal {
@@ -348,12 +352,22 @@ impl JobSource {
         let order = ordered::Order::read(root, params.genesis.hash, id,
             minimal.is_some() && super::has_resident_cut(params)
                 && terms.end_sequence_exclusive.saturating_sub(terms.first_sequence) >= 2)?;
+        if staged {
+            if order.is_none() {
+                return Err(bad("staged Job lost its ordered intake condition"));
+            }
+            // Validate all original signatures, bounds and payer, but
+            // withhold the source until the final file has been published.
+            crate::palw_tb1_holder::direct_pending::job_fee_seed(root, params, &signed.keys[2])?;
+            return Ok(None);
+        }
         Ok(Some((signed, minimal, terms, count, id, order)))
     }
 
     pub fn open(root: &Path, params: &Params, authority: &mut authority::Authority) -> io::Result<Option<Self>> {
         let Some((signed, minimal, terms, count, id, order)) = Self::read_authority(root, params, authority)? else { return Ok(None) };
         let mut reward = root.join("resident-job-reward-87.seed");
+        let mut fee_name = "resident-job-original-fee-87.seed";
         if order.is_some() && params.is_paid_devnet() && params.palw_tb1_direct.is_some() {
             // W10 G1 funds its ordered pair from the first Genesis bond.
             // Reuse its actual custodian without copying the signing seed.
@@ -365,13 +379,14 @@ impl JobSource {
                     return Err(bad("direct ordered Job reward signer differs from the registered owner"));
                 }
                 reward = root.join("bond-0-owner.seed");
+                fee_name = crate::palw_tb1_holder::direct_pending::job_fee_seed(root, params, &signed.keys[2])?;
             }
         }
         ordered::Order::bind(root, id, order.as_ref())?;
         let keys = [
             ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-job-input-87.seed"))?),
             ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&reward)?),
-            ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join("resident-job-original-fee-87.seed"))?),
+            ml_dsa_87::generate_key_pair(misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&root.join(fee_name))?),
         ];
         if keys.iter().enumerate().any(|(i, key)| key.verification_key.as_slice() != signed.keys[i]) {
             return Err(bad("job template runtime signer differs from its original owner"));

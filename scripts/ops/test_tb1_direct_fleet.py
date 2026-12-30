@@ -17,12 +17,12 @@ class DirectFleet(TestCase):
         self.native = dict(network='devnet-1',genesis=h(400),build=dict(sourceCommit='a'*40),
             consensusParamsId='b'*64,consensusScheduleId='c'*64,manifestSha256='d'*64,
             capacityPolicy=h(404),coinbaseSpendMaturity=5,tb1Generation=dict(rules=dict(activation_daa=1)),
-            tb1DirectService=dict(configuration=h(401),assignment=h(402)))
+            tb1DirectService=dict(configuration=h(401),assignment=h(402),rulesId=h(405)))
         self.view = dict(self.native,action='status',readOnly=True,signed=False,submitted=False,
             sourceCommit='a'*40,block=h(301),pinnedBlock=h(301),parent=h(300),committedParent=h(300),
             committedRoot=h(302),stateRoot=h(303),committedParentStateRoot=h(303),configuration=h(401),
-            assignment=h(402),virtualDaa=7,daa=6,parentDaa=5,registrations=[None]*4,
-            legacyRecoveryUsed=False,start=None)
+            assignment=h(402),rulesId=h(405),registrationCut=h(298),virtualDaa=7,daa=6,parentDaa=5,registrations=[None]*4,
+            legacyRecoveryUsed=False,historicalOnly=False,start=None)
         self.rows = [dict(self.view,importEpoch=i) for i in self.nodes]
         self.coins = []
         for s in self.seats:
@@ -51,6 +51,14 @@ class DirectFleet(TestCase):
         self.rows[7]['committedRoot'] = h(700)
         with self.assertRaises(ValueError):
             self.snapshot()
+
+    def test_handed_over_receipt_is_not_resident_authority(self):
+        for row in self.rows:
+            row['historicalOnly'] = True
+        with self.assertRaises(ValueError):
+            self.snapshot()
+        with self.assertRaisesRegex(ValueError,'historical'):
+            fleet.direct_setup.action(self.native,self.rows[0])
 
     def test_no_cross_peer_mixing(self):
         self.assertEqual(fleet.common_tip(self.nodes,self.native,self.rpc)[1],h(301))

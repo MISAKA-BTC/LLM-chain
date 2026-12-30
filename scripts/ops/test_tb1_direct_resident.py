@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from testnet12_tb1_edge_worker import direct_resident as r
+from testnet12_tb1_edge_worker import direct_resident as r, direct_job as j
 
 
 def h(n):
@@ -34,17 +34,24 @@ def fixture():
                    inputs=[point(i) for i in range(1,5)])
     service = dict(launch={},activationDaa=1,candidates=[candidate],firstModel=h(3),models={h(3):funding},
                    pin=dict(modelJobCounts={h(3):2},modelDecisions={h(3):h(4)}))
-    job,fee,review = bytearray(4500),bytearray(2716),bytearray(482)
+    job,fee,review = bytearray(4680),bytearray(2716),bytearray(482)
     job[64:128] = bytes.fromhex(h(8))
     job[320:384] = job[3477:3541] = bytes.fromhex(h(3))
     job[3409:3477] = r._point(point(0))
     job[704:3296] = bytes([1])*2592
+    job[3797],job[4020],job[-642] = 2,1,4
+    job[-64:] = j.expiry(job,plan['profile'],True)
     fee[:2592] = bytes([3])*2592
     fee[2592:2660] = r._point(point(1))
     fee[2660] = 1
     review[310:378] = r._point(point(3))
     review[378] = 1
     return plan,service,fixed,b'\0'+job+fee+review
+
+
+def projection():
+    return dict(candidates=[dict(projected=True,generations=[dict(firstSequence=4,endSequenceExclusive=7)],
+                                 pair=[dict(sequence=4),dict(sequence=5)])])
 
 
 class InitialResident(TestCase):
@@ -80,12 +87,21 @@ class InitialResident(TestCase):
             with self.subTest(key=key),patch.dict(obj,{key:value}),self.assertRaises(ValueError):
                 check()
 
+    def test_fee_ordinals_cover_skipped_intake(self):
+        report = projection()
+        with patch.object(r.direct_preflight,'compare',return_value=report):
+            r._projection(self.plan,self.service,{},self.fixed)
+            report['candidates'][0]['pair'][1]['sequence'] = 6
+            with self.assertRaises(ValueError):
+                r._projection(self.plan,self.service,{},self.fixed)
+
     def setup_inputs(self):
         self.plan.update(materialsSha256=sha256(self.materials).hexdigest(),
                          servicePlanSha256=sha256(r.canonical(self.service)).hexdigest())
         raw = r.canonical(self.plan)
         for name,data in [('direct-resident-plan.json',raw),('direct-service-plan.json',r.canonical(self.service)),
-                          ('direct-job-materials.borsh',self.materials),('after.json',b'{}'),
+                          ('direct-job-materials.borsh',self.materials),('after.json',r.canonical(dict(
+                              minimalGc2Activation=dict(admittedResourcesPolicyId=h(67),jobClass=h(67))))),
                           (r.MANIFEST,bytes(10644+2592)+bytes([2])*2592)]:
             r.retained(self.root/name,data)
         for i in range(4):
@@ -96,6 +112,8 @@ class InitialResident(TestCase):
         pin = self.setup_inputs()
         keys = self.root/'node-1'/'keys'
         with patch.object(r.direct_readback,'readback',return_value=self.fixed),patch.object(r.direct_readback,'match'), \
+             patch.object(r.direct_preflight,'compare',return_value=projection()), \
+             patch.object(j,'active_profile',return_value=dict(job_class=h(67),origin_ms=0)), \
              patch.object(r.base,'check_genesis_openssl',return_value='mock'), \
              patch.object(r.base,'_derive_public_key',side_effect=lambda _,seed:seed[:1]*2592):
             with self.assertRaises(FileNotFoundError):
@@ -164,9 +182,10 @@ class InitialResident(TestCase):
 
     def test_selected_lease_and_joint_ready_precede_ordered_template(self):
         pin = self.setup_inputs()
-        native = dict(genesis=h(20),capacityPolicy=h(21))
+        native = dict(genesis=h(20),capacityPolicy=h(21),minimalGc2Activation=dict(admittedResourcesPolicyId=h(67),jobClass=h(67)))
         view = dict(block=h(10),stateRoot=h(11),committedParentStateRoot=h(11),capacityPolicy=h(21))
-        selected = dict(nativePostStateRoot=h(12),state=dict(currentRole={'epoch':'1'}))
+        selected = dict(nativePostStateRoot=h(12),acceptedTimestampMs='1200000',rateClockAbsoluteMs='1199999',
+                        state=dict(currentRole={'epoch':'1'},profile=dict(job_class=h(67),origin_ms=0)))
         live = dict(nativePostStateRoot=h(12),found=True,state=dict(currentRole={'epoch':'1'},
                     activeLeasesComplete=True,currentHandover=None,activeLeases=[]))
         decision = dict(kind='resident',initialAuthority=h(30),assignment=h(31),initialSourceAnchor=h(32))
@@ -176,9 +195,9 @@ class InitialResident(TestCase):
         receipt = dict(id=h(22),profile=h(2),sourceAnchor=h(32),roleAssignment=h(31),leaseVersion=3,roleEpoch='1',
                        firstSequence='4',endSequenceExclusive='7',coverageUntilMs='99',releasedSeats=0,
                        operationalKeys=lease['operational_keys'],fundingIntent=h(50),capacityReservation=h(51),
-                       acceptedBlock=h(52),closed=False)
+                       acceptedBlock=h(52),acceptedClockMs='1200000',closed=False)
         cycle = dict(nativePostStateRoot=h(12),found=True,state=dict(lease=receipt,directStartBlock=h(32),
-                     sequence='4',ready=None,offersComplete=True,offers=[],exec=None))
+                     sequence='4',ready=None,offersComplete=True,offers=[],queue=None,exec=None))
         def drive():
             return r.drive(self.root,native,view,pin,Mock(),Mock())
         def observe(cli,guard,v,kind,suffix=''):
@@ -190,13 +209,20 @@ class InitialResident(TestCase):
         with patch.object(r.direct_setup,'action',return_value=decision), \
              patch.object(r.direct_readback,'readback',return_value=self.fixed), \
              patch.object(r.direct_readback,'match'),patch.object(r,'observe',side_effect=observe), \
-             patch.object(r.direct_preflight,'compare',return_value=dict(candidates=[dict(projected=True)])), \
+             patch.object(r.direct_preflight,'compare',return_value=projection()), \
              patch.object(r,'_terms',return_value=([],{},4,7)),patch.object(r,'job_draft',side_effect=draft), \
-             patch.object(r,'_install',return_value=(h(22),lease,h(23))), \
+             patch.object(j,'active_profile',return_value=dict(job_class=h(67),origin_ms=0)), \
+             patch.object(r,'_install',return_value=(h(22),lease,h(23))) as install, \
              patch.object(r,'_grant',return_value=(h(24),b'signed')) as grant:
+            with patch.dict(selected['state']['profile'],job_class=h(66)),self.assertRaises(ValueError):
+                drive()
+            with patch.dict(selected,acceptedTimestampMs='1200001'),self.assertRaisesRegex(ValueError,'cutoff'):
+                drive()
+            install.assert_not_called()
             self.assertEqual(drive()['kind'],'await-lease')
+            selected['acceptedTimestampMs'] = '1200001'
             live['state']['activeLeases'].append(receipt)
-            for field,value in [('roleEpoch','2'),('releasedSeats',1),('id',h(76)),('closed',True)]:
+            for field,value in [('acceptedClockMs','1200001'),('roleEpoch','2'),('releasedSeats',1),('id',h(76)),('closed',True)]:
                 with patch.dict(receipt,{field:value}),self.assertRaises(ValueError):
                     drive()
             self.assertEqual(drive()['kind'],'await-ready')

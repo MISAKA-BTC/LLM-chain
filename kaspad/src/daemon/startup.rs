@@ -288,7 +288,8 @@ fn check_identity(args: &Args, config: &Config, app: &Path) -> Result<Startup, S
         if fee.as_ref().is_some_and(|op| !available(op)) || previous.as_ref().is_some_and(|v| !v.iter().any(available)) {
             return Err("fee outpoint is missing or reserved for collateral".into());
         }
-        let seed = kaspa_pq_validator_core::load_validator_seed(path).map_err(|_| "cannot load --palw-producer-key")?;
+        let seed = crate::palw_producer::identity::load_seed(path, args.palw_producer_bond.as_deref(), p)
+            .map_err(|_| "cannot load --palw-producer-key for this bond")?;
         let key = kaspa_pq_validator_core::ValidatorKey::from_seed(seed);
         let owner = kaspa_hashes::blake2b_512_address_payload(key.public_key());
         // The selected UTXO set decides which rolling candidate survived

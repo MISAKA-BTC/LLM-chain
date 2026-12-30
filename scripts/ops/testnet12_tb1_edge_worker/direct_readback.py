@@ -5,7 +5,7 @@ Only reads public bytes. No path from a projection to a signature or a grant.
 from hashlib import sha256, sha3_512
 import struct
 
-from paid_direct_genesis import RULES, STAGE, operator_id
+from paid_direct_genesis import RULES, AUTH_RULES, AUTH_DEPTH, STAGE, operator_id
 from protected_claim_observation import hash64, require, unsigned
 
 
@@ -17,11 +17,23 @@ def readback(native, wire):
             and not any(wire[188:10644]), 'expected the pinned W10 manifest without legacy rights')
     direct = native['tb1DirectService']
     config = wire[99814:]
-    digest = sha3_512(b'MISAKA/TB1/direct/genesis/v1' + RULES + config).hexdigest()
+    version, generation = struct.unpack_from('<HQ',config)
+    require(version in (1,2) and generation == 1, 'invalid direct Genesis version')
+    rules = RULES if version == 1 else AUTH_RULES
+    if version == 1:
+        require('directRegistration' not in native, 'unexpected direct registration override')
+    else:
+        from testnet12_mad2_payments import canonical
+        require(canonical(native['directRegistration']) == canonical(AUTH_DEPTH)
+                and native['deferredAwardProfile'] is True and native['shortCourtProfile'] is False
+                and unsigned(native['v5Registration']['fromDaa']) == direct['openDaa']
+                and native['v5Registration']['postFinalPolicy']['deferred_award'] is not None,
+                'missing W10 registration or original award contract')
+    digest = sha3_512(b'MISAKA/TB1/direct/genesis/v1' + rules + config).hexdigest()
     suffix, full, opened = struct.unpack_from('<IQQ',wire,8)
-    require(struct.unpack_from('<HQ',config) == (1,1) and suffix == 1 and full == native['fullDaa']
+    require(suffix == 1 and full == native['fullDaa']
             and opened == direct['openDaa'] and digest == direct['configuration']
-            and RULES.hex() == direct['rulesId'] and native['capacityPolicy'] == STAGE.hex()
+            and rules.hex() == direct['rulesId'] and native['capacityPolicy'] == STAGE.hex()
             and config[1850:1914] == STAGE, 'direct configuration differs from native Genesis')
     start, until, evidence, exposure, cap, maximum, faults, managed = struct.unpack_from('<5QIBB',config,1986)
     second, saved = struct.unpack_from('<QQ',config,2416)
@@ -43,7 +55,7 @@ def readback(native, wire):
                           bond=dict(transactionId=hash64(native['premineTxid']),index=index)))
     require(len({s['bond']['index'] for s in seats}) == 4 and sum(s['feeCapSompi'] for s in seats) <= cap,
             'duplicate direct bond or excess seat fees')
-    return dict(openDaa=opened,startUntilDaa=start,serviceUntilDaa=until,evidenceUntilDaa=evidence,
+    return dict(registrationVersion=version,openDaa=opened,startUntilDaa=start,serviceUntilDaa=until,evidenceUntilDaa=evidence,
                 successorUntilDaa=second,successorEvidenceUntilDaa=saved,exposureSompi=exposure,
                 cumulativeCapSompi=cap,registrations=seats,faults=faults,commonManagement=bool(managed),
                 generationDescriptor=config[2352:2416].hex())
@@ -68,17 +80,27 @@ def match(native, fixed, plan, candidate):
             and candidate['commonManagement'] is fixed['commonManagement'], 'different Genesis start contract')
     for proposed, actual in zip(candidate['registrations'],fixed['registrations'],strict=True):
         require(all(proposed[k] == value for k,value in actual.items()), 'seat, keys, fee cap or bond differ from Genesis')
-    # calc_finality_point stops *before* the first selected block whose
-    # Blue score reaches parent.blue - depth. Equality is still too early.
     rows = plan['opportunities']
     start = unsigned(candidate['terms'][0]['startEdge'])
     depth = unsigned(native['finalityDepth'])
     require(start > 0 and depth > 0, 'missing direct start parent or native finality depth')
-    parent_blue = unsigned(rows[start-1]['blue'])
+    parent = rows[start-1]
+    policy = native.get('directRegistration')
+    if fixed.get('registrationVersion',1) == 2:
+        require(policy == AUTH_DEPTH and direct['rulesId'] == AUTH_RULES.hex(), 'different registration version')
+    else:
+        require(policy is None, 'legacy registration depth cannot be changed')
+    parent_blue = unsigned(parent['blue'])
     for edge in candidate['seatRegistrationEdges']:
         at = rows[unsigned(edge)]
         require(at['daa'] >= plan['activationDaa'], 'registration before the resident generation is active')
-        require(parent_blue > unsigned(at['blue']) + depth, 'registration outside native parent finality')
+        if policy is None:
+            # Legacy calc_finality_point stops before the depth boundary.
+            require(parent_blue > unsigned(at['blue']) + depth, 'registration outside native parent finality')
+        else:
+            require(start-1-edge >= policy['selectedEdges'] and parent_blue-at['blue'] >= policy['blue']
+                    and unsigned(parent['daa'])-unsigned(at['daa']) >= policy['daa'],
+                    'missing selected registration edges, Blue or DAA')
     span = fixed['successorUntilDaa'] - fixed['serviceUntilDaa']
     for i,term in enumerate(candidate['terms']):
         until = fixed['serviceUntilDaa'] + i*span

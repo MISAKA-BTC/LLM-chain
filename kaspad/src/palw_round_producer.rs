@@ -106,7 +106,7 @@ impl PalwRoundProducerService {
         mining_manager: MiningManagerProxy,
         flow_context: Arc<FlowContext>,
     ) -> Self {
-        let key = match kaspa_pq_validator_core::load_validator_seed(&config.key_path) {
+        let key = match crate::palw_producer::identity::load_seed(&config.key_path, Some(&config.bond), &flow_context.params) {
             Ok(seed) => Some(kaspa_pq_validator_core::ValidatorKey::from_seed(seed)),
             Err(err) => {
                 warn!("[{PALW_ROUND_PRODUCER}] {err} — the round lane is not produced");
@@ -148,6 +148,14 @@ impl PalwRoundProducerService {
             return;
         };
         info!("[{PALW_ROUND_PRODUCER}] starting — ADR-0125 execution lane, bond {}:{}", bond.0.transaction_id, bond.0.index);
+        // A fresh direct Genesis has no earlier ticket contract. Losing
+        // activation (including on reorg) must never trigger a back-scan.
+        let params = &self.flow_context.config.params;
+        let direct = params.palw_tb1_direct.is_some() && params.is_paid_devnet();
+        if direct && !self.realtime {
+            info!("[{PALW_ROUND_PRODUCER}] direct Genesis requires explicit realtime EXEC. No legacy rounds will be signed.");
+            return;
+        }
         // A Mainnet market annex is always current-round only. Opting out
         // must never turn a missed slot into a legacy back-signing request.
         let public_exec = self.flow_context.config.params.palw_public_gc2.as_ref()
@@ -156,7 +164,9 @@ impl PalwRoundProducerService {
             info!("[{PALW_ROUND_PRODUCER}] Mainnet market EXEC cut {at}, realtime producer enabled: {}", self.realtime);
         }
         if self.realtime {
-            let params = &self.flow_context.config.params;
+            if direct {
+                info!("[{PALW_ROUND_PRODUCER}] realtime EXEC_TX requires a selected assignment. Round blocks supply no TB1 selected edges or confirmation work.");
+            }
             let Some(schedule) = params.palw_winner_schedule_policy() else {
                 warn!("[{PALW_ROUND_PRODUCER}] missing validated EXEC schedule");
                 return;
@@ -241,7 +251,7 @@ impl PalwRoundProducerService {
             let tip = if self.realtime { published_tip() } else { session.async_get_sink().await };
             let observed = (self.realtime || public_exec.is_some()).then(|| session.get_virtual_daa_score());
             let active_daa = observed.filter(|&daa| self.realtime && self.realtime_active(daa));
-            if active_daa.is_none() && public_exec.zip(observed).is_some_and(|(cut, daa)| daa >= cut) {
+            if active_daa.is_none() && !legacy_rounds_allowed(direct, public_exec, observed) {
                 dispatch.observe_parent(None, &mut recent);
                 clock = Default::default();
                 continue;
@@ -1007,6 +1017,12 @@ fn check_scheduled_round(path: &std::path::Path, round: u64, slot: u64) -> Resul
     Ok(())
 }
 
+// An inactive or unavailable realtime lane never grants historical slots on
+// a direct Genesis. Other contracts retain their original pre-cut scan.
+fn legacy_rounds_allowed(direct: bool, public_cut: Option<u64>, observed: Option<u64>) -> bool {
+    !direct && !public_cut.zip(observed).is_some_and(|(cut, daa)| daa >= cut)
+}
+
 // Only for the pre-cut scan on a node configured for realtime EXEC or
 // a public annex. The original grant and both journals remain mandatory.
 #[derive(Clone, Copy)]
@@ -1226,6 +1242,26 @@ impl AsyncService for PalwRoundProducerService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_realtime_hold_never_opens_a_legacy_round_even_after_reorg() {
+        for daa in [None, Some(7), Some(8), Some(9), Some(7)] {
+            assert!(!legacy_rounds_allowed(true, None, daa));
+            assert!(!legacy_rounds_allowed(true, Some(8), daa));
+            assert!(legacy_rounds_allowed(false, None, daa));
+            assert_eq!(legacy_rounds_allowed(false, Some(8), daa), daa.is_none_or(|score| score < 8));
+        }
+    }
+
+    #[test]
+    fn direct_market_calendar_is_not_tb1_selected_edge_supply() {
+        use kaspa_consensus_core::{palw_tx_profile::TxProfile, pow_layer0::*};
+        // Even a completely assigned calendar cannot create an EXEC or
+        // PANEL freeze-to-certificate path in the selected parent chain.
+        assert_eq!(realtime::calendar(TxProfile::MARKET_1_EXEC_MASK), Some((56, 7)));
+        assert!(algo_id_carries_no_chain_position(POW_ALGO_ID_PALW_ROUND_V1));
+        assert!(!algo_id_carries_no_chain_position(POW_ALGO_ID_HEARTBEAT_V1));
+    }
 
     #[test]
     fn pre_cut_ticket_lookup_discards_a_changed_candidate_even_under_the_same_tip() {

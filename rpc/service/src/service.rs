@@ -5285,6 +5285,34 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 view_json: serde_json::json!({"point":tip,"assignment":assignment,"commonRecoveryRuleset":ruleset,"committedRoot":committed_root,"candidateClock":candidate_clock,"inclusionWindow":window,"checkedFunding":inventory,
                     "sourceCommit":self.system_info.git_hash.as_deref().map(faster_hex::hex_string)}).to_string() });
         }
+        if request.view == "tb1-direct-registration" {
+            use kaspa_consensus_core::{Hash64, palw_tb1::direct};
+            let registration = direct::Config::selected(&self.config.params)
+                .map_err(|e| RpcError::General(e.to_string()))?;
+            if registration.version != direct::AUTHENTICATED {
+                return Ok(GetPalwFenceScheduleResponse::default());
+            }
+            let config = registration.clone();
+            let (tip, anchor) = request.key.split_once('/').ok_or_else(|| RpcError::General("expected TIP/ANCHOR".into()))?;
+            let tip = tip.parse::<Hash64>().map_err(|_| RpcError::General("invalid direct tip".into()))?;
+            let anchor = anchor.parse::<Hash64>().map_err(|_| RpcError::General("invalid direct anchor".into()))?;
+            let manager = self.consensus_manager.clone();
+            let session = manager.consensus().unguarded_session();
+            let rules = config.registration_rules();
+            let (now_daa, (cut, stable)) = session.spawn_blocking(move |api| {
+                use crate::resident_observation::{import_epoch, check_point};
+                let epoch = import_epoch(api)?;
+                check_point(tip, api.get_checked_sink_v1().map_err(std::io::Error::other)?, epoch, epoch)?;
+                let daa = api.get_header(tip).map_err(std::io::Error::other)?.daa_score;
+                let result = config.registration_cut(api, tip, anchor)?;
+                check_point(tip, api.get_checked_sink_v1().map_err(std::io::Error::other)?, epoch, import_epoch(api)?)?;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("direct reader changed")); }
+                Ok((daa, result))
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            let view = serde_json::json!({"point":tip, "anchor":anchor, "selectedCut":cut, "stable":stable, "rulesId":rules,
+                "sourceCommit":self.system_info.git_hash.as_deref().map(faster_hex::hex_string)});
+            return Ok(GetPalwFenceScheduleResponse { available:true, found:true, now_daa, view_json:view.to_string() });
+        }
         if request.view == "tb1-recovery-anchor" {
             use kaspa_consensus_core::Hash64;
             let (tip, anchor) = request.key.split_once('/').ok_or_else(|| RpcError::General("expected TIP/ANCHOR".into()))?;

@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+## 2026-12-30　W10統合前の9項目
+
+[実装、回帰と残件](docs/maintenance/t12-devnet-succession-progress.md#w10-cross24)・[初回Finalの搬送条件](docs/maintenance/w10-first-final-carriage.md)。新規Genesisの登録と常駐処理、同じ初代の連続Finalを検査する。初回前の選択辺の供給根拠が不足するため実動を保留している。
+
 ## 2026-12-30　新規Genesisの直接起動と独立ラウンド
 
 [採択34354ca3b4の直接起動候補と試験入口](docs/maintenance/t12-devnet-succession-progress.md#direct19)。初代登録の台帳復元、常駐権限、同一任期での選択Final後の受付を分けて検査する。

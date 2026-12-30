@@ -519,6 +519,14 @@ class PaidFourFixture(unittest.TestCase):
 
     def direct_fixture(self):
         from paid_direct_genesis import MANIFEST
+        # This synthetic topology only exercises CLI/native profile bindings.
+        # Holder custody and the original grant are tested with real files separately.
+        ops = str(Path(__file__).resolve().parents[2] / 'ops')
+        if ops not in sys.path:
+            sys.path.insert(0, ops)
+        check_holder = patch('testnet12_tb1_edge_worker.direct_holder.validate')
+        check_holder.start()
+        self.addCleanup(check_holder.stop)
         self.extend_to_eight_nodes()
         flags, topology = self.generation_fixture(
             receipt_calendar=True, restart=dict(normal_until_offset=4, from_offset=8, until_offset=10),
@@ -571,6 +579,41 @@ class PaidFourFixture(unittest.TestCase):
                                                   marketTrial=dict(paramsId='4'*64, scheduleId='5'*64),
                                                   genesis=self.pin['genesis'], baseProfileId='f'*128, activationDaa=140))
         return topology, client+flags
+
+    def test_standalone_supervisor_can_load_resident_workers_without_pythonpath(self):
+        import subprocess
+        code = ('import sys; sys.path.insert(0,sys.argv[1]); import paid_autonomous_four as launch; '
+                'launch._resident_imports(); launch._resident_imports(); '
+                'from testnet12_tb1_edge_worker import direct_holder, direct_operators, direct_resident, direct_fleet')
+        subprocess.run([sys.executable, '-I', '-B', '-c', code, str(Path(launch.__file__).parent)],
+                       cwd=self.root, check=True, timeout=20)
+
+    def test_resident_pair_refuses_duplicate_external_workers_or_extra_authority(self):
+        launch._resident_imports()
+        from testnet12_tb1_edge_worker.job_plan import SMOL
+        decision = '5'*128
+        manifest = dict(workers=[], clock=dict(mode='wall'), sourceProducer=0, firstPaidFinal=dict(selectedSeries=True))
+        source = dict(node=0,peer=None,sessionMaxRequests=3,maxRequests=[2,1])
+        service = dict(firstModel=SMOL, models={SMOL:dict(decision=decision)},
+                       pin=dict(awardSource=source, modelJobCounts={SMOL:2}, modelDecisions={SMOL:decision}))
+        grant = dict(max_requests=1,session_max_requests=3)
+        purposes = ['exec','original','supply','final',dict(award=grant)]
+        plan = dict(model=SMOL,decision=decision,publication=dict(publisher=dict(purposes=purposes)))
+        check = launch.resident_pair_inventory
+        self.assertEqual(check(manifest,service,plan),service['pin'])
+        for change in (dict(workers=[dict(command='mine-paid-series')]),dict(longRunLimits={}),
+                       dict(sourceProducer=1),dict(clock=dict(mode='accelerated'))):
+            with self.assertRaises(ValueError):
+                check(dict(manifest,**change),service,plan)
+        for change in (dict(continuationSha256='a'*64),dict(decision='6'*128)):
+            with self.assertRaises(ValueError):
+                check(manifest,service,dict(plan,**change))
+        grant['max_requests'] = 2
+        with self.assertRaises(ValueError):
+            check(manifest,service,plan)
+        purposes.pop()
+        with self.assertRaises(ValueError):
+            check(manifest,service,plan)
 
     def test_direct_pins_all_nodes_workers_and_read_only_final(self):
         from t12_paid_final import ordinary_profile

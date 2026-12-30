@@ -17,6 +17,14 @@ def first_observation(root, observer):
         mark = json.loads(raw, object_pairs_hook=unique)
         pins.append(dict(path='first-selected.json', sha256=observer.first_sha256))
         report = 'first-paid-final/report.json'
+        if getattr(observer,'direct',False):
+            from devnet_genesis_service import START,RESIDENT
+            first, = observer.direct_records(mark)
+            for name in (report,START,RESIDENT):
+                pins.append(dict(path=name,sha256=evidence_digest(root,name)))
+            return dict(status='PARTIAL',result='初代の有償Finalと独立承認を8台の選択履歴で確認',
+                        claim=first['claim'],finalBlock=first['finalBlock'],sources=pins,
+                        next='実推論・完全再実行の原本と無人性を同一会期で照合')
         raw = read_public(root, report, 4 << 20)
         require(sha256(raw).hexdigest() == mark['reportSha256'], 'changed first Final report')
         doc = json.loads(raw, object_pairs_hook=unique)

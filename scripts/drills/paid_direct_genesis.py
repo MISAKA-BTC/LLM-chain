@@ -26,6 +26,9 @@ from tb1_common_recovery_request import ADOPTED_STAGE_POLICY_ID, uint
 from tb1_recovery_request import digest
 
 RULES = hashlib.sha3_512(b"MISAKA/TB1/direct/rules/v1TB1G1C01TB1G1R01TB1G1S01" + struct.pack("<H", 1)).digest()
+AUTH_RULES = hashlib.sha3_512(b"MISAKA/TB1/direct/rules/v2TB1G1C01TB1G1R01TB1G1S01" +
+                           struct.pack("<HQQQ", 2, 3, 3, 1)).digest()
+AUTH_DEPTH = dict(version=2, rulesId=AUTH_RULES.hex(), selectedEdges=3, blue=3, daa=1)
 G14 = hashlib.sha3_512(b"MISAKA/private/TB1/PANEL/stake-ticket/full-replay/v1" + struct.pack(">I", 1)).digest()
 STAGE = bytes.fromhex(ADOPTED_STAGE_POLICY_ID)
 MAX = (1 << 64) - 1
@@ -33,6 +36,9 @@ COLLATERAL = 93_906_321_001_040  # config::premine::PALW_T12_GENESIS_BOND_COLLAT
 MANIFEST = "paid-genesis-w10.borsh"
 SUMMARY = "tb1-direct-genesis.json"
 JOB_SIGNERS = ("resident-job-input-87.seed", "bond-0-owner.seed", "resident-job-original-fee-87.seed")
+# Minimal review pays under the same Original payer identity. Its UTXOs
+# remain disjoint from both ordinary Holder operation and Original inputs.
+PAID_SIGNERS = (*JOB_SIGNERS[:2], "ready-fee.seed")
 DUTY_FILES = ("common-signing-87.seed", "common-channel-EXEC-87.seed",
               "common-channel-PANEL-87.seed", "common-channel-ROLE-87.seed")
 
@@ -156,6 +162,11 @@ def prepare_w10(state, plan_path):
         raw = source.read(16_385)
     require(len(raw) <= 16_384, "oversized direct plan")
     plan = json.loads(raw, object_pairs_hook=unique)
+    # Only fresh creation reaches here. Restore always reads the exact
+    # signed wire version. An explicit v1 is kept for compatibility fixtures.
+    version = plan.pop("registrationVersion", 2)
+    require(type(version) is int and version in (1,2), "unknown direct registration profile")
+    rules = RULES if version == 1 else AUTH_RULES
     suffix = terms(plan)
     opening = base.smollm2_opening()
     base.check_smollm2_opening(opening)
@@ -187,14 +198,15 @@ def prepare_w10(state, plan_path):
         duty = [provision(directory / name) for name in DUTY_FILES]
         provision(directory / "storage.key", storage=True)
         payer = provision(home / "direct-payer.seed")
+        provision(home / "ready-fee.seed")
         seats.extend(seat_bytes(i, bonds[2*i], bonds[2*i+1], duty, payer, plan["feeCaps"][i]))
 
     # The reward signer is the registered owner of the funding bond.
     # Keep the two other Job keys independent of that existing identity.
     for name in (JOB_SIGNERS[0], JOB_SIGNERS[2]):
         provision(custody[0] / name)
-    config = struct.pack("<HQ", 1, 1) + bytes(seats) + suffix
-    configuration = hashlib.sha3_512(b"MISAKA/TB1/direct/genesis/v1" + RULES + config).hexdigest()
+    config = struct.pack("<HQ", version, 1) + bytes(seats) + suffix
+    configuration = hashlib.sha3_512(b"MISAKA/TB1/direct/genesis/v1" + rules + config).hexdigest()
     # The original fixed manifest prefix retains only the independent MAD2 assignment.
     prefix = (struct.pack("<8sIQQ", b"MSKPDW10", 1, plan["fullDaa"], plan["openDaa"])
               + bytes.fromhex(base.RELEASE_PROFILE_SHA256) + nonce + base.mad2_assignment(ballots, stops)
@@ -203,7 +215,7 @@ def prepare_w10(state, plan_path):
     manifest = prefix + opening + config
     pin = hashlib.sha256(manifest).hexdigest()
     metadata = dict(network="devnet-1", manifestSha256=pin, planSha256=hashlib.sha256(raw).hexdigest(),
-                    tb1DirectService=dict(configuration=configuration, rulesId=RULES.hex(), openDaa=plan["openDaa"]))
+                    tb1DirectService=dict(configuration=configuration, rulesId=rules.hex(), openDaa=plan["openDaa"]))
     create(state / SUMMARY, (json.dumps(metadata, sort_keys=True)+"\n").encode())
     create(state / MANIFEST, manifest)
     return pin

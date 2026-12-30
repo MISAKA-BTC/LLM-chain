@@ -20,16 +20,32 @@ def read(root, data, doc, path):
     return record
 
 
+def bound_observers(start, peers, labels=None, *, live=False):
+    """The launch pins node labels. The fleet learns actual p2pIds only after boot."""
+    records = start['peers']
+    require(type(peers) is list and len(peers) == 8 and all(map(text,peers)) and len(set(peers)) == 8
+            and type(records) is dict and len(records)==8 and all(map(text,records)),
+            'need the same eight direct observers')
+    ids = start.get('peerIds',{p:p for p in records})
+    require(type(ids) is dict and ids.keys()==records.keys() and all(map(text,ids.values()))
+            and set(ids.values())==set(peers), 'different direct peer identities')
+    if labels is not None:
+        require(type(labels) is list and len(labels)==8 and all(map(text,labels)) and set(labels)==set(records),
+                'different direct peer labels')
+        # Only a live RPC read has topology order. Shutdown bundles sort the p2pIds.
+        if live and 'peerIds' in start:
+            require([ids[p] for p in labels]==peers, 'direct peer changed topology position')
+    return {ids[label]:row for label,row in records.items()}
+
+
 def verify(root, data, bundle, doc):
     case = doc['case']
     if case not in CASES:
         return
     start = read(root,data,doc,START)
     peers = bundle['peers']
-    records = start['peers']
-    require(bundle['genesis'] == data['directGenesis'] and type(peers) is list and len(peers) == 8
-            and all(text(p) for p in peers) and len(set(peers)) == 8
-            and type(records) is dict and set(records) == set(peers), 'need the same eight direct observers')
+    records = bound_observers(start,peers)
+    require(bundle['genesis'] == data['directGenesis'], 'different direct genesis')
     head = records[peers[0]]
     require(all(json.dumps(records[p],sort_keys=True,allow_nan=False) ==
                 json.dumps(head,sort_keys=True,allow_nan=False) for p in peers) and head['mode'] == 'direct'
@@ -53,28 +69,11 @@ def verify(root, data, bundle, doc):
 
     # Count selected children, never Blue increments or elapsed wall time.
     history = read(root,data,doc,HISTORY)
-    parent = head['child']
-    order = {parent:0}
-    jobs, finals = {}, {}
-    require(type(history['edges']) is list, 'missing selected history')
-    for i, edge in enumerate(history['edges'],1):
-        child = edge['child']
-        require(edge['parent'] == parent and identity(child) and child not in order
-                and child != head['parent'], 'discontinuous selected history')
-        for field, target in (('acceptedJobs',jobs),('finalClaims',finals)):
-            entries = edge[field]
-            require(type(entries) is list and all(map(identity,entries)), 'invalid selected transactions')
-            for entry in entries:
-                require(entry not in target, 'repeated selected transaction')
-                target[entry] = child
-        order[child] = i
-        parent = child
+    resident = read(root,data,doc,RESIDENT)
+    observed = native_series(history,start,resident,history['scope'],peers,2)
     first, second = doc['finals']
-    for job in (first,second):
-        require(job['assignment'] == head['assignment'] and job['jobAccepted'] is True
-                and jobs[job['job']] == job['jobBlock'] and finals[job['claim']] == job['finalBlock']
-                and 0 < order[job['jobBlock']] < order[job['finalBlock']], 'job not in initial term')
-    require(order[first['finalBlock']] < order[second['jobBlock']], 'Job accepted before first selected Final')
+    for item,original in zip((first,second),observed,strict=True):
+        require(all(item[k] == v for k,v in original.items()), 'different native selected Final')
     for name, keys in (('A02',('job',)), ('A03',('job','claim')), ('A04',('claim','finalBlock'))):
         previous = bundle['observations'].get(name)
         if previous is not None and 'status' not in previous:
@@ -82,3 +81,206 @@ def verify(root, data, bundle, doc):
     for fields in (('execFreeze','panelFreeze'),('execRelease','panelRelease')):
         refs = [j[k] for j in (first,second) for k in fields]
         require(all(map(identity,refs)) and len(set(refs)) == 4, 'reused EXEC or PANEL records')
+
+RESIDENT = 'direct/resident.json'
+DIRECT_PAIR = 'W10 initial resident paid Finals'
+
+
+def native_digest(value):
+    return sha256(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+def direct_order(finals, blocks, assignment):
+    """A different predicate from eligible-after / successor-of, never their fallback."""
+    require(len(finals) in (1,2) and len(blocks) == len(set(blocks)) and all(map(identity,blocks)),
+            'invalid or duplicate selected block')
+    order = {block:i for i,block in enumerate(blocks)}
+    previous = -1
+    for item in finals:
+        require(item['assignment'] == assignment and item['jobAccepted'] is True
+                and previous < order[item['jobBlock']] < order[item['finalBlock']],
+                'Job must be accepted after the preceding selected Final')
+        previous = order[item['finalBlock']]
+    for keys in (('job',),('claim',),('finalBlock',),('execFreeze','panelFreeze'),
+                 ('execRelease','panelRelease'),('execRound','panelRound'),('reservation',),('work',)):
+        values = [item[k] for item in finals for k in keys]
+        require(all(map(identity,values)) and len(set(values)) == len(values), 'reused Job or randomness')
+    if len(finals) == 2:
+        first,second = finals
+        require(second['previousFinal'] == first['finalBlock'] and first['sequence'] < second['sequence']
+                and all(first[k] == second[k] for k in ('lease','profile','model','decision')),
+                'wrong first-term continuation')
+
+
+def target_offers(cycle,scope):
+    require(len(cycle['offers']) <= 1, 'more than one offer in the signed initial cycle')
+    subjects = []
+    for offer in cycle['offers']:
+        require(identity(offer['id']) and identity(offer['class']) and identity(offer['model'])
+                and offer['lease']==scope['lease'] and offer['profile']==scope['profile']
+                and offer['sequence']==cycle['sequence'], 'foreign offer in authorized resident cycle')
+        if offer['class'] == scope['model']:
+            require(offer['model'] == scope['decision'], 'first model has a different opening')
+            subjects.append(offer)
+        else:
+            require(scope['otherDecisions'].get(offer['class']) == offer['model']
+                    and offer['model'] != scope['decision'], 'unapproved concurrent model')
+    return subjects
+
+
+def native_series(history, start, resident, scope, peers, count):
+    """Replay a compacted set of eight equal native reads, including the parent path."""
+    from tb1_selected_series import latency_reader
+    latency = latency_reader()
+    from protected_claim_observation import hash64, unsigned
+    body = history['selected']
+    blocks, tip = body['blocks'], body['tip']
+    sources = history['observers']
+    require(type(scope['peers']) is list, 'missing direct launch labels')
+    records = bound_observers(start,peers,scope['peers'])
+    require(count in (1,2) and type(sources) is dict and set(peers)==set(sources),
+            'expected eight bound direct observers')
+    head = records[peers[0]]
+    require(all(native_digest(row)==native_digest(head) for row in records.values())
+            and head['mode'] == 'direct' and head['startConsumed'] is True and head['legacyRecoveryUsed'] is False
+            and len(set(head['registrations'])) == len(head['registrations']) == 4
+            and all(map(identity,head['registrations']))
+            and all(identity(head[k]) for k in ('parent','child','root','assignment','configuration',
+                                                'startTransaction','paymentAuthority','reservations')),
+            'unverified direct initial authority')
+    require(native_digest(history['scope'])==native_digest(scope) and identity(body['activation'])
+            and identity(body['nativePostStateRoot']), 'unbound selected state')
+    for source in (history,start,resident):
+        require(source['genesis'] == scope['genesis'] and source['launchSha256'] == scope['launchSha256']
+                and source['ledgerSha256'] == scope['ledgerSha256'], 'different selected series session')
+    grant = resident['resident']
+    extension = scope['continuationSha256']
+    if extension is not None:
+        import re
+        require(isinstance(extension,str) and re.fullmatch('[0-9a-f]{64}',extension) and int(extension,16),
+                'missing explicit continuation authority')
+    require(grant['kind'] == 'resident-ready' and grant['planSha256'] == scope['residentSha256']
+            and grant['assignment'] == head['assignment'] and grant['initialSourceAnchor'] == head['parent']
+            and grant['order']['stopAfterPair'] is (extension is None) and grant['order']['template'] == hash64(grant['template'])
+            and grant['order']['genesis'] == scope['genesis'] and grant['lease'] == hash64(scope['lease'])
+            and blocks[:2] == [head['parent'],head['child']] and blocks[-1] == tip['block']
+            and all(identity(tip[k]) for k in ('block','palwCommitment')) and scope['baseline'] in blocks,
+            'different selected start, template or worker checkpoint')
+    first,end = (unsigned(grant[k]) for k in ('firstSequence','endSequenceExclusive'))
+    initial_end = min(unsigned(grant['leaseEndSequenceExclusive']),end)
+    require(2 <= end-first == unsigned(scope['slots']) and initial_end == scope['initialEnd']
+            and first+2 <= initial_end and 1 <= len(body['cycles']) <= initial_end-first
+            and (extension or initial_end == end == first+len(body['cycles'])),
+            'incomplete search of authorized initial cycles')
+    common = native_digest(body)
+    for peer, record in sources.items():
+        require(text(peer) and record['selectedSha256'] == common and unsigned(record['importEpoch']) >= 0,
+                'inconsistent observer path or native state')
+    index = {b:i for i,b in enumerate(blocks)}
+    path = {b:({},) for b in blocks}
+    for point in body['points']:
+        require(point['block'] in path and not path[point['block']][0]
+                and point['parent'] == blocks[index[point['block']]-1], 'unselected or duplicated receipt header')
+        path[point['block']] = (point,)
+    require(path[head['child']][0]['palwCommitment']==head['root'], 'different direct start header commitment')
+    cycles,claims = {},body['claims']
+    jobs = []
+    for seq,c in enumerate(body['cycles'],first):
+        lease = c['lease']
+        require(c['sequence'] == str(seq) and lease['roleAssignment'] == head['assignment']
+                and lease['id'] == grant['lease'] and lease['profile'] == scope['profile']
+                and lease['firstSequence'] == str(first)
+                and latency.amount(lease['endSequenceExclusive']) == grant['leaseEndSequenceExclusive']
+                and c['offersComplete'] is True and c['directStartBlock'] == head['parent'], 'cycle outside the authorized first lease')
+        latency.contract(c,3)
+        cycles[grant['lease'],seq] = c
+        for offer in target_offers(c,scope):
+            require(latency.amount(offer['reservedRewardSompi']) > 0, 'unfunded Job')
+            jobs.append((seq,c,offer))
+    require(count <= len(jobs) <= 2 and (len(body['cycles']) == initial_end-first or len(jobs)==2),
+            'unexpected first-term Job count')
+    finals = []
+    for seq,cycle,offer in jobs[:count]:
+        request = dict(lease=grant['lease'],sequence=seq,offer=hash64(offer['id']),
+                       job=hash64(offer['job']),model=scope['decision'])
+        row = latency.receipts(request,cycles,claims,path,('directStartBlock',head['parent']))
+        require(all(k in row for k in ('directStart','leaseAccepted','jointReady','job','exec','original',
+                                        'claim','panel','approval','final')), 'incomplete selected milestones')
+        claim = claims[row['claim']]
+        original,approval = claim['original'],claim['dualApproval']
+        require(claim['ownerWorkAdmissionPending'] is False and claim['failedReview'] is None
+                and claim['workFaultId'] is None and original['model'] == scope['model']
+                and len(original['fourRoots']) == 4 and all(map(identity,original['fourRoots']))
+                and identity(offer['originalFeePaid']) and identity(claim['nativeFinal']['id'])
+                and original['ccu'] == approval['ccu'] and 0 < latency.amount(original['ccu'],128) <= latency.amount(original['jobMaximumCcu'],128)
+                and len(approval['approvalIds']) == len(set(approval['approvalIds'])) == 2
+                and all(map(identity,approval['approvalIds'])) and len(set(approval['operators'])) == 3,
+                'missing accepted independent Minimal replay or public window')
+        # Native Final and the later Court terminal are intentionally separate.
+        window = claim['publicWindow']
+        if window is not None:
+            require(window['claim'] == row['claim'] and window['approval'] == approval['id']
+                    and window['originalBlock'] == original['block'] and identity(window['supply'])
+                    and latency.amount(window['closedMs'])-latency.amount(window['openedMs']) == 21_600_000,
+                    'wrong original public window')
+        roles = {r['role']:r for r in claim['reviews']}
+        require(len(claim['reviews']) == 2 and set(roles) == {'G14','GateC'}
+                and approval['operators'][0] == original['minerOperator'], 'wrong replay owners')
+        for i,role in enumerate(('G14','GateC')):
+            review = roles[role]
+            require(review['acceptedReplayRowPresent'] is True and approval['allocations'][i] == review['allocation']['id']
+                    and review['selectedReviewer']['operator'] == approval['operators'][i+1]
+                    and review['selectedReviewer']['panel'] == review['allocation']['selectedCandidate']
+                    and review['allocation']['candidateSet'] == claim['candidateSet']['id']
+                    and review['allocation']['randomness'] == review['randomness']
+                    and review['randomness']['candidateSet'] == claim['candidateSet']['id']
+                    and review['randomness']['role'] == role, 'foreign Minimal replay approval')
+        require(len({hash64(v['selectedReviewer']['controlGroup']) for v in roles.values()}) == 2
+                and len({hash64(v['randomness']['round']) for v in roles.values()}) == 2
+                and len({hash64(v['randomness']['certificate']) for v in roles.values()}) == 2,
+                'shared review owner or reused randomness')
+        sequence = [index[row[k]] for k in ('directStart','leaseAccepted','jointReady','job','exec',
+                                             'original','panel','approval','final')]
+        require(sequence == sorted(set(sequence)) and index[scope['baseline']] < index[row['exec']]
+                and index[row['final']] < len(blocks)-1, 'uncommitted or out-of-order paid Final')
+        committing = blocks[index[row['final']]+1]
+        require(identity(path[committing][0]['palwCommitment']) and path[committing][0]['parent'] == row['final'],
+                'missing selected Final committing child')
+        release = {c['purposeIndex']:c for c in cycle['certificates']}
+        final = dict(job=offer['id'],jobAccepted=True,assignment=head['assignment'],jobBlock=row['job'],
+                     claim=row['claim'],finalBlock=row['final'],committingChild=committing,
+                     committedRoot=path[committing][0]['palwCommitment'],execFreeze=release[0]['freeze'],
+                     panelFreeze=release[1]['freeze'],execRelease=row['exec'],panelRelease=row['panel'],
+                     execRound=row['execRound'],panelRound=row['panelRound'],reservation=row['reservation'],
+                     work=original['work'],sequence=seq,lease=grant['lease'],profile=scope['profile'],
+                     model=scope['model'],decision=scope['decision'],g14Claim=row['claim'],finalClaim=row['claim'],
+                     paid=True,nativeReplayApproved=True,peers={p:[row['claim'],row['final']] for p in peers})
+        if finals:
+            final.update(previousFinal=finals[0]['finalBlock'])
+        finals.append(final)
+    direct_order(finals,blocks,head['assignment'])
+    return finals
+
+
+def checked_snapshots(read_record,scope,peers,mark,pair=None):
+    start,resident = read_record(START),read_record(RESIDENT)
+    require(mark['launchSha256']==scope['launchSha256'] and mark['workerStart']==scope['baseline']
+            and mark['qualification'] is False, 'different direct first observation')
+    grant = resident['resident']
+    scope = dict(scope,lease=grant['lease'],initialEnd=min(grant['leaseEndSequenceExclusive'],grant['endSequenceExclusive']))
+    first = read_record('first-paid-final/report.json',32<<20,expected=mark['reportSha256'])
+    jobs = native_series(first,start,resident,scope,peers,1)
+    require(jobs[0]['claim'] == mark['claim'] and jobs[0]['finalBlock'] == mark['finalBlock'],
+            'different first selected receipt')
+    if pair is None:
+        return jobs
+    require(pair['scope']==DIRECT_PAIR and pair['qualification'] is False
+            and pair['launchSha256']==scope['launchSha256'] and pair['workerStart']==scope['baseline']
+            and len(pair['reports'])==2 and pair['reports'][0]==mark['reportSha256'],
+            'unbound first-term pair')
+    second = read_record(HISTORY,32<<20,expected=pair['reports'][1])
+    observed = native_series(second,start,resident,scope,peers,2)
+    require(observed[:1]==jobs and pair['claims']==[j['claim'] for j in observed]
+            and all(first['observers'][p]['importEpoch']==second['observers'][p]['importEpoch'] for p in peers),
+            'changed first selected Final, peers or import generation')
+    return observed

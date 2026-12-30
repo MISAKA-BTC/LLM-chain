@@ -21,7 +21,7 @@ import stat
 import struct
 
 from devnet_verification import unique
-from paid_direct_genesis import MANIFEST, JOB_SIGNERS, base
+from paid_direct_genesis import MANIFEST, JOB_SIGNERS, PAID_SIGNERS, base
 from protected_claim_observation import hash64, require, unsigned
 from testnet12_mad2_payments import canonical, private_directory, retained
 from . import direct_preflight, direct_readback, direct_setup
@@ -80,8 +80,8 @@ def _directory(root):
 
 def observe(cli, guard, view, kind, suffix=''):
     snapshots = []
+    guard()
     for i in range(4):
-        guard()
         v = cli.observe(i,kind,view['block']+suffix)
         require(v['kind'] == kind and v['version'] == 1 and v['readOnly'] is True
                 and v['selectedBlock'] == view['block'] and hash64(v['nativePostStateRoot'])
@@ -90,6 +90,7 @@ def observe(cli, guard, view, kind, suffix=''):
                 and hash64(v['nativeMinimalActivation']) == v['configuredMinimalActivation'],
                 'resident query is outside the selected direct branch')
         snapshots.append(v)
+    guard()
     if kind == source.KIND:
         return source.common_view(snapshots,direct=view['start']['block'])
     first = {k:v for k,v in snapshots[0].items() if k != 'importEpoch'}
@@ -110,17 +111,21 @@ def _limits(plan, service, candidate, fixed):
             and duty['evidenceUntilDaa'] == fixed['evidenceUntilDaa'],
             'wrong first model, funding mandate or original duty')
     base = plan['lease']
+    last = unsigned(base['maximum_successor_generations']) if 'continuationSha256' in plan else 0
     require(0 < unsigned(base['maximum_leases']) <= len(candidate['terms'])
             and unsigned(base['maximum_successor_generations']) < len(candidate['terms'])
             and base['per_seat_exposure_sompi'] * base['maximum_leases'] <= base['maximum_total_exposure_sompi']
             and base['first_sequence'] == duty['firstSequence']
-            and base['end_sequence_exclusive'] == duty['endSequenceExclusive']
+            and base['end_sequence_exclusive'] == candidate['terms'][last]['endSequenceExclusive']
             and base['coverage_until_ms'] == duty['coverageUntilMs']
             and base['per_seat_exposure_sompi'] >= fixed['exposureSompi']
             and base['not_before_daa'] >= service['activationDaa']
             and base['maximum_total_exposure_sompi'] + fixed['exposureSompi'] <= min(r['bondAvailableSompi'] for r in candidate['registrations'])
             and plan['reviewPurposes'] == [0,1], 'first term or resource grant differs')
     job = plan['job']
+    if 'continuationSha256' in plan:
+        from . import direct_continuation
+        return direct_continuation.validate(plan,service,candidate,fixed)
     require(job['jobs_per_cycle'] == 1 and job['maximum_successor_generations'] == 0
             and 2 <= len(job['original_fee_inputs']) <= base['cycles_per_lease']
             and base['not_before_daa'] <= unsigned(job['not_before_daa']) < unsigned(job['expires_daa']) <= base['expires_daa']
@@ -135,6 +140,27 @@ def _limits(plan, service, candidate, fixed):
             and min(costs) > 0 and sum(costs) <= funding['limitSompi']
             and service['pin']['modelJobCounts'][model] >= 2 and len(funding['reservations']) >= 2,
             'unapproved, reused or insufficient Job stock')
+
+
+def _projection(plan, service, native, fixed):
+    projection = direct_preflight.compare(native,service,fixed=fixed)
+    candidate = projection['candidates'][unsigned(plan['candidateIndex'])]
+    require(candidate['projected'] is True
+            and ('longRunLimits' not in service['launch'] or projection['longScenarioFits']),
+            'initial lease falls outside the approved candidate')
+    # Skipped cycles consume template ordinals, including during handover.
+    first = candidate['generations'][0]['firstSequence']
+    end = first + len(plan['job']['original_fee_inputs'])
+    one,two = candidate['pair']
+    last = unsigned(plan['job']['maximum_successor_generations']) if 'continuationSha256' in plan else 0
+    require(last < len(candidate['generations']) and first <= one['sequence'] < two['sequence'] < end
+            and two['sequence'] < candidate['generations'][0]['endSequenceExclusive']
+            and end <= candidate['generations'][last]['endSequenceExclusive'],
+            'finite Job stock does not reach the projected second intake')
+    if 'continuationSha256' in plan:
+        from . import direct_continuation
+        direct_continuation.projected(plan,service,candidate)
+
 
 def _terms(plan, service, candidate, fixed, selected, decision, view):
     _limits(plan,service,candidate,fixed)
@@ -160,7 +186,11 @@ def _terms(plan, service, candidate, fixed, selected, decision, view):
         previews.append(source.preview(selected,terms,i,direct=decision['initialSourceAnchor']))
     first = max(base['first_sequence'], s['source_cycle_sequence']+4)
     end = min(first+base['cycles_per_lease'],base['end_sequence_exclusive'])
-    require(len(plan['job']['original_fee_inputs']) <= end-first, 'no room for the first ordered Job pair')
+    if 'continuationSha256' in plan:
+        from . import direct_continuation
+        direct_continuation.window(plan,candidate,first,end)
+    else:
+        require(len(plan['job']['original_fee_inputs']) <= end-first, 'no room for the first ordered Job pair')
     return previews,context,first,end
 
 
@@ -218,7 +248,8 @@ def _grant(cli, guard, seat, stage, kind, terms, keys, *, offer=None, public=Non
         result = _call(cli,seat,'sign','--prepared',prepared,*args,'--out',signed)
         require(_receipt(result,kind,True) == expected and result['terms'] == terms,'signed different permission')
     require(_read(intent,32) == sha256(raw).digest(), 'signing original no longer matches the request')
-    options = [] if public is None else ['--public-key-file',public]
+    pubs = [] if public is None else (public if isinstance(public,(list,tuple)) else [public])
+    options = [arg for key in pubs for arg in ('--public-key-file',key)]
     packet = _read(signed)
     report = _call(cli,seat,'inspect','--kind',kind,'--input',signed,*options)
     require(_receipt(report,kind,True) == expected and packet == _read(signed),
@@ -238,8 +269,9 @@ def _grant(cli, guard, seat, stage, kind, terms, keys, *, offer=None, public=Non
     return expected,packet
 
 
-def _install(cli, guard, roots, plan, previews, context, first, end):
-    pending, leases, workers = [], [], []
+def _install(cli, guard, roots, plan, previews, context, first, end, view):
+    from .direct_holder import authorize
+    pending, leases, workers, identities = [], [], [], []
     for i, (root, preview) in enumerate(zip(roots,previews,strict=True)):
         guard()
         stage = _directory(root)
@@ -269,7 +301,7 @@ def _install(cli, guard, roots, plan, previews, context, first, end):
         stage = _directory(root)
         duty = root/'common-87-keys'/'common-signing-87.seed'
         owner = root/f'bond-{i}-owner.seed'
-        _, signed = _grant(cli,guard,i,stage,'cycle-lease',preview['policy'],[owner,duty])
+        lease_policy, signed = _grant(cli,guard,i,stage,'cycle-lease',preview['policy'],[owner,duty])
         pub = stage/'worker.pub'
         retained(pub,_document(signed)['worker_key_hex'].encode('ascii'))
         info = _call(cli,i,'key-identity','--public-key-file',pub)
@@ -277,6 +309,7 @@ def _install(cli, guard, roots, plan, previews, context, first, end):
         identity = dict(**context,holder=hash64(info['addressPayload']))
         wid, base = _grant(cli,guard,i,stage,'cycle-worker',dict(**identity,version=1,**worker),[duty])
         workers.append(wid)
+        identities.append((lease_policy,wid))
         extension = dict(**identity,version=2,base_authority=wid,purposes=plan['reviewPurposes'])
         _, review = _grant(cli,guard,i,stage,'review-randomness',extension,[duty],public=pub)
         pending.extend([(root/REVIEW,review),(root/LEASE,signed),(root/WORKER,base)])
@@ -284,6 +317,10 @@ def _install(cli, guard, roots, plan, previews, context, first, end):
     guard()
     for path, packet in pending:
         retained(path,packet)
+    if 'gateways' in plan:
+        from . import direct_gateways
+        direct_gateways.authorize(roots[0].parent.parent,plan,lease_id,cli,guard)
+    authorize(roots,plan,identities,cli,guard,view,lease_id=lease_id)
     return lease_id,lease,workers[0]
 
 
@@ -298,10 +335,28 @@ def _materials(raw, plan):
     require(job[320:384].hex() == job[3477:3541].hex() == plan['model'] and not any(job[3669:3733])
             and not any(review[66:194]) and fee[2592:2660] == _point(terms['original_fee_inputs'][0])
             and review[310:378] == _point(terms['review_fee_inputs'][0])
-            and 0 < int.from_bytes(fee[2660:2668],'little') <= terms['maximum_total_original_fees_sompi']
-            and 0 < int.from_bytes(review[378:386],'little') <= terms['maximum_total_review_fees_sompi'],
+            and 0 < 2*int.from_bytes(fee[2660:2668],'little') <= terms['maximum_total_original_fees_sompi']
+            and 0 < 2*int.from_bytes(review[378:386],'little') <= terms['maximum_total_review_fees_sompi'],
             'Job model, fee inputs, clock or snapshot differs from fixed grant')
     return job,fee,review
+
+
+def _approved(network, native, service, plan, selected=None):
+    from .direct_job import active_profile, expiry, resources_v2
+    if 'continuationSha256' in plan:
+        from . import direct_continuation
+        candidate = service['candidates'][unsigned(plan['candidateIndex'])]
+        direct_continuation.verify_inputs(network,plan,service,candidate,
+            direct_readback.readback(native,_read(network/MANIFEST)))
+    profile = active_profile(network,native,service,plan)
+    if selected is not None:
+        require(canonical(selected['state']['profile']) == canonical(profile),
+                'selected resident profile differs from the pinned W10 market release')
+    resources = resources_v2(native['minimalGc2Activation'],profile)
+    materials = _materials(_pin(network/'direct-job-materials.borsh',plan['materialsSha256']),plan)
+    job = materials[0]
+    require(job[-64:] == expiry(job,plan['profile'],resources), 'wrong resident expiry or resource policy')
+    return materials,resources
 
 
 def verify_inputs(network: Path, plan_sha256):
@@ -315,7 +370,8 @@ def verify_inputs(network: Path, plan_sha256):
     candidate = service['candidates'][unsigned(plan['candidateIndex'])]
     direct_readback.match(native,fixed,service,candidate)
     _limits(plan,service,candidate,fixed)
-    job,fee,_ = _materials(_pin(network/'direct-job-materials.borsh',plan['materialsSha256']),plan)
+    _projection(plan,service,native,fixed)
+    (job,fee,_),_ = _approved(network,native,service,plan)
     bond = fixed['registrations'][0]['bond']
     require(bond['index'] == 0 and job[3409:3477] == _point(bond),
             'ordered pair requires the first registered Genesis reward bond')
@@ -325,7 +381,8 @@ def verify_inputs(network: Path, plan_sha256):
     registered = wire[10644+2592:10644+2*2592]
     expected = (job[704:3296],registered,fee[:2592])
     require(len(set(expected)) == 3, 'resident Job signers must be independent')
-    for name,public in zip(JOB_SIGNERS,expected,strict=True):
+    signers = PAID_SIGNERS if 'publication' in plan else JOB_SIGNERS
+    for name,public in zip(signers,expected,strict=True):
         path = keys/name
         info = path.lstat()
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077
@@ -365,8 +422,11 @@ def job_draft(cli, i, request):
     fields[640:704] = bytes.fromhex(quote['economicsId'])
     fields[3328:3361] = b'\0'+economics[626:658]
     fields[3749:3757] = economics[682:690]
-    # expiry_policy commits the signed deadlines, not the dynamic quote
-    # anchor or reward. No clock or deadline in the input is changed.
+    if request.get('resourcesV2',False):
+        from .direct_job import expiry
+        require(job[-64:] == expiry(job,terms['profile'],True), 'invalid original V2 resource envelope')
+        # V2 also binds the dynamic reserved reward. Never change any clock.
+        fields[-64:] = expiry(fields,terms['profile'],True)
     header = b'\x02\x00'+b''.join(bytes.fromhex(hash64(h)) for h in
                    (request['network'],terms['profile'],terms['lease'],tip))
     raw = (header+struct.pack('<Q',terms['first_sequence'])+b'\1'+economics+fields+fee
@@ -411,30 +471,39 @@ def drive(network: Path, native, view, plan_sha256, cli, guard):
     i = unsigned(plan['candidateIndex'])
     candidate = service['candidates'][i]
     direct_readback.match(native,fixed,service,candidate)
-    projection = direct_preflight.compare(native,service,fixed=fixed)
-    require(projection['candidates'][i]['projected']
-            and ('longRunLimits' not in service['launch'] or projection['longScenarioFits']),
-            'initial lease falls outside the approved candidate')
+    _projection(plan,service,native,fixed)
     roots = [network/f'node-{i+1}'/'keys' for i in range(4)]
     selected = observe(cli,guard,view,source.KIND,'/initial')
     require(view['stateRoot'] == view['committedParentStateRoot'] and view['capacityPolicy'] == native['capacityPolicy'],
             'different committed parent or adopted capacity')
     previews,context,first,end = _terms(plan,service,candidate,fixed,selected,decision,view)
-    materials = _materials(_pin(network/'direct-job-materials.borsh',plan['materialsSha256']),plan)
+    materials,resources = _approved(network,native,service,plan,selected)
     origin = dict(planSha256=plan_sha256,**decision)
-    retained(network/'direct-resident-origin.json',canonical(origin))
-    lease_id,lease,wid = _install(cli,guard,roots,plan,previews,context,first,end)
-    result = dict(origin,kind='await-lease',roots=list(map(str,roots)),lease=lease_id,
-                  workerPolicy=wid,submitted=False,finalConfirmed=False)
     live = observe(cli,guard,view,STATE)
     body = live['state']
     require(live['nativePostStateRoot'] == selected['nativePostStateRoot']
             and live['found'] is True and body['activeLeasesComplete'] is True and body['currentHandover'] is None
             and body['currentRole'] == selected['state']['currentRole'], 'initial role changed during setup')
     rows = [r for r in body['activeLeases'] if r['roleAssignment'] == decision['assignment']]
+    require(len(rows) <= 1, 'ambiguous initial lease')
+    clock = max(source.decimal(selected['acceptedTimestampMs']),source.decimal(selected['rateClockAbsoluteMs']))
+    deadline = direct_preflight.lease_deadline(selected['state']['profile']['origin_ms'], first)
+    accepted = source.decimal(rows[0]['acceptedClockMs']) if rows else None
+    require((accepted if rows else clock) <= deadline, 'initial lease missed its original selected cutoff')
+    # Late polling after a timely acceptance is valid. Until selected,
+    # neither a signed authority nor a local dispatch can extend this cutoff.
+    guard()
+    retained(network/'direct-resident-origin.json',canonical(origin))
+    lease_id,lease,wid = _install(cli,guard,roots,plan,previews,context,first,end,view)
+    result = dict(origin,kind='await-lease',roots=list(map(str,roots)),lease=lease_id,
+                  workerPolicy=wid,submitted=False,finalConfirmed=False,
+                  leaseDeadlineMs=deadline,leaseAcceptedMs=accepted)
+    if 'publication' in plan:
+        from . import direct_operators
+        if not direct_operators.advance(network,native,plan,service,view,cli,guard):
+            return dict(result,kind='await-operators')
     if not rows:
         return result
-    require(len(rows) == 1, 'ambiguous initial lease')
     _selected(rows[0],lease_id,lease)
     root = roots[0]
     stage = _directory(root)
@@ -454,18 +523,25 @@ def drive(network: Path, native, view, plan_sha256, cli, guard):
         if cycle['state']['ready'] is None:
             return result
         require(cycle['state']['offersComplete'] is True and not cycle['state']['offers']
-                and cycle['state']['exec'] is None, 'initial cycle already consumed')
+                and cycle['state']['queue'] is None and cycle['state']['exec'] is None,
+                'initial cycle already consumed')
     job = dict(**plan['job'],version=2,genesis=native['genesis'],profile=plan['profile'],lease=lease_id,
                initial_authority=decision['initialAuthority'],worker_policy=wid,first_sequence=first,
                end_sequence_exclusive=first+len(plan['job']['original_fee_inputs']))
     if not resume:
         guard()
         offer = job_draft(cli,0,dict(stage=stage,tip=view['block'],network=lease['network'],
-                                      model=plan['model'],materials=materials,terms=job))
+                                      model=plan['model'],materials=materials,terms=job,resourcesV2=resources))
         retained(offer_record,canonical(dict(tip=view['block'],sha256=sha256(_read(offer)).hexdigest())))
-    template,packet = _grant(cli,guard,0,stage,'job-template',job,[root/k for k in JOB_SIGNERS],offer=offer)
-    order = dict(version=1,genesis=native['genesis'],template=template,stopAfterPair=True)
+    signers = PAID_SIGNERS if 'publication' in plan else JOB_SIGNERS
+    template,packet = _grant(cli,guard,0,stage,'job-template',job,[root/k for k in signers],offer=offer)
+    if 'publication' in plan:
+        from . import direct_original
+        direct_original.install(network,native,plan,service,template,cli,guard)
+    order = dict(version=1,genesis=native['genesis'],template=template,stopAfterPair='continuationSha256' not in plan)
     guard()
     retained(root/ORDER,canonical(order))
     retained(root/TEMPLATE,packet)
-    return dict(result,kind='resident-ready',template=template,order=order)
+    return dict(result,kind='resident-ready',template=template,order=order,
+                leaseEndSequenceExclusive=lease['end_sequence_exclusive'],
+                firstSequence=first,endSequenceExclusive=job['end_sequence_exclusive'])

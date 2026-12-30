@@ -27,6 +27,46 @@ JOB = ('job', 'queueFreeze', 'execFreeze', 'execStable', 'execShares', 'execCert
 STAGES = ('registration', 'start', 'lease', *ROLE, *PHASES, 'jointReady', *JOB)
 
 
+def initial_supply(native, plan=None):
+    """Necessary bound for W10 before any paid Final, independent of a simulated timeline.
+
+    The regular producer can win draws, but no such wins are reserved at
+    Genesis. Count only the recovery path here. Its phase, burst cooldown,
+    signatures and stable confirmations can reduce this optimistic bound.
+    """
+    data = native.get('directSupply')
+    require(type(data) is dict and data.get('market1') is True
+            and data.get('roundCarriesPosition') is False, 'missing or unsupported native TB1 supply')
+    recovery = data['recovery']
+    expected = dict(idle_ms=120_000,interval_ms=120_000,burst_limit=4,
+                    cooldown_ms=180_000,max_inactivity_ms=240_000)
+    require(recovery == expected and all(unsigned(v) for v in recovery.values())
+            and [unsigned(data[k]) for k in ('closeLeadMs','execEndMs','panelStartMs','panelEndMs')]
+                == [CLOSE_LEAD,30_000,240_000,270_000], 'different T13 recovery or independent round windows')
+    cut = unsigned(data['activationDaa'])
+    if 'minimalGc2Activation' in native:
+        require(cut == unsigned(native['minimalGc2Activation']['activationDaa']), 'different Minimal supply cut')
+    if plan is not None:
+        require(unsigned(data['originMs']) == plan['originMs']
+                and cut <= unsigned(plan['activationDaa']), 'different native supply origin or activation')
+    windows = {}
+    # Inclusive millisecond endpoints. Queue and EXEC freeze precede S.
+    for name,lo,hi in (('freeze',-data['closeLeadMs'],-1), ('exec',0,data['execEndMs']),
+                       ('panel',data['panelStartMs'],data['panelEndMs'])):
+        upper = 1 + (hi-lo)//recovery['interval_ms']
+        windows[name] = dict(fromMs=lo, throughMs=hi, minimumPositions=2,
+                             recoveryUpperBound=upper, additionalPositions=max(0,2-upper))
+    return dict(windows=windows, intervalMs=recovery['interval_ms'], marketPositions=0,
+                unreservedDrawsCredited=0, sufficient=all(w['additionalPositions']==0 for w in windows.values()))
+
+
+def require_supply(native, plan=None):
+    supply = initial_supply(native,plan)
+    missing = ', '.join(f"{k}={w['additionalPositions']}" for k,w in supply['windows'].items()
+                        if w['additionalPositions'])
+    require(supply['sufficient'], 'uncovered pre-Final selected positions: '+missing)
+
+
 def intake_sequence(clock, origin):
     require(unsigned(clock) >= unsigned(origin), 'SCHEDULE before origin')
     cycle, offset = divmod(clock-origin, PERIOD)
@@ -36,7 +76,7 @@ def intake_sequence(clock, origin):
 
 
 def _values(row):
-    return tuple(unsigned(row[k], 256 if k == 'work' else 64) for k in AXES)
+    return tuple(unsigned(row[k], 512 if k == 'work' else 64) for k in AXES)
 
 
 def _vector(row):
@@ -89,7 +129,7 @@ class Timeline:
         first = max(previous+1,bisect_left(self.clocks,since))
         if delta is not None:
             for k, amount in zip(AXES, _values(delta)):
-                target = unsigned(self.rows[previous][k]+amount, 256 if k == 'work' else 64)
+                target = unsigned(self.rows[previous][k]+amount, 512 if k == 'work' else 64)
                 first = bisect_left(self.rows, target, lo=first, key=lambda r:r[k])
         require(first < self.end and (through is None or self.clocks[first] <= through),
                 f'{stage} no selected opportunity within original bounds from edge {previous}')
@@ -136,7 +176,11 @@ def _fleet(plan, timeline):
                 and unsigned(row['effectiveEdge']) < timeline.begin
                 and unsigned(row['matureEdge']) <= timeline.begin, 'model authorization or maturity unavailable')
         for key, seen in (('inputs',payments), ('reservations',reservations)):
-            require(type(row[key]) is list and len(row[key]) >= unsigned(pin['modelJobCounts'][model]), 'missing per-Job reservation or input')
+            count = unsigned(pin['modelJobCounts'][model])
+            # A Minimal Job spends independent Original and review fees.
+            required = 2*count if key == 'inputs' else count
+            require(count > 0 and type(row[key]) is list and len(row[key]) >= required,
+                    'missing per-Job reservation or independent Original and review inputs')
             for entry in row[key]:
                 item = _point(entry) if key == 'inputs' else hash64(entry)
                 require(item not in seen, 'reused paid input or capacity reservation')
@@ -152,7 +196,8 @@ def _capacity(candidate, events, fleet, timeline):
     # Absolute half-open intervals include existing obligations, stock and
     # protected lanes. Combine every change on one edge before testing limits.
     limits = _vector(candidate['capacity'])
-    costs = {k:_vector(candidate['costs'][k]) for k in STAGES}
+    stages = set(STAGES).union(stage for _,stage in events)
+    costs = {k:_vector(candidate['costs'][k]) for k in stages}
     require(all(limits) and all(any(v) for v in costs.values()), 'unpriced carrier')
     changes = defaultdict(lambda: [0]*len(limits))
 
@@ -183,6 +228,10 @@ def _capacity(candidate, events, fleet, timeline):
                     f'edge {edge} {RESOURCES[i]} needs {current[i]}, available {limits[i]}')
             peak[i] = max(peak[i],current[i])
     return dict(zip(RESOURCES,peak))
+
+
+def lease_deadline(origin, sequence):
+    return unsigned(unsigned(origin) + (unsigned(sequence)-LOOKAHEAD)*PERIOD)
 
 
 def _round(t, lease, n, duty):
@@ -277,7 +326,7 @@ def _registrations(t, plan, candidate, regs, first):
     return fees
 
 
-def _candidate(t, plan, candidate, fleet, result):
+def _candidate(t, plan, candidate, fleet, result, *, commissioned=False):
     terms = candidate['terms']
     require(len(terms) == (7 if t.long else 1), 'need seven ordinary assignments for a long run')
     starts = [unsigned(term['startEdge']) for term in terms]
@@ -328,8 +377,29 @@ def _candidate(t, plan, candidate, fleet, result):
         require(last_end <= n < end <= n+1120, 'empty, overlapping or oversized resident lease')
         last_end = end
         unsigned(duty['coverageUntilMs'])
-        lease = t.find(start,'lease',through=unsigned(t.origin+(n-LOOKAHEAD)*PERIOD))
+        deadline = lease_deadline(t.origin,n)
+        setup = duty.get('leaseSetup')
+        if setup is not None:
+            require(unsigned(setup['realMs']) > 0, 'missing lease preparation duration')
+        # Price all four consents, exchange, fee checks and selection before
+        # the first preparation phase. Never shift an accepted start.
+        lease = t.find(start,'lease',through=deadline,delta=setup)
+        require(lease < (starts[i+1] if i+1 < len(starts) else t.end)
+                and rows[lease]['daa'] < duty['serviceUntilDaa'], 'lease after initial service')
         events.append((lease,'lease'))
+        if commissioned and not i:
+            # The three Panel registrations may overlap VSS. They have
+            # distinct selected acceptances and require a committing child.
+            edge = lease
+            result['operatorRegistrations'] = []
+            for _ in range(3):
+                edge = t.find(edge,'operator')
+                events.append((edge,'operator'))
+                result['operatorRegistrations'].append(rows[edge])
+            committed = t.find(edge,'operatorChild')
+            require(committed <= t.begin and rows[committed]['daa'] < duty['serviceUntilDaa'],
+                    'missing operator confirmation before the operation anchor')
+            result['operatorsConfirmed'] = rows[committed]
         next_start = starts[i+1] if i+1<len(starts) else t.end
         usable = []
         for sequence in range(n,end):
@@ -343,10 +413,14 @@ def _candidate(t, plan, candidate, fleet, result):
                 if not i:
                     first_cycles.append(cycle)
         result['generations'].append(dict(generation=i+1,start=at,lease=rows[lease],
+                                           leaseDeadlineMs=deadline,leaseSlackMs=deadline-t.clocks[lease],
+                                           leaseSetupRealMs=rows[lease]['realMs']-at['realMs'],
                                            firstSequence=n,endSequenceExclusive=end,intakeSequences=usable))
     require(first_cycles and len(plan['pairContracts']) == 2, 'missing first-term intake or pair')
     ready = rows[first_cycles[0]['stages']['jointReady']]
     result['jointReady'] = ready
+    result['readyToOperationMs'] = t.rows[t.begin]['realMs']-ready['realMs']
+    result['preparationSlackMs'] = durations(plan['launch'])[0]*1000-ready['realMs']
     result['initialRounds'] = [dict(sequence=c['sequence'], startMs=c['startMs'],
                                     positions={k:rows[e] for k,e in c['stages'].items()})
                                for c in first_cycles]
@@ -368,6 +442,14 @@ def _candidate(t, plan, candidate, fleet, result):
             result['genesisToFirstFinalMs'] = rows[previous]['realMs']-rows[0]['realMs']
     require((not t.long or previous < starts[1]) and rows[previous]['daa'] < terms[0]['serviceUntilDaa'],
             'second Final after change of assignment')
+    # Template ordinals are indexed by sequence, including unspent gaps.
+    slots = result['pair'][1]['sequence'] - result['generations'][0]['firstSequence'] + 1
+    # W10 resident Original reserves two additional supplier response
+    # inputs per template ordinal. They cannot fund Job or review packets.
+    required = (4 if commissioned else 2)*(slots + plan['pin']['modelJobCounts'][plan['firstModel']] - 2)
+    result['firstModelInputsRequired'] = required
+    require(len(plan['models'][plan['firstModel']]['inputs']) >= required,
+            'missing Original and review inputs for skipped sequences')
     result['peak'] = _capacity(candidate,events,fleet,t)
     result['intakeSlots'] = sum(len(g['intakeSequences']) for g in result['generations'])
     require(result['intakeSlots'] >= fleet['jobs'], 'insufficient independent intake sequences')
@@ -383,6 +465,13 @@ def registration_window(native, candidate, timeline):
             'missing four earlier seat registrations')
     rows = timeline.rows
     last, parent = rows[max(regs)], rows[start-1]
+    if 'directRegistration' in native:
+        policy = native['directRegistration']
+        minimum = unsigned(last['blue']+unsigned(policy['blue']))
+        return dict(registrationVersion=2, lastRegistration=last, startParent=parent,
+                    earliestParentBlue=minimum, missingBlue=max(0,minimum-parent['blue']),
+                    missingDaa=max(0,last['daa']+unsigned(policy['daa'])-parent['daa']),
+                    missingEdges=max(0,max(regs)+unsigned(policy['selectedEdges'])-(start-1)))
     minimum = unsigned(last['blue']+depth+1)
     return dict(finalityDepth=depth, lastRegistration=last, startParent=parent,
                 earliestParentBlue=minimum, missingBlue=max(0,minimum-parent['blue']),
@@ -403,6 +492,9 @@ def compare(native, plan, *, fixed=None):
     fleet = _fleet(plan,t)
     require(unsigned(plan['marketReadyEdge']) <= t.begin and plan['candidates'], 'missing opening market or candidate')
     coverage = t.coverage()
+    supply = None
+    if 'directRegistration' in native or 'directSupply' in native:
+        supply = initial_supply(native,plan)
     reports = []
     for candidate in plan['candidates']:
         report = dict(projected=False)
@@ -411,13 +503,17 @@ def compare(native, plan, *, fixed=None):
                 from .direct_readback import match
                 report['registrationWindow'] = registration_window(native,candidate,t)
                 match(native,fixed,plan,candidate)
-            _candidate(t,plan,candidate,fleet,report)
+            _candidate(t,plan,candidate,fleet,report,commissioned='directRegistration' in native)
+            if supply is not None and not supply['sufficient']:
+                report['timelineFits'] = True
+                report['projected'] = False
+                require_supply(native,plan)
         except (ValueError, KeyError, TypeError, IndexError) as exc:
             report['blocked'] = f'{type(exc).__name__}: {exc}'
         reports.append(report)
     return dict(kind=plan['kind'],genesis=plan['genesis'],rulesId=plan['rulesId'],
                 configuration=plan['configuration'],commit=plan['sourceCommit'],fleet=fleet,
-                initializationMs=t.rows[0]['realMs'],coverage=coverage,candidates=reports,
+                initializationMs=t.rows[0]['realMs'],coverage=coverage,candidates=reports,initialSupply=supply,
                 longScenarioFits=t.long and coverage['wallCoverage'] and coverage['marketCoverage']
                 and any(r['projected'] for r in reports), assumption='projectedSelectedOpportunities',
                 manifestChecked=fixed is not None, qualification=False,launchAuthorized=False,signingAuthorized=False)

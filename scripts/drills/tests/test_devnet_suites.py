@@ -140,7 +140,7 @@ class Integrated(unittest.TestCase):
         self.assertIn("B01",self.close()["groups"]["PARTIAL"])
 
 
-    def direct(self, *, change=None):
+    def direct(self, *, change=None, labels=False):
         import devnet_genesis_service as direct
         f = self.fixture
         f.data["directGenesis"] = h(5)
@@ -151,31 +151,31 @@ class Integrated(unittest.TestCase):
         self.populate()
         (f.root/"direct").mkdir()
         common = dict(genesis=h(5),launchSha256=f.data["launchSha256"],ledgerSha256=self.open_hash)
-        head = dict(assignment=h(1),configuration=h(51),parent=h(52),child=h(53),root=h(54),
-                    paymentAuthority=h(55),reservations=h(56),startTransaction=h(57),mode="direct",
-                    startConsumed=True,legacyRecoveryUsed=False,registrations=[h(i) for i in range(81,85)])
-        peers = {str(i):dict(head) for i in range(8)}
+        from test_tb1_selected_series import direct_history
+        start_doc,resident,history = direct_history(common)
+        if labels:
+            start_doc['peerIds'] = {'seat-'+p:p for p in start_doc['peers']}
+            start_doc['peers'] = {label:start_doc['peers'][p] for label,p in start_doc['peerIds'].items()}
+            history['scope']['peers'] = list(start_doc['peers'])
+        peers = start_doc['peers']
         chain = f.artifacts["A09"]["generations"]
         for g in chain:
             g["startKind"] = "direct" if g["generation"] == 1 else "normal"
         pair = f.artifacts["A05"]["finals"]
+        rows = direct.native_series(history,start_doc,resident,history['scope'],list(history['observers']),2)
+        for j,row in zip(pair,rows,strict=True):
+            j.update(row)
         for name in ("A02","A03","A04"):
-            f.artifacts[name].update(pair[0])
-        for i,j in enumerate(pair):
-            j.update(assignment=h(1),jobAccepted=True,jobBlock=h(66+i),execFreeze=h(71+i),panelFreeze=h(73+i),
-                     execRelease=h(75+i),panelRelease=h(77+i))
-        blocks = [head["child"],h(66),h(21),h(67),h(22)]
-        edges = [dict(parent=x,child=y,acceptedJobs=[],finalClaims=[]) for x,y in zip(blocks,blocks[1:])]
-        for i,j in enumerate(pair):
-            edges[2*i]["acceptedJobs"].append(j["job"])
-            edges[2*i+1]["finalClaims"].append(j["claim"])
+            f.artifacts[name].update({k:pair[0][k] for k in ('job','claim','finalBlock')})
+        edges = history['selected']['blocks']
         if change:
             change(peers,chain,pair,edges)
-        start = f.pin(direct.START,dict(common,peers=peers))
+        start = f.pin(direct.START,start_doc)
+        f.artifacts["A05"]["sources"].append(f.pin(direct.RESIDENT,resident))
         for key in direct.CASES:
             f.artifacts[key]["sources"].append(start)
             f.artifacts[key]["assignment"] = h(1)
-        f.artifacts["A05"]["sources"].append(f.pin(direct.HISTORY,dict(common,edges=edges)))
+        f.artifacts["A05"]["sources"].append(f.pin(direct.HISTORY,history))
 
     def test_direct_term_pair_and_six_ordinary_handovers(self):
         self.direct()
@@ -185,6 +185,10 @@ class Integrated(unittest.TestCase):
         self.out.write_text(json.dumps(closed))
         with self.assertRaises(ValueError):
             session.audit(self.out,complete=True)
+
+    def test_direct_labels_use_observed_ids_for_every_suite(self):
+        self.direct(labels=True)
+        self.assertTrue(self.close()["allReportedPass"])
 
     def test_direct_pair_rejects_foreign_first_claim(self):
         self.direct()
@@ -197,8 +201,7 @@ class Integrated(unittest.TestCase):
 
     def test_direct_pair_rejects_earlier_registration(self):
         def early(peers,chain,pair,edges):
-            pair[1].update(jobBlock=h(66))
-            edges[0]["acceptedJobs"].append(edges[2]["acceptedJobs"].pop())
+            pair[1].update(jobBlock=pair[0]["jobBlock"])
         self.direct(change=early)
         self.assertEqual(self.close()["groups"]["FAIL"],["A05"])
 
@@ -207,7 +210,7 @@ class Integrated(unittest.TestCase):
         self.assertEqual(self.close()["groups"]["FAIL"],["A05"])
 
     def test_direct_pair_rejects_history_gap(self):
-        self.direct(change=lambda peers,chain,pair,edges: edges[2].update(parent=h(66)))
+        self.direct(change=lambda peers,chain,pair,edges: edges.pop(2))
         self.assertEqual(self.close()["groups"]["FAIL"],["A05"])
 
     def test_direct_recovery_does_not_count_as_rotation(self):

@@ -237,10 +237,10 @@ fn draft(kind:Kind,v:&Value,offer:Option<&JobOfferV1>,context:Option<(kaspa_hash
         },
         Kind::OriginalSettings=>{
             let t:producer::Settings=from(v)?;
-            if t.version!=2||t.genesis==Hash64::default()||t.profile==Hash64::default()||t.jobs.is_empty()||t.jobs.len()>512
+            if !t.valid_job_inventory()||t.genesis==Hash64::default()||t.profile==Hash64::default()
                 ||[&t.model,&t.owner_seed,&t.producer_seed,&t.supplier_seed].iter().any(|p|p.as_os_str().is_empty())
                 ||t.jobs.iter().enumerate().any(|(i,j)|j.offer==Hash64::default()||j.prompt.is_empty()||j.prompt.len()>1<<20||t.jobs[..i].iter().any(|p|p.offer==j.offer)){
-                return Err(fail("Original settings lack exact finite jobs, prompts and named signer/model paths"));
+                return Err(fail("Original settings require finite v2 jobs or template-only v3, and named signer/model paths"));
             }
             let mut d=unsigned(&t,Hash64::default())?;d.id=raw_hash(&d.body);d
         },
@@ -588,6 +588,25 @@ mod tests {
     use super::*;
     #[derive(Serialize,Deserialize,BorshSerialize)]
     struct WideTerms {w_job_max:u128}
+    #[test]
+    fn original_settings_empty_inventory_only_for_signed_template_mode() {
+        let mut doc = serde_json::json!({
+            "version": 3, "genesis": Hash64::from_u64_word(1), "profile": Hash64::from_u64_word(2),
+            "model": "model", "ownerSeed": "owner", "producerSeed": "producer", "supplierSeed": "supplier", "jobs": []
+        });
+        let parse = |value: &Value| draft(Kind::OriginalSettings, value, None, None);
+        let accepted = parse(&doc).unwrap();
+        assert_eq!(accepted.terms["version"], 3);
+        assert_eq!(accepted.terms["jobs"], serde_json::json!([]));
+        for version in [1,2,4] {
+            doc["version"] = version.into();
+            assert!(parse(&doc).is_err());
+        }
+        doc["version"] = 3.into();
+        doc["supplierSeed"] = "".into();
+        assert!(parse(&doc).is_err());
+    }
+
     #[test]
     fn prepared_json_preserves_and_signs_the_entire_u128_native_work_range() {
         let key=ValidatorKey::from_seed([48;32]);let public=[<[u8;2592]>::try_from(key.public_key()).unwrap()];

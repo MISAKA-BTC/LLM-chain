@@ -129,6 +129,16 @@ fn terms_for(
             registration.local_evidence_policy.ok_or(RuntimeError::Binding)?,
             registration.split_filing_policy.ok_or(RuntimeError::Binding)?,
         );
+        // Never infer the encoding from untrusted Job bytes. Only an explicit
+        // activation can reserve a shared cycle and bind per-Job resources.
+        let selected = profile.minimal_activation_at(registration.open_daa).map(|a| a.profile)
+            .or_else(|| profile.public_minimal_activation_at(registration.open_daa).map(|a| a.profile));
+        if let Some(p) = selected.filter(|p| p.uses_job_resources()) {
+            fast.check_profile(&p, registration.open_daa).map_err(|_| RuntimeError::Profile)?;
+            terms.expiry_policy = crate::palw_fast_final600::registration::bind_job_resources(
+                terms.expiry_policy, terms.resource_envelope);
+            terms.resource_envelope = p.capacity_commitment;
+        }
     }
     if registration::funds_court_fault(version) {
         terms.resource_envelope = digest(b"MISAKA/PALW/GC2/funded-court-resources/v2",

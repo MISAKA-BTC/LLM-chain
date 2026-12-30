@@ -13,6 +13,8 @@ from tb1_paid_limits import SessionClock, durations, scope, verify_quotes
 
 
 class FirstFinal:
+    direct = False
+
     def __init__(self, path, ledger, plan, started):
         from paid_autonomous_four import checked_file
         self.path = path.resolve(strict=True)
@@ -49,6 +51,8 @@ class FirstFinal:
         self.first_sha256 = None
         self.checked = False
         self.series = None
+        self.direct = "directService" in plan
+        require(not self.direct or spec.get("selectedSeries") is True,"W10 requires a selected resident pair")
         if "selectedSeries" in spec:
             from tb1_selected_series import targets
             self.series = targets(plan, fresh=True)
@@ -102,14 +106,15 @@ class FirstFinal:
                 "repeated or changed Final observer")
         if self.series:
             from tb1_selected_series import targets
-            require(self.clock and not self.clock.long and checkpoint and targets(self.plan, fresh=True) == self.series,
+            require(self.clock and (not self.clock.long or self.direct) and checkpoint and targets(self.plan, fresh=True) == self.series,
                     "changed or unbound short series")
             self.baseline = hash64(checkpoint['block'])
         elif not self.clock or not self.clock.resumed:
             require(not any(self.dirs[0].glob("original-*.jsonl")) and not any(self.dirs[1].glob("panel-*.jsonl")),
                     "previous worker journals")
         from t12_paid_final import ordinary_profile
-        ordinary_profile(self.path)
+        if not self.direct:
+            ordinary_profile(self.path)
         self.tick()
         if self.clock:
             if self.clock.long:
@@ -123,6 +128,16 @@ class FirstFinal:
             command = [sys.executable, "-B", str(Path(__file__).with_name("tb1_selected_series.py")),
                        str(self.path), self.digest, str(self.ledger.parent), str(self.stop),
                        target_digest(self.series), self.baseline]
+            if self.direct:
+                from tb1_short_plan import _publish
+                from paid_archive_file import read_public
+                archive = self.ledger.parent/'launch.json'
+                if not os.path.lexists(archive):
+                    _publish(archive,self.path.read_bytes(),lambda _:None)
+                require(sha256(read_public(archive.parent,archive.name,4<<20)).hexdigest() == self.digest,
+                        'different W10 launch archive')
+                self.opening_digest = sha256(self.ledger.read_bytes()).hexdigest()
+                command.append(self.opening_digest)
         else:
             command = [*self.command, "--discover-seconds", str(remaining)]
         self.child = subprocess.Popen(command, stdout=subprocess.DEVNULL)
@@ -158,6 +173,17 @@ class FirstFinal:
                 self.live_claim = final["claim"]
                 self.checked = True
 
+    def direct_records(self,mark,pair=None):
+        from devnet_genesis_service import checked_snapshots
+        from paid_archive_file import read_public
+        def read(name,limit=4<<20,*,expected=None):
+            raw = read_public(self.ledger.parent,name,limit)
+            require(expected is None or sha256(raw).hexdigest()==expected, "changed direct evidence")
+            return json.loads(raw,object_pairs_hook=unique)
+        require(self.opening_digest == sha256(self.ledger.read_bytes()).hexdigest(), "changed initial ledger")
+        scope = dict(self.series,launchSha256=self.digest,ledgerSha256=self.opening_digest,baseline=self.baseline)
+        return checked_snapshots(read,scope,self.live_peers,mark,pair)
+
     def observe_first(self):
         """Report the first verified Final independently of successor eligibility."""
         from tb1_selected_series import _file
@@ -166,6 +192,13 @@ class FirstFinal:
             return
         raw = _file(path, 8192)
         mark = json.loads(raw, object_pairs_hook=unique)
+        if self.direct:
+            first, = self.direct_records(mark)
+            self.first_sha256 = sha256(raw).hexdigest()
+            self.live_claim = first["claim"]
+            print(json.dumps(dict(event="first-selected-final",claim=self.live_claim,finalBlock=first["finalBlock"],
+                                  peers=8,qualification=False)),flush=True)
+            return
         report = _file(self.output / "report.json", 4 << 20)
         doc = json.loads(report, object_pairs_hook=unique)
         final = doc["final"]
@@ -193,6 +226,11 @@ class FirstFinal:
                 "changed first Final marker")
         pair_raw = _file(root/"selected-pair.json", 128 << 10)
         pair = json.loads(pair_raw, object_pairs_hook=unique)
+        if self.direct:
+            mark = json.loads(_file(root/"first-selected.json",8192),object_pairs_hook=unique)
+            self.direct_records(mark,pair)
+            self.pair_sha256 = sha256(pair_raw).hexdigest()
+            return
         require(pair["scope"] == "two isolated paid Finals" and pair["qualification"] is False
                 and pair["launchSha256"] == self.digest and pair["workerStart"] == self.baseline,
                 "unbound paid series")

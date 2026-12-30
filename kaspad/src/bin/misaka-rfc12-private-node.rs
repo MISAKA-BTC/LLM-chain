@@ -478,7 +478,26 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         if let Some(capacity) = params.isolated_gc2_profile().and_then(|p| p.capacity()) {
             summary["prospectiveCapacity"] = capacity.view().map_err(|e| e.to_string())?;
         }
-        if params.palw_tb1_direct.is_some() {
+        if let Some(config) = params.palw_tb1_direct.as_deref() {
+            use kaspa_consensus_core::palw_tb1::direct;
+            if config.version == direct::AUTHENTICATED {
+                summary["directRegistration"] = serde_json::json!({
+                    "version": config.version, "rulesId": config.registration_rules(),
+                    "selectedEdges": direct::REGISTRATION_EDGES, "blue": direct::REGISTRATION_BLUE,
+                    "daa": direct::REGISTRATION_DAA,
+                });
+                if let (Some(tx), Some(profile)) = (params.palw_tx_profile, params.palw_fast_final600) {
+                    use kaspa_consensus_core::{palw_fast_final600 as fast, pow_layer0};
+                    summary["directSupply"] = serde_json::json!({
+                        "activationDaa": tx.activation_daa, "originMs": profile.origin_ms,
+                        "market1": tx.t13_market_1.is_some(), "recovery": tx.recovery,
+                        "roundCarriesPosition": !pow_layer0::algo_id_carries_no_chain_position(pow_layer0::POW_ALGO_ID_PALW_ROUND_V1),
+                        "closeLeadMs": fast::cycle::CycleLeaseV1::RESIDENT_CLOSE_LEAD_MS,
+                        "execEndMs": fast::EXEC_RELEASE_END_MS,
+                        "panelStartMs": fast::ORIGINAL_WINDOW_MS[1], "panelEndMs": fast::PANEL_READY_END_MS,
+                    });
+                }
+            }
             summary["consensusIdentityId"] = params.consensus_identity_id().to_string().into();
             summary["finalityDepth"] = params.finality_depth().into();
             summary["coinbaseSpendMaturity"] = params.coinbase_spend_maturity().into();

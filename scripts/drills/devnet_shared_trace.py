@@ -10,7 +10,7 @@ from devnet_verification import require, unique
 from misaka_wrpc_json import WsRpc
 from palw_fleet_pin import identity
 from protected_claim_observation import hash64, unsigned
-from tb1_paid_limits import _json
+from tb1_paid_limits import NS, _json
 
 # A shared sample can explain progress. Only a complete suite receipt can pass.
 ROWS = {
@@ -34,8 +34,9 @@ def view(peer, name, key=''):
     return doc
 
 
-def read_local(port, pin, model, claim):
-    with closing(WsRpc(port=port, timeout=2)) as peer:
+def read_local(port, pin, model, claim, *, listing_only=False, window=None):
+    with closing(WsRpc(port=port, timeout=2)) as client:
+        peer = _BoundedReader(client, window) if window else client
         before = identity(peer)
         require(before['genesis'] == pin['genesis'] and before['params'] == pin['consensusParamsId']
                 and before['schedule'] == pin['consensusScheduleId'], 'changed observer')
@@ -106,7 +107,9 @@ def read_local(port, pin, model, claim):
                                                           'secondClockEscapedDepth', 'nextDaa', 'halted')})
 
         queries = dict(committee=committee, allocation=allocation, market=market_status, listing=listing)
-        if claim is not None:
+        if listing_only:
+            queries = dict(listing=listing)
+        elif claim is not None:
             queries.update(liability=liability, award=award, vesting=vesting)
         for name, query in queries.items():
             try:
@@ -135,6 +138,26 @@ def common(records, peers):
     return dict(values=values, missing=missing, observers=[node for node, _ in records])
 
 
+class _BoundedReader:
+    """All calls, including the final selected-tip and import checks, start inside the session."""
+    def __init__(self, client, window):
+        self.client, self.window = client, window
+
+    def call(self, method, *args, **kwargs):
+        require(time.monotonic_ns() < self.window[0] and time.time_ns() < self.window[1],
+                'observation window closed')
+        return self.client.call(method, *args, **kwargs)
+
+
+def _read(port, pin, model, claim, listing_only, window):
+    # The scheduler may not poll again until after expiration. Timestamp the
+    # validated response in its reader, never when the parent drains the queue.
+    if window:
+        require(time.monotonic_ns() < window[0] and time.time_ns() < window[1], 'late observer')
+    record = read_local(port, pin, model, claim, listing_only=listing_only, window=window)
+    return record, time.monotonic_ns(), time.time_ns()
+
+
 class Trace:
     """One outstanding batch at most. A new file per supervision attempt."""
     def __init__(self, observer, pin, nodes):
@@ -143,6 +166,16 @@ class Trace:
         require(pin['network'] == 'devnet-1' and pin['chainClockMode'] == 'wall'
                 and len(set(self.ports)) == len(nodes) == 8, 'expected eight local observers')
         self.models = sorted(map(hash64, pin['modelDecisions']))
+        clock = getattr(observer, 'clock', None)
+        self.window = None
+        if clock and clock.long:
+            self.window = (min(int(observer.stop*NS), int(clock.until*NS),
+                               clock.operation['monotonicNs']+clock.seconds*NS), clock.wall_stop)
+        # Sample the last selected states without shifting the authorized
+        # deadline. If a read is slow, skip missed opportunities, never queue
+        # extra batches or extrapolate any consensus-clock advances.
+        self.boundaries = ([self.window[0]-offset for offset in
+                            (5*NS, 2*NS, NS, NS//4, NS//20, NS//100)] if self.window else [])
         self.path = observer.ledger.with_name(observer.output.name+'-shared.jsonl')
         self.file = self.path.open('xb')
         self.pool = ThreadPoolExecutor(max_workers=8)
@@ -152,7 +185,9 @@ class Trace:
         self.counts = {case: 0 for case in ROWS}
         self.write(dict(session=observer.plan['session'], genesis=pin['genesis'], launchSha256=observer.digest,
                         ledgerSha256=sha256(observer.ledger.read_bytes()).hexdigest(), peers=observer.live_peers,
-                        models=self.models, qualification=False))
+                        models=self.models, qualification=False,
+                        **(dict(operation=clock.operation, untilNs=self.window[0], wallStopNs=self.window[1])
+                           if self.window else {})))
 
     def write(self, row):
         raw = _json(row) + b'\n'
@@ -160,32 +195,66 @@ class Trace:
         self.file.flush()
         self.digest.update(raw)
 
-    def tick(self):
-        if self.batch:
-            if not all(f.done() for f in self.batch):
+    def _collect(self, *, stopped=False):
+        if not self.batch or not all(f.done() and not f.cancelled() for f in self.batch):
+            return
+        try:
+            rows = [f.result() for f in self.batch]
+            steady = max(n for _,n,_ in rows)
+            wall = max(n for _,_,n in rows)
+            if stopped and steady > self.observer.stopped_ns:
                 return
-            try:
-                sample = common([f.result() for f in self.batch], self.observer.live_peers)
-            except (ValueError, KeyError, TypeError, OSError, RuntimeError, IndexError) as exc:
-                sample = dict(unavailable=type(exc).__name__)
-            self.write(dict(sample, startedNs=self.started, observedNs=time.monotonic_ns()))
-            for case, (field, _, _) in ROWS.items():
-                self.counts[case] += int(field in sample.get('values', {}))
-            self.batch = []
-        now = time.monotonic()
-        if now >= self.due and now < self.observer.stop:
-            self.started = time.monotonic_ns()
-            self.due = now+30
+            if self.window:
+                anchor = self.observer.clock.operation
+                require(anchor['monotonicNs'] <= self.started <= steady <= self.window[0]
+                        and anchor['wallNs'] <= self.wall_started <= wall <= self.window[1]
+                        and all(n >= self.started and w >= self.wall_started for _,n,w in rows),
+                        'observation outside the operation window')
+            sample = common([record for record,_,_ in rows], self.observer.live_peers)
+            sample.update(observedNs=steady, observedWallNs=wall)
+        except (ValueError, KeyError, TypeError, OSError, RuntimeError, IndexError) as exc:
+            if stopped:
+                return
+            sample = dict(unavailable=type(exc).__name__, observedNs=time.monotonic_ns())
+        self.write(dict(sample, startedNs=self.started, startedWallNs=self.wall_started, endpoint=self.endpoint))
+        for case, (field, _, _) in ROWS.items():
+            self.counts[case] += int(field in sample.get('values', {}))
+        self.batch = []
+
+    def delay(self, seconds):
+        """Wake for a final bounded read even when the ordinary loop sleeps one second."""
+        if self.boundaries:
+            now = time.monotonic_ns()
+            next_due = next((n for n in self.boundaries if n > now), self.window[0])
+            return min(seconds, max(0, (next_due-now)/NS))
+        return seconds
+
+    def tick(self):
+        self._collect()
+        if self.batch:
+            return
+        now = time.monotonic_ns()
+        wall = time.time_ns()
+        if now/NS >= self.observer.stop or self.window and (now >= self.window[0] or wall >= self.window[1]):
+            return
+        closing = bool(self.boundaries and now >= self.boundaries[0])
+        if closing or now >= self.due:
+            self.endpoint = 'closing' if closing else 'opening' if self.window and not self.turn else None
+            self.boundaries = [n for n in self.boundaries if n > now]
+            self.started, self.wall_started = now, wall
+            self.due = now+30*NS
             model = self.models[self.turn % len(self.models)]
             self.turn += 1
-            self.batch = [self.pool.submit(read_local, p, self.pin, model, self.observer.live_claim)
+            self.batch = [self.pool.submit(_read, p, self.pin, model, self.observer.live_claim,
+                                           self.endpoint is not None, self.window)
                           for p in self.ports]
 
     def close(self):
-        # The supervisor has already stopped the children. Discard in-flight
-        # reads spanning shutdown, never hold the workers open for an RPC.
+        # Nodes and workers have stopped. Only complete responses measured
+        # within both original bounds can enter the common observation log.
         self.pool.shutdown(wait=True, cancel_futures=True)
         with self.file:
+            self._collect(stopped=True)
             self.write(dict(stoppedNs=self.observer.stopped_ns, counts=self.counts,
                             discardedBatch=bool(self.batch), nodeExits=self.observer.node_exits,
                             workerExits=self.observer.worker_exits))

@@ -53,6 +53,7 @@ class DirectGenesis(unittest.TestCase):
         return self.root/f"node-{i+1}"/"keys"
 
     def test_wire_and_four_public_identities_match_eight_private_nodes(self):
+        self.input.write_text(json.dumps(dict(plan(),registrationVersion=1)))
         pin = self.generate()
         data = (self.root/direct.MANIFEST).read_bytes()
         summary = json.loads((self.root/direct.SUMMARY).read_bytes())
@@ -96,7 +97,7 @@ class DirectGenesis(unittest.TestCase):
             payer = hashlib.blake2b(pub(home/"direct-payer.seed"), key=b"kaspa-pq-v2/address/mldsa87").digest()
             self.assertEqual(seat[388:452], payer)
         private = [*self.root.rglob("*.seed"), *self.root.rglob("storage.key")]
-        self.assertEqual(len(private), 55)
+        self.assertEqual(len(private), 59)
         self.assertEqual(len({p.read_bytes() for p in private}), len(private))
         for signer in direct.JOB_SIGNERS:
             self.assertEqual(list(self.root.rglob(signer)), [self.keys(0)/signer])
@@ -109,6 +110,27 @@ class DirectGenesis(unittest.TestCase):
             material = path.read_bytes()
             self.assertEqual(len(material), 32)
             self.assertFalse(material in data or material.hex() in json.dumps(summary))
+
+    def test_fresh_default_binds_v2_depth_and_distinct_duty_funds(self):
+        self.assertNotIn("registrationVersion",plan())
+        self.generate()
+        data = (self.root/direct.MANIFEST).read_bytes()
+        config = data[99814:]
+        self.assertEqual(struct.unpack_from("<HQ",config), (2,1))
+        summary = json.loads((self.root/direct.SUMMARY).read_bytes())['tb1DirectService']
+        self.assertEqual(summary['rulesId'],direct.AUTH_RULES.hex())
+        self.assertNotEqual(summary['rulesId'],direct.RULES.hex())
+        self.assertEqual(summary['configuration'],hashlib.sha3_512(
+            b'MISAKA/TB1/direct/genesis/v1'+direct.AUTH_RULES+config).hexdigest())
+        fees = [self.keys(i)/name for i in range(4) for name in ("direct-payer.seed","ready-fee.seed")]
+        self.assertEqual(len({p.read_bytes() for p in fees}),8)
+
+    def test_unsupported_registration_profile_never_opens_custody(self):
+        for version in (0,True,3,"2"):
+            self.input.write_text(json.dumps(dict(plan(),registrationVersion=version)))
+            with self.assertRaises(ValueError):
+                self.generate()
+            self.assertFalse(any(self.root.iterdir()))
 
     def test_no_reuse_or_legacy_conversion(self):
         self.generate()

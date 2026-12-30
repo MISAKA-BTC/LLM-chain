@@ -1436,7 +1436,7 @@ impl VirtualStateProcessor {
                 candidate.header.blue_score,candidate.header.daa_score,tx,|point|{
                     if candidate.transactions.iter().any(|other|other.id()!=tx.id()
                         && other.inputs.iter().any(|input|input.previous_outpoint==*point)) {None} else {lookup(point)}
-                },|anchor|self.tb1_recovery_anchor_at_parent(parent,anchor).map(|(_,stable)|stable));
+                },&CloseHistory(self,Some(state)),|anchor|self.tb1_recovery_anchor_at_parent(parent,anchor).map(|(_,stable)|stable));
             return Ok(private_tb1_evidence_result(reviewed)?.map(|r| Qf1TerminalUpdate::DirectService(Box::new(r))));
         }
         if rules.palw_tb1_direct.is_some() && candidate.transactions.iter().any(|t|

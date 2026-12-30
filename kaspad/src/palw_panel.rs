@@ -5097,7 +5097,7 @@ impl PalwPanelService {
             || config.improve_tamper.is_some()
             || config.tir_shard_declare.is_some();
         crate::args::check_panel_producers(&consensus_config.params, retired).unwrap_or_else(|err| panic!("{err}"));
-        let keypair = match kaspa_pq_validator_core::load_validator_seed(&config.key_path) {
+        let keypair = match crate::palw_producer::identity::load_seed(&config.key_path, Some(&config.bond), &consensus_config.params) {
             Ok(seed) => Some(Arc::new(libcrux_ml_dsa::ml_dsa_87::generate_key_pair(seed))),
             Err(err) => {
                 warn!("[{PALW_PANEL}] {err} — panel service disabled");
@@ -8732,7 +8732,7 @@ impl PalwPanelService {
         else {
             return Err("this network runs no ConsensusV2 bundle".to_string());
         };
-        let seed = kaspa_pq_validator_core::load_validator_seed(&self.config.key_path)?;
+        let seed = crate::palw_producer::identity::load_seed(&self.config.key_path, Some(&self.config.bond), &self.consensus_config.params)?;
         let key = kaspa_pq_validator_core::ValidatorKey::from_seed(seed);
         let mut public_quote_context = None;
         let public_pledge = if let Some(header) = &original_header {

@@ -142,3 +142,224 @@ class SelectedSeries(unittest.TestCase):
                 binding.write_text(json.dumps(dict(pinned, **change)))
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     find()
+
+
+def direct_history(binding):
+    """Synthetic independent rounds, real observer schema. No node or worker authority."""
+    import devnet_genesis_service as direct
+    peers = [str(i) for i in range(8)]
+    head = dict(assignment=h(1),configuration=h(51),parent=h(1000),child=h(1001),root=h(501),
+                paymentAuthority=h(55),reservations=h(56),startTransaction=h(57),mode='direct',
+                startConsumed=True,legacyRecoveryUsed=False,registrations=[h(i) for i in range(81,85)])
+    start = dict(binding,peers={peer:dict(head) for peer in peers})
+    scope = dict(binding,params='1'*64,schedule='2'*64,lease=h(90),profile=h(91),model=h(92),decision=h(93),
+                 slots=2,initialEnd=7,otherDecisions={},continuationSha256=None,baseline=head['child'],residentSha256='f'*64,peers=peers)
+    resident = dict(binding,resident=dict(kind='resident-ready',planSha256='f'*64,assignment=h(1),lease=h(90),
+                    template=h(94),order=dict(template=h(94),stopAfterPair=True,genesis=binding['genesis']),
+                    firstSequence=5,endSequenceExclusive=7,leaseEndSequenceExclusive=7,initialSourceAnchor=head['parent']))
+    lease = dict(id=h(90),profile=h(91),originMs='1000000',cycleMs='600000',leaseVersion=3,sourceAnchor=head['parent'],
+                 roleEpoch='1',roleAssignment=h(1),firstSequence='5',endSequenceExclusive='7',
+                 acceptedBlock=h(1002),acceptedDaa='2')
+    def point(n):
+        return dict(block=h(1000+n),blue=str(10*n),daa=str(n))
+    def header(n):
+        return dict(block=h(1000+n),parent=h(999+n),blue=10*n,daa=n,palwCommitment=h(500+n))
+    body = dict(blocks=[h(1000+i) for i in range(20)],tip=header(19),points=[header(i) for i in range(1,20)],
+                cycles=[],claims={},activation=h(95),nativePostStateRoot=h(96))
+    for i in range(2):
+        n = 3+8*i
+        tag = lambda x:h(200+100*i+x)
+        seq = str(5+i)
+        phase = dict(kind='exec-bound',close=h(1002+n),reservation=tag(1),slot='0')
+        offer = dict(id=tag(2),version=2,minimalReview=True,lease=h(90),sequence=seq,profile=h(91),job=h(77),
+                     model=h(93),accepted=point(n+1),acceptedClockMs=str(3950000+i*600000),phase=phase,
+                     rewardReservation=tag(3),reservedRewardSompi='55',originalFeePaid=tag(4))
+        offer['class'] = h(92)
+        cert = dict(purposeIndex=0,accepted=point(n+3),close=phase['close'],round=tag(5),freeze=tag(6))
+        panel = dict(purposeIndex=1,accepted=point(n+5),round=tag(7),freeze=tag(8))
+        ready = dict(id=tag(9),accepted=dict(point(n),clockMs=str(3300000+i*600000)),
+                     rounds=[dict(round=tag(5)),dict(round=tag(7))])
+        execution = dict(accepted=point(n+2),round=tag(5),freeze=tag(6),ready=tag(9),
+                         slots=[dict(offer=tag(2),slot='0',claim=tag(10))])
+        body['cycles'].append(dict(lease=lease,sequence=seq,cycleStartMs=str(4000000+i*600000),
+                                  intakeCutMs=str(3970000+i*600000),offersComplete=True,offers=[offer],
+                                  preparation=dict(version=3),queue=dict(offers=[tag(2)]),ready=ready,
+                                  exec=execution,certificates=[cert,panel],directStartBlock=head['parent']))
+        reviews = []
+        for k,role in enumerate(('G14','GateC')):
+            random = dict(candidateSet=tag(11),role=role,accepted=point(n+5),
+                          certificate=point(n+5)['block'] if k==0 else tag(36),commitment=tag(8+k),round=tag(7+k))
+            reviews.append(dict(role=role,randomness=random,acceptedReplayRowPresent=True,
+                                allocation=dict(id=tag(12+k),randomness=random,candidateSet=tag(11),selectedCandidate=tag(40+k)),
+                                selectedReviewer=dict(operator=tag(14+k),panel=tag(40+k),controlGroup=tag(42+k))))
+        original = dict(executionAnchor=phase['close'],work=tag(16),block=point(n+4)['block'],execSlot='0',
+                        reservation=tag(1),minerOperator=tag(17),model=h(92),ccu='11',jobMaximumCcu='128',
+                        fourRoots=[tag(60+k) for k in range(4)])
+        approval = dict(work=tag(16),accepted=point(n+6),allocations=[tag(12),tag(13)],id=tag(18),
+                        approvalIds=[tag(19),tag(20)],operators=[tag(17),tag(14),tag(15)],ccu='11')
+        body['claims'][tag(10)] = dict(claim=tag(10),lease=lease,offer=offer,candidateSet=dict(id=tag(11)),
+                original=original,reviews=reviews,dualApproval=approval,ownerWorkAdmissionPending=False,
+                failedReview=None,workFaultId=None,publicWindow=None,
+                nativeFinal=dict(id=tag(21),block=point(n+7)['block'],claim=tag(10),work=tag(16)))
+    observers = {p:dict(importEpoch=1,selectedSha256=direct.native_digest(body)) for p in peers}
+    return start,resident,dict(binding,scope=scope,selected=body,observers=observers)
+
+
+class DirectSeries(unittest.TestCase):
+    def setUp(self):
+        import devnet_genesis_service as direct
+        self.d = direct
+        self.start,self.resident,self.history = direct_history(dict(genesis=h(5),ledgerSha256='1'*64,launchSha256='2'*64))
+
+    def read(self):
+        scope = self.history['scope']
+        return self.d.native_series(self.history,self.start,self.resident,scope,scope['peers'],2)
+
+    def test_same_term_requires_selected_intake_after_final(self):
+        a,b = self.read()
+        self.assertEqual(a['assignment'],b['assignment'])
+        self.assertEqual(b['previousFinal'],a['finalBlock'])
+        for field in ('job','claim','execFreeze','panelFreeze','execRelease','panelRelease','execRound','panelRound',
+                      'sequence','reservation','work','jobBlock','finalBlock'):
+            with self.subTest(field=field),self.assertRaises(ValueError):
+                self.d.direct_order([a,dict(b,**{field:a[field]})],self.history['selected']['blocks'],a['assignment'])
+        with self.assertRaises(ValueError):
+            self.d.direct_order([a,dict(b,jobBlock=a['finalBlock'])],self.history['selected']['blocks'],a['assignment'])
+
+    def test_only_explicit_continuation_may_leave_the_initial_pair_open(self):
+        self.resident['resident']['order']['stopAfterPair']=False
+        with self.assertRaises(ValueError):
+            self.read()
+        self.resident['resident']['endSequenceExclusive'] = 16
+        self.history['scope'].update(slots=11,continuationSha256='f'*64)
+        self.assertEqual(len(self.read()),2)
+        self.resident['resident']['order']['stopAfterPair']=True
+        with self.assertRaises(ValueError):
+            self.read()
+
+    def test_other_authorized_paid_models_do_not_supply_or_obstruct_the_pair(self):
+        scope = self.history['scope']
+        scope['otherDecisions'] = {h(99):h(98)}
+        body = self.history['selected']
+        scope.update(slots=3,initialEnd=8)
+        self.resident['resident'].update(endSequenceExclusive=8,leaseEndSequenceExclusive=8)
+        cycle = body['cycles'][1]
+        cycle['lease']['endSequenceExclusive']='8'
+        other = deepcopy(cycle)
+        other['offers'][0].update(id=h(87),model=h(98),**{'class':h(99)})
+        other['exec']['slots']=[dict(slot='0',offer=h(87),claim=h(88))]
+        body['cycles'].insert(1,other)
+        cycle.update(sequence='7',cycleStartMs='5200000',intakeCutMs='5170000')
+        cycle['offers'][0].update(sequence='7',acceptedClockMs='5150000')
+        for row in self.history['observers'].values():
+            row.update(selectedSha256=self.d.native_digest(body))
+        self.assertEqual(self.read()[1]['claim'],h(310))
+        scope['otherDecisions'].clear()
+        with self.assertRaises(ValueError):
+            self.read()
+
+    def test_start_maps_labels_to_distinct_live_identities(self):
+        labels = self.history['scope']['peers']
+        mapping = {p:'node-'+p for p in labels}
+        ids = list(mapping.values())
+        self.history['observers'] = {mapping[p]:row for p,row in self.history['observers'].items()}
+        def replay():
+            return self.d.native_series(self.history,self.start,self.resident,self.history['scope'],ids[::-1],2)
+        for wrong in (None,dict(mapping,extra='unexpected'),dict(mapping,**{'2':ids[3]}),
+                      dict(mapping,**{'0':'foreign'}),{p:mapping[p] for p in labels[1:]}):
+            self.start['peerIds'] = wrong
+            with self.assertRaises(ValueError):
+                replay()
+        del self.start['peerIds']
+        with self.assertRaises(ValueError):
+            replay()
+        self.start['peerIds'] = mapping
+        self.assertEqual(set(replay()[0]['peers']),set(ids))
+        self.d.bound_observers(self.start,ids,labels,live=True)
+        with self.assertRaises(ValueError):
+            self.d.bound_observers(self.start,ids[::-1],labels,live=True)
+
+    def test_all_selected_observers_required(self):
+        del self.history['observers']['7']
+        with self.assertRaises(ValueError):
+            self.read()
+
+    def test_fork_differing_approval_missing_final_and_early_job_are_rejected(self):
+        original = self.history
+        for change in (lambda d:d['claims'][h(310)]['reviews'][0].update(acceptedReplayRowPresent=False),
+                       lambda d:d['claims'][h(310)].update(nativeFinal=None),
+                       lambda d:d['cycles'][1]['lease'].update(roleEpoch='2'),
+                       lambda d:d['cycles'][1]['offers'][0].update(accepted=dict(block=h(1009),blue='90',daa='9')),
+                       lambda d:d['blocks'].pop(7)):
+            self.history=deepcopy(original)
+            change(self.history['selected'])
+            for row in self.history['observers'].values():
+                row.update(selectedSha256=self.d.native_digest(self.history['selected']))
+            with self.assertRaises(ValueError):
+                self.read()
+
+    def test_rpc_pair_is_published_then_rechecked_at_shutdown(self):
+        from hashlib import sha256
+        from tb1_paid_watch import FirstFinal
+        from unittest.mock import patch
+        child = self
+        body = self.history['selected']
+        scope = self.history['scope']
+        class Peer:
+            def __init__(self,name):
+                self.name=name
+
+            def call(self,method,args=None):
+                if method=='getInfo':
+                    return dict(isSynced=True,p2pId=self.name)
+                if method=='getPalwNodeStatus':
+                    return dict(importSessionAvailable=True,pruningImportStable=True,importSessionPhase='idle',
+                                consensusParamsId=scope['params'],consensusScheduleId=scope['schedule'],
+                                genesisHash=scope['genesis'],importSessionEpoch=1)
+                if method=='getBlockDagInfo':
+                    return dict(sink=body['tip']['block'])
+                if method=='getVirtualChainFromBlock':
+                    child.assertEqual(args['startHash'],body['blocks'][0])
+                    return dict(addedChainBlockHashes=body['blocks'][1:],removedChainBlockHashes=[])
+                if method=='getBlock':
+                    n = int(args['hash'],16)-1000
+                    return dict(block=dict(header=dict(hash=h(1000+n),daaScore=n,blueScore=10*n,
+                                                       palwStateRoot=h(500+n),utxoCommitment=h(99)),
+                                       verboseData=dict(hash=h(1000+n),selectedParentHash=h(999+n),isChainBlock=True)))
+                child.assertEqual(method,'getPalwFenceSchedule')
+                tip,subject,*sequence = args['key'].split('/')
+                child.assertEqual(tip,body['tip']['block'])
+                state = body['cycles'][int(sequence[0])-5] if sequence else body['claims'][subject]
+                doc = dict(kind=args['view'],state=state,selectedBlock=tip,selectedBlue='190',selectedDaa='19',
+                           found=True,readOnly=True,version=1,importEpoch='1',nativePostStateRoot=h(96),
+                           nativeMinimalActivation=h(95),configuredMinimalActivation=h(95),genesis=scope['genesis'],
+                           consensusParamsId=scope['params'],consensusScheduleId=scope['schedule'])
+                return dict(available=True,found=True,nowDaa=19,viewJson=json.dumps(doc))
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root/'direct').mkdir()
+            ledger = root/'ledger.json'
+            ledger.write_bytes(b'{}')
+            for item in (self.start,self.resident,scope):
+                item['ledgerSha256']=sha256(ledger.read_bytes()).hexdigest()
+            self.start['peerIds'] = {p:'node-'+p for p in scope['peers']}
+            ids = list(self.start['peerIds'].values())
+            for name,item in ((self.d.START,self.start),(self.d.RESIDENT,self.resident)):
+                (root/name).write_text(json.dumps(item))
+            runtime = {k:v for k,v in scope.items() if k not in ('lease','initialEnd')}
+            series._resident_pair([Peer(i) for i in ids],root,runtime,lambda:None,lambda:None)
+            observer = FirstFinal.__new__(FirstFinal)
+            observer.ledger,observer.digest = ledger,scope['launchSha256']
+            observer.direct,observer.plan,observer.check_inputs = True,{},lambda:None
+            observer.opening_digest = scope['ledgerSha256']
+            observer.baseline,observer.live_peers = scope['baseline'],ids[::-1]
+            observer.series = {k:v for k,v in scope.items() if k not in ('lease','initialEnd','launchSha256','ledgerSha256','baseline')}
+            observer.observe_first()
+            self.assertEqual(observer.live_claim,h(210))
+            with patch.object(series,'targets',return_value=observer.series):
+                observer.check_pair()
+                self.assertEqual(observer.pair_sha256,sha256((root/'selected-pair.json').read_bytes()).hexdigest())
+                (root/self.d.HISTORY).write_bytes(b'{}')
+                with self.assertRaises(ValueError):
+                    observer.check_pair()

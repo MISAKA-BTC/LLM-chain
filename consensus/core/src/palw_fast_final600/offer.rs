@@ -326,9 +326,7 @@ impl JobOfferV1 {
                 review.check_policy(&policy)?;
                 if self.job.post_final.deferred_award.is_none()
                     || self.job.gc2.version != crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION
-                    || self.job.gc2.expiry_policy != super::registration::minimal_expiry_commitment(
-                        self.profile, self.job.deadline_exclusive_daa, &self.job.quote,
-                        self.job.court, self.job.local, self.job.split)
+                    || self.job.gc2.expiry_policy != self.job.pre_exec_expiry(self.profile, profile.uses_job_resources())
                 {
                     return Err(invalid("minimal review requires the signed pre-EXEC expiry contract and finite original award policy"));
                 }

@@ -108,8 +108,20 @@ impl FastFinalProfileV1 {
         crate::palw_canonical_ccu_v1::digest(b"MISAKA/PALW/FastFinal600/admitted-classes/v1", &scope)
     }
 
+    /// New explicit profile only. The cycle reserves the common capacity,
+    /// while every Job also commits its own geometry and actual quote limits.
+    pub fn admitted_resources_policy_id(&self) -> Hash64 {
+        let mut scope = *self;
+        scope.job_class = Hash64::default();
+        crate::palw_canonical_ccu_v1::digest(b"MISAKA/PALW/FastFinal600/admitted-classes/v2", &scope)
+    }
+
+    pub fn uses_job_resources(&self) -> bool {
+        self.job_class == self.admitted_resources_policy_id()
+    }
+
     pub fn uses_admitted_classes(&self) -> bool {
-        self.job_class == self.admitted_classes_policy_id()
+        self.job_class == self.admitted_classes_policy_id() || self.uses_job_resources()
     }
 
     /// Structural check only. This must never substitute for verified_model_work.

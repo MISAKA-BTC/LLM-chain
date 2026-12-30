@@ -407,16 +407,7 @@ impl SignedJobTemplateV1 {
 }
 
 pub fn freeze_job_economics(offer: &mut kaspa_consensus_core::palw_fast_final600::offer::JobOfferV1, economics: kaspa_consensus_core::palw_minimal_economics_v1::FrozenJobEconomicsV1) {
-    offer.job.economics = Some(economics);
-    offer.job.target = economics.target33();
-    offer.job.difficulty = economics.target_snapshot;
-    offer.job.accounting = economics.id();
-    offer.job.quote.limits.max_reward = economics.reserved_reward;
-    if offer.version == 2 {
-        offer.job.gc2.expiry_policy = kaspa_consensus_core::palw_fast_final600::registration::minimal_expiry_commitment(
-            offer.profile, offer.job.deadline_exclusive_daa, &offer.job.quote,
-            offer.job.court, offer.job.local, offer.job.split);
-    }
+    offer.freeze_economics(economics);
 }
 
 pub use kaspa_consensus_core::palw_fast_worker_v1::lease_source::CycleLeaseSourceFactsV1;

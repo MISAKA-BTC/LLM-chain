@@ -35,7 +35,7 @@ class DirectLaunch(unittest.TestCase):
         root = self.root = self.home/"session"
         root.mkdir(mode=0o700)
         terms = self.home/"g1.json"
-        put(terms, plan())
+        put(terms, dict(plan(),registrationVersion=1))
         with patch.object(base, "check_genesis_openssl", return_value="fixture"), patch.object(base, "_derive_public_key", public):
             base.prepare_direct(root, terms)
         put(root/"economics.json", w.local.ECONOMICS.read_bytes())
@@ -241,3 +241,70 @@ class DirectLaunch(unittest.TestCase):
                        dict(consensusIdentityId="8"*64), dict(commonRoleReleaseV2={})):
             with self.assertRaises(ValueError):
                 w.paid_profile(self.root, launch, installed=dict(installed, **change), **inputs)
+
+    def test_new_direct_readback_requires_the_signed_depth_and_award_profile(self):
+        root = self.home/"new"
+        root.mkdir(mode=0o700)
+        terms = self.home/"v2.json"
+        put(terms,dict(plan(),registrationVersion=2))
+        with patch.object(base, "check_genesis_openssl", return_value="fixture"), patch.object(base, "_derive_public_key", public):
+            base.prepare_direct(root, terms)
+        wire = (root/direct.MANIFEST).read_bytes()
+        native = dict(self.inputs["native"], **json.loads((root/direct.SUMMARY).read_bytes()))
+        native.update(directRegistration=direct.AUTH_DEPTH, deferredAwardProfile=True, shortCourtProfile=False,
+                      v5Registration=dict(fromDaa=16,postFinalPolicy=dict(deferred_award={"version": 1})))
+        self.assertEqual(w.readback(native,wire)["registrationVersion"], 2)
+        for delta in (dict(directRegistration=dict(direct.AUTH_DEPTH,selectedEdges=2)),
+                      dict(v5Registration=dict(fromDaa=16,postFinalPolicy=dict(deferred_award=None))),
+                      dict(deferredAwardProfile=False), dict(shortCourtProfile=True)):
+            with self.assertRaises(ValueError):
+                w.readback(dict(native,**delta),wire)
+
+    def test_paid_nodes_keep_all_original_listeners_and_only_reopen_the_p2_stores(self):
+        predecessor = w.prepare(self.root, **self.inputs)
+        before = deepcopy(predecessor)
+        for i in range(1,9):
+            for name in ("db","p2-db"):
+                (self.root/f"node-{i}"/name).mkdir()
+        paid = dict(profile=predecessor["topology"]["profile"],flags=["--marker","path","pin"],topology={})
+        topology = w.paid_nodes(self.root,predecessor,paid,2)
+        self.assertEqual(before,predecessor)
+        for i,node in enumerate(topology["node"]):
+            self.assertEqual(node["ports"],before["topology"]["node"][i]["ports"])
+            self.assertEqual(node["argv"][5:8],paid["flags"])
+            self.assertEqual("--palw-produce" in node["argv"], i==2)
+            self.assertEqual([a for a in node["argv"] if a.startswith("--appdir=")],
+                             [f"--appdir={self.root}/node-{i+1}/p2-db"])
+        with self.assertRaises(ValueError):
+            w.paid_nodes(self.root,predecessor,paid,8)
+        store = self.root/"node-4"/"p2-db"
+        store.rmdir()
+        store.symlink_to(store.parent/"db")
+        with self.assertRaises(ValueError):
+            w.paid_nodes(self.root,predecessor,paid,2)
+
+    def test_paid_exec_identities_use_eight_genesis_owners_and_one_reserved_source(self):
+        from paid_autonomous_four import source_fee_pin
+        predecessor = w.prepare(self.root, **self.inputs)
+        native = self.inputs["native"]
+        topo = predecessor["topology"]
+        topo["node"][2]["argv"].append("--palw-produce")
+        wire = (self.root/direct.MANIFEST).read_bytes()
+        addr = w.local.dev_address(wire[13236+5184*2:13236+5184*2+2592])
+        point = dict(transactionId=h(119),index=3)
+        fee = dict(address=addr,outpoint=point,utxoEntry=dict(amount=5_000_000))
+        allocation = dict(otherReservationsSompi=dict(allocationsIncludingSplit=6_000_000,splitFees=1_000_000),
+                          protected=[point],lanes=[])
+        with patch.object(base,"check_genesis_openssl",return_value="fixture"),patch.object(base,"_derive_public_key",public):
+            for entry,models in [(dict(fee,address="another"),{}),(fee,dict(one=dict(inputs=[point]))),
+                                 (dict(fee,utxoEntry=dict(amount=5_000_001)),{})]:
+                with self.assertRaises(ValueError):
+                    w.production(self.root,topo,native,2,entry,h(82),allocation,models)
+            w.production(self.root,topo,native,2,fee,h(82),allocation,{})
+        for i,node in enumerate(topo["node"]):
+            args = node["argv"]
+            self.assertEqual(args.count("--paid-exec-realtime"),1)
+            self.assertIn(f"--palw-producer-bond={native['premineTxid']}:{i}",args)
+            self.assertIn(f"--palw-producer-key={self.root}/node-{i+1}/keys/bond-{i}-owner.seed",args)
+            self.assertEqual(any(a.startswith("--palw-fee-outpoint=") for a in args),i==2)
+        self.assertEqual(source_fee_pin(topo,topo["node"][2]["argv"]),(h(82),fee))

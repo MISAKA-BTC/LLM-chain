@@ -745,6 +745,7 @@ pub(crate) fn create_core_with_startup(
     let tb1_holder = args.palw_tb1_holder_dir.as_ref().map(|dir| {
         crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start configured TB1 holder: {error}"))
+            .with_launch_services(args)
     });
     // ADR-0152 §8.2 (P2-12): the app-directory guard again, before any database opens — for an
     // entry point that reached here without `create_core`'s pre-flight. A drill never opens a
@@ -1427,7 +1428,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
     // read the address to fund off the same log line the rest of the setup already reads.
     let palw_producer_pay_address: Option<String> = match (&args.palw_producer_pay_address, &args.palw_producer_key) {
         (Some(explicit), _) => Some(explicit.clone()),
-        (None, Some(key_path)) => match kaspa_pq_validator_core::load_validator_seed(key_path) {
+        (None, Some(key_path)) => match crate::palw_producer::identity::load_seed(key_path, args.palw_producer_bond.as_deref(), &config.params) {
             Ok(seed) => {
                 let address = kaspa_pq_validator_core::ValidatorKey::from_seed(seed).funding_address(config.prefix()).to_string();
                 info!(

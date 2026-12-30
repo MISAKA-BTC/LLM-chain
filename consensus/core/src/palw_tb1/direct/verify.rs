@@ -66,7 +66,8 @@ pub fn verify(
     daa: u64,
     tx: &Transaction,
     mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
-    mut stable: impl FnMut(Hash64) -> io::Result<bool>,
+    history: &dyn crate::api::ConsensusApi,
+    mut recovery_stable: impl FnMut(Hash64) -> io::Result<bool>,
 ) -> io::Result<Verified> {
     let c = Config::selected(params)?;
     let point = state.last_point().ok_or_else(invalid)?;
@@ -126,7 +127,14 @@ pub fn verify(
                 && state.bond(&seat.bond).is_some_and(|b| palw_operator_id_v2(&b.pubkey) == c.seats[i].owner),
         )?;
         if starting {
-            check(stable(row.block)?)?;
+            // The configuration selects one rule. Failure cannot choose another.
+            if c.version == AUTHENTICATED {
+                let header = history.get_header(row.block).map_err(io::Error::other)?;
+                check(header.blue_score == row.blue && header.daa_score == row.daa)?;
+                check(c.registration_cut(history, parent, row.block)?.1)?;
+            } else {
+                check(recovery_stable(row.block)?)?;
+            }
         }
         if starting && i == 0 {
             let fee = m.charge(m.registration, tx, &entry, daa, maturity, row.paid)?;

@@ -35,6 +35,14 @@ pub(crate) fn holder(args: &Args, params: &Params, root: &Path) -> Result<(), &'
     {
         return Err("no native TB1 duty configured for this genesis");
     }
+    if super::direct_gateway::waiting(root, params).map_err(|_| "invalid direct gateway scope")?.is_some() {
+        return Ok(());
+    }
+    // The shell of a W10 Holder has no signer, exchange or funding worker.
+    // The complete ordinary preflight is run again before the first mount.
+    if super::direct_pending::waiting(root, params).map_err(|_| "invalid direct Holder resource reservation")?.is_some() {
+        return Ok(());
+    }
     if super::successor_exchange::KeyRelay::preflight(root, params).map_err(|_| "invalid elected KEY relay authority")? {
         return Ok(());
     }
@@ -76,6 +84,19 @@ pub(crate) fn holder(args: &Args, params: &Params, root: &Path) -> Result<(), &'
         return Err("funded bootstrap publication requires VSS peers");
     }
     Ok(())
+}
+
+// Retain only the service inputs used by inspect/check_services during a
+// delayed mount. Never retain unrelated daemon credentials in Holder state.
+pub(super) fn launch_services(args: &Args) -> Args {
+    let mut service = Args::default();
+    service.palw_produce = args.palw_produce;
+    service.palw_producer_key.clone_from(&args.palw_producer_key);
+    service.palw_producer_bond.clone_from(&args.palw_producer_bond);
+    service.palw_producer_class.clone_from(&args.palw_producer_class);
+    service.palw_heartbeat_miner_address.clone_from(&args.palw_heartbeat_miner_address);
+    service.palw_riders = args.palw_riders;
+    service
 }
 
 fn check_services(args: &Args, base: Hash64, queue: &Path, legacy: bool) -> io::Result<()> {
@@ -198,6 +219,28 @@ mod tests {
         let error = super::super::enroll_tb1_holder(&p, root.path()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn direct_mount_rechecks_the_producer_and_heartbeat_from_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = Hash64::from_u64_word(1);
+        let mut args = Args::default();
+        args.palw_produce = true;
+        args.palw_producer_key = Some("owner".into());
+        args.palw_producer_bond = Some(format!("{base}:0"));
+        args.palw_heartbeat_miner_address = Some("address".into());
+        args.palw_producer_class = Some(base.to_string());
+        args.palw_riders = 0;
+        let launch = launch_services(&args);
+        assert_eq!(launch.palw_producer_bond, args.palw_producer_bond);
+        check_services(&launch, base, dir.path(), false).unwrap();
+        assert!(check_services(&launch, Hash64::from_u64_word(2), dir.path(), false).is_err());
+        args.palw_riders = 1;
+        assert!(check_services(&launch_services(&args), base, dir.path(), false).is_err());
+        args.palw_riders = 0;
+        args.palw_heartbeat_miner_address = None;
+        assert!(check_services(&launch_services(&args), base, dir.path(), false).is_err());
     }
 
     #[test]

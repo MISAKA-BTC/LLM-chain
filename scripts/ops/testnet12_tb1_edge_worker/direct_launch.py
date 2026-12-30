@@ -92,7 +92,7 @@ def check_custody(root):
         if i < 4:
             common = keys/"common-87-keys"
             private_directory(common)
-            paths += [keys/"direct-payer.seed", *(keys/f"mad2-{k}.seed" for k in ("ballot", "stop", "resume")),
+            paths += [keys/"direct-payer.seed", keys/"ready-fee.seed", *(keys/f"mad2-{k}.seed" for k in ("ballot", "stop", "resume")),
                       *(common/name for name in (*DUTY_FILES, "storage.key"))]
         require(not any(os.path.lexists(keys/name) for name in ("predecessor.seed", "tb1-predecessor")),
                 "legacy signing roots on direct Genesis")
@@ -382,3 +382,145 @@ def paid_profile(root, launch, *, sources, p2, native, parents, policy, generati
     pins = dict(gc2IsolatedProfile=p2, gc2BootstrapSources=sources, minimalGc2Activation=policy, tb1Generation=generation)
     return dict(profile=original, flags=argv[6:], topology=pins,
                 launch={**pins, **{k: installed[k] for k in IDENTITY}})
+
+
+def paid_nodes(root, predecessor, paid, producer):
+    """Keep the original eight local listeners. Only P2 stores can progress."""
+    original = predecessor["topology"]
+    require(unsigned(producer) < 8 and len(original["node"]) == 8
+            and original["profile"] == paid["profile"], "different paid inventory")
+    nodes = []
+    for i, node in enumerate(original["node"], 1):
+        home = root/f"node-{i}"
+        store = home/"p2-db"
+        require(store.resolve(strict=True) == store and store.is_dir()
+                and not os.path.samefile(home/"db", store), "expected a separate P2 store")
+        args = node["argv"]
+        require(args[:5] == ["--paid-devnet-node", *paid["profile"]]
+                and [a for a in args if a.split("=",1)[0] == "--appdir"] == [f"--appdir={home/'db'}"]
+                and "--palw-produce" not in args, "unexpected predecessor topology")
+        flags = [f"--appdir={store}" if a.startswith("--appdir=") else a for a in args[5:]]
+        if i == producer+1:
+            flags.append("--palw-produce")
+        nodes.append(dict(ports=node["ports"].copy(), argv=[*args[:5], *paid["flags"], *flags]))
+    return dict(profile=paid["profile"], node=nodes, **paid["topology"])
+
+
+def seal_paid(root, *, allocation_sha256, installed, service, resident, job, holder, producer_fee, continuation=False, **audit_inputs):
+    """Assemble the unsigned W10 launch from the confirmed predecessor, never a run grant."""
+    from paid_direct_profile import direct_profile
+    from . import direct_holder, direct_job, direct_resident
+    from .direct_allocation import f
+
+    def read(name):
+        return json.loads(document(root/name, 8<<20), object_pairs_hook=unique)
+
+    def save(name, value):
+        raw = canonical(value)
+        path = root/name
+        retained(path, raw)
+        return dict(path=str(path), sha256=sha256(raw).hexdigest())
+
+    private_directory(root)
+    predecessor = read("direct-predecessor-launch.json")
+    original = predecessor["launch"]
+    allocation = read("direct-allocation.json")
+    require(predecessor["kind"] == "w10-predecessor-v1" and allocation["version"] == 1
+            and f.pin(allocation) == allocation_sha256 and allocation["launchSha256"] == f.pin(predecessor)
+            and allocation["session"] == original["session"]
+            and canonical(_json(root, original["topology"], 1<<20)) == canonical(predecessor["topology"]),
+            "different W10 allocation, session or topology")
+    from .direct_preflight import require_supply
+    require_supply(installed, service)
+    paid = paid_profile(root, original, installed=installed, **audit_inputs)
+    minimal = installed["minimalGc2Activation"]
+    require(minimal["jobClass"] == hash64(minimal["admittedResourcesPolicyId"])
+            and minimal["minimalProfileId"] == hash64(resident["profile"])
+            and installed["directRegistration"]["version"] == 2, "missing per-Job resource contract")
+    launch = service["launch"].copy()
+    require(not set(launch).intersection(("directHolder","directService","topology"))
+            and all(canonical(launch[k]) == canonical(v) for k,v in original.items()
+                    if k not in ("workers","topology","consensusParamsId","consensusScheduleId"))
+            and all(k not in launch or canonical(launch[k]) == canonical(v) for k,v in paid["launch"].items()),
+            "paid launch changes the original session or activation")
+    index = unsigned(resident["candidateIndex"])
+    registrations = service["candidates"][index]["registrations"]
+    require(len(registrations) == len(allocation["lanes"]) == 4
+            and all(all(canonical(row[k]) == canonical(v) for k,v in lane["registration"].items())
+                    for row,lane in zip(registrations,allocation["lanes"],strict=True))
+            and canonical(launch.get("longRunLimits",service)["budgetSompi"]) == canonical(allocation["budgetSompi"]),
+            "changed registered payment or session ceiling")
+    topology = paid_nodes(root,predecessor,paid,launch["sourceProducer"])
+    production(root,topology,installed,launch["sourceProducer"],producer_fee,
+               minimal["adoptionAnchor"]["block"],allocation,service["models"])
+    require(type(continuation) is bool, "expected explicit continuation choice")
+    if continuation:
+        from . import direct_continuation
+        resident = dict(resident, continuationSha256=direct_continuation.prepare(root, resident, service))
+    grant = direct_holder.grant_from_allocation(root,installed,profile=resident["profile"],**holder)
+    from . import direct_publication, direct_gateways
+    require(launch["sourceProducer"] == 0, "W10 publisher requires the local heartbeat and award producer")
+    direct_publication.validate(resident,service,grant)
+    direct_holder.stage(root,paid,installed,topology,grant,publishing=True)
+    direct_gateways.stage(root,paid,installed,topology,plan=resident)
+    launch.update(paid["launch"], topology=save("direct-paid-topology.json",topology))
+    save("after.json",installed)
+    service_pin = save("direct-service-plan.json",dict(service,launch=launch))
+    require(resident.get("servicePlanSha256",service_pin["sha256"]) == service_pin["sha256"],
+            "resident grant already bound to another service")
+    terms = dict(resident, servicePlanSha256=service_pin["sha256"])
+    terms["materialsSha256"] = direct_job.prepare(root,terms,job)
+    resident_pin = save("direct-resident-plan.json",terms)
+    manifest = dict(launch,directService=dict(candidateIndex=index, serviceSha256=service_pin["sha256"],
+                                               residentSha256=resident_pin["sha256"]))
+    direct_profile(manifest,topology).check_native(installed)
+    direct_holder.validate(root,manifest,topology,installed)
+    direct_job.verify(root,terms,job)
+    direct_resident.verify_inputs(root,resident_pin["sha256"])
+    return save("direct-paid-launch.json",manifest)
+
+
+def production(root, topology, native, producer, entry, tip, allocation, models):
+    """Attach selected fee evidence and the original identities of eight producers.
+
+    The EXEC annex is a market service. It never supplies an additional
+    selected edge in the TB1 preparation or release projections.
+    """
+    from .direct_allocation import f
+    from testnet12_tb1_edge_float import sponsor_public
+    original, wire = profile(root)
+    check_custody(root)
+    require(topology["profile"] == original and len(topology["node"]) == 8
+            and unsigned(producer) < 8 and native["manifestSha256"] == original[2]
+            and "producerPinnedTip" not in topology and "producerFeeCandidates" not in topology,
+            "different W10 producer topology")
+    premine = hash64(native["premineTxid"])
+    reserved = allocation["otherReservationsSompi"]
+    point = f.point(entry["outpoint"])
+    amount = unsigned(entry["utxoEntry"]["amount"])
+    taken = {f.point(p) for m in models.values() for p in m["inputs"]}
+    taken.update((premine,i) for i in range(8))
+    for lane in allocation["lanes"]:
+        taken.add(f.point(lane["root"]["outpoint"]))
+        taken.update((row["transactionId"],index) for row in lane["rows"] for index in (0,1))
+    require(point not in taken and point in {f.point(p) for p in allocation["protected"]}
+            and 0 < amount <= unsigned(reserved["allocationsIncludingSplit"])-unsigned(reserved["splitFees"]),
+            "producer fee missing, shared or outside the original allocation")
+    args = []
+    for i,node in enumerate(topology["node"]):
+        key = root/f"node-{i+1}"/"keys"/f"bond-{i}-owner.seed"
+        begin = 13236+5184*i
+        owner = wire[begin:begin+2592]
+        require(sponsor_public(key) == owner and node["argv"].count("--palw-produce") == int(i == producer)
+                and not any(a.split("=",1)[0] in ("--palw-producer-key","--palw-producer-bond","--paid-exec-realtime",
+                    "--palw-exec-realtime","--palw-fee-outpoint","--palw-producer-pay-address") for a in node["argv"]),
+                "unexpected producer override or Genesis owner")
+        flags = ["--paid-exec-realtime",f"--palw-producer-key={key}",f"--palw-producer-bond={premine}:{i}"]
+        if i == producer:
+            address = local.dev_address(owner)
+            require(entry["address"] == address, "producer fee does not pay the selected Genesis owner")
+            flags += [f"--palw-producer-pay-address={address}",f"--palw-fee-outpoint={point[0]}:{point[1]}"]
+        args.append(flags)
+    topology.update(producerPinnedTip=hash64(tip),producerFeeCandidates=[entry])
+    for node,flags in zip(topology["node"],args,strict=True):
+        node["argv"].extend(flags)

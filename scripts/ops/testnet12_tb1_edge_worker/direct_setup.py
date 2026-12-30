@@ -100,6 +100,7 @@ def action(native, view):
             and hash64(view['assignment']) == direct['assignment']
             and view['legacyRecoveryUsed'] is False and hash64(view['block']) != hash64(view['parent'])
             and hash64(view['stateRoot']), 'foreign or ambiguous first service')
+    require(view.get('historicalOnly', False) is False, 'historical direct start cannot authorize a resident grant')
     seats = view['registrations']
     require(type(seats) is list and len(seats) == 4, 'four direct slots required')
     ids = [hash64(s['id']) for s in seats if s is not None]

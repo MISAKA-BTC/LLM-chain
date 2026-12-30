@@ -637,3 +637,53 @@ fn native_activation_accounts_for_both_roles_and_every_replacement_before_supply
     p.review = Some(review);
     assert!(native_activation_ready(&p).is_err());
 }
+
+#[test]
+fn admitted_job_resources_preserve_the_shared_queue_and_bind_the_actual_reward() {
+    use crate::palw_minimal_economics_v1::FrozenJobEconomicsV1;
+    let mut p = profile();
+    p.job_class = p.admitted_classes_policy_id();
+    let legacy = p.id();
+    assert!(!p.uses_job_resources());
+    p.job_class = p.admitted_resources_policy_id();
+    assert!(p.uses_admitted_classes() && p.uses_job_resources());
+    assert_ne!(p.id(), legacy);
+    let mut t = terms();
+    t.profile = p.id();
+    t.check_profile(&p, p.activation_daa).unwrap();
+    t.resource_envelope = h(713);
+    assert!(t.check_profile(&p, p.activation_daa).is_err());
+
+    // These unsigned rows exercise the encoding only, never admission.
+    let mut bytes = std::io::Cursor::new(vec![0u8; 65536]);
+    let mut row = offer::JobOfferV1 {
+        version: 2, network: p.network, profile: p.id(), lease: h(7), source_anchor: h(8), cycle_sequence: 1,
+        job: offer::StaticJobV1::deserialize_reader(&mut bytes).unwrap(),
+        original_fee: offer::OriginalFeeV1::deserialize_reader(&mut bytes).unwrap(),
+        review: None,
+    };
+    let mut economics = FrozenJobEconomicsV1::deserialize_reader(&mut bytes).unwrap();
+    economics.reserved_reward = 331;
+    row.job.gc2.resource_envelope = p.capacity_commitment;
+    row.job.gc2.expiry_policy = row.job.pre_exec_expiry(row.profile, true);
+    let mut old = row.clone();
+    old.profile = legacy;
+    old.job.gc2.expiry_policy = old.job.pre_exec_expiry(legacy, false);
+    let previous = old.job.gc2.expiry_policy;
+    old.freeze_economics(economics);
+    assert_eq!(previous, old.job.gc2.expiry_policy);
+    let original = row.job.gc2.expiry_policy;
+    row.freeze_economics(economics);
+    let frozen = row.job.gc2.expiry_policy;
+    assert_ne!(original, frozen);
+    assert_eq!(row.job.gc2.resource_envelope, p.capacity_commitment);
+    let j = &row.job;
+    let geometry = (64u32, j.job_tokens, j.vocab, j.max_positions, j.decode_tokens, j.max_leaves);
+    let per_job = crate::palw_canonical_ccu_v1::digest(b"MISAKA/PALW/GC2/resource-envelope/v1",
+        &(geometry, Some(j.court), Some(j.local), Some(j.split), j.quote.limits));
+    assert_eq!(frozen, registration::bind_job_resources(j.pre_exec_expiry(row.profile, false), per_job));
+    row.freeze_economics(economics);
+    assert_eq!(row.job.gc2.expiry_policy, frozen);
+    row.job.vocab += 1;
+    assert_ne!(row.job.pre_exec_expiry(p.id(), true), frozen);
+}

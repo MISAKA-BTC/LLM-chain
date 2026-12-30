@@ -62,7 +62,7 @@ def fixture():
                awardSource=dict(peer='producer',sessionMaxRequests=16,maxRequests=[1]*12))
     models = {key:dict(decision=decisions[key],authority=h(600+i),matureEdge=5,effectiveEdge=8,
                        concurrentResources=[1]*6,
-                       inputs=[dict(transactionId=h(700+i),index=j) for j in (0,1)],
+                       inputs=[dict(transactionId=h(700+i),index=j) for j in range(4)],
                        reservations=[h(800+2*i),h(801+2*i)],limitSompi=2000,availableSompi=2000)
               for i,key in enumerate(ids)}
     delta = dict(edge=2,daa=0,blue=4,work=18,clockMs=0,realMs=0)
@@ -105,9 +105,93 @@ class DirectPreflight(TestCase):
         for key in ('qualification','launchAuthorized','signingAuthorized'):
             self.assertIs(result[key],False)
 
+    def test_native_market_cannot_fund_first_selected_edges_with_its_own_final(self):
+        supply = dict(activationDaa=self.plan['activationDaa'],originMs=self.plan['originMs'],
+                      market1=True,roundCarriesPosition=False,closeLeadMs=30000,execEndMs=30000,
+                      panelStartMs=240000,panelEndMs=270000,
+                      recovery=dict(idle_ms=120000,interval_ms=120000,burst_limit=4,
+                                    cooldown_ms=180000,max_inactivity_ms=240000))
+        self.native.update(directSupply=supply,directRegistration=dict(version=2))
+        for candidate in self.plan['candidates']:
+            candidate['costs']['operator'] = [5]*6
+        self.assertIn('skipped sequences', self.review()['candidates'][0]['blocked'])
+        self.plan['models'][SMOL]['inputs'].extend(dict(transactionId=h(700),index=i) for i in range(4,8))
+        result = self.review()
+        report = result['candidates'][0]
+        self.assertEqual(report['firstModelInputsRequired'],8)
+        edges = [v['edge'] for v in report['operatorRegistrations']]
+        self.assertEqual(edges, list(range(edges[0],edges[0]+3)))
+        self.assertEqual(report['operatorsConfirmed']['edge'],edges[-1]+1)
+        self.assertFalse(result['longScenarioFits'])
+        self.assertEqual(set(result['initialSupply']['windows']), {'freeze','exec','panel'})
+        for window in result['initialSupply']['windows'].values():
+            self.assertEqual((window['recoveryUpperBound'],window['additionalPositions']), (1,1))
+        for candidate in result['candidates']:
+            self.assertTrue(candidate['timelineFits'])
+            self.assertFalse(candidate['projected'])
+            self.assertIn('uncovered pre-Final',candidate['blocked'])
+        for bad in (None,dict(supply,roundCarriesPosition=True),dict(supply,originMs=supply['originMs']+1),
+                    dict(supply,recovery=dict(supply['recovery'],interval_ms=5000)),
+                    dict(supply,execEndMs=120000)):
+            with self.assertRaises(ValueError):
+                direct.initial_supply(dict(self.native,directSupply=bad),self.plan)
+        with self.assertRaisesRegex(ValueError,'freeze=1, exec=1, panel=1'):
+            direct.require_supply(self.native)
+
+    def test_cross_review_interval_sensitivity_does_not_establish_supply(self):
+        from types import SimpleNamespace
+        contract = dict(self.plan['pairContracts'][0],readyFromDaa=0,readyThroughDaa=99999,
+                        deadlineDaa=99999,deadlineMs=9999999)
+        for seconds, failure in [(5,None),(10,'execCertificate'),(15,'execStable'),(20,'execFreeze'),
+                                 (30,'execFreeze'),(60,'queueFreeze'),(120,'queueFreeze')]:
+            with self.subTest(interval=seconds):
+                rows = [dict(edge=i,clockMs=seconds*i*1000,realMs=seconds*i*1000,work=11*i,daa=i,blue=i)
+                        for i in range(3600//seconds+80)]
+                t = SimpleNamespace(rows=rows,clocks=[x['clockMs'] for x in rows],origin=0,end=len(rows))
+                t.find = lambda *a,**kw: direct.Timeline.find(t,*a,**kw)
+                ready = 2100//seconds
+                cycle = dict(startMs=2400000,intakeCut=2370000,sequence=4,stages={'jointReady':ready})
+                args = (t,cycle,ready,contract,dict(serviceUntilDaa=99999,evidenceUntilDaa=99999),len(rows))
+                if failure:
+                    with self.assertRaisesRegex(ValueError,failure):
+                        direct._job(*args)
+                else:
+                    self.assertIn('final',direct._job(*args)['positions'])
+
+    def test_work_is_independent_and_full_width(self):
+        row = point(1)
+        self.assertEqual(direct._values(dict(row,work=2**512-1))[4],2**512-1)
+        with self.assertRaises(ValueError):
+            direct._values(dict(row,work=2**512))
+
     def test_selected_registration_edges_cannot_be_shared(self):
         self.c['seatRegistrationEdges'] = [1,2,3,3]
         self.assertFalse(self.review()['candidates'][0]['projected'])
+
+    def check_direct_depth(self, fixed, policy, rules):
+        from testnet12_tb1_edge_worker.direct_readback import match
+        native = dict(self.native, directRegistration=policy, finalityDepth=600,
+                      tb1DirectService=dict(self.native['tb1DirectService'],rulesId=rules))
+        candidate = deepcopy(self.c)
+        candidate['terms'][0]['startEdge'] = 8
+        plan = deepcopy(self.plan)
+        rows = plan['opportunities']
+        rows[7].update(daa=1, blue=rows[4]['blue']+3)
+        current = dict(fixed, registrationVersion=2)
+        match(native,current,plan,candidate)
+        for key in ('blue','daa'):
+            rows[7][key] -= 1
+            with self.assertRaisesRegex(ValueError,'missing selected'):
+                match(native,current,plan,candidate)
+            rows[7][key] += 1
+        with self.assertRaisesRegex(ValueError,'legacy registration'):
+            match(native,fixed,plan,candidate)
+        with self.assertRaisesRegex(ValueError,'different registration'):
+            match(self.native,current,plan,candidate)
+        rows[6].update(daa=1,blue=rows[4]['blue']+9)
+        candidate['terms'][0]['startEdge'] = 7
+        with self.assertRaisesRegex(ValueError,'missing selected'):
+            match(native,current,plan,candidate)
 
     def test_observed_configuration_cannot_lend_a_candidate_different_seats_or_limits(self):
         from testnet12_tb1_edge_worker.direct_readback import match
@@ -130,6 +214,8 @@ class DirectPreflight(TestCase):
         for term in self.c['terms'][1:]:
             term['startEdge'] += 18
         match(self.native,fixed,self.plan,self.c)
+        from paid_direct_genesis import AUTH_DEPTH, AUTH_RULES
+        self.check_direct_depth(fixed, AUTH_DEPTH, AUTH_RULES.hex())
         with self.assertRaisesRegex(ValueError,'parent finality'):
             match(dict(self.native,finalityDepth=3),fixed,self.plan,self.c)
         second['startEdge'] -= 1
@@ -160,6 +246,17 @@ class DirectPreflight(TestCase):
             ordered.estimate(self.native,direct=self.plan,proposal={})
         with self.assertRaises(ValueError):
             ordered.estimate(self.native)
+
+    def test_lease_preparation_is_charged_before_the_original_cut(self):
+        duty = self.c['terms'][0]
+        duty['leaseSetup'] = dict(edge=1,blue=0,daa=0,work=0,clockMs=0,realMs=1_170_000)
+        result = self.review()['candidates'][0]
+        self.assertTrue(result['projected'])
+        self.assertEqual(result['generations'][0]['leaseSlackMs'],0)
+        duty['leaseSetup']['realMs'] += 1
+        result = self.review()['candidates'][0]
+        self.assertFalse(result['projected'])
+        self.assertIn('lease',result['blocked'])
 
     def test_cut_equality_and_overflow(self):
         self.assertEqual(direct.intake_sequence(2_370_122,123),4)
@@ -238,6 +335,13 @@ class DirectPreflight(TestCase):
             model['concurrentResources'][4] = 16
         reports = self.review()['candidates']
         self.assertTrue(all('transport' in r['blocked'] for r in reports))
+
+    def test_each_job_has_both_original_and_review_funds(self):
+        self.assertEqual(self.review()['candidates'][0]['firstModelInputsRequired'],4)
+        for count in (2,3):
+            self.plan['models'][SMOL]['inputs'] = [dict(transactionId=h(700),index=i) for i in range(count)]
+            with self.assertRaisesRegex(ValueError,'Original and review'):
+                self.review()
 
     def test_model_inputs_are_independent(self):
         self.plan['models'][h(81)]['inputs'][0] = self.plan['models'][SMOL]['inputs'][1]
