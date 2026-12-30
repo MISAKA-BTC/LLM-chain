@@ -12,12 +12,13 @@ use kaspa_consensus_core::{
 };
 use misaka_palw_positive_contract::{identity::Digest, journal::CaseJournalEventKind};
 
-// check_source_request + source ledger; authenticate_record + open_candidate;
+// Source ledger authentication; authenticate_record + open_candidate;
 // retained witness + packet. The actual matching prover roles are separate.
 // P statements are replayed by the decision owner, not advance().
 fn event_checks(kind: u8) -> Option<u64> {
     match kind {
-        1..=3 => Some(2),
+        1 | 2 => Some(2),
+        3 => Some(1),
         4..=7 => Some(0),
         _ => None,
     }
@@ -243,30 +244,33 @@ mod tests {
         response.push(8);
         let answered = append(3, one.head.head, CaseJournalEventKind::NativeBody, response);
         let ml = Scheme::MlDsa87.cost();
-        let price = |db: &History, pin, inputs: u64| {
-            let mut usage = initial_usage(ml, false, ml, ml).unwrap();
+        let price = |db: &History, pin, inputs: u64, relay| {
+            let base = initial_usage(ml, relay, ml, ml).unwrap();
+            let mut usage = poster_reads(ml, base, relay, 1).unwrap();
             walk(db, pin, origin(1), limits, |at, checks, actor, frame| {
                 let checks = checks.unwrap();
                 assert!(frame.is_none());
-                assert_eq!(actor, (checks == 2).then_some(PrincipalId(digest(5))));
+                assert_eq!(actor, (checks == 1).then_some(PrincipalId(digest(5))));
                 usage = add(ml, usage, ml, if at == origin(2) { inputs } else { 1 }).ok_or_else(unavailable)?;
                 usage = add(ml, usage, ml, checks + u64::from(actor.is_some())).ok_or_else(unavailable)?;
                 Ok(())
             })?;
             Ok::<_, RuleError>(usage.add_checked(ml).unwrap())
         };
-        assert_eq!(price(&store, one, 1).unwrap(), ml.times(15).unwrap());
-        assert_eq!(price(&store, one, 4).unwrap(), ml.times(18).unwrap());
-        assert!(price(&store, one, 5).is_err());
-        assert!(price(&store, two, 1).is_err());
-        assert_eq!(price(&store, answered, 1).unwrap(), ml.times(16).unwrap());
+        assert_eq!(price(&store, one, 1, false).unwrap(), ml.times(14).unwrap());
+        assert_eq!(price(&store, one, 1, true).unwrap(), ml.times(18).unwrap());
+        assert!(price(&store, one, 2, true).is_err());
+        assert_eq!(price(&store, two, 1, false).unwrap(), ml.times(17).unwrap());
+        assert!(price(&store, two, 1, true).is_err());
+        assert_eq!(price(&store, answered, 1, false).unwrap(), ml.times(15).unwrap());
+        assert!(price(&store, answered, 1, true).is_err());
         let mut altered = one;
         altered.head.history.digest = digest(12);
-        assert!(price(&store, altered, 1).is_err());
+        assert!(price(&store, altered, 1, true).is_err());
         assert!(walk(&store, one, origin(2), limits, |_, _, _, _| Ok(())).is_err());
         let saved = store.0.remove(&bind.head.head).unwrap();
-        assert!(price(&store, one, 1).is_err());
+        assert!(price(&store, one, 1, true).is_err());
         store.0.insert(bind.head.head, saved);
-        assert_eq!(price(&store, one, 1).unwrap(), ml.times(15).unwrap());
+        assert_eq!(price(&store, one, 1, true).unwrap(), ml.times(18).unwrap());
     }
 }

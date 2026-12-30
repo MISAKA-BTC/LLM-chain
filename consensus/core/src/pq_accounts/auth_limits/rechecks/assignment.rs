@@ -92,7 +92,7 @@ impl Rechecks {
         self.attempts
             .checked_add(self.frames)
             .and_then(|n| n.checked_mul(3))
-            .and_then(|n| n.checked_add(self.rounds.checked_mul(2)?))
+            .and_then(|n| n.checked_add(self.rounds))
             .and_then(|n| n.checked_add(self.votes.checked_mul(self.worker_receipts)?))
             .ok_or_else(invalid)
     }
@@ -226,19 +226,19 @@ mod tests {
     #[test]
     fn physical_votes_follow_each_session_and_each_retained_worker_decision() {
         let mut c = Rechecks { votes: 2, attempts: 1, frames: 2, rounds: 3, ..Default::default() };
-        assert_eq!(c.history().unwrap(), 15);
-        assert_eq!(c.current(2, false).unwrap(), 17);
-        assert_eq!(c.current(7, true).unwrap(), 15 + 14 + 2 + 3);
-        assert_eq!(c.current(12, false).unwrap(), 2 * (15 + 2));
-        assert_eq!(c.current(12, true).unwrap(), 2 * (15 + 2 + 6));
+        assert_eq!(c.history().unwrap(), 12);
+        assert_eq!(c.current(2, false).unwrap(), 14);
+        assert_eq!(c.current(7, true).unwrap(), 12 + 14 + 2 + 3);
+        assert_eq!(c.current(12, false).unwrap(), 2 * (12 + 2));
+        assert_eq!(c.current(12, true).unwrap(), 2 * (12 + 2 + 6));
         c.worker_receipts = 1;
-        assert_eq!(c.current(6, false).unwrap(), 17);
-        assert_eq!(c.current(7, true).unwrap(), 17 + 14 + 2 + 3);
-        assert_eq!(c.scheduled(false, 7).unwrap(), 22 + 6 + 17 + 2);
+        assert_eq!(c.current(6, false).unwrap(), 14);
+        assert_eq!(c.current(7, true).unwrap(), 14 + 14 + 2 + 3);
+        assert_eq!(c.scheduled(false, 7).unwrap(), 22 + 6 + 14 + 2);
         c.votes = u64::MAX;
         assert!(c.current(7, true).is_err());
         c.votes = 0;
-        assert_eq!(c.current(7, true).unwrap(), 15 + 14 + 1);
+        assert_eq!(c.current(7, true).unwrap(), 12 + 14 + 1);
         assert!(c.scheduled(false, 0).is_err());
         assert!(c.scheduled(true, u64::MAX).is_err());
         c.rounds = u64::MAX;

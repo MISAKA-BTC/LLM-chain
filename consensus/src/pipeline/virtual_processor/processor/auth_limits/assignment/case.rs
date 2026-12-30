@@ -376,8 +376,8 @@ mod tests {
     #[test]
     fn initial_case_prices_poster_and_source_packages_separately_at_the_selected_cursor() {
         let ml = Scheme::MlDsa87.cost();
-        // A request from the original prover has one input, two request
-        // checks and the matching role. Both live packages fit exactly.
+        // A request from the original prover has two inputs, one ledger
+        // check and the matching role. Both live packages fit exactly.
         let current = ml.times(4).unwrap();
         let source = initial_usage(current, true, ml, ml).unwrap();
         assert_eq!(source, ml.times(12).unwrap());
@@ -477,11 +477,11 @@ mod tests {
         assert_eq!(meter.used(), ml.times(18).unwrap());
         assert!(initial_usage(direct, false, open, ml.times(2).unwrap()).is_none());
         assert!(initial_usage(direct, true, open, ml).is_none());
-        let drawn = ml.times(3).unwrap();
+        let drawn = ml.times(2).unwrap();
         let extra = initial_usage(drawn, true, ml, ml).unwrap();
         let both = poster_reads(drawn, extra, true, 1).unwrap();
-        assert_eq!(drawn.add_checked(both).unwrap(), ml.times(17).unwrap());
-        assert!(add(drawn, both, ml, 2).is_none());
+        assert_eq!(drawn.add_checked(both).unwrap(), ml.times(16).unwrap());
+        assert!(add(drawn, both, ml, 3).is_none());
         let dual = kaspa_consensus_core::pq_accounts::auth_limits::dual();
         let expiry = initial_usage(direct, false, dual, ml).unwrap();
         assert_eq!(direct.add_checked(expiry).unwrap().auth_bytes, 130_922);

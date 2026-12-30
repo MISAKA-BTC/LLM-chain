@@ -2031,7 +2031,11 @@ pub(super) fn original_verifier_roster_bytes_v2(backing: &NativeCommittedAssigne
 
 impl NativeAssignedCourtV2 {
     /// Authenticate the source request against its exact Case and pre-event role.
-    fn check_source_request_v2(
+    // Resolve the historical signer only. Before either caller advances
+    // the Court or writes any rows, NativeSourceLedgerV2::prepare_request
+    // checks the literal body and authenticates the request with this key,
+    // even on an overlap or a duplicate. A resolved key grants no authority.
+    fn source_request_key_v2(
         &mut self,
         backing: &NativeCommittedAssignedCaseV2,
         state: &PalwChainStateV2,
@@ -2042,7 +2046,7 @@ impl NativeAssignedCourtV2 {
     ) -> Result<Option<[u8; PUBKEY_BYTES]>, PalwStateV2Error> {
         use crate::palw_positive_court_v2::coordinator::native_body::PositiveNativeOperationV2;
 
-        let PositiveNativeOperationV2::SourceRequest { request, requester, signature } = &body.operation else {
+        let PositiveNativeOperationV2::SourceRequest { request, requester, .. } = &body.operation else {
             return Ok(None);
         };
         let result = self.court.result();
@@ -2056,7 +2060,6 @@ impl NativeAssignedCourtV2 {
         }
         let geometry = &self.source.geometry;
         geometry.validate_request(request).map_err(refuse)?;
-        let units = geometry.source_units(request.kind);
 
         let schedule = &material.native_preimages.source_policy.work;
         let role_work =
@@ -2082,7 +2085,6 @@ impl NativeAssignedCourtV2 {
         if misaka_palw_positive_contract::identity::principal(&key) != *requester {
             return Err(refuse("actual source requester key"));
         }
-        request.authenticate(units, &key, signature).map_err(refuse)?;
         Ok(Some(key))
     }
 
@@ -2381,7 +2383,7 @@ fn replay_assigned_court_and_sources_v2(
         if case != pin.case || result.is_some_and(|id| id != pin.result) {
             return Err(refuse("archived Court operation subject differs"));
         }
-        let key = machine.check_source_request_v2(backing, prefix, &a, &prior, carriage.origin(), &body)?;
+        let key = machine.source_request_key_v2(backing, prefix, &a, &prior, carriage.origin(), &body)?;
         let response = if let Op::SourceResponse { .. } = &body.operation {
             Some(
                 machine
@@ -2962,7 +2964,7 @@ impl TransitionBuilder<'_> {
             return Err(refuse("current Court operation differs from literal carrier"));
         }
         let current_assignment = assignment(&self.state, backing.assignment().id())?;
-        let key = machine.check_source_request_v2(backing, &self.state, &current_assignment, &prior, origin, body)?;
+        let key = machine.source_request_key_v2(backing, &self.state, &current_assignment, &prior, origin, body)?;
         let response = if matches!(
             &body.operation,
             crate::palw_positive_court_v2::coordinator::native_body::PositiveNativeOperationV2::SourceResponse { .. }
