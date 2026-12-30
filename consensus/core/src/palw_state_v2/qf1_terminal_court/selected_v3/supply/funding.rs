@@ -24,7 +24,7 @@ enum InputUse {
     Paid,
 }
 
-fn separate(route: &Route, usage: InputUse, point: TransactionOutpoint) -> io::Result<()> {
+fn separate(route: &Route, usage: InputUse, point: TransactionOutpoint) -> io::Result<Hash64> {
     let id = court::accepted::source(point)?;
     if let Some(owner) = read::<Hash64>(route, SOURCE, id)? {
         match usage {
@@ -32,25 +32,26 @@ fn separate(route: &Route, usage: InputUse, point: TransactionOutpoint) -> io::R
             _ => return Err(invalid()),
         }
     }
-    Ok(())
+    Ok(id)
 }
 
-fn check_assignment(route: &Route, reservation: Hash64, pair: Pair) -> io::Result<()> {
+fn check_assignment(route: &Route, reservation: Hash64, pair: Pair) -> io::Result<[Hash64; 2]> {
     if pair[0] == pair[1] || !route.aux.contains_key(&(TABLE, key(REGISTER, reservation))) {
         return Err(invalid());
     }
-    for point in pair {
-        separate(route, InputUse::Assigned(reservation), point)?;
-    }
-    Ok(())
+    let usage = InputUse::Assigned(reservation);
+    Ok([separate(route, usage, pair[0])?, separate(route, usage, pair[1])?])
 }
 
 impl State {
     pub(crate) fn gc2_court_response_inputs_v3(&self, reservation: Hash64, pair: Pair) -> io::Result<()> {
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        check_assignment(route, reservation, pair)?;
+        let [main, reference] = check_assignment(route, reservation, pair)?;
         // Original preflight sees the parent, before the new pair is held.
-        check_proposed(route, pair[0], Some(pair[1]))
+        // Another reservation's source pointer need not be a debit. Its
+        // selected First is, even after the slot was released or reassigned.
+        check_proposed(route, pair[0], Some(pair[1]))?;
+        docket::check_input_history(route, main, Some(reference))
     }
 }
 

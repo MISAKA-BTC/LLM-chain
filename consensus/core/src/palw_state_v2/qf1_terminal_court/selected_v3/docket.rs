@@ -339,6 +339,21 @@ pub(super) fn check_consumed(route: &Route, spent: &mut supply::Spent) -> io::Re
     Ok(())
 }
 
+// Both a prospective filing and a supplier's new response pair must
+// exclude past native fees, dedicated inputs and the First outputs
+// consumed in place. Reopen one selected journal at a time, including
+// archived claims. The current UTXO lookup remains a separate obligation.
+pub(super) fn check_input_history(route: &Route, first: Hash64, second: Option<Hash64>) -> io::Result<()> {
+    for (claim, raw) in rows(route, DOCKET) {
+        let journal = decode(raw)?;
+        if journal.book.times.claim != claim {
+            return Err(invalid());
+        }
+        filing::check_unspent(&journal, first, second)?;
+    }
+    Ok(())
+}
+
 fn read_book(route: &Route, claim: Hash64) -> io::Result<Option<Journal>> {
     route.aux.get(&(TABLE, key(DOCKET, claim))).map(|raw| decode(raw)).transpose()
 }
