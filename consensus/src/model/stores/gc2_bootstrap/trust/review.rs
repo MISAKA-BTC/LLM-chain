@@ -7,6 +7,7 @@ use kaspa_consensus_core::{
     api::{ConsensusApi, Gc2ReviewedMaterialsV3},
     config::{gc2_input::sha256_reader, params::Params},
     palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2,
+    palw_state_v2::PalwChainStateV2,
 };
 use std::{collections::BTreeSet, io::Read};
 
@@ -788,6 +789,30 @@ impl Materials {
     }
 }
 
+// A point is provisional until the native reader has confirmed its owner
+// and epoch. Never let a partial visit or a second state contribute to
+// the same set of obligations. An empty read is distinct from a read of
+// an actual state containing no incident.
+fn read_state_once<T>(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    block: Hash64,
+    check: impl FnOnce(&PalwChainStateV2) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    let mut check = Some(check);
+    let mut completed = None;
+    native.palw_tb1_read_schedule_state(tip, block, &mut |state| {
+        completed = None;
+        let inspect = check.take().ok_or_else(|| invalid("multiple recovery histories for one point"))?;
+        completed = Some(inspect(state)?);
+        Ok(())
+    })?;
+    if check.is_none() && completed.is_none() {
+        return Err(invalid("recovery reader discarded a rejected history"));
+    }
+    Ok(completed)
+}
+
 struct Point {
     block: Hash64,
     blue: u64,
@@ -817,13 +842,44 @@ impl Point {
         }
     }
 
+    fn export(export: &ReviewTip) -> Self {
+        Self {
+            block: export.block,
+            blue: export.blue,
+            daa: export.daa,
+            clock: None,
+            utxo: export.utxo,
+            evm: export.evm,
+            palw: export.palw,
+            inner: Some(export.inner),
+            liabilities: export.liabilities,
+            materials: Materials::Export(export.materials),
+        }
+    }
+
+    fn check_native_execution(&self, state: &PalwChainStateV2, params: &Params) -> io::Result<()> {
+        self.check_execution(
+            state.last_point().map(|p| (p.block, p.blue_score, p.daa_score)),
+            state.state_root(),
+            palw_committed_state_root_v2(state, params),
+        )
+    }
+
+    fn check_execution(&self, point: Option<(Hash64, u64, u64)>, inner: Hash64, commitment: Hash64) -> io::Result<()> {
+        if point != Some((self.block, self.blue, self.daa)) || self.inner.is_some_and(|root| inner != root) || commitment != self.palw
+        {
+            return Err(invalid("selected recovery execution differs from reviewed history"));
+        }
+        Ok(())
+    }
+
     fn inspect<T>(
         &self,
         guard: &Guard,
         native: &dyn ConsensusApi,
         params: &Params,
         tip: Hash64,
-        mut check: impl FnMut(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2) -> io::Result<T>,
+        check: impl FnOnce(&PalwChainStateV2) -> io::Result<T>,
     ) -> io::Result<(u64, T)> {
         let header = native.get_header(self.block).map_err(|e| e.into_history_io_v1())?;
         if header.hash != self.block
@@ -835,20 +891,15 @@ impl Point {
         {
             return Err(invalid("selected recovery header or UTXO/EVM commitment differs"));
         }
-        let mut observation = None;
-        native.palw_tb1_read_schedule_state(tip, self.block, &mut |state| {
-            if observation.is_some()
-                || state.last_point().map(|p| (p.block, p.blue_score, p.daa_score)) != Some((self.block, self.blue, self.daa))
-                || self.inner.is_some_and(|root| state.state_root() != root)
-                || palw_committed_state_root_v2(state, params) != self.palw
-                || super::super::liability_stream(state, None)?.0 != self.liabilities
+        let observation = read_state_once(native, tip, self.block, |state| {
+            self.check_native_execution(state, params)?;
+            if super::super::liability_stream(state, None)?.0 != self.liabilities
                 || (self.clock.is_some() && state.selected_rate_clock_ms()? != self.clock)
             {
-                return Err(invalid("selected recovery state, clock or liabilities differ"));
+                return Err(invalid("selected recovery clock or liabilities differ"));
             }
             guard.check_review_state(state, params)?;
-            observation = Some(check(state)?);
-            Ok(())
+            check(state)
         })?;
         let observation = observation.ok_or_else(|| super::unavailable("selected recovery history unavailable"))?;
         self.materials
@@ -1006,22 +1057,22 @@ impl Guard {
         let mut inherited: Vec<payments::Inherited<'_>> = self.inherited_external(&settings, reader, cut, &mut later)?;
         inherited.push(replay.installed_rows());
         self.reviewing(Progress::Obligations);
-        let mut visited = false;
-        native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
-            if visited || state.last_point().map(|p| p.block) != Some(cut.tip) {
-                return Err(invalid("recovery payment review read a different selected tip"));
-            }
+        // The inherited archive walk may have reopened other points.
+        // Bind obligations to the exact post-state used for the payment
+        // replay, not just another observation of the same block ID.
+        let reviewed = Point::export(&export);
+        let visited = read_state_once(native, cut.tip, cut.tip, |state| {
+            reviewed.check_native_execution(state, params)?;
             self.check_writer_state(state, params, target)?;
             for external in &inherited {
                 external.inherited(state, &mut later)?;
             }
-            visited = true;
             Ok(())
         })?;
         self.reviewing(Progress::PhysicalInputs);
         originals.confirm(self, input, approved)?;
         self.reviewing(Progress::Obligations);
-        if !visited {
+        if visited.is_none() {
             return Err(super::unavailable("review changed across selected replay"));
         }
         // This stopped reader must not publish observations as writer
@@ -1086,6 +1137,81 @@ impl Guard {
 mod tests {
     use super::super::tests::local;
     use super::*;
+
+    #[test]
+    fn recovery_reader_does_not_retain_partial_or_repeated_observations() {
+        struct Attempt {
+            visits: usize,
+            changed: bool,
+        }
+        impl ConsensusApi for Attempt {
+            fn palw_tb1_read_schedule_state(
+                &self,
+                tip: Hash64,
+                block: Hash64,
+                visit: &mut dyn FnMut(&PalwChainStateV2) -> io::Result<()>,
+            ) -> io::Result<()> {
+                assert_eq!((tip, block), (Hash64::from_u64_word(22), Hash64::from_u64_word(13)));
+                let state = PalwChainStateV2::genesis();
+                for _ in 0..self.visits {
+                    let _ = visit(&state);
+                }
+                if self.changed {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                Ok(())
+            }
+        }
+        let h = Hash64::from_u64_word;
+        let read = |visits, changed, fail| {
+            let mut calls = 0;
+            let observed = read_state_once(&Attempt { visits, changed }, h(22), h(13), |_| {
+                calls += 1;
+                if fail {
+                    return Err(invalid("interrupted observation"));
+                }
+                Ok(None::<Hash64>)
+            });
+            assert_eq!(calls, visits.min(1));
+            observed
+        };
+        assert_eq!(read(0, false, false).unwrap(), None);
+        assert_eq!(read(1, false, false).unwrap(), Some(None));
+        assert_eq!(read(1, true, false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        for (visits, fail) in [(1, true), (2, true), (2, false)] {
+            assert_eq!(read(visits, false, fail).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn inherited_payments_require_the_reviewed_export_execution_even_at_the_same_tip() {
+        let h = Hash64::from_u64_word;
+        let reviewed = Point::export(&ReviewTip {
+            block: h(2),
+            timestamp: 1,
+            daa: 17,
+            blue: 8,
+            utxo: h(3),
+            evm: h(4),
+            inner: h(5),
+            palw: h(6),
+            liabilities: h(7),
+            materials: Gc2ReviewedMaterialsV3 { root: h(8), source_references: 4, required_source_pairs: 2 },
+            predecessor: h(1),
+            schedule: String::new(),
+            certified_index: h(10),
+            effective_order: h(11),
+            secure_head: h(12),
+            confirmed_head: h(13),
+        });
+        let point = Some((h(2), 8, 17));
+        reviewed.check_execution(point, h(5), h(6)).unwrap();
+        for changed in [None, Some((h(1), 8, 17)), Some((h(2), 9, 17)), Some((h(2), 8, 18))] {
+            assert!(reviewed.check_execution(changed, h(5), h(6)).is_err());
+        }
+        assert!(reviewed.check_execution(point, h(9), h(6)).is_err());
+        assert!(reviewed.check_execution(point, h(5), h(9)).is_err());
+    }
 
     #[cfg(unix)]
     #[test]

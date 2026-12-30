@@ -421,18 +421,7 @@ impl<'a> Opening<'a> {
             },
             || guard.reviewing(Progress::PhysicalPayments),
         )?;
-        let exported = Point {
-            block: export.block,
-            blue: export.blue,
-            daa: export.daa,
-            clock: None,
-            utxo: export.utxo,
-            evm: export.evm,
-            palw: export.palw,
-            inner: Some(export.inner),
-            liabilities: export.liabilities,
-            materials: Materials::Export(export.materials),
-        };
+        let exported = Point::export(export);
         guard.reviewing(Progress::ExternalPayments);
         let expected = self.corrected_external.installed(target.block, export.block, self.exported_external)?;
         let continuation = self.continuation(INDEPENDENT, target.block, export.block, edges.len())?;

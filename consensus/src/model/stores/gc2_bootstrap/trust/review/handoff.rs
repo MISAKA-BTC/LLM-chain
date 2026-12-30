@@ -411,15 +411,10 @@ fn read_stopped_fault(
     }
     let native = reader.api();
     let cut = WriterCut { publication, installed, recovered: old.archived.is_some() };
-    let mut seen = None;
-    native.palw_tb1_read_schedule_state(publication.tip, publication.tip, &mut |state| {
-        if seen.is_some() {
-            return Err(invalid("multiple stopped reader histories"));
-        }
+    let seen = read_state_once(native, publication.tip, publication.tip, |state| {
         cut.check_state(state.last_point().map(|p| p.block), palw_committed_state_root_v2(state, params))?;
         state.check_gc2_configured_state(params).map_err(invalid)?;
-        seen = Some(state.gc2_consensus_fault_receipt(profile.id())?);
-        Ok(())
+        state.gc2_consensus_fault_receipt(profile.id())
     })?;
     let Some(fault) = seen.ok_or_else(|| invalid("missing stopped reader history"))? else { return Ok(None) };
     writer_prefix(old.manifest, installed.into(), |a, b| reader.ancestor(a, b))?;
@@ -666,20 +661,15 @@ fn inspect_selected_cut(
     // Also check ordinary pinned imports and restarts. A still-selected
     // tip alone does not establish the active notice checkpoint or the
     // absence of a Court stop on the state the writer is about to use.
-    let mut visited = false;
-    native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
-        if visited {
-            return Err(invalid("multiple selected writer histories"));
-        }
+    let visited = read_state_once(native, cut.tip, cut.tip, |state| {
         selection.check_state(state.last_point().map(|p| p.block), palw_committed_state_root_v2(state, params))?;
         old.check_writer_state(state, params, old.manifest)?;
         for external in &inherited {
             external.inherited(state, &mut later)?;
         }
-        visited = true;
         Ok(())
     })?;
-    if !visited {
+    if visited.is_none() {
         return Err(invalid("missing selected writer history"));
     }
     let reader = Reader::Opening(native);
