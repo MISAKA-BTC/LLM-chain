@@ -59,6 +59,35 @@ fn payout_inventory_holds_the_sender_lock_and_never_rewrites_a_bad_seal() {
 }
 
 #[test]
+fn active_payout_rejects_an_older_valid_seal_a_stop_and_a_replaced_directory() {
+    let (policy, plan, _) = fixture();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("vault");
+    Journal::initialize(&dir, policy).unwrap();
+    let files = ["records", "seal"];
+    let old = files.map(|name| std::fs::read(dir.join(name)).unwrap());
+    let journal = Journal::open(&dir, policy, plan, 100).unwrap();
+    let current = files.map(|name| std::fs::read(dir.join(name)).unwrap());
+    let install = |bytes: &[Vec<u8>; 2]| {
+        for (name, data) in files.into_iter().zip(bytes) {
+            std::fs::write(dir.join(name), data).unwrap();
+        }
+    };
+    journal.check_current().unwrap();
+    install(&old);
+    assert!(sealed_book(&dir).unwrap().records.is_empty());
+    assert!(journal.check_current().is_err());
+    assert_eq!(old, files.map(|name| std::fs::read(dir.join(name)).unwrap()));
+    install(&current);
+    std::os::unix::fs::symlink("missing", dir.join("safety-stop")).unwrap();
+    assert!(journal.check_current().is_err());
+    std::fs::rename(&dir, root.path().join("original")).unwrap();
+    Journal::initialize(&dir, policy).unwrap();
+    install(&current);
+    assert!(journal.check_current().is_err());
+}
+
+#[test]
 fn status_reopens_the_original_receipt_without_creating_or_rebinding_any_plan() {
     let (policy, plan, prefix) = fixture();
     let root = tempfile::tempdir().unwrap();
@@ -391,6 +420,33 @@ fn interrupted_payout_signing_stays_inspectable_and_never_begins_twice() {
     drop(journal);
     assert!(Journal::reservation_inventory(&dir).is_err());
     assert!(!dir.join("safety-stop").exists());
+}
+
+#[test]
+fn payout_stop_during_escrow_confirmation_preserves_only_the_signed_original() {
+    let (mut policy, mut plan, prefix) = fixture();
+    let owner = ValidatorKey::from_seed([17; 32]);
+    policy.owner = kaspa_hashes::blake2b_512_address_payload(owner.public_key());
+    plan.request.owner = policy.owner;
+    plan.request.policy = policy.id();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("vault");
+    Journal::initialize(&dir, policy).unwrap();
+    let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+    let coin = UtxoEntry::new(policy.max_amount, p2pkh_mldsa87_spk(&policy.owner.as_bytes()), 1, false);
+    let intent = Envelope::prepare(&params, &policy, &plan, prefix, None, [coin.clone(), coin]).unwrap();
+    let mut journal = Journal::open(&dir, policy, plan, 100).unwrap();
+    let mut original = None;
+    let result = journal.dispatch_with_escrow(intent, None, &owner, 110, |id, hash| {
+        original = Some((id, hash));
+        std::fs::write(dir.join("safety-stop"), b"held")
+    });
+    assert!(result.is_err());
+    let (id, hash) = original.unwrap();
+    assert_eq!(journal.stages().unwrap(), [Stage::Signed { id, hash, handed_off: false }, Stage::Absent]);
+    drop(journal);
+    assert!(sealed_book(&dir).unwrap().records[0].lock.as_ref().unwrap().sent_ms.is_none());
+    assert!(Journal::existing(&dir, policy, plan.request.id().unwrap()).is_err());
 }
 
 #[test]
