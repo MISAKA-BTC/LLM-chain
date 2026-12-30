@@ -7,13 +7,21 @@ use AssignmentSettlementFundingV2 as Owner;
 use AssignmentSettlementLegV2 as Leg;
 use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2;
 
+// Retain only the reference used by the second pass. The row validator
+// separately reopens every once marker and authenticates the full receipt.
+#[derive(Clone, Copy)]
+enum Reference {
+    Once(Digest),
+    Service(NativeHash64),
+}
+
 #[derive(Clone, Copy)]
 struct Line {
     owner: Owner,
     at: AcceptedOrigin,
     input: NativeOutpoint,
     leg: Leg,
-    once: Digest,
+    reference: Reference,
     amount: u64,
 }
 
@@ -43,7 +51,12 @@ impl Ledger {
     }
 
     pub(super) fn push(&mut self, s: &AssignmentSettlementRow) {
-        self.0.push(Line { owner: s.funding, at: s.origin, input: s.debit, leg: s.leg, once: s.once.digest, amount: s.amount });
+        let reference = if s.leg == Leg::ServiceFee {
+            Reference::Service(s.receipt.origin.carrier_transaction)
+        } else {
+            Reference::Once(s.once.digest)
+        };
+        self.0.push(Line { owner: s.funding, at: s.origin, input: s.debit, leg: s.leg, reference, amount: s.amount });
     }
 
     fn order(&mut self, frames: u64) -> Result<(), PositiveRowErrorV2> {
@@ -97,8 +110,9 @@ impl Ledger {
                 if !matches!(line.leg, Leg::Refund | Leg::CapitalReturn) {
                     continue;
                 }
+                let Reference::Once(once) = line.reference else { return inconsistent() };
                 let source =
-                    PalwSettlementObligationV1::assignment_return_source_v2(assignment, original, payer, line.leg, before, line.once)
+                    PalwSettlementObligationV1::assignment_return_source_v2(assignment, original, payer, line.leg, before, once)
                         .ok_or(PositiveRowErrorV2::InconsistentLinks)? as usize;
                 if returned[source] != before[source] {
                     return inconsistent();
@@ -291,6 +305,22 @@ impl Account {
     }
 }
 
+// A live J with a bound R2 has paid only for service. The Join itself
+// supplies admission, a later presentation supplies retention. Neither
+// new payment ordinals nor a second presentation create another unit.
+// check_join_service checks the exact role admission or journal payload.
+fn check_live_join_units(original: NativeOutpoint, lines: &[Line]) -> Result<(), PositiveRowErrorV2> {
+    let mut seen = [false; 2];
+    for line in lines {
+        let Reference::Service(tx) = line.reference else { return inconsistent() };
+        let index = usize::from(tx != original.transaction);
+        if line.leg != Leg::ServiceFee || std::mem::replace(&mut seen[index], true) {
+            return inconsistent();
+        }
+    }
+    Ok(())
+}
+
 #[inline(never)]
 fn check_join(
     reader: &mut Reader<'_>,
@@ -318,9 +348,15 @@ fn check_join(
         [0, row.fee.refunded, row.capital.refunded, row.surplus.refunded],
     )?;
     let purpose = RelayFundingPurposeV2::ProverJoin;
+    let mut live_rotation = false;
     let totals = account.check(lines, |output, previous, event, left| {
-        retained_rotation(reader, assignment, output, previous, event, left, (purpose, row.original_outpoint))
+        let bound = retained_rotation(reader, assignment, output, previous, event, left, (purpose, row.original_outpoint))?;
+        live_rotation |= bound && Some(output) == account.current;
+        Ok(bound)
     })?;
+    if live_rotation {
+        check_live_join_units(account.original, lines)?;
+    }
     let Some((input, before)) = totals.last_input else { return inconsistent() };
     reader.check_last_relay(assignment, purpose, account.current, account.last, input, before)?;
     totals.check_legs(&[row.fee, row.capital, row.surplus], 0, row.fee.paid)
@@ -338,7 +374,7 @@ mod tests {
         NativeOutpoint { transaction: at(n).carrier_transaction, index }
     }
     fn line(n: u8, input: NativeOutpoint, leg: Leg, amount: u64) -> Line {
-        Line { owner: Owner::Poster, at: at(n), input, leg, once: Digest([0; 64]), amount }
+        Line { owner: Owner::Poster, at: at(n), input, leg, reference: Reference::Once(Digest([0; 64])), amount }
     }
     fn history() -> (Account, Vec<Line>) {
         // Original 50. A service and two returns leave 38 at position 2.
@@ -485,6 +521,26 @@ mod tests {
     }
 
     #[test]
+    fn a_live_join_cannot_pay_two_presentations_or_reopen_admission_on_a_new_cursor() {
+        let original = coin(2, 0);
+        let service = |receipt, spend, input| Line {
+            owner: Owner::Prover(coin(30, 2)),
+            reference: Reference::Service(at(receipt).carrier_transaction),
+            ..line(spend, input, Leg::ServiceFee, 1)
+        };
+        let admission = service(2, 4, original);
+        let retained = service(3, 5, coin(4, 1));
+        let check = |lines: &[Line]| check_live_join_units(original, lines);
+        check(&[admission, retained]).unwrap();
+        check(&[service(3, 4, original), service(2, 5, coin(4, 1))]).unwrap();
+        check(&[admission, service(3, 4, original)]).unwrap();
+        assert!(check(&[admission, service(2, 5, coin(4, 1))]).is_err());
+        assert!(check(&[service(3, 4, original), service(5, 6, coin(4, 1))]).is_err());
+        assert!(check(&[admission, retained, service(6, 7, coin(5, 1))]).is_err());
+        assert!(check(&[admission, line(7, coin(4, 1), Leg::Refund, 1)]).is_err());
+    }
+
+    #[test]
     fn one_join_debit_cannot_advance_a_refund_cursor_twice_before_the_next_input() {
         use crate::palw_positive_rows_v2::tests::d;
         let id = AssignmentId(d(1));
@@ -494,7 +550,7 @@ mod tests {
         let tranche = |at, input, source, prior, amount| {
             let once = PalwSettlementObligationV1::assignment_return_v2(id, funded, source, payer, prior);
             let leg = if source == 2 { Leg::CapitalReturn } else { Leg::Refund };
-            Line { owner, once: Digest(once.id_v1()), ..line(at, input, leg, amount) }
+            Line { owner, reference: Reference::Once(Digest(once.id_v1())), ..line(at, input, leg, amount) }
         };
         let first = tranche(2, funded, 1, 0, 4);
         let capital = tranche(2, funded, 2, 0, 3);

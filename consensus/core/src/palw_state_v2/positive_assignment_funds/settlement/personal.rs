@@ -23,7 +23,13 @@ pub(in super::super) fn reconcile(
     next: NativeOutpoint,
     event: AcceptedMaterial,
 ) -> Option<()> {
-    if amount == 0 || before.current_outpoint.is_none() || next.transaction != event.origin.carrier_transaction {
+    if amount == 0
+        || !super::super::successor::service_lock(&before)
+        || next.transaction != event.origin.carrier_transaction
+        || !matches!(next.index, 1 | 2)
+        || (next.index == 2 && before.fee.paid != 0)
+        || (before.last_settlement.is_some() && before.current_outpoint?.index != 1)
+    {
         return None;
     }
     before.earned_service_due = before.earned_service_due.checked_sub(amount)?;
@@ -77,12 +83,6 @@ pub(super) fn payment(
     if a.id() != before.assignment
         || !assignment_tx_precedes_v2(previous, at)
         || !assignment_tx_precedes_v2(created, at)
-        || before.liability_floor == 0
-        || before.capital.remaining != before.liability_floor
-        || before.capital.initial != before.liability_floor
-        || before.surplus.remaining != before.surplus.initial
-        || before.fee.remaining.checked_add(before.fee.paid) != Some(before.fee.initial)
-        || (entries.len() == 5 && before.fee.paid != 0)
         || !matches!(entries.len(), 3 | 5)
     {
         return Err(mismatch());
@@ -117,7 +117,10 @@ pub(super) fn payment(
             || row.recipient != recipient
             || row.amount == 0
             || !service_belongs_to_interval_v2(before.funding_origin, row.receipt.origin, at)
-            || last.as_ref().is_some_and(|prior| !crate::palw_positive_assignment_funds_v2::assignment_payment_follows_v2(prior, &row))
+            || last.as_ref().is_some_and(|prior: &AssignmentSettlementRow| {
+                !crate::palw_positive_assignment_funds_v2::assignment_payment_follows_v2(prior, &row)
+                    || (prior.receipt.origin == before.funding_origin) == (row.receipt.origin == before.funding_origin)
+            })
             || marker(pair.first(), &row)?.obligation
                 != PalwSettlementObligationV1::assignment_service_v2(row.assignment, row.receipt.digest, row.party)
         {

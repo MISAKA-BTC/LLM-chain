@@ -6,7 +6,7 @@ use misaka_palw_positive_contract::{
         AssignmentRoleV2,
         rows::{AssignmentProverFundingRow, AssignmentRow},
     },
-    rows::{AcceptedOrigin, BalanceLeg},
+    rows::AcceptedOrigin,
 };
 
 // One admission and at most one retention confirmation per original J.
@@ -193,8 +193,8 @@ impl Cursor {
 
     fn matches(&self, f: &AssignmentProverFundingRow, a: &Account<'_>, at: AcceptedOrigin) -> Option<()> {
         f.validate_shape().ok()?;
-        let pristine = |l: BalanceLeg| l.remaining == l.initial;
-        (f.assignment == a.assignment
+        (crate::palw_state_v2::positive_assignment_funds::successor::service_lock(f)
+            && f.assignment == a.assignment
             && f.original_outpoint == a.original
             && f.current_outpoint == Some(self.current)
             && f.initial_locked == a.initial
@@ -204,14 +204,9 @@ impl Cursor {
             && f.last_settlement == self.last
             && f.fee.initial == a.legs[1].initial
             && f.fee.paid == self.paid
-            && f.fee.remaining == f.fee.initial.checked_sub(self.paid)?
             && f.earned_service_due == unpaid_fixed(a, at, self.paid)?
             && f.capital == a.legs[2]
-            && f.surplus == a.legs[3]
-            && pristine(f.capital)
-            && pristine(f.surplus)
-            && f.liability_floor == f.capital.initial
-            && f.liability_floor > 0)
+            && f.surplus == a.legs[3])
             .then_some(())
     }
 
@@ -286,7 +281,10 @@ mod tests {
         mldsa87_primitives::p2pkh_mldsa87_spk,
         tx::{TransactionInput, TransactionOutput},
     };
-    use misaka_palw_positive_contract::{identity::CaseId, rows::NativeHash64};
+    use misaka_palw_positive_contract::{
+        identity::CaseId,
+        rows::{BalanceLeg, NativeHash64},
+    };
 
     #[test]
     fn two_join_units_follow_global_service_ordinals_without_reset_or_wrap() {
@@ -348,6 +346,16 @@ mod tests {
         let twice = advance(&once, &second);
         first.reconcile(f.clone(), &once).unwrap();
         second.reconcile(once.clone(), &twice).unwrap();
+        // The later images can agree with one another even if the
+        // previous payment had already spent a non-service leg.
+        let mut leaked = once.clone();
+        leaked.surplus.remaining -= 1;
+        leaked.surplus.refunded += 1;
+        let next = advance(&leaked, &second);
+        assert!(second.reconcile(leaked, &next).is_none());
+        let mut both = once.clone();
+        both.current_outpoint.as_mut().unwrap().index = 2;
+        assert!(second.reconcile(both, &twice).is_none());
         assert!(first.reconcile(once.clone(), &once).is_none());
         assert!(debit(10).reconcile(twice.clone(), &twice).is_none());
         let mut shifted = twice.clone();

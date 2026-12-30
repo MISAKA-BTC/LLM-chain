@@ -592,7 +592,7 @@ pub(crate) fn check_bound_join_relay_v2(
     let left = f.remaining()?;
     join_rotation_contract(a, f, auth)?;
     if live != (f.current_outpoint == Some(custody.funding_outpoint))
-        || (live && t.expected_amount != left)
+        || (live && (t.expected_amount != left || !service_lock(f)))
         || (!live && (!assignment_tx_precedes_v2(binding.origin, last.origin) || t.expected_amount <= left))
     {
         return Err(ContractError::Identity);
@@ -902,7 +902,7 @@ pub(in crate::palw_state_v2) fn join_capital_links(
     let purpose = RelayFundingPurposeV2::ProverJoin;
     let funding = f.original_outpoint;
     let at = f.funding_origin;
-    if !protected_capital(f.capital, f.liability_floor) {
+    if !service_lock(f) {
         return None;
     }
     let (auth, _) = original_join_relay(rows, a, f, Some(refund_before))?;
@@ -950,6 +950,18 @@ pub(in crate::palw_state_v2) fn join_capital_links(
         }
     }
     Some((auth, rotated))
+}
+
+/// Only actual service fees can have left a live R-backed J cursor.
+/// A previously released reserve cannot be repaired by making both
+/// sides of a later partial debit agree. Registration is not a debit.
+pub(super) fn service_lock(f: &AssignmentProverFundingRow) -> bool {
+    f.current_outpoint.is_some()
+        && protected_capital(f.capital, f.liability_floor)
+        && f.surplus.remaining == f.surplus.initial
+        && f.fee.remaining.checked_add(f.fee.paid) == Some(f.fee.initial)
+        && f.earned_service_due <= f.fee.remaining
+        && f.remaining().ok().and_then(|n| n.checked_add(f.fee.paid)) == Some(f.initial_locked)
 }
 
 /// A partial payment cannot release any part of the personal capital.

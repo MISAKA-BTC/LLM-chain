@@ -1100,6 +1100,27 @@ fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
     f.earned_service_due = 0;
     f.validate_shape().unwrap();
     check_bound_join_relay_v2(&a, &f, &auth2, &hold, Some(500)).unwrap();
+    // Same live package and same remaining value, but one sompi came
+    // from capital, surplus or a fee refund instead of earned service.
+    for leg in 0..3 {
+        let mut invalid = f.clone();
+        invalid.fee.paid -= 1;
+        invalid.fee.remaining += 1;
+        invalid.earned_service_due += 1;
+        let released = match leg {
+            0 => {
+                invalid.liability_floor -= 1;
+                &mut invalid.capital
+            }
+            1 => &mut invalid.surplus,
+            _ => &mut invalid.fee,
+        };
+        released.refunded += 1;
+        released.remaining -= 1;
+        invalid.validate_shape().unwrap();
+        assert_eq!(invalid.remaining().unwrap(), f.remaining().unwrap());
+        assert!(check_bound_join_relay_v2(&a, &invalid, &auth2, &hold, Some(500)).is_err());
+    }
     f.fee.paid -= 1;
     f.fee.remaining += 1;
     assert!(check_bound_join_relay_v2(&a, &f, &auth2, &hold, Some(500)).is_err());
