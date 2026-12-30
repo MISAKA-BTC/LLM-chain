@@ -40,7 +40,12 @@ fn actual_fee(tx: &Transaction, entries: &[UtxoEntry]) -> io::Result<u64> {
     if entries.len() != tx.inputs.len()
         || entries.is_empty()
         || entries.iter().any(|e| e.amount == 0)
-        || tx.outputs.is_empty()
+        // A single registration input can pay the exact gross charge.
+        // SavedAssignmentRegistration::check separately rebuilds the
+        // signed op14 and rejects any overpayment or missing change.
+        || (tx.outputs.is_empty() && !(entries.len() == 1
+            && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && tx.payload.starts_with(&[1, 0, 176, 2, 0, 1, 0, FUNDING_RELAY_OPERATION_V2])))
         || tx.outputs.iter().any(|o| o.value == 0)
     {
         return Err(invalid());
@@ -188,7 +193,8 @@ pub async fn selected_assignment_refund_receipt(
     if after.parent != accepting
         || after.parent_daa != payment.accepted_daa
         || receipt_rows(&after, id, expected)? != retained
-        || Box::pin(spend.payment_at(client, params, &after, &child_header, publication, &signed)).await? != payment
+        || spend.payment_at(params, &after, &child_header, publication, &signed)? != (payment, registration)
+        || &crate::resident_job::live_publication(client, params, publication.selected_block()).await? != publication
     {
         return Err(missing());
     }
@@ -265,6 +271,35 @@ mod tests {
         let mut mass = row;
         mass.mass = Some(8);
         assert!(populated_entries(mass, &tx).is_err());
+    }
+
+    #[test]
+    fn exact_registration_charge_has_no_change_but_a_refund_cannot_omit_its_outputs() {
+        use kaspa_consensus_core::config::params::SIMNET_PARAMS;
+        let params = SIMNET_PARAMS;
+        let key = [7; PUBKEY_BYTES];
+        let point = |n| TransactionOutpoint::new(Hash64::from_u64_word(n), 0);
+        let request = Registration {
+            params: &params,
+            now: 90,
+            excluded: [1, 2, 3, 4, 5].map(point),
+            key: &key,
+            payload: &[1, 0, 176, 2, 0, 1, 0, FUNDING_RELAY_OPERATION_V2],
+            metadata: 1_000_000,
+            cap: 1_000_000,
+        };
+        let coin = UtxoEntry::new(request.metadata, p2pkh_mldsa87_spk(&blake2b_512_address_payload(&key).as_bytes()), 60, false);
+        let carrier = request.quote(point(6), &coin).unwrap();
+        let mut tx = carrier.transaction().clone();
+        assert!(tx.outputs.is_empty());
+        assert_eq!(actual_fee(&tx, std::slice::from_ref(&coin)).unwrap(), carrier.gross_fee());
+        tx.inputs.push(TransactionInput::new(point(7), vec![], 0, 1));
+        let entries = [coin.clone(), coin];
+        assert!(actual_fee(&tx, &entries).is_err());
+        tx.payload[7] = 12;
+        assert!(actual_fee(&tx, &entries).is_err());
+        tx.inputs.truncate(1);
+        assert!(actual_fee(&tx, &entries[..1]).is_err());
     }
 
     #[test]

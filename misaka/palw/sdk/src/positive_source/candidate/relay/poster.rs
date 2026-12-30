@@ -132,20 +132,24 @@ pub(super) async fn reopen(
     reopen_matching(client, params, publication, at, None, check).await
 }
 
-// Saved registration inputs come from the caller. An ALL signature
-// alone does not authenticate the opening DAA or coinbase attribute.
-async fn reopen_matching(
+// A saved plan may predate a reorg. An ALL signature does not pin the
+// DAA or coinbase flag of either the registration or payment input.
+fn same_inputs(expected: &[UtxoEntry], accepted: &[UtxoEntry], at: u64) -> bool {
+    (1..=2).contains(&expected.len()) && expected == accepted && accepted.iter().all(|coin| coin.block_daa_score <= at)
+}
+
+pub(super) async fn reopen_matching(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
     publication: &PositionPublication,
     at: AcceptedOrigin,
-    coin: Option<&UtxoEntry>,
+    expected: Option<&[UtxoEntry]>,
     check: impl FnOnce(&Transaction) -> bool,
 ) -> io::Result<()> {
     let (pin, position) = position(publication, at)?;
-    accepted_with_inputs(client, params, pin, &position, coin.map(|_| 1), |source, tx, entries| {
+    accepted_with_inputs(client, params, pin, &position, expected.map(|coins| coins.len()), |source, tx, entries| {
         (source.as_bytes() == at.carrier_block.0
-            && coin.is_none_or(|e| e.block_daa_score <= at.accepted_daa && entries.as_slice() == std::slice::from_ref(e))
+            && expected.is_none_or(|coins| same_inputs(coins, &entries, at.accepted_daa))
             && check(tx))
         .then_some(())
         .ok_or_else(unavailable)
@@ -304,7 +308,7 @@ pub(super) async fn rebuild(
             {
                 return Err(unavailable());
             }
-            reopen_matching(client, params, publication, auth.origin, saved.map(|s| s.entry), |tx| {
+            reopen_matching(client, params, publication, auth.origin, saved.map(|s| std::slice::from_ref(s.entry)), |tx| {
                 funding_relay_carrier_matches_v2(&custody.registration_body(&auth), &tx.payload)
                     && saved.is_none_or(|s| s.check(params, &auth, &custody, tx, q.debit, fees.point).is_ok())
             })
@@ -378,4 +382,25 @@ fn poster_draft_keeps_one_close_receipt_and_rebinds_the_successor_to_fee_change(
     assert_eq!(build(30, &coins, fees).unwrap().outputs.len(), 2);
     coins[1].script_public_key = p2pkh_mldsa87_spk(&h(19).as_bytes());
     assert!(build(30, &coins, fees).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn resumed_poster_payment_reopens_the_registration_and_both_payment_inputs_after_selection_changes() {
+    let coin = |n| UtxoEntry::new(100, p2pkh_mldsa87_spk(&[9; 64]), n, false);
+    let pair = [coin(10), coin(11)];
+    for saved in [&pair[..1], &pair[..]] {
+        assert!(same_inputs(saved, saved, 11));
+        assert!(!same_inputs(saved, saved, 9));
+        assert!(!same_inputs(saved, &[], 11));
+        for index in 0..saved.len() {
+            let mut other = saved.to_vec();
+            other[index].is_coinbase = true;
+            assert!(!same_inputs(saved, &other, 11));
+            other[index].is_coinbase = false;
+            other[index].block_daa_score -= 1;
+            assert!(!same_inputs(saved, &other, 11));
+        }
+    }
+    assert!(!same_inputs(&pair, &[coin(11), coin(10)], 11));
 }

@@ -206,20 +206,36 @@ impl AssignmentRefundSpend {
         if publication.selected_block() != selected.hash || publication.selected_daa().is_some_and(|daa| daa != selected.daa_score) {
             return Err(unavailable());
         }
-        self.payment_at(client, params, view, selected, publication, signed).await
+        let (payment, registration) = self.payment_at(params, view, selected, publication, signed)?;
+        poster::reopen_matching(
+            client,
+            params,
+            publication,
+            registration,
+            Some(std::slice::from_ref(&self.registration_coin)),
+            |tx| tx == &self.registration && tx.mass() == self.registration.mass(),
+        )
+        .await?;
+        let inputs = [self.draft.debit_entry.clone(), self.draft.fee_entry.clone()];
+        poster::reopen_matching(client, params, publication, payment, Some(&inputs), |tx| tx == signed && tx.mass() == self.storage)
+            .await?;
+        if &crate::resident_job::live_publication(client, params, publication.selected_block()).await? != publication {
+            return Err(unavailable());
+        }
+        Ok(payment)
     }
 
-    // A historical checkpoint must first be resolved on this publication's
-    // selected path. It may be the first child of the accepting block.
-    async fn payment_at(
+    // Verify the committed post-state. Both returned origins must be
+    // matched to their populated carriers on the same publication. A
+    // historical read already holds those originals from its first pass.
+    fn payment_at(
         &self,
-        client: &(impl RpcApi + ?Sized),
         params: &Params,
         view: &PalwStateCarriageVerifiedV1,
         selected: &RpcHeader,
         publication: &PositionPublication,
         signed: &Transaction,
-    ) -> io::Result<AcceptedOrigin> {
+    ) -> io::Result<(AcceptedOrigin, AcceptedOrigin)> {
         use crate::positive_source::assignment::committed_assignment_clock;
         use kaspa_consensus_core::palw_state_v2::bound_poster_relay_v2;
         let q = &self.draft.quote;
@@ -259,16 +275,13 @@ impl AssignmentRefundSpend {
             entry: &self.registration_coin,
             gross_cap: self.registration_cap,
         };
-        poster::reopen(client, params, publication, auth.origin, |tx| {
-            funding_relay_carrier_matches_v2(&custody.registration_body(&auth), &tx.payload)
-                && saved.check(params, &auth, &custody, tx, q.debit, self.draft.spend.inputs[1].previous_outpoint).is_ok()
-        })
-        .await?;
-        poster::reopen(client, params, publication, origin, |tx| signed == tx && tx.mass() == self.storage).await?;
-        if &crate::resident_job::live_publication(client, params, publication.selected_block()).await? != publication {
+        if self.registration.id().as_bytes() != auth.origin.carrier_transaction.0
+            || !funding_relay_carrier_matches_v2(&custody.registration_body(&auth), &self.registration.payload)
+        {
             return Err(unavailable());
         }
-        Ok(origin)
+        saved.check(params, &auth, &custody, &self.registration, q.debit, self.draft.spend.inputs[1].previous_outpoint)?;
+        Ok((origin, auth.origin))
     }
 
     pub fn verify_payer_spend(&self, signed: &Transaction) -> io::Result<()> {
