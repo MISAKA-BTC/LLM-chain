@@ -92,7 +92,9 @@ fn fee_suffix_and_successor_cannot_reuse_either_end_of_a_rotated_cursor() {
     let other = case.current_outpoint.unwrap();
     apply_delta_entry(&mut state, &write(None, NativeRowBody::Funding(case)), false).unwrap();
     state.check_assignment_registration_input_v2(external).unwrap();
+    state.require_free_positive_points_v2([external].into_iter()).unwrap();
     for locked in [original, current, other] {
+        assert!(state.require_free_positive_points_v2([external, native_assignment_outpoint_v2(locked)].into_iter()).is_err());
         assert!(state.check_assignment_registration_input_v2(native_assignment_outpoint_v2(locked)).is_err());
         assert!(state.check_assignment_debit_points_v2(&tx, Some(locked)).is_err());
         let mut extra = tx.inputs[1].clone();

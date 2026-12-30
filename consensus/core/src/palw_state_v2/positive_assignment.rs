@@ -353,11 +353,21 @@ impl PalwChainStateV2 {
         &self,
         points: impl Iterator<Item = TransactionOutpoint> + Clone,
     ) -> Result<(), PalwStateV2Error> {
+        if points.clone().next().is_some() && crate::palw_positive_assignment_funds_v2::foreign_funding_locks_v2(self, points.clone())
+        {
+            return Err(refusal("funding collides with another native lock"));
+        }
+        self.require_free_positive_points_v2(points)
+    }
+
+    /// Exclude A, C and J originals and continuations at this prefix. Registration
+    /// readers must check other purposes under their own activation and release rules.
+    pub fn require_free_positive_points_v2(
+        &self,
+        points: impl Iterator<Item = TransactionOutpoint> + Clone,
+    ) -> Result<(), PalwStateV2Error> {
         if points.clone().next().is_none() {
             return Ok(());
-        }
-        if crate::palw_positive_assignment_funds_v2::foreign_funding_locks_v2(self, points.clone()) {
-            return Err(refusal("funding collides with another native lock"));
         }
         let route = self.kernel_route.as_ref().ok_or_else(|| refusal("missing kernel route"))?;
         for ((table, key), bytes) in route.aux.range((KERNEL_AUX_TABLE, Vec::new())..) {
