@@ -477,7 +477,9 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
     }
     paid.finish()?;
     recovery::distribution::check(&builder.state, &builder.entries, point).map_err(origin::failure)?;
-    spent.check_edge(builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?, now).map_err(origin::failure)
+    let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?;
+    supply::check_material_changes(route, &builder.entries).map_err(origin::failure)?;
+    spent.check_edge(route, now).map_err(origin::failure)
 }
 
 pub(super) fn check_outer_bound(builder: &TransitionBuilder<'_>, point: &Point, claim: Hash64, first: bool) -> Result<(), Error> {
@@ -535,6 +537,7 @@ pub(in crate::palw_state_v2) fn check_response_restore(state: &State) -> Result<
         let current = state.gc2_court_material_account_v3(claim).map_err(origin::failure)?.ok_or_else(|| mismatch(invalid()))?;
         if state.qf1_material_required_at_tip(claim).map_err(origin::failure)? {
             origin::reopen(state, &row).map_err(origin::failure)?;
+            super::shared_openings::check_gc2_material_bytes(route, claim).map_err(mismatch)?;
             for (&actor, duty) in &current.duties {
                 if duty.reply.is_some() {
                     supply::check_kept_reply(route, claim, actor).map_err(mismatch)?;

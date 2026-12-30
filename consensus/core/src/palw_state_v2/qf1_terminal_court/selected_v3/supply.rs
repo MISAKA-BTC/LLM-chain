@@ -3,7 +3,7 @@
 //! Preserve supply debts independently of a missed publication or refutation.
 use super::super::{
     MATERIAL_PAYMENT, MaterialPayment, OPENING_REPLY, PanelMaterialCase, REFERENCE_PAYMENT, REQUEST_AT, REQUEST_SUPPLIER,
-    REQUEST_TURN, SUPPLIER_DEFAULT, SUPPLIER_TERMS, SupplierTerms, material_key, public_key,
+    REQUEST_TURN, SUPPLIER_DEFAULT, SUPPLIER_TERMS, SupplierTerms, material_key, opening_part_key, public_key,
 };
 use super::*;
 use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1};
@@ -242,6 +242,27 @@ pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limit
     Ok((account.receipts.duties.len(), account.receipts.responses.ok_or_else(invalid)?.held))
 }
 
+// Check each touched GC2 stock once. A late deposit can replace an
+// outstanding reservation without changing the supplier journal at all.
+// Deletions alone may be the legitimate bulk release after retention.
+pub(super) fn check_material_changes(route: &Route, entries: &[Entry]) -> io::Result<()> {
+    use super::super::{OPENING_BYTES, OPENING_PART, shared_openings, shared_parameters};
+    let tags = [OPENING_BYTES, OPENING_PART, shared_openings::RECORD, shared_openings::NODE, shared_parameters::LINK];
+    let mut checked = BTreeSet::new();
+    for entry in entries {
+        let Entry::KernelRouteRow { table: TABLE, key: k, new: Some(_), .. } = entry else { continue };
+        if !tags.iter().any(|tag| k.starts_with(tag.as_slice())) {
+            continue;
+        }
+        let Some(id) = k.get(8..72) else { continue };
+        let claim = Hash64::from_bytes(id.try_into().map_err(|_| invalid())?);
+        if route.aux.contains_key(&(TABLE, key(CLAIM, claim))) && checked.insert(claim) {
+            shared_openings::check_gc2_material_bytes(route, claim)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn replay(state: &State, delta: &PalwStateDeltaV2, now: Observed) -> io::Result<()> {
     let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
     let mut native_fees = None;
@@ -303,6 +324,7 @@ pub(super) fn replay(state: &State, delta: &PalwStateDeltaV2, now: Observed) -> 
     if !writes.is_empty() {
         return Err(invalid());
     }
+    check_material_changes(route, &delta.entries)?;
     spent.check_edge(route, now)
 }
 
@@ -435,6 +457,35 @@ mod tests {
     }
 
     #[test]
+    fn selected_stock_checks_a_direct_record_even_without_a_supplier_journal_write() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        use crate::palw_state_v2::qf1_terminal_court::{LOCAL_EVIDENCE_CONTRACT, shared_openings};
+        use crate::palw_tb1::winner_capacity::LocalEvidencePolicy;
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let claim = h(10);
+        let policy = LocalEvidencePolicy {
+            from_daa: 0,
+            concurrent_cases: 1,
+            openings_per_case: 4,
+            parameter_pieces_per_case: 2,
+            parallel_openings: 2,
+        };
+        let contract = public_key(LOCAL_EVIDENCE_CONTRACT, claim);
+        route.aux.insert((TABLE, contract), borsh::to_vec(&(policy, h(11))).unwrap());
+        let mut k = public_key(shared_openings::RECORD, claim);
+        k.resize(shared_openings::RECORD_KEY_LEN, 0);
+        route.aux.insert((TABLE, k.clone()), vec![1]);
+        let added = [Entry::KernelRouteRow { table: TABLE, key: k.clone(), old: None, new: Some(vec![1]) }];
+        // The same native key outside a selected GC2 Claim follows its own contract.
+        check_material_changes(&route, &added).unwrap();
+        route.aux.insert((TABLE, key(CLAIM, claim)), Vec::new());
+        assert!(check_material_changes(&route, &added).is_err());
+        route.aux.remove(&(TABLE, k.clone()));
+        let released = [Entry::KernelRouteRow { table: TABLE, key: k, old: Some(vec![1]), new: None }];
+        check_material_changes(&route, &released).unwrap();
+    }
+
+    #[test]
     fn a_resumed_supply_answer_closes_only_the_original_paid_coordinate() {
         use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
         use crate::palw_qf1::TreeKind;
@@ -457,38 +508,51 @@ mod tests {
             let old = route.aux.insert((TABLE, key.clone()), value);
             Entry::KernelRouteRow { table: TABLE, new: route.aux.get(&(TABLE, key.clone())).cloned(), key, old }
         };
+        let slot = opening_part_key(claim, actor);
         let start = [
+            put(&mut route, slot.clone(), Vec::new()),
             put(&mut route, scoped(REQUEST_SUPPLIER), borsh::to_vec(&request.owner).unwrap()),
             put(&mut route, scoped(REQUEST_AT), borsh::to_vec(&(request.request.block, request.request.daa)).unwrap()),
             put(&mut route, material_key(claim, actor), borsh::to_vec(&initial).unwrap()),
         ];
         let open = |rows: &[Entry], i| payments::check_coordinate(&route, rows, i, claim, actor, None, request);
         open(&start, start.len()).unwrap();
-        assert!(open(&[start[0].clone(), start[2].clone()], 2).is_err());
-        assert!(open(&start, 2).is_err());
+        assert!(open(&start[1..], 3).is_err());
+        assert!(open(&[start[0].clone(), start[1].clone(), start[3].clone()], 3).is_err());
+        assert!(open(&start, 3).is_err());
+        let mut reused = start.clone();
+        let Entry::KernelRouteRow { old, .. } = &mut reused[0] else { unreachable!() };
+        *old = Some(Vec::new());
+        assert!(open(&reused, reused.len()).is_err());
         let turn = put(&mut route, scoped(REQUEST_TURN), borsh::to_vec(&(50u64, 60u64)).unwrap());
         assert!(payments::check_coordinate(&route, &start, start.len(), claim, actor, None, request).is_err());
-        let scheduled = [turn, start[0].clone(), start[1].clone(), start[2].clone()];
+        let scheduled = [start[0].clone(), turn, start[1].clone(), start[2].clone(), start[3].clone()];
         payments::check_coordinate(&route, &scheduled, scheduled.len(), claim, actor, None, request).unwrap();
         let mut resumed: Duty = borsh::from_slice(&borsh::to_vec(&request).unwrap()).unwrap();
         let reply = at(13, 99);
         resumed.advance(reply, Some((reply, (charge(55), None))), 100).unwrap();
         let answered = PanelMaterialCase { pending: false, ..initial.clone() };
         let finish = [
+            Entry::KernelRouteRow { table: TABLE, old: route.aux.remove(&(TABLE, slot.clone())), key: slot, new: None },
             put(&mut route, public_key(OPENING_REPLY, actor), borsh::to_vec(&reply.block).unwrap()),
             put(&mut route, material_key(claim, actor), borsh::to_vec(&answered).unwrap()),
         ];
         let close = |rows: &[Entry]| payments::check_coordinate(&route, rows, rows.len(), claim, actor, Some(request), resumed);
         close(&finish).unwrap();
-        assert!(close(&finish[..1]).is_err());
-        assert!(close(&[start[0].clone(), finish[0].clone(), finish[1].clone()]).is_err());
+        assert!(close(&finish[..2]).is_err());
+        assert!(close(&finish[1..]).is_err());
+        let mut replaced = finish.clone();
+        let Entry::KernelRouteRow { old, .. } = &mut replaced[0] else { unreachable!() };
+        *old = Some(vec![1]);
+        assert!(close(&replaced).is_err());
+        assert!(close(&[start[1].clone(), finish[0].clone(), finish[1].clone(), finish[2].clone()]).is_err());
         for changed in [
             PanelMaterialCase { root: h(52), ..initial.clone() },
             PanelMaterialCase { pending: false, ..initial.clone() },
             PanelMaterialCase { deadline: initial.deadline + 1, ..initial.clone() },
         ] {
             let mut wrong = finish.clone();
-            let Entry::KernelRouteRow { old, .. } = &mut wrong[1] else { unreachable!() };
+            let Entry::KernelRouteRow { old, .. } = &mut wrong[2] else { unreachable!() };
             *old = Some(borsh::to_vec(&changed).unwrap());
             assert!(close(&wrong).is_err());
         }

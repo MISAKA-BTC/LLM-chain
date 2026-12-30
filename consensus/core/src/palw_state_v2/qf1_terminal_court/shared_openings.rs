@@ -224,8 +224,17 @@ pub(super) fn read(route: &PalwKernelRouteStateV1, claim: Hash64, opening: Publi
 /// import. Each shared node occupies one row within this Claim. A shared
 /// MODEL fragment consumes its full per-Claim reservation until release.
 pub(in crate::palw_state_v2) fn check_fast_material_bytes(route: &PalwKernelRouteStateV1, claim: Hash64) -> std::io::Result<()> {
+    check_material_bytes(route, claim, false)
+}
+
+pub(super) fn check_gc2_material_bytes(route: &PalwKernelRouteStateV1, claim: Hash64) -> std::io::Result<()> {
+    check_material_bytes(route, claim, true)
+}
+
+fn check_material_bytes(route: &PalwKernelRouteStateV1, claim: Hash64, gc2: bool) -> std::io::Result<()> {
     let Some((_, root)) = local_evidence_contract(route, claim) else { return Ok(()) };
-    let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid FastCourt material byte reservation");
+    let reason = if gc2 { "invalid GC2 material byte reservation" } else { "invalid FastCourt material byte reservation" };
+    let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, reason);
     let mut used = 0u64;
     for tag in [RECORD, NODE, shared_parameters::LINK] {
         let prefix = public_key(tag, claim);
@@ -245,7 +254,9 @@ pub(in crate::palw_state_v2) fn check_fast_material_bytes(route: &PalwKernelRout
     }
     let prefix = super::key(b'M', &claim.as_bytes());
     for ((_, k), raw) in route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)) {
-        if k.len() != 129 {
+        // Ordinary 80-byte PANEL rows sharing this prefix are not
+        // indexed public openings (as in validate_snapshot below).
+        if k.len() != 129 || (gc2 && raw.len() == 80) {
             continue;
         }
         let actor = Hash64::from_bytes(k[65..].try_into().map_err(|_| bad())?);
@@ -257,7 +268,17 @@ pub(in crate::palw_state_v2) fn check_fast_material_bytes(route: &PalwKernelRout
         let (tree, index) = Tree::of(position).ok_or_else(bad)?;
         // A separate evidentiary deposit can replace a placeholder without
         // discharging the original supplier. Count the retained bytes once.
-        if route.aux.contains_key(&(TABLE, tree.record(claim, index))) {
+        let stored = route.aux.contains_key(&(TABLE, tree.record(claim, index)));
+        if gc2 {
+            let owner = [REQUEST_SUPPLIER.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
+            if route.aux.contains_key(&(TABLE, owner)) {
+                let slot = route.aux.get(&(TABLE, opening_part_key(claim, actor)));
+                if (stored && slot.is_some()) || (!stored && !slot.is_some_and(Vec::is_empty)) {
+                    return Err(bad());
+                }
+            }
+        }
+        if stored {
             continue;
         }
         if case.count == 0 || case.count > (1u64 << MAX_TRACE_PATH_DEPTH) || index >= case.count {
@@ -443,8 +464,7 @@ mod fast_storage_tests {
     use super::*;
     use crate::palw_tb1::winner_capacity::LocalEvidencePolicy;
 
-    #[test]
-    fn cold_meter_keeps_pending_turns_and_shared_bytes_in_each_claim() {
+    fn pending_stock() -> (PalwKernelRouteStateV1, PanelMaterialCase, PublicOpening, u64) {
         let id = Hash64::from_u64_word;
         let root = id(5);
         let mut route = PalwKernelRouteStateV1::new(
@@ -490,6 +510,42 @@ mod fast_storage_tests {
             route.aux.insert(key.clone(), borsh::to_vec(&total).unwrap());
             check_fast_material_bytes(&route, claim).unwrap();
         }
+        (route, case, position, bytes)
+    }
+
+    #[test]
+    fn gc2_paid_slot_becomes_stored_bytes_without_crediting_a_late_deposit() {
+        let (mut route, case, position, bytes) = pending_stock();
+        let claim = Hash64::from_u64_word(1);
+        let actor = position.key(claim);
+        let owner = [REQUEST_SUPPLIER.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
+        let slot = (TABLE, opening_part_key(claim, actor));
+        let total = (TABLE, public_key(OPENING_BYTES, claim));
+        let ordinary = material_key(claim, Hash64::from_u64_word(80));
+        route.aux.insert((TABLE, ordinary), borsh::to_vec(&(claim, 1u64, 2u64)).unwrap());
+        check_gc2_material_bytes(&route, claim).unwrap();
+        let bond = crate::palw_state_v2::PalwBondKeyV2(crate::tx::TransactionOutpoint::new(claim, 0));
+        route.aux.insert((TABLE, owner), borsh::to_vec(&(claim, bond, 1u64)).unwrap());
+        assert!(check_gc2_material_bytes(&route, claim).is_err());
+        route.aux.insert(slot.clone(), Vec::new());
+        check_gc2_material_bytes(&route, claim).unwrap();
+
+        let (tree, index) = Tree::of(position).unwrap();
+        route.aux.insert((TABLE, tree.record(claim, index)), vec![1; 10]);
+        route.aux.insert(total.clone(), borsh::to_vec(&(bytes + 10)).unwrap());
+        assert!(check_gc2_material_bytes(&route, claim).is_err());
+        route.aux.remove(&slot);
+        check_gc2_material_bytes(&route, claim).unwrap();
+        assert_eq!(route.aux[&(TABLE, material_key(claim, actor))], borsh::to_vec(&case).unwrap());
+        assert!(!route.aux.contains_key(&(TABLE, public_key(OPENING_REPLY, actor))));
+        route.aux.insert(total, borsh::to_vec(&(bytes + 10 + case.reserved_reply_bytes())).unwrap());
+        assert!(check_gc2_material_bytes(&route, claim).is_err());
+    }
+
+    #[test]
+    fn cold_meter_keeps_pending_turns_and_shared_bytes_in_each_claim() {
+        let (mut route, case, position, bytes) = pending_stock();
+        let id = Hash64::from_u64_word;
         // The same retained sibling supports adjacent disclosures. Charge
         // that physical row once and keep the other Claim's counter intact.
         let tree = Tree::of(position).unwrap().0;

@@ -28,13 +28,23 @@ pub(super) fn check_coordinate(
         public_key(OPENING_REPLY, actor),
         material_key(claim, actor),
         scoped(REQUEST_TURN),
+        opening_part_key(claim, actor),
     ];
-    let mut seen = [false; 5];
+    let mut seen = [false; 6];
     for (i, entry) in entries.iter().enumerate() {
         let Entry::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
         let Some(n) = keys.iter().position(|k| k == key) else { continue };
         if i >= mirror || std::mem::replace(&mut seen[n], true) || route.aux.get(&(TABLE, key.clone())) != new.as_ref() {
             return Err(invalid());
+        }
+        // The retained request creates an empty slot. Only a paid
+        // reply consuming that exact slot can close the supplier case.
+        if n == 5 {
+            let (absent, reserved) = if answering { (new, old) } else { (old, new) };
+            if absent.is_some() || !reserved.as_ref().is_some_and(Vec::is_empty) {
+                return Err(invalid());
+            }
+            continue;
         }
         let raw = new.as_deref().ok_or_else(invalid)?;
         if n == 3 {
@@ -57,7 +67,7 @@ pub(super) fn check_coordinate(
     // derive() binds the child values to the registered lot, the exact
     // response block and the accepted material bytes.
     let scheduled = !answering && route.aux.contains_key(&(TABLE, keys[4].clone()));
-    if seen != [!answering, !answering, answering, true, scheduled]
+    if seen != [!answering, !answering, answering, true, scheduled, true]
         || route.aux.contains_key(&(TABLE, scoped(crate::palw_state_v2::qf1_terminal_court::REQUEST_RETRY)))
     {
         return Err(invalid());
