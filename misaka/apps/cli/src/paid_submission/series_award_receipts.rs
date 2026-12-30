@@ -364,7 +364,7 @@ pub(super) fn retained_assignment(
             let current = state.tb1_cohort_authority(id).map_err(error)?;
             Ok((id, current == Some(pin.authority)))
         }
-        super::Assignment::Successor { .. } => {
+        super::Assignment::Successor { .. } | super::Assignment::Eligible { .. } => {
             let saved = selector.retained_successor(state, genesis, registration)?
                 .ok_or_else(|| error("missing retained successor for reward journal"))?;
             // Two local records must agree even when neither is selected.

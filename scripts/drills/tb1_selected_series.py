@@ -14,7 +14,7 @@ from tb1_session import unique
 
 
 def targets(plan, *, fresh=False, planning=False):
-    from paid_autonomous_four import job_selector, checked_file, series_selectors
+    from paid_autonomous_four import eligible_after, job_directory, job_selector, checked_file, series_selectors
     spec = plan['firstPaidFinal']
     require(spec.get('selectedSeries') is True and set(spec) == {
         'selectedSeries', 'reader', 'preparationSeconds', 'sessionSeconds', 'dedicatedEstimateSompi'}
@@ -28,7 +28,7 @@ def targets(plan, *, fresh=False, planning=False):
     candidate = pinned_json(dict(path=CANDIDATE, sha256=CANDIDATE_SHA))
     require(len(selectors) == 2, 'expected two paid assignments')
     hash64(selectors[0])
-    require(selectors[1].startswith('successor-of:') and jobs.get('follow_on') is None
+    require(selectors[1].startswith(('successor-of:', 'eligible-after:')) and jobs.get('follow_on') is None
             and not any(job.get('shared_exec') for job in jobs['assignments']),
             'expected selected first assignment and its successor')
     journal = outbox/'miner-series-authority.json'
@@ -64,7 +64,7 @@ def targets(plan, *, fresh=False, planning=False):
                 panels.add(Path(root).resolve(strict=True))
         require(panels and directory not in panels and all(p.is_dir() for p in panels),
                 'missing separate G14 custody directories')
-        job_dir = outbox / selector.replace(':', '-')
+        job_dir = outbox / job_directory(selector)
         if selector == selectors[0]:
             binding = None
         else:
@@ -87,6 +87,10 @@ def targets(plan, *, fresh=False, planning=False):
                          mineDigest=sha256(raw).hexdigest(), requestDigest=sha256(registration).hexdigest()))
     require(rows[0]['miner'] != rows[1]['miner'] and rows[0]['decision'] == rows[1]['decision'],
             'use independent Original directories for the same approved decision')
+    if selectors[1].startswith('eligible-after:'):
+        origin, accepted, _ = eligible_after(selectors[1])
+        require(origin == rows[0]['firstAuthority'] and accepted == rows[0]['decision'],
+                'eligible assignment differs from the original YES')
     if not planning:
         require(plan.get('selectedInputsSha256') == target_digest(rows), 'changed short series inputs')
     return rows
@@ -119,7 +123,12 @@ def worker_pair(row, genesis):
         require(path.parent.resolve(strict=True) == path.parent, 'unexpected miner outbox')
         binding = json.loads(_file(path, 2048), object_pairs_hook=unique)
         if row['predecessor'] is not None:
-            require(binding.pop('predecessor') == row['predecessor'], 'wrong predecessor authority')
+            require(binding.pop('predecessor', None) == row['predecessor'], 'wrong predecessor authority')
+        if row.get('selector', '').startswith('eligible-after:'):
+            from paid_autonomous_four import eligible_after
+            origin, accepted, hops = eligible_after(row['selector'])
+            require(origin == row['predecessor'] and accepted == row['decision'] == binding.pop('accepted', None)
+                    and unsigned(binding.pop('max_hops', None)) == hops, 'different eligible binding')
     require(set(binding) == {'assignment', 'genesis', 'authority'} and binding['genesis'] == genesis,
             'different miner binding')
     evidence = dict(producer=journal_pin(producer), replay=matches[0], slot=row['slot'],
@@ -138,16 +147,56 @@ def bind_receipt(evidence, receipt):
                 reservation=hash64(receipt['reservation']))
 
 
-def ordered(first, second):
+def _ancestry(cohort):
+    """Validate the native reader's newest-first chain, including its shared prefix."""
+    generation = unsigned(cohort['generation'])
+    edges = cohort.get('ancestry')
+    require(generation > 0 and type(edges) is list and len(edges) == min(generation - 1, 64),
+            'incomplete selected handover history')
+    assignment, authority = hash64(cohort['assignment']), hash64(cohort['authority'])
+    assignments, authorities, blocks = {assignment}, {authority}, set()
+    for index, edge in enumerate(edges):
+        require(type(edge) is dict and set(edge) == {
+            'assignment', 'authority', 'generation', 'predecessor', 'parentAssignment', 'block'},
+            'unexpected selected handover record')
+        require(unsigned(edge['generation']) == generation - index
+                and edge['assignment'] == assignment and edge['authority'] == authority
+                and (index or edge['predecessor'] == cohort['predecessor']),
+                'disconnected selected handover')
+        assignment, authority = hash64(edge['parentAssignment']), hash64(edge['predecessor'])
+        block = hash64(edge['block'])
+        require(assignment not in assignments and authority not in authorities and block not in blocks,
+                'repeated selected handover')
+        assignments.add(assignment)
+        authorities.add(authority)
+        blocks.add(block)
+    require(edges or cohort['predecessor'] is None, 'unexpected initial predecessor')
+    return edges
+
+
+def ordered(first, second, *, selector=None):
     a, b = first['final'], second['final']
     require(a['genesis'] == b['genesis'] and a['winner']['model'] == b['winner']['model']
             and a['winner']['accepted'] == b['winner']['accepted']
             and a['winner']['registration'] != b['winner']['registration']
             and all(a[k] != b[k] for k in ('claim', 'reservation', 'close', 'attempt', 'finalBlock'))
-            and a['cohort']['authority'] == b['cohort']['predecessor']
-            and a['cohort']['assignment'] != b['cohort']['assignment']
-            and unsigned(a['cohort']['generation']) + 1 == unsigned(b['cohort']['generation']),
-            'expected distinct consecutive selected Jobs')
+            and a['cohort']['assignment'] != b['cohort']['assignment'], 'expected distinct selected Jobs')
+    prior, current = a['cohort'], b['cohort']
+    distance = unsigned(current['generation']) - unsigned(prior['generation'])
+    if selector is None or selector.startswith('successor-of:'):
+        require(distance == 1 and prior['authority'] == current['predecessor']
+                and selector in (None, 'successor-of:' + hash64(prior['authority'])),
+                'expected consecutive selected Jobs')
+        return []
+    from paid_autonomous_four import eligible_after
+    origin, accepted, hops = eligible_after(selector)
+    require(origin == prior['authority'] and accepted == a['winner']['accepted'] and 1 <= distance <= hops,
+            'selected successor outside authorized handover range')
+    history, edges = _ancestry(prior), _ancestry(current)
+    origin_edge = edges[distance - 1]
+    require(origin_edge['predecessor'] == origin and origin_edge['parentAssignment'] == prior['assignment']
+            and edges[distance:] == history[:len(edges) - distance], 'different selected ancestry')
+    return [edge['block'] for edge in edges[:distance]]
 
 
 def target_digest(rows):
@@ -190,16 +239,23 @@ def run(launch, digest, root, deadline, inputs_digest, baseline):
             report = collect_discovered(peers, evidence, reader, root/name, until=deadline,
                                         isolated=isolated, watch=check, check_pins=pins)
             final = report['final']
+            handovers = []
             if not reports:
                 cohort = final['cohort']
-                require(row['selector'] in (cohort['assignment'], 'successor-of:' + str(cohort['predecessor'])),
+                require(row['selector'] == cohort['assignment'] and row['firstAuthority'] == cohort['authority'],
                         'first paid assignment differs from authorization')
             else:
-                ordered(reports[0], report)
+                handovers = ordered(reports[0], report, selector=row['selector'])
             for peer in peers:
                 check()
-                require(selected(peer, previous)['blue'] < selected(peer, final['close'])['blue'],
+                blue = selected(peer, final['close'])['blue']
+                require(selected(peer, previous)['blue'] < blue,
                         'EXEC did not follow the prior selected milestone')
+                for block in handovers:
+                    check()
+                    parent_blue = selected(peer, block)['blue']
+                    require(parent_blue < blue, 'selected handovers reordered before EXEC')
+                    blue = parent_blue
             reports.append(report)
             previous = final['finalBlock']
         # The first Final could have left the selected chain during the second turn.

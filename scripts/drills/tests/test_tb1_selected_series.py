@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import tb1_selected_series as series
+from paid_autonomous_four import job_directory, job_selector
 
 
 def h(n):
@@ -22,7 +23,61 @@ def receipt(i):
                            winner=dict(accepted=h(2), model=h(3), registration=h(i+70))))
 
 
+def history(n):
+    report = receipt(n)
+    report['final']['cohort']['ancestry'] = [
+        dict(generation=i, assignment=h(i+50), authority=h(i+60), predecessor=h(i+59),
+             parentAssignment=h(i+49), block=h(i+500))
+        for i in range(n, max(1, n-64), -1)]
+    return report
+
+
 class SelectedSeries(unittest.TestCase):
+    def test_eligible_selector_and_directory(self):
+        raw = dict(eligible_after=h(61), accepted=h(2), max_hops=6)
+        selector = f'eligible-after:{h(61)}:{h(2)}:6'
+        self.assertEqual(job_selector(raw), selector)
+        self.assertEqual(job_selector(selector), selector)
+        self.assertEqual(job_directory(selector), f'eligible-after-{h(61)}-6')
+        for bad in (dict(raw, eligible_after=h(0)), dict(raw, accepted='old'), dict(raw, extra=True),
+                    *[dict(raw, max_hops=n) for n in (0, 65, True, 2.0, '2')],
+                    *[selector[:-1]+s for s in ('', '0', '01', '+1', '65', '1:2', '2\n')]):
+            with self.subTest(selector=bad), self.assertRaises(ValueError):
+                job_selector(bad)
+
+    def test_eligible_after_requires_selected_same_origin_and_decision(self):
+        first, later = history(1), history(5)
+        selector = f'eligible-after:{h(61)}:{h(2)}:4'
+        self.assertEqual(series.ordered(first, later, selector=selector), [h(i) for i in (505,504,503,502)])
+        for bad in (None, 'successor-of:' + h(61), selector[:-1]+'3', selector.replace(h(61), h(60)),
+                    selector.replace(h(2), h(9))):
+            with self.subTest(selector=bad), self.assertRaises(ValueError):
+                series.ordered(first, later, selector=bad)
+        for field in ('accepted', 'model'):
+            changed = deepcopy(later)
+            changed['final']['winner'][field] = h(99)
+            with self.assertRaises(ValueError):
+                series.ordered(first, changed, selector=selector)
+        self.assertEqual(len(series.ordered(first, history(65), selector=selector[:-1]+'64')), 64)
+        with self.assertRaises(ValueError):
+            series.ordered(first, history(66), selector=selector[:-1]+'64')
+
+    def test_disconnected_reordered_or_reused_handover_is_not_a_successor(self):
+        first, later = history(2), history(5)
+        selector = f'eligible-after:{h(62)}:{h(2)}:6'
+        self.assertEqual(series.ordered(first, later, selector=selector), [h(505), h(504), h(503)])
+        edges = later['final']['cohort']['ancestry']
+        for wrong in (None, edges[1:], edges[:-1], edges[::-1], edges + [edges[-1]],
+                      [*edges[:-1], dict(edges[-1], block=h(999))],
+                      *[[edges[0], dict(edges[1], **change), *edges[2:]] for change in (
+                          dict(block=h(505)), dict(block=h(0)), dict(assignment=h(12)), dict(authority=h(99)),
+                          dict(parentAssignment=h(55)), dict(predecessor=h(60)), dict(generation=True),
+                          dict(generation=3), dict(extra=1))]):
+            changed = deepcopy(later)
+            changed['final']['cohort']['ancestry'] = wrong
+            with self.subTest(edges=wrong), self.assertRaises(ValueError):
+                series.ordered(first, changed, selector=selector)
+
     def test_distinct_selected_successor_only(self):
         first, second = receipt(1), receipt(2)
         series.ordered(first, second)
@@ -75,3 +130,15 @@ class SelectedSeries(unittest.TestCase):
             (other/replay.name).unlink()
             with self.assertRaisesRegex(ValueError, 'predecessor'):
                 series.worker_pair(dict(row, predecessor=h(99)), h(1))
+            row['selector'] = f'eligible-after:{h(61)}:{h(2)}:6'
+            with self.assertRaises(ValueError):
+                find()
+            pinned = dict(genesis=h(1), assignment=h(52), authority=h(62), predecessor=h(61),
+                          accepted=h(2), max_hops=6)
+            binding.write_text(json.dumps(pinned))
+            self.assertEqual(find(), evidence)
+            for change in (dict(predecessor=h(12)), dict(accepted=h(3)), dict(max_hops=5),
+                           dict(max_hops=6.0), dict(other=True)):
+                binding.write_text(json.dumps(dict(pinned, **change)))
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    find()

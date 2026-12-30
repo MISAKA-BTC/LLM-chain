@@ -170,4 +170,4 @@ class FirstFinal:
                     and len(fleet["nodes"]) == len({node["peer"] for node in fleet["nodes"]}) == 4
                     and unsigned(final["slot"]) == row["slot"], "observed series differs from paid launch")
             reports.append(report)
-        ordered(*reports)
+        ordered(*reports, selector=self.series[1]["selector"])

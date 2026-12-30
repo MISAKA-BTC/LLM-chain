@@ -9662,3 +9662,8 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - ネイティブ版033b443cf2、独立検査と隔離workerの版・Job検査ツールを paired_candidate に一本化。旧版の会期・署名・起動権は持ち込まない。実行入口 testnet12_tb1_initial_diagnostic.py は prepare で新規の全46行・追加6群・8台・SmolLM2・原本一覧を作り、start で固定した起動前検査と照合する。証跡は ../evidence/t12-devnet-succession/g1-07/ 以降。停止確認と再開条件は同じ会期の台帳へ記録する。
 - 初代に限定した有償1件の加速診断。既存の短期2件枠内、追加Jobの権限なし、報酬要求合計最大3件、専用手数料見積5,554,025 sompi、準備最大3,000秒・停止余力45秒を含む総時間7,200秒、実空き12 GiB下限。初回復旧、4席、8台再起動、前回停止の提案・投票、配賦、Joint Ready、EXEC、Original、PANEL、G14、Finalと自然受賞を観測。実時間・長期・2件連続・公開の合格には加算しない。
 - 初回専用枠は1回だけ。今回の通常配賦予定はDAA 1452、G2のEXECは[613,620)。2件連続の本実装は初回選択Final後に通常配賦と適格な委員会が同時に揃う最初の世代を選択台帳で検査する。非隣接の引継ぎ辺、再編、原期限と二重署名防止の照合を維持。初代用の権限で追加Jobは出さない。
+
+### 2026-12-30　通常配賦後の後続Job
+
+- 初代の専用枠を再使用せず、通常の mine-paid-series --after-selected-final が2件の同一採択、親の元権限、最大1～64辺、初回Originalと選択Final、通常配賦・Joint Ready・現在の受付窓を照合。eligible_after、accepted、max_hops の明示時に使用。従来の successor_of は直後継に限定。署名済みは元の契約と出力を維持し、選択枝から外れた場合も別の世代へ割り当て直さない。
+- assignment/eligible.rs、miner_series/selected_final.rs、各保有者と復元処理、paid_ancestry.rs、tb1_selected_series.py を照合。選択された後継の履歴を同じ4台で検査。追加した候補は運転中の g1-07 とは別worktree。合格の加算なし。Python対象274件成功。../evidence/t12-devnet-succession/resume08 に固定版・検査・再開手順。型検査・回帰と8台の実走は別判定。

@@ -4,6 +4,8 @@ pub(super) use hex64::{Funding, accepted_body, randomness};
 use hex64::{check_moe3_funding_source, fund, hex, read, seed};
 #[path = "model_capital.rs"]
 pub(super) mod model_capital;
+#[path = "paid_ancestry.rs"]
+mod paid_ancestry;
 
 use kaspa_consensus_core::{
     Hash64,
@@ -728,9 +730,6 @@ pub(super) fn inspect_public_final(
                 .ok_or("Final G14 duty has no matching EXEC and PANEL certificate pair")?;
             report["tb1"] = serde_json::json!({"execCertificate":exec_publication,"panelClose":panel_close,"panelCertificate":panel_publication});
             if ordinary_devnet_final {
-                use kaspa_consensus_core::palw_tb1::{
-                    common_role::handover::authorization::Statement, exec_close_carrier::ExecCloseCarrier, rebootstrap::RecoveryPurpose,
-                };
                 let ready = ExecCloseCarrier::preparation_from_block(&close, params.max_block_mass as usize)
                     .map_err(|_| "missing selected EXEC preparation")?;
                 let epoch = state.tb1_common_prepared_epoch(ready)?.ok_or("missing selected common epoch")?;
@@ -739,23 +738,10 @@ pub(super) fn inspect_public_final(
                 if !joint.matches_common(&epoch) || joint.block != ready || epoch.authority_id != Some(authority) {
                     return Err("paid EXEC does not use the selected Joint Ready and authority".into());
                 }
-                let round = epoch.round_ref(RecoveryPurpose::Role);
-                let predecessor = if state.tb1_common_handover(round)?.is_some() {
-                    let (statement, _) = Statement::audit_handover(params, state, round)?;
-                    let [id, successor, _] = state.tb1_cohort_successor(statement.parent_authority)?.ok_or("missing selected successor")?;
-                    if id != epoch.assignment || successor != authority {
-                        return Err("paid successor differs from selected predecessor".into());
-                    }
-                    Some(statement.parent_authority)
-                } else {
-                    let initial = state.tb1_common_initial_recovery()?.ok_or("missing initial recovery")?;
-                    if initial.terms.assignment() != epoch.assignment {
-                        return Err("paid epoch differs from initial recovery".into());
-                    }
-                    None
-                };
+                let ancestry = paid_ancestry::selected(params, state, &epoch)?;
+                let predecessor = ancestry.first().map(|edge| edge.predecessor);
                 report["cohort"] = serde_json::json!({"assignment":epoch.assignment,"authority":authority,
-                    "generation":epoch.epoch_number,"jointReady":ready,"predecessor":predecessor});
+                    "generation":epoch.epoch_number,"jointReady":ready,"predecessor":predecessor,"ancestry":ancestry});
             }
             // A restart policy is also present during ordinary operation. Only
             // an outage audit certifies an actual emergency start for this EXEC.

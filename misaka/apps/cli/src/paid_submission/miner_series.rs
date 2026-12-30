@@ -77,7 +77,7 @@ impl SeriesAssignment {
             Err(_) if !required && matches!(self, Self::Prior { successor_of_job } if successor_of_job < index) => return Ok(None),
             Err(e) => return Err(e),
         };
-        if let Assignment::Successor { .. } = selector
+        if !matches!(selector, Assignment::Exact(_))
             && selector.recorded_successor(genesis, registration)?.is_none()
         {
             if required { return Err(error("retained miner job lacks its successor binding")); }
@@ -107,6 +107,12 @@ impl SeriesAssignment {
         }
         let selected = match selector {
             Assignment::Exact(id) => Some(id),
+            Assignment::Eligible { .. } => {
+                if registration.try_exists().map_err(error)? {
+                    return Err(error("saved registration lacks its eligible successor binding"));
+                }
+                selector.quote_eligible(state)?
+            }
             Assignment::Successor { successor_of } => {
                 if registration.try_exists().map_err(error)? {
                     return Err(error("saved series registration lacks its successor binding"));
@@ -691,6 +697,13 @@ pub(crate) async fn run(
             outbox, checkpoint, expected_reward_peer, compare_reward_peer, service_recipient, service_successor).await;
     }
     let root = outbox.canonicalize().map_err(error)?;
+    let allocation_target = series.assignments.iter().find_map(|job| match job.assignment {
+        SeriesAssignment::Selected(Assignment::Eligible { accepted, .. }) => Some(accepted),
+        _ => None,
+    });
+    if allocation_target.is_some() && !after_selected_final {
+        return Err(error("allocation-dependent mining requires an ordered series"));
+    }
     let previous = if after_selected_final {
         manifest_sha256.ok_or_else(|| error("ordered series needs the reviewed manifest digest"))?;
         Some(selected_final::sequence(&series, &root)?)
@@ -730,6 +743,9 @@ pub(crate) async fn run(
         let request=base.join(&job.request);
         let signers = job.panel_signers.as_ref().map(|path| base.join(path));
         let mut inputs = MinerInputs::load(&request, &miner, signers.as_deref())?;
+        if allocation_target.is_some_and(|accepted| inputs.intent.accepted_model_decision() != accepted) {
+            return Err(error("both ordered Jobs must use the same approved model decision"));
+        }
         if job.shared_exec && signers.is_some() {
             return Err(error("PANEL payee directions for a shared EXEC belong to the producer"));
         }

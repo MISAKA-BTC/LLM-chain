@@ -400,6 +400,7 @@ impl RegistrationIntent {
     }
 
     pub fn slot(&self) -> u64 { self.0.slot }
+    pub fn accepted_model_decision(&self) -> Hash64 { self.0.accepted }
     pub fn deadline(&self) -> u64 { self.0.deadline_exclusive }
     /// Check profile-specific public inputs even while the assignment is pending.
     pub fn check_quote_authority(&self, p2: bool) -> Result<(), Box<dyn std::error::Error>> {

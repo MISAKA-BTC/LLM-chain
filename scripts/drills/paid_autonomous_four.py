@@ -194,8 +194,33 @@ def verify_source_fee(observers, tip, entry):
             'producer fee checkpoint changed during inspection')
 
 
+def eligible_after(value):
+    """Return the authorized origin, YES block and finite handover limit."""
+    if isinstance(value, dict):
+        require(set(value) == {'eligible_after', 'accepted', 'max_hops'}, 'invalid eligible assignment')
+        origin, accepted, hops = value['eligible_after'], value['accepted'], value['max_hops']
+    else:
+        require(isinstance(value, str) and re.fullmatch(
+            r'eligible-after:[0-9a-f]{128}:[0-9a-f]{128}:[1-9][0-9]?', value), 'invalid eligible selector')
+        _, origin, accepted, raw = value.split(':')
+        hops = int(raw)
+    require(1 <= unsigned(hops) <= 64, 'expected a bounded handover count')
+    return hash64(origin), hash64(accepted), hops
+
+
+def job_directory(selector):
+    if selector.startswith('eligible-after:'):
+        origin, _, hops = eligible_after(selector)
+        return f'eligible-after-{origin}-{hops}'
+    return selector.replace(':', '-')
+
+
 def job_selector(value):
     """Normalize the follower CLI and its inspected JSON representation."""
+    if ((isinstance(value, dict) and 'eligible_after' in value)
+            or (isinstance(value, str) and value.startswith('eligible-after:'))):
+        origin, accepted, hops = eligible_after(value)
+        return f'eligible-after:{origin}:{accepted}:{hops}'
     if isinstance(value, dict) and set(value) == {'successor_of_job'}:
         return 'successor-of-job:' + str(unsigned(value['successor_of_job']))
     if isinstance(value, str) and re.fullmatch(r'successor-of-job:(0|[1-9][0-9]?)', value):
@@ -243,7 +268,8 @@ def check_retained_jobs(series, jobs, path):
             and isinstance(journal.get('jobs'), list) and len(journal['jobs']) == len(entries),
             'retained miner authority differs from series')
     for entry, saved in zip(entries, journal['jobs']):
-        require(isinstance(saved, dict) and json.dumps(saved.get('assignment')) == json.dumps(entry['assignment']),
+        require(isinstance(saved, dict) and json.dumps(saved.get('assignment'), sort_keys=True)
+                == json.dumps(entry['assignment'], sort_keys=True),
                 'retained miner assignment differs')
         for field, name in [('request', 'registration'), ('mine_request', 'miner')]:
             path = series.parent / entry[field]
@@ -281,8 +307,13 @@ def series_selectors(series, jobs, outbox):
             directories.append(f'successor-of-job-{prior}')
         else:
             selector = hash64(raw) if isinstance(raw, str) else job_selector(raw)
+            if selector.startswith('eligible-after:'):
+                require(index == 1 and len(entries) == 2 and goal is None
+                        and all(item.get('shared_exec', False) is False for item in entries),
+                        'eligible assignment requires two individual Jobs')
+                hash64(selectors[0])
             selectors.append(selector)
-            directories.append(selector.replace(':', '-'))
+            directories.append(job_directory(selector))
     if references:
         require(len(entries) <= 64 and series.stat().st_size <= 4 << 20
                 and all(entry.get('shared_exec', False) is False for entry in entries),
@@ -580,6 +611,8 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
                     and len(nodes) == 8 and pin['network'] == 'devnet-1',
                     'expected one independently identified paid Job')
         selectors = series_selectors(series, jobs, output)
+        require(ordered or not any(s.startswith('eligible-after:') for s in selectors),
+                'eligible assignment needs a selected Final observer')
         expected = []
         model_ids = worker.get('modelIds')
         if 'modelIds' in worker or any(s.startswith('successor-of-job:') for s in selectors):
@@ -695,7 +728,8 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
         for record, (raw, job) in zip(records, expected):
             if raw is not None:
                 # JSON comparison keeps false, 0 and 0.0 distinct across CLI inspection.
-                require(json.dumps(record['assignment']) == json.dumps(raw), 'inspected miner series assignment differs')
+                require(json.dumps(record['assignment'], sort_keys=True) == json.dumps(raw, sort_keys=True),
+                        'inspected miner series assignment differs')
             elif job[2] is not None:
                 require(isinstance(record['assignment'], dict) and job_selector(record['assignment']) == job[0]
                         and record.get('seriesManifestSha256') == job[2], 'inspected relative follower scope differs')

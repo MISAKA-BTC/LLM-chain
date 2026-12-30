@@ -1,4 +1,5 @@
-//! Resolve the one native successor of an explicitly authorized predecessor cohort.
+//! Resolve an explicitly authorized assignment or selected successor path.
+mod eligible;
 use super::{error, write_new_json};
 use crate::{CliError, CliResult};
 use kaspa_consensus_core::{Hash64, palw_state_v2::PalwChainStateV2};
@@ -16,11 +17,22 @@ use std::{
 pub(crate) enum Assignment {
     Exact(Hash64),
     Successor { successor_of: Hash64 },
+    Eligible { eligible_after: Hash64, accepted: Hash64, max_hops: u8 },
 }
 
 impl FromStr for Assignment {
     type Err = String;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if let Some(fields) = value.strip_prefix("eligible-after:") {
+            let invalid = || "invalid eligible successor authorization".to_owned();
+            let mut fields = fields.split(':');
+            let eligible_after = fields.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let accepted = fields.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let max_hops = fields.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            eligible::validate(eligible_after, accepted, max_hops).map_err(|_| invalid())?;
+            if value != format!("eligible-after:{eligible_after}:{accepted}:{max_hops}") { return Err(invalid()); }
+            return Ok(Self::Eligible { eligible_after, accepted, max_hops });
+        }
         if let Some(parent) = value.strip_prefix("successor-of:") {
             return parent
                 .parse()
@@ -38,6 +50,10 @@ struct Binding {
     predecessor: Hash64,
     assignment: Hash64,
     authority: Hash64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accepted: Option<Hash64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_hops: Option<u8>,
 }
 
 pub(super) struct RetainedSuccessor {
@@ -103,13 +119,25 @@ impl Assignment {
         match self {
             Self::Exact(id) => id.to_string(),
             Self::Successor { successor_of } => format!("successor-of-{successor_of}"),
+            Self::Eligible { eligible_after, max_hops, .. } => format!("eligible-after-{eligible_after}-{max_hops}"),
+        }
+    }
+
+    fn scope(self) -> Result<Option<(Hash64, Option<Hash64>, Option<u8>)>, CliError> {
+        match self {
+            Self::Exact(_) => Ok(None),
+            Self::Successor { successor_of } => Ok(Some((successor_of, None, None))),
+            Self::Eligible { eligible_after, accepted, max_hops } => {
+                eligible::validate(eligible_after, accepted, max_hops)?;
+                Ok(Some((eligible_after, Some(accepted), Some(max_hops))))
+            }
         }
     }
 
     fn recorded_binding(self, genesis: Hash64, output: &Path) -> Result<Option<Binding>, CliError> {
-        let Self::Successor { successor_of } = self else { return Ok(None) };
+        let Some(scope) = self.scope()? else { return Ok(None) };
         let Some(binding) = read_binding(&binding_path(output)?)? else { return Ok(None) };
-        if (binding.genesis, binding.predecessor) != (genesis, successor_of)
+        if binding.genesis != genesis || (binding.predecessor, binding.accepted, binding.max_hops) != scope
             || binding.assignment == Hash64::default() || binding.authority == Hash64::default()
         {
             return Err(error("invalid saved successor, genesis or predecessor"));
@@ -134,6 +162,10 @@ impl Assignment {
         self, state: &PalwChainStateV2, genesis: Hash64, output: &Path,
     ) -> Result<Option<RetainedSuccessor>, CliError> {
         let Some(binding) = self.recorded_binding(genesis, output)? else { return Ok(None) };
+        if let Some(limit) = binding.max_hops {
+            let selected = eligible::retained(state, binding.predecessor, limit, (binding.assignment, binding.authority))?;
+            return Ok(Some(RetainedSuccessor { assignment: binding.assignment, authority: binding.authority, selected }));
+        }
         let edge = state.tb1_cohort_successor(binding.predecessor).map_err(error)?;
         let authority = match edge {
             Some([id, _, _]) => state.tb1_cohort_authority(id).map_err(error)?,
@@ -156,16 +188,36 @@ impl Assignment {
         self.resolve(state, genesis, output)
     }
 
+    pub(super) fn quote_eligible(self, state: &PalwChainStateV2) -> Result<Option<Hash64>, CliError> {
+        let Self::Eligible { eligible_after, accepted, max_hops } = self else {
+            return Err(error("not an allocation-dependent selector"));
+        };
+        Ok(eligible::current(state, eligible_after, accepted, max_hops)?.map(|pair| pair.0))
+    }
+
     pub(super) fn resolve(self, state: &PalwChainStateV2, genesis: Hash64, output: &Path) -> Result<Option<Hash64>, CliError> {
+        if let Self::Eligible { eligible_after, accepted, max_hops } = self {
+            if let Some(saved) = self.retained_successor(state, genesis, output)? {
+                return Ok(saved.selected.then_some(saved.assignment));
+            }
+            super::check_new_miner_output(output)?;
+            let Some((assignment, authority)) = eligible::current(state, eligible_after, accepted, max_hops)? else {
+                return Ok(None);
+            };
+            pin(&binding_path(output)?, &Binding { genesis, predecessor: eligible_after, assignment, authority,
+                accepted: Some(accepted), max_hops: Some(max_hops) })?;
+            return Ok(Some(assignment));
+        }
         let predecessor = match self {
             Self::Exact(id) => return Ok(Some(id)),
             Self::Successor { successor_of } => successor_of,
+            Self::Eligible { .. } => unreachable!(),
         };
         let Some([assignment, authority, _]) = state.tb1_cohort_successor(predecessor).map_err(error)? else { return Ok(None) };
         if state.tb1_cohort_authority(assignment).map_err(error)? != Some(authority) {
             return Err(error("selected successor and assignment authority disagree"));
         }
-        pin(&binding_path(output)?, &Binding { genesis, predecessor, assignment, authority })?;
+        pin(&binding_path(output)?, &Binding { genesis, predecessor, assignment, authority, accepted: None, max_hops: None })?;
         Ok(Some(assignment))
     }
 }
@@ -192,13 +244,46 @@ mod tests {
     }
 
     #[test]
+    fn eligible_grant_is_bounded_and_never_rebinds_after_detachment() {
+        let h = Hash64::from_u64_word;
+        let raw = format!("eligible-after:{}:{}:", h(2), h(5));
+        for invalid in ["0", "65", "01", "6:7", "-1", ""] {
+            assert!(format!("{raw}{invalid}").parse::<Assignment>().is_err());
+        }
+        let selector = format!("{raw}6").parse::<Assignment>().unwrap();
+        let json = serde_json::json!({"eligible_after":h(2),"accepted":h(5),"max_hops":6});
+        assert_eq!(serde_json::from_value::<Assignment>(json.clone()).unwrap(), selector);
+        assert_eq!(serde_json::to_value(selector).unwrap(), json);
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("registration.json");
+        let path = binding_path(&output).unwrap();
+        let state = PalwChainStateV2::genesis();
+        assert_eq!(selector.resolve_retained(&state,h(1),&output).unwrap(), None);
+        assert!(!path.exists());
+        let binding = Binding { genesis:h(1), predecessor:h(2), assignment:h(3), authority:h(4),
+            accepted:Some(h(5)),max_hops:Some(6) };
+        pin(&path, &binding).unwrap();
+        let raw = std::fs::read(&path).unwrap();
+        assert_eq!(selector.resolve_retained(&state,h(1),&output).unwrap(), None);
+        assert_eq!(selector.recorded_identity(h(1),&output).unwrap(),Some((h(3),h(4))));
+        for changed in [
+            Assignment::Successor { successor_of:h(2) },
+            Assignment::Eligible { eligible_after:h(2),accepted:h(5),max_hops:5 },
+            Assignment::Eligible { eligible_after:h(2),accepted:h(6),max_hops:6 },
+        ] {
+            assert!(changed.recorded_identity(h(1),&output).is_err());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+    }
+
+    #[test]
     fn missing_selected_successor_can_locate_only_its_own_saved_registration() {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("registration.json");
         let id = Hash64::from_u64_word;
         let selector = Assignment::Successor { successor_of: id(2) };
         assert_eq!(selector.recorded_successor(id(1), &output).unwrap(), None);
-        pin(&binding_path(&output).unwrap(), &Binding { genesis: id(1), predecessor: id(2), assignment: id(3), authority: id(4) }).unwrap();
+        pin(&binding_path(&output).unwrap(), &Binding { accepted: None, max_hops: None, genesis: id(1), predecessor: id(2), assignment: id(3), authority: id(4) }).unwrap();
         assert_eq!(selector.recorded_successor(id(1), &output).unwrap(), Some(id(3)));
         assert!(selector.recorded_successor(id(5), &output).is_err());
         assert!((Assignment::Successor { successor_of: id(5) }).recorded_successor(id(1), &output).is_err());
@@ -207,7 +292,7 @@ mod tests {
     #[test]
     fn detached_miner_waits_for_both_original_assignment_and_authority() {
         let h = Hash64::from_u64_word;
-        let edge = Binding { genesis:h(1), predecessor:h(2), assignment:h(3), authority:h(4) };
+        let edge = Binding { accepted: None, max_hops: None, genesis:h(1), predecessor:h(2), assignment:h(3), authority:h(4) };
         for (selected, authority, expected) in [
             (Some([h(3),h(4),h(5)]), Some(h(4)), true),
             (None, None, false),
@@ -233,7 +318,7 @@ mod tests {
         std::fs::write(&registration,b"retained").unwrap();
         assert!(selector.resolve_retained(&state,h(1),&registration).is_err());
         assert!(!path.exists());
-        pin(&path,&Binding {genesis:h(1),predecessor:h(2),assignment:h(3),authority:h(4)}).unwrap();
+        pin(&path,&Binding {accepted:None,max_hops:None,genesis:h(1),predecessor:h(2),assignment:h(3),authority:h(4)}).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(selector.resolve_retained(&state,h(1),&registration).unwrap(), None);
         assert!(selector.resolve_retained(&state,h(5),&registration).is_err());
@@ -247,7 +332,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("binding");
         let id = Hash64::from_u64_word;
-        let mut edge = Binding { genesis: id(1), predecessor: id(2), assignment: id(3), authority: id(4) };
+        let mut edge = Binding { accepted: None, max_hops: None, genesis: id(1), predecessor: id(2), assignment: id(3), authority: id(4) };
         pin(&path, &edge).unwrap();
         pin(&path, &edge).unwrap();
         edge.authority = id(5);

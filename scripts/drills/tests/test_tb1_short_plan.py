@@ -67,6 +67,39 @@ class ShortPlan(unittest.TestCase):
     def init(self, **kwargs):
         return short.init(self.base, self.out, self.reader, **kwargs)
 
+    def eligible_series(self, decision="f"*128):
+        jobs = self.root/"jobs"
+        series = json.loads(jobs.read_bytes())
+        series["assignments"][1]["assignment"] = dict(eligible_after="e"*128, accepted=decision, max_hops=6)
+        self.plan["workers"][0]["manifest"] = write(jobs, series)
+        for worker in (self.plan["workers"][2], self.plan["workers"][4]):
+            worker["assignment"] = f"eligible-after:{'e'*128}:{decision}:6"
+        write(self.base, self.plan)
+
+    def test_eligible_series_keeps_origin_and_uses_short_native_directory(self):
+        from tb1_selected_series import targets
+        self.eligible_series()
+        self.init()
+        launch = json.loads(self.launch.read_bytes())
+        first, second = targets(launch, fresh=True)
+        self.assertEqual(first["firstAuthority"], "e"*128)
+        self.assertEqual(first["firstAuthority"], second["predecessor"])
+        self.assertEqual(Path(second["binding"]).parent.name, "eligible-after-" + "e"*128 + "-6")
+        Path(second["binding"]).parent.mkdir()
+        with self.assertRaisesRegex(ValueError, "previous paid assignment"):
+            targets(launch, fresh=True)
+
+    def test_eligible_series_must_name_both_original_decisions(self):
+        self.eligible_series("a"*128)
+        with self.assertRaisesRegex(ValueError, "original YES"):
+            self.init()
+        self.assertFalse(self.out.exists())
+        self.eligible_series()
+        write(self.root/"miner1"/"open", dict(accepted="b"*128))
+        with self.assertRaisesRegex(ValueError, "approved decision"):
+            self.init()
+        self.assertFalse(self.out.exists())
+
     def test_only_prepares_plan(self):
         original = self.base.read_bytes()
         with patch("subprocess.Popen", side_effect=AssertionError("unexpected process")):

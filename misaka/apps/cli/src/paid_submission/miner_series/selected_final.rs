@@ -17,10 +17,16 @@ pub(super) fn sequence(series: &Series, root: &Path) -> Result<Previous, CliErro
     let [first, next] = series.assignments.as_slice() else { return Err(error("ordered mining requires two authorized Jobs")) };
     let (
         SeriesAssignment::Selected(Assignment::Exact(assignment)),
-        SeriesAssignment::Selected(Assignment::Successor { successor_of }),
+        SeriesAssignment::Selected(selector),
     ) = (first.assignment, next.assignment)
     else {
         return Err(error("ordered mining requires a selected assignment and its authorized successor"));
+    };
+    let successor_of = match selector {
+        Assignment::Successor { successor_of } => successor_of,
+        Assignment::Eligible { eligible_after, accepted, max_hops }
+            if (1..=64).contains(&max_hops) && accepted != Hash64::default() => eligible_after,
+        _ => return Err(error("invalid ordered successor scope")),
     };
     if series.follow_on.is_some()
         || first.shared_exec
@@ -34,6 +40,25 @@ pub(super) fn sequence(series: &Series, root: &Path) -> Result<Previous, CliErro
 }
 
 impl Previous {
+    // Read-only selection hint. The normal full quote still has to admit
+    // this particular Job against the PREPARED state and candidate parent.
+    pub(crate) fn ordinary_budget(
+        &self, params: &kaspa_consensus_core::config::params::Params, state: &PalwChainStateV2,
+        accepted: Hash64, daa: u64,
+    ) -> bool {
+        let Some(decision) = state.common_admission_decision(accepted) else { return false };
+        let model = decision.proposal.model;
+        let cut = params.palw_current_protocol_cut();
+        let Some(policy) = params.bond_budget() else { return false };
+        let Some(allocation) = policy.allocation_at(daa) else { return false };
+        let Some(budget) = state.bond_budget() else { return false };
+        decision.yes && state.effective_admission_receipt_at_cut(model, daa, cut) == Some((accepted, decision))
+            && state.model_mining_authorized_at_cut(model, daa, cut)
+            && budget.header.allocation.is_some_and(|e| Some(e.index) == policy.allocation_epoch_at(daa))
+            && budget.model_block_room_v1(allocation, &model, daa).is_some_and(|room| room > 0)
+            && budget.model_available(&model) > 0
+    }
+
     pub(crate) async fn selected(&self, node: &wallet::NodeView, state: &PalwChainStateV2, slot: u64) -> Result<bool, CliError> {
         let Some(saved) = signing_journal::read::<super::super::SignedStage>(&self.output, 64 << 20)? else {
             return Ok(false);
@@ -78,11 +103,16 @@ mod tests {
             let series: Series = serde_json::from_value(json!({"genesis":id(1),"assignments":assignments})).unwrap();
             sequence(&series, Path::new("outbox"))
         };
+        let eligible = |max_hops| job(json!({"eligible_after":id(3),"accepted":id(4),"max_hops":max_hops}));
+        assert_eq!(valid(json!([first, eligible(6)])).unwrap().authority, id(3));
         let prior = valid(json!([first, second])).unwrap();
         assert_eq!(prior.assignment, id(2));
         assert_eq!(prior.authority, id(3));
         assert_eq!(prior.output, Path::new("outbox").join(id(2).to_string()).join("original.json"));
         for invalid in [
+            json!([first, eligible(0)]),
+            json!([first, eligible(65)]),
+            json!([first, job(json!({"eligible_after":id(3),"accepted":Hash64::default(),"max_hops":6}))]),
             json!([first]),
             json!([second, first]),
             json!([first, first]),

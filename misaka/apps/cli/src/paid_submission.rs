@@ -2204,6 +2204,11 @@ async fn mine_authorized_assignment(
     if registration_output == original_output { return Err(error("registration and Original require distinct packet paths")); }
     let MinerInputs { registration_bytes, miner_bytes, signer_bytes, intent, miner, mut signers, route } = inputs;
     let shared_exec = route.shared();
+    if let assignment::Assignment::Eligible { accepted, .. } = selector
+        && (previous.is_none() || shared_exec || intent.accepted_model_decision() != accepted)
+    {
+        return Err(error("allocation-dependent mining requires the second authorized individual Job"));
+    }
     let mut node = wallet::connect(ctx).await?;
     check_paid_profile(&node).await?;
     if series.as_ref().is_some_and(|(id, _, _)| *id != node.params.genesis.hash) { return Err(error("miner series genesis mismatch")); }
@@ -2252,6 +2257,28 @@ async fn mine_authorized_assignment(
             if worker_sink(&node).await? != tip { continue; }
         }
         last_view = Some(observed.clone());
+        // Never consume the optional second binding while the first Final is
+        // detached or ordinary funding is still pending. Signed or reserved
+        // packets already have a binding and keep their original recovery path.
+        if let assignment::Assignment::Eligible { accepted, .. } = selector
+            && selector.recorded_identity(node.params.genesis.hash, registration_output)?.is_none()
+        {
+            check_new_miner_output(registration_output)?;
+            registration_resume::check_empty_outcome(original_output)?;
+            if head.daa_score >= intent.deadline() {
+                if worker_sink(&node).await? != tip { continue; }
+                return Err(expired_mining_window("successor", serde_json::json!(selector), &head,
+                    view.parent, None, Some(intent.deadline())));
+            }
+            let Some((first, slot)) = previous else { return Err(error("missing previous Job")) };
+            if !first.ordinary_budget(&node.params, &view.state, accepted, head.daa_score)
+                || selector.quote_eligible(&view.state)?.is_none()
+                || !first.selected(&node, &view.state, *slot).await?
+                || worker_sink(&node).await? != tip
+            {
+                continue;
+            }
+        }
         let Some(assignment) = selector.resolve_retained(&view.state, node.params.genesis.hash, registration_output)? else {
             if let Some(saved) = selector.recorded_successor(node.params.genesis.hash, registration_output)? {
                 let path = registration_resume::journal_path(registration_output, node.params.genesis.hash, saved,
