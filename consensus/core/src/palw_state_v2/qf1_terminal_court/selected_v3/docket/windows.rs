@@ -30,6 +30,7 @@ impl Windows {
         if let Some((row, account)) = material {
             selected::check_dispositions(&j.book, row)?;
             timeline::check(row, &j, account)?;
+            check_tied_requests(row, &j, account)?;
             if let Some((cut, reason)) = row.missed {
                 if t.failure != Some(reason) {
                     return Err(invalid());
@@ -73,6 +74,55 @@ impl Windows {
         }
         Ok(())
     }
+}
+
+// Economic Publish follows the end-of-block certificate. Even on a
+// clock plateau, a request at or before that certificate still uses the
+// original G14 window. The signed journal also orders carrier blocks
+// that have no distinct DAA or clock. Preserve the existing outer bound
+// when neither fact orders the two observations.
+fn check_tied_requests(row: &Selected, j: &Journal, account: &court::MaterialAccount) -> io::Result<()> {
+    let (Some(g14), Some(economic)) = (j.book.times.g14, j.book.times.economic) else { return Ok(()) };
+    if economic.resolve_end <= g14.resolve_end {
+        return Ok(());
+    }
+    let late = || {
+        account.duties.values().filter_map(move |d| {
+            (d.requested.ms == economic.origin.ms && d.reply.is_some_and(|p| p.ms > g14.resolve_end)).then_some(d.requested)
+        })
+    };
+    let count = late().count();
+    if count == 0 {
+        return Ok(());
+    }
+    let bytes = count.checked_mul(std::mem::size_of::<Hash64>()).ok_or_else(invalid)?;
+    let lease = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(bytes as u64)
+        .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
+    let mut blocks = Vec::new();
+    blocks.try_reserve_exact(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
+    for request in late() {
+        if row.certificate.is_some_and(|(cert, _)| request.block == cert.block || request.daa < cert.daa) {
+            return Err(invalid());
+        }
+        blocks.push(request.block);
+    }
+    if let Some(owner) = lease.as_ref() {
+        owner.materialized_v1();
+    }
+    blocks.sort_unstable();
+    check_prior_carriers(&blocks, economic.origin, j.accepted.iter().map(|event| event.at))
+}
+
+fn check_prior_carriers(late: &[Hash64], publication: Position, positions: impl Iterator<Item = Position>) -> io::Result<()> {
+    for at in positions {
+        if at.block == publication.block {
+            break;
+        }
+        if at.ms == publication.ms && late.binary_search(&at.block).is_ok() {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 pub(in super::super) fn check_update(route: &Route, claim: Hash64, limits: court::Limits, ms: u64, first: bool) -> io::Result<()> {
@@ -167,6 +217,79 @@ mod tests {
         assert!(check_update(&route, claim, limits, g14.notice_end + 1, true).is_err());
         restore(&mut route, &journal());
         check_update(&route, claim, limits, g14.notice_end + 1, true).unwrap();
+    }
+
+    #[test]
+    fn supplier_request_tied_to_c1_keeps_its_first_deadline_on_replay() {
+        use crate::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+        let h = Hash64::from_u64_word;
+        let mut j = journal();
+        let times = &mut j.book.times;
+        let g14 = times.g14.unwrap();
+        let economic = times.economic.unwrap();
+        let (id, at) = times.certified.as_mut().unwrap();
+        at.ms = economic.origin.ms;
+        at.group = u32::MAX;
+        at.order = u32::MAX;
+        let cert = Observed { block: at.block, daa: 5, ms: at.ms };
+        let row = Selected {
+            claim: times.claim,
+            original: Observed { block: times.original, daa: 1, ms: times.limits.exec_ms },
+            work: h(42),
+            reservation: h(43),
+            g14: Some((Observed { block: g14.origin.block, daa: 2, ms: g14.origin.ms }, h(8))),
+            certificate: Some((cert, *id)),
+            adverse: None,
+            locked: None,
+            missed: None,
+        };
+        let check = |request, ms| {
+            let mut account = court::MaterialAccount::default();
+            account.duties.insert(
+                h(50),
+                court::MaterialDuty {
+                    offence: h(51),
+                    bond: PalwBondKeyV2(TransactionOutpoint::new(h(52), 0)),
+                    lot: 1,
+                    requested: request,
+                    deadline_exclusive_daa: 9,
+                    reply: Some(Observed { block: h(53), daa: 8, ms }),
+                    inconclusive: None,
+                },
+            );
+            let answer = account.duties[&h(50)].reply.unwrap();
+            for (tx, at, response) in [(h(60), request, false), (h(61), answer, true)] {
+                account.charges.insert(
+                    tx,
+                    court::MaterialCharge {
+                        block: at.block,
+                        daa: at.daa,
+                        ms: at.ms,
+                        response,
+                        reference: false,
+                        input: TransactionOutpoint::new(h(62), u32::from(response)),
+                        payer: h(63),
+                        amount: 5,
+                    },
+                );
+            }
+            assert_eq!(account.paid().unwrap(), 10);
+            let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+            route.aux.insert((TABLE, key(DOCKET, row.claim)), borsh::to_vec(&borsh::to_vec(&j).unwrap()).unwrap());
+            check_observations(&route, &row, j.book.times.limits, &account)
+        };
+        check(cert, g14.resolve_end).unwrap();
+        assert!(check(cert, g14.resolve_end + 1).is_err());
+        let earlier = Observed { block: h(54), daa: 4, ..cert };
+        assert!(check(earlier, g14.resolve_end + 1).is_err());
+        let later = Observed { block: h(55), daa: 6, ..cert };
+        check(later, economic.resolve_end).unwrap();
+        assert!(check(later, economic.resolve_end + 1).is_err());
+        let publish = economic.origin;
+        let tied = Position { block: h(56), ..publish };
+        assert!(check_prior_carriers(&[tied.block], publish, [tied, publish].into_iter()).is_err());
+        check_prior_carriers(&[tied.block], publish, [publish, tied].into_iter()).unwrap();
+        check_prior_carriers(&[publish.block], publish, [tied, publish].into_iter()).unwrap();
     }
 
     #[test]

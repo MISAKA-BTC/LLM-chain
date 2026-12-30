@@ -84,6 +84,29 @@ struct FilingClock {
     through: u64,
 }
 
+// Reopen the same selected request and answer (or first unresolved
+// lock) even after the live material cache was legitimately released.
+// The pinned Original can itself be the first retained observation.
+fn check_material_order(
+    original: CourtPointV3,
+    origin: u64,
+    locked: Option<CourtPointV3>,
+    account: &MaterialAccount,
+    mut position: impl FnMut(CourtPointV3) -> io::Result<u64>,
+) -> io::Result<()> {
+    for duty in account.duties.values() {
+        let request = if duty.requested == original { origin } else { position(duty.requested)? };
+        if request < origin
+            || duty.reply.is_none() && duty.inconclusive != locked
+            || duty.reply.is_some() && duty.inconclusive.is_some()
+            || duty.reply.or(duty.inconclusive).map(&mut position).transpose()?.is_some_and(|b| b <= request)
+        {
+            return Err(invalid("Court duty differs from its selected request or unresolved cut"));
+        }
+    }
+    Ok(())
+}
+
 fn absolute(clock: Clock, ms: u64) -> io::Result<u64> {
     clock.origin_ms().checked_add(ms).ok_or_else(|| invalid("Court schedule clock overflow"))
 }
@@ -361,20 +384,7 @@ impl<'a> History<'a> {
             }
             self.fee_basis = account.fee_basis_v3(claim)?;
         }
-        for duty in account.duties.values() {
-            let request = self.position(duty.requested, from, through)?;
-            if let Some(cut) = duty.inconclusive
-                && Some(cut) != row.locked
-            {
-                return Err(invalid("Court duty lost its original unresolved cut"));
-            }
-            if request < origin
-                || duty.reply.map(|at| self.position(at, from, through)).transpose()?.is_some_and(|b| b <= request)
-                || duty.inconclusive.map(|at| self.position(at, from, through)).transpose()?.is_some_and(|b| b <= request)
-            {
-                return Err(invalid("Court duty precedes its selected request"));
-            }
-        }
+        check_material_order(row.original, origin, row.locked, &account, |at| self.position(at, from, through))?;
         if let Some((decision, _)) = row.adverse
             && self.cash.include_reporters(state, row.claim, decision)?
         {
@@ -465,6 +475,7 @@ impl<'a> History<'a> {
         };
         let clock = self.filing_clock(row, contract.limits, through, origin)?;
         let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
+        check_material_order(row.original, origin, row.locked, &account, |at| self.position(at, row.original.daa, through))?;
         self.filings(state, &clock, account.failure, book, records, contract)
     }
 
@@ -613,6 +624,44 @@ mod tests {
         assert!(!service_from_boundary(SelectedCourtV3 { locked: Some(original), ..row }, floor));
         assert!(!service_from_boundary(row, (h(49), 40, 90)));
         assert!(!service_from_boundary(row, (h(50), 39, 90)));
+    }
+
+    #[test]
+    fn released_supplier_requires_the_original_selected_request_before_a_reply_or_lock() {
+        use kaspa_consensus_core::{palw_gc2::court_v3::MaterialDuty, palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+        let h = Hash64::from_u64_word;
+        let point = |n| CourtPointV3 { block: h(n), daa: 10, ms: 100 };
+        let original = point(1);
+        let lock = CourtPointV3 { ms: 200, ..point(4) };
+        let mut account = MaterialAccount::default();
+        let duty = MaterialDuty {
+            offence: h(7),
+            bond: PalwBondKeyV2(TransactionOutpoint::new(h(8), 0)),
+            lot: 1,
+            requested: point(2),
+            deadline_exclusive_daa: 13,
+            reply: Some(point(3)),
+            inconclusive: None,
+        };
+        account.duties.insert(h(6), duty);
+        let order = |p| Ok(if p == point(2) { 11 } else { 12 });
+        check_material_order(original, 10, Some(lock), &account, order).unwrap();
+        assert!(check_material_order(original, 10, Some(lock), &account, |_| Ok(11)).is_err());
+        let missing = check_material_order(original, 10, Some(lock), &account, |_| Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        account.duties.insert(h(6), MaterialDuty { reply: None, ..duty });
+        assert!(check_material_order(original, 10, Some(lock), &account, order).is_err());
+        check_material_order(original, 10, None, &account, order).unwrap();
+        let held = MaterialDuty { reply: None, inconclusive: Some(lock), ..duty };
+        account.duties.insert(h(6), held);
+        assert!(check_material_order(original, 10, Some(point(5)), &account, order).is_err());
+        check_material_order(original, 10, Some(lock), &account, order).unwrap();
+        account.duties.insert(h(6), MaterialDuty { requested: original, ..held });
+        check_material_order(original, 10, Some(lock), &account, |p| {
+            assert_eq!(p, lock);
+            Ok(12)
+        })
+        .unwrap();
     }
 
     #[test]
