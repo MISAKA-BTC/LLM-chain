@@ -2223,3 +2223,34 @@ LLMarket `80361e10c9` から `473462b55a` まで、Studio `0a3d95b` は変更な
 ### 確認範囲
 
 Rust 20ファイル +629/−246。新しい資産台帳、UTXO種別、署名形式、DB、wireなし。市場は第204回のnative通常経路とD07の認可を維持。累積構文確認はLLMarket Rust 912、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先 `b4ab840652`、Studio `44faee8` への仮マージは競合なし。復旧 `84193b6da2`、仕様 `6261f0c428` は統合先に含まれる。既存のAGENTS.md編集を保全。[合成API](t13-recovery-closure-api.md)は予約予算不足で送信・採用なし。型検査、ビルド、試験実行、実動、R19独立監査、R63資源実測、R66性能検証は①。T12移行、公開操作、資金操作、配備、pushなし。
+
+<a id="handoff206"></a>
+## 第206回　署名付き取消の後継原資、許可中の撤回とnative市場の確認範囲
+
+LLMarket `23a40de49e` から `35b0fc6690`、Studio `0a3d95b` 変更なし。実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。[①の回帰と実測](t13-recovery-closure-drill.md#funds206)。新規回帰3件、改名・拡張2件。
+
+### R01系・R03・R04
+
+`35b0fc6690`。第205回の未消費A口返金で、後継R2原本を開く際の署名対と、同一op12の仮適用・本適用時の署名対を合わせて3組検査していた。後者を実際の支払処理が所有する1組に統合した。PositiveAssignmentRawActionV2の共有範囲に限定し、payerの本人性、両署名を含む全原本のmaterial_idと作業領域を毎回照合する。原本差替えや失敗から別の支払権を作らない。候補破棄で解放し、再開時に新規取得。原本照合・両Full入力検査・各段階の拘束額、旧責任、実出力、料金、期限、一回消費の検査は維持。Open、C口、J口の署名回数は変えない。キャッシュ成否で予約を返さない。
+
+第205回と同じ最小構成で失効18→16件、署名付き取消20→18件。18件は129,942 B・72単位、追加1件で137,161 Bとなり131,072 B超過。実行時の受理は①が判定する。
+
+- `poster_successor_binds_both_signatures_and_payer_to_one_payment_only`、`unused_cancel_fits_one_successor_pair_and_charges_both_current_input_checks`、`relay_meter_separates_payment_open_and_case_binding_counts`。
+
+現行のA・C支出と新版のA・C・J全額精算を区別する。新版のfirst_archiveを作る通常経路、交代の署名原本、MetadataReceipt、J口実支出と全額精算・両IBDの初期履歴生成は未完。既存r1への権限追加なし。R06系5件は第205回の判定を維持。
+
+### R05・R17
+
+`9f0d2af668`。GC2のfinal_permitとrecheck_live_custodyで原本読取後に停止状態を再確認。選択保留中の初回通知で保全領域の排他待ち前に停止を記録。独立承認・既払原本の供給、全writer復帰の確認が残る。
+
+- `selection_withdrawal_during_the_final_custody_read_cannot_grant_a_native_permit`、`first_notice_after_a_selection_hold_stops_the_marker_before_reserving_evidence`。
+
+### 市場とノード
+
+M01〜M04・S12・C03・R27は実装確認7行。新契約はposition_fillのresolve_at_fillから登録済み宛先のwallet_positionへ直接付与。通常注文はmoe3_orderのaccepted_for_marketからauthenticated_first_payer_keyを使用する。追加口座、EVM署名・Gas、ブリッジ、中間移転が不要な市場経路を維持。`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`two_sales_of_one_owner_share_one_rounded_payment_after_the_bid_refund`。実動一巡は未判定。
+
+kaspad/Cargo.tomlの標準機能にevmを含む。kaspad/src/daemon.rsでは非搭載版でEVMが発効済みまたは発効予定の場合に起動を拒否する。GC2復旧も発効済みの履歴では実行状態を要求する。既存契約・資産・履歴とD07を維持し、Genesis設定や実行機能を変更していない。
+
+### 確認範囲
+
+Rust 8ファイル +163/−18。新しい資産台帳、UTXO種別、署名形式、DB、wireなし。累積構文確認はLLMarket Rust 912、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先 `b4ab840652`、Studio `44faee8` への仮マージは競合なし。既存のAGENTS.md編集を保全。[合成API](t13-recovery-closure-api.md)は予約予算不足で送信・採用なし。型検査、ビルド、実動、R19独立監査、R63資源実測、R66性能検証は①。公開操作、資金操作、配備、pushなし。
