@@ -337,10 +337,21 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         if minimal_input.is_some() && isolated.is_none() { return Err("MinimalGC2 activation requires its pinned base P2 profile".into()); }
         // Keep the exact predecessor used to install the pinned profile.
         // Later capacity and policy files can change the live params ID.
-        let bootstrap_predecessor = audit_sources.as_ref().map(|_| params.clone());
+        // An initial P2 proposal is inspected against the four original
+        // owners before any profile installation. A node or a later
+        // policy instead needs the final settings for the recovery pin.
+        let inspect_initial = mode == "--print-paid-devnet-genesis" && minimal_input.is_none()
+            && capacity_input.is_none() && generation_input.is_none() && role_release_input.is_none()
+            && isolated.is_some_and(|m| m.exec_annex.is_some());
+        let bootstrap_predecessor = audit_sources.as_ref().filter(|_| !inspect_initial).map(|_| params.clone());
         if let Some(manifest) = isolated {
             if manifest.version==2 && mode=="--paid-devnet-node" && audit_sources.is_none(){
                 return Err("new isolated GC2 node requires --gc2-bootstrap-sources FILE SHA256".into());
+            }
+            if let Some((path,pin))=audit_sources.as_ref().filter(|_| inspect_initial) {
+                let profile=kaspa_consensus_core::palw_gc2::profile::Gc2Profile::adopt(&params,manifest).map_err(|e|format!("{e:?}"))?;
+                let findings=gc2_bootstrap::audit(&params,profile,path,pin,mode=="--paid-devnet-node")?;
+                summary["fourDbBootstrapInventory"]=serde_json::to_value(&findings).map_err(|e|e.to_string())?;
             }
             params.install_isolated_gc2_profile(manifest)?;
             if let Some((path, pin)) = &capacity_input {
@@ -398,7 +409,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             let manifest = isolated.ok_or("missing pinned bootstrap profile")?;
             let profile = kaspa_consensus_core::palw_gc2::profile::Gc2Profile::adopt(legacy, manifest)
                 .map_err(|e| format!("{e:?}"))?;
-            let findings = gc2_bootstrap::audit(legacy, Some(&params), profile, path, pin, mode == "--paid-devnet-node")?;
+            let findings = gc2_bootstrap::audit_with_installed_profile(legacy, Some(&params), profile, path, pin, mode == "--paid-devnet-node")?;
             summary["fourDbBootstrapInventory"] = serde_json::to_value(&findings).map_err(|e| e.to_string())?;
         }
         if let Some(capacity) = params.isolated_gc2_profile().and_then(|p| p.capacity()) {
