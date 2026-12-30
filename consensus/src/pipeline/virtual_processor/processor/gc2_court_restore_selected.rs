@@ -881,7 +881,7 @@ impl<'a> History<'a> {
             if blue < origin {
                 return Err(invalid("Court charge precedes Original"));
             }
-            let body = self.vp.restored_body_v1(at.block)?;
+            let body = self.vp.restored_court_body_v3(state, at.block)?;
             let (packet, count, amount) = check_material_fee(reference, &body.transactions, account, id, fee, &mut self.materials)?;
             if let Some((cut, remaining)) = &mut failure {
                 charge_failure(remaining, *cut, (blue, at.block), amount)?;
@@ -1108,7 +1108,7 @@ impl<'a> History<'a> {
                         funded_boundary(point, prefix[prefix.len() - 1].position(), retained.first().map(Carrier::position))?;
                         self.payments.funded_boundary(point)?.include_funded_suffix(tip, book, records, terms, &prior, failure)?;
                         if !retained.is_empty() {
-                            self.carrier_debits(retained, floor.2, floor.1, through)?.finish_after_funded_prefix(prefix)?;
+                            self.carrier_debits(tip, retained, floor.2, floor.1, through)?.finish_after_funded_prefix(prefix)?;
                         }
                         // Previously committed cuts have no incoming
                         // edge. Verify every later quiet sweep, including
@@ -1179,7 +1179,7 @@ impl<'a> History<'a> {
                 Some(value) => value,
                 None => *reference.insert(state.gc2_post_custody_reference_v3(&row)?),
             };
-            let body = vp.restored_body_v1(at.block)?;
+            let body = vp.restored_court_body_v3(state, at.block)?;
             let (packet, charges, _) = check_material_fee(original, &body.transactions, &account, id, fee, &mut self.materials)?;
             let chain = vp.palw_network_domain_v2().as_bytes();
             let requests = account.check_post_custody_turn_v3(state, &row, at, chain, &body, packet)?;
@@ -1373,7 +1373,14 @@ impl<'a> History<'a> {
         check_publication_order(g14, publication, certified, economic)
     }
 
-    fn carrier_debits<'r>(&mut self, records: &'r [Carrier], after: u64, from: u64, through: u64) -> io::Result<OrdinaryMeter<'r>> {
+    fn carrier_debits<'r>(
+        &mut self,
+        state: &PalwChainStateV2,
+        records: &'r [Carrier],
+        after: u64,
+        from: u64,
+        through: u64,
+    ) -> io::Result<OrdinaryMeter<'r>> {
         let mut meter = OrdinaryMeter::new(records)?;
         let mut last = after;
         for group in records.chunk_by(|a, b| a.position().block == b.position().block) {
@@ -1381,7 +1388,7 @@ impl<'a> History<'a> {
             let daa = self.vp.headers_store.get_daa_score(at.block).map_err(reader_store_io_error)?;
             let blue = self.position(CourtPointV3 { block: at.block, daa, ms: at.ms }, from, through)?;
             last = next_group(last, blue)?;
-            self.carriers(at.block, group, &mut meter)?;
+            self.carriers(state, at.block, group, &mut meter)?;
         }
         Ok(meter)
     }
@@ -1410,14 +1417,14 @@ impl<'a> History<'a> {
             self.payments.include(score(entry.origin.block)?, entry.origin.block)?;
         }
         if boundary_publications == 0 {
-            let ordinary = self.carrier_debits(records, history_start, from, through)?.finish()?;
+            let ordinary = self.carrier_debits(state, records, history_start, from, through)?.finish()?;
             if self.subject.is_some() && self.ordinary.replace(ordinary).is_some() {
                 return Err(invalid("duplicate native Court fee inventory"));
             }
         } else {
             let retained = records.get(boundary_publications..).ok_or_else(|| invalid("Court boundary exceeds signed book"))?;
             if !retained.is_empty() {
-                self.carrier_debits(retained, history_start, from, through)?
+                self.carrier_debits(state, retained, history_start, from, through)?
                     .finish_after_publications(boundary_publications as u64)?;
             }
         }
@@ -1457,8 +1464,9 @@ impl<'a> History<'a> {
         Ok(())
     }
 
-    fn carriers(&self, block: Hash64, records: &[Carrier], meter: &mut OrdinaryMeter<'_>) -> io::Result<()> {
-        let accepting = self.vp.restored_body_v1(block)?;
+    fn carriers(&self, state: &PalwChainStateV2, block: Hash64, records: &[Carrier], meter: &mut OrdinaryMeter<'_>) -> io::Result<()> {
+        let read = |id| self.vp.restored_court_body_v3(state, id);
+        let accepting = read(block)?;
         let coinbase = accepting
             .transactions
             .first()
@@ -1477,7 +1485,7 @@ impl<'a> History<'a> {
             let mut originals = funding::Funding::new(records.len())?;
             for group in records.chunk_by(|a, b| a.position().group == b.position().group) {
                 let source = group[0].accepted_source(link.profile(), block, accepted)?;
-                let body = self.vp.restored_body_v1(source)?;
+                let body = read(source)?;
                 check_history_header_v1(&body.header, source)?;
                 for record in group {
                     if record.accepted_source(link.profile(), block, accepted)? != source {
@@ -1491,7 +1499,7 @@ impl<'a> History<'a> {
                     originals.remember(record, tx)?;
                 }
             }
-            originals.check(self.vp, link, accepted, records, meter, accepting.header.daa_score)
+            originals.check(self.vp, link, accepted, records, meter, accepting.header.daa_score, read)
         })
     }
 }

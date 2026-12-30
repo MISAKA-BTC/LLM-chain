@@ -38,11 +38,15 @@ fn first_debit(transactions: &[Transaction], order: u32, id: Hash64) -> io::Resu
 // A contributor at or before bootstrap may have been pruned. Only
 // absence of its exact header/body is optional. An unrelated missing
 // key or a temporary read failure must still defer the whole audit.
-fn contributor<T>(source: Hash64, archived: bool, read: io::Result<T>) -> io::Result<Option<T>> {
+fn contributor<T>(
+    source: Hash64,
+    archived: bool,
+    read: io::Result<T>,
+    retained: impl FnOnce(Hash64) -> io::Result<Option<T>>,
+) -> io::Result<Option<T>> {
     match read {
         Err(error)
-            if archived
-                && error.kind() == io::ErrorKind::WouldBlock
+            if error.kind() == io::ErrorKind::WouldBlock
                 && matches!(error.get_ref().and_then(|e| e.downcast_ref::<StoreError>()),
                     Some(StoreError::KeyNotFound(key)) if [
                         DatabaseStorePrefixes::Headers,
@@ -50,7 +54,14 @@ fn contributor<T>(source: Hash64, archived: bool, read: io::Result<T>) -> io::Re
                         DatabaseStorePrefixes::BlockTransactions,
                     ].into_iter().any(|tag| key.as_ref() == DbKey::new(&[tag as u8], source).as_ref())) =>
         {
-            Ok(None)
+            // A selected Original or EXEC may still own this exact
+            // contributor. Its bounded decoder verifies the header,
+            // transaction IDs and body against the requested hash.
+            match retained(source)? {
+                Some(body) => Ok(Some(body)),
+                None if archived => Ok(None),
+                None => Err(error),
+            }
         }
         other => other.map(Some),
     }
@@ -71,6 +82,13 @@ fn check_retired(
 }
 
 impl VirtualStateProcessor {
+    // A retained body is only an alternate source for the same bytes.
+    // The selected acceptance, debit and payout checks remain mandatory.
+    pub(super) fn restored_court_body_v3(&self, state: &PalwChainStateV2, source: Hash64) -> io::Result<Block> {
+        contributor(source, false, self.restored_body_v1(source), |id| state.qf1_retained_source_body(id))?
+            .ok_or_else(|| missing_history_v1("Court payment lacks its required contributor"))
+    }
+
     pub(in super::super) fn check_gc2_retired_court_coins_v3(
         &self,
         state: &PalwChainStateV2,
@@ -98,7 +116,7 @@ impl VirtualStateProcessor {
                 }
                 let archived = daa <= manifest.bootstrap.daa_score;
                 if cached.as_ref().is_none_or(|b| b.hash() != source) {
-                    cached = contributor(source, archived, self.restored_body_v1(source))?;
+                    cached = contributor(source, archived, self.restored_body_v1(source), |id| state.qf1_retained_source_body(id))?;
                     if cached.is_none() {
                         return Ok(None);
                     }
@@ -266,7 +284,7 @@ impl Cursor<'_> {
         let payout = if (self.first.is_some() || self.funded.is_some())
             && delta.entries.iter().any(|e| matches!(e, PalwDeltaEntryV2::Payout { old: Some(_), new: None, .. }))
         {
-            let body = vp.restored_body_v1(child)?;
+            let body = vp.restored_court_body_v3(state, child)?;
             let coinbase = body
                 .transactions
                 .first()
@@ -346,14 +364,41 @@ mod tests {
         for prefix in
             [DatabaseStorePrefixes::Headers, DatabaseStorePrefixes::CompressedHeaders, DatabaseStorePrefixes::BlockTransactions]
         {
-            assert_eq!(contributor(h(1), true, missing(prefix, h(1))).unwrap(), None);
-            assert_eq!(contributor(h(1), false, missing(prefix, h(1))).unwrap_err().kind(), io::ErrorKind::WouldBlock);
-            assert_eq!(contributor(h(1), true, missing(prefix, h(2))).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(contributor(h(1), true, missing(prefix, h(1)), |_| Ok(None)).unwrap(), None);
+            assert_eq!(contributor(h(1), false, missing(prefix, h(1)), |_| Ok(None)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(
+                contributor(h(1), true, missing(prefix, h(2)), |_| unreachable!()).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
         }
         for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::InvalidData] {
-            assert_eq!(contributor::<u64>(h(1), true, Err(kind.into())).unwrap_err().kind(), kind);
+            assert_eq!(contributor::<u64>(h(1), true, Err(kind.into()), |_| unreachable!()).unwrap_err().kind(), kind);
         }
-        assert_eq!(contributor(h(1), true, Ok(7)).unwrap(), Some(7));
+        assert_eq!(contributor(h(1), true, Ok(7), |_| unreachable!()).unwrap(), Some(7));
+    }
+
+    #[test]
+    fn missing_first_body_reopens_only_its_exact_retained_source_and_preserves_retry() {
+        let h = Hash64::from_u64_word;
+        let missing = || {
+            Err::<u64, _>(reader_store_io_error(StoreError::KeyNotFound(DbKey::new(
+                &[DatabaseStorePrefixes::BlockTransactions as u8],
+                h(5),
+            ))))
+        };
+        for archived in [false, true] {
+            let exact = contributor(h(5), archived, missing(), |id| {
+                assert_eq!(id, h(5));
+                Ok(Some(19))
+            });
+            assert_eq!(exact.unwrap(), Some(19));
+            for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::InvalidData, io::ErrorKind::OutOfMemory] {
+                let failed = contributor(h(5), archived, missing(), |_| Err(kind.into()));
+                assert_eq!(failed.unwrap_err().kind(), kind);
+            }
+            let unrelated = contributor(h(6), archived, missing(), |_| unreachable!());
+            assert_eq!(unrelated.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
     }
 
     #[test]
