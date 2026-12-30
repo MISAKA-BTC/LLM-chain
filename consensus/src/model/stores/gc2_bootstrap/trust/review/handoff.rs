@@ -389,12 +389,23 @@ fn stopped_fault(
     params: &Params,
     native: &crate::consensus::Consensus,
 ) -> io::Result<Option<(WriterCut, Gc2FaultReceipt)>> {
+    let publication = observe_publication(native, |_| Ok(()))?;
+    let installed = native.virtual_processor.gc2_recovery_publication_v3(publication.tip, publication.generation, None)?;
+    read_stopped_fault(old, params, Reader::Opening(native), publication, installed)
+}
+
+fn read_stopped_fault(
+    old: &Guard,
+    params: &Params,
+    reader: Reader<'_>,
+    publication: Publication,
+    installed: Gc2VirtualSidecarV2,
+) -> io::Result<Option<(WriterCut, Gc2FaultReceipt)>> {
     let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
     if profile.public_activation_id().is_some() || profile.id() != old.manifest.roots.policy {
         return Err(invalid("stopped reader profile changed"));
     }
-    let publication = observe_publication(native, |_| Ok(()))?;
-    let installed = native.virtual_processor.gc2_recovery_publication_v3(publication.tip, publication.generation, None)?;
+    let native = reader.api();
     let cut = WriterCut { publication, installed, recovered: old.archived.is_some() };
     let mut seen = None;
     native.palw_tb1_read_schedule_state(publication.tip, publication.tip, &mut |state| {
@@ -407,8 +418,30 @@ fn stopped_fault(
         Ok(())
     })?;
     let Some(fault) = seen.ok_or_else(|| invalid("missing stopped reader history"))? else { return Ok(None) };
-    writer_prefix(old.manifest, installed.into(), |a, b| native.virtual_processor.gc2_recovery_ancestor_v3(a, b))?;
+    writer_prefix(old.manifest, installed.into(), |a, b| reader.ancestor(a, b))?;
     Ok(Some((cut, fault)))
+}
+
+impl Guard {
+    // The initial read may have missed a transiently unavailable history.
+    // Retry one durable intent, even if the virtual tip never changes again.
+    pub(in crate::model::stores::gc2_bootstrap::trust) fn retry_stopped_fault(
+        &self,
+        params: &Params,
+        native: &dyn ConsensusApi,
+        block: Hash64,
+    ) -> io::Result<()> {
+        self.retry_fault_original(block, || {
+            let reader = Reader::Online(native);
+            let cut = publication(reader)?;
+            let installed = self.selection.fault_publication(cut.tip, cut.generation, None)?;
+            let (_, receipt) = read_stopped_fault(self, params, reader, cut, installed)?
+                .ok_or_else(|| trust::unavailable("retained Court fault is not on the current selection"))?;
+            self.selection.fault_publication(cut.tip, cut.generation, Some(installed))?;
+            confirm_publication(cut, publication(reader)?)?;
+            Ok(receipt)
+        })
+    }
 }
 
 // Never cache this across factory opens. A retry of a management write

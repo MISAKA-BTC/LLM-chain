@@ -72,6 +72,23 @@ impl<T> Owner<T> {
     }
 }
 
+impl Owner<VirtualStateProcessor> {
+    // A stopped online reader retains its original processor binding,
+    // even though it has no independent writer or payment authority.
+    pub(super) fn fault_publication(
+        &self,
+        tip: Hash64,
+        generation: u64,
+        expected: Option<Gc2VirtualSidecarV2>,
+    ) -> io::Result<Gc2VirtualSidecarV2> {
+        self.0
+            .get()
+            .and_then(|owner| owner.processor.upgrade())
+            .ok_or_else(|| unavailable("missing stopped reader installation"))?
+            .gc2_recovery_publication_v3(tip, generation, expected)
+    }
+}
+
 #[must_use]
 pub(crate) struct Veto<'a> {
     owner: &'a Guard,

@@ -34,21 +34,60 @@ impl Guard {
         if !self.custody_stopped() || self.corrected.is_some() || self.published.load(Ordering::Acquire) {
             return Err(invalid("retained fault save requires the stopped predecessor before publication"));
         }
+        if !self.finish_fault_copy(&format!("{FAULT}{block}"))? {
+            return Err(super::unavailable("retained Court fault needs its complete original receipt"));
+        }
+        Ok(())
+    }
+
+    // Only an unfinished staging file (or an intent with no body yet)
+    // can be completed from the installed history. A complete copy needs
+    // no new observation, including after a reorg displaced its receipt.
+    fn finish_fault_copy(&self, name: &str) -> io::Result<bool> {
         self.check_stopped_owner()?;
-        let name = format!("{FAULT}{block}");
-        let (path, pending) = self.incident_path(&name)?;
-        if !pending || !regular(&path)? {
-            return Err(super::unavailable("retained Court fault needs its original intent and complete receipt"));
+        let (path, pending) = self.incident_path(name)?;
+        if !pending {
+            return Err(super::unavailable("interrupted Court fault intent no longer present"));
+        }
+        if !regular(&path)? {
+            return Ok(false);
         }
         let source = File::open(&path)?;
         mounted::same(&source, &path)?;
         let mut bytes = Vec::new();
         (&source).take(4097).read_to_end(&mut bytes)?;
-        check_fault(self.manifest, &name, &bytes)?;
         mounted::same(&source, &path)?;
-        // resume_incident locks and compares the existing intent and
-        // rechecks the complete file. Never append to a partial receipt.
-        self.resume_incident(&name, &source, &[&bytes])?;
+        if let Err(error) = check_fault(self.manifest, name, &bytes) {
+            return if path == self.evidence.join(name) || bytes.len() > 4096 { Err(error) } else { Ok(false) };
+        }
+        self.resume_incident(name, &source, &[&bytes])?;
+        self.check_stopped_owner()?;
+        Ok(true)
+    }
+
+    // An online retry has no authority to create an intent. A complete
+    // local copy remains recoverable after reorg. Only a matching native
+    // observation can supply missing bytes, and only to an unpublished file.
+    pub(in super::super) fn retry_fault_original(
+        &self,
+        block: Hash64,
+        selected: impl FnOnce() -> io::Result<Gc2FaultReceipt>,
+    ) -> io::Result<()> {
+        if !self.custody_stopped() || self.corrected.is_some() || !self.published.load(Ordering::Acquire) {
+            return Err(invalid("Court fault retry requires the published stopped predecessor"));
+        }
+        let name = format!("{FAULT}{block}");
+        if self.finish_fault_copy(&name)? {
+            return Ok(());
+        }
+        let bytes = borsh::to_vec(&(self.manifest, selected()?))?;
+        check_fault(self.manifest, &name, &bytes)?;
+        let _inventory = self.incident_inventory(Inventory::Maintenance)?;
+        let _writers = self.writers.try_write().map_err(|_| super::unavailable("Court fault writer active"))?;
+        self.check_stopped_owner()?;
+        let incident = super::Pending::new(&self.evidence, &name, &[&bytes])?;
+        let intent = incident.begin(self, true)?;
+        self.finish_stop(super::Reservation { pending: incident, intent: Some(intent), staged: None }, &[&bytes])?;
         self.check_stopped_owner()
     }
 
@@ -234,6 +273,71 @@ fn stopped_reopen_reacquires_only_the_selected_fault_matching_the_original_inten
         reopened.published.store(true, Ordering::Release);
         assert!(reopened.reacquire_selected_fault(receipt, || panic!()).is_err());
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn stopped_monitor_retries_only_the_existing_fault_intent_without_a_new_virtual_commit() {
+    use super::super::{fs, tests::local};
+    use super::Pending;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let active = dir.path().canonicalize().unwrap();
+    let guard = local(&active);
+    let pin = guard.manifest;
+    guard.seal(true).unwrap();
+    guard.publish_companion().unwrap();
+    guard.stop_conflict(pin, ManifestV1 { expires_ms: pin.expires_ms + 1, ..pin }).unwrap();
+    let selected = fault_fixture(pin, 101);
+    let other = fault_fixture(pin, 102);
+    let block = selected.accepting_block();
+    let name = format!("{FAULT}{block}");
+    let bytes = borsh::to_vec(&(pin, selected)).unwrap();
+    let pending = Pending::new(&active, &name, &[&bytes]).unwrap();
+    assert!(guard.retry_fault_original(block, || panic!()).is_err());
+    guard.published.store(true, Ordering::Release);
+    assert!(guard.retry_fault_original(block, || panic!()).is_err());
+    drop(pending.begin(&guard, false).unwrap());
+    fs::write(&pending.data, &bytes[..17]).unwrap();
+    let wait = guard.retry_fault_original(block, || Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
+    assert_eq!(wait.kind(), io::ErrorKind::WouldBlock);
+    assert!(guard.retry_fault_original(block, || Ok(other)).is_err());
+    // The observation may have raced a different custodian. Never
+    // recreate a disappeared intent or accept another intent's bytes.
+    let retained = active.join("retained-intent");
+    assert!(
+        guard
+            .retry_fault_original(block, || {
+                fs::rename(&pending.intent, &retained)?;
+                Ok(selected)
+            })
+            .is_err()
+    );
+    assert!(!pending.intent.exists());
+    fs::write(&pending.intent, [7u8; 32]).unwrap();
+    assert!(guard.retry_fault_original(block, || Ok(selected)).is_err());
+    assert_eq!(fs::read(&pending.intent).unwrap(), [7u8; 32]);
+    fs::remove_file(&pending.intent).unwrap();
+    fs::rename(&retained, &pending.intent).unwrap();
+    let busy = File::open(&pending.intent).unwrap();
+    busy.try_lock().unwrap();
+    assert!(guard.retry_fault_original(block, || Ok(selected)).is_err());
+    drop(busy);
+    assert_eq!(fs::read(&pending.data).unwrap(), &bytes[..17]);
+    assert_eq!(fs::read(&pending.intent).unwrap(), pending.digest);
+    assert!(!pending.original.exists());
+    guard.retry_fault_original(block, || Ok(selected)).unwrap();
+    assert_eq!(fs::read(&pending.original).unwrap(), bytes);
+    assert!(!pending.intent.exists() && !pending.data.exists());
+    assert!(guard.retry_fault_original(block, || panic!()).is_err());
+
+    let later = borsh::to_vec(&(pin, other)).unwrap();
+    let complete = Pending::new(&active, &format!("{FAULT}{}", other.accepting_block()), &[&later]).unwrap();
+    drop(complete.begin(&guard, false).unwrap());
+    fs::write(&complete.data, &later).unwrap();
+    guard.retry_fault_original(other.accepting_block(), || panic!("detached local receipt is complete")).unwrap();
+    assert_eq!(fs::read(&complete.original).unwrap(), later);
+    assert!(!guard.custody_loss.load(Ordering::Acquire));
+    assert!(guard.is_held() && guard.permit().is_err());
 }
 
 #[cfg(all(test, unix))]
