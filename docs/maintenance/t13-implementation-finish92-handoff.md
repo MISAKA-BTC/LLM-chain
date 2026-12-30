@@ -3092,3 +3092,22 @@ e9b9506c7b以降Rust 21ファイル +1011/−126。構文確認はLLMarket Rust 
 f7f88e1940からRust 17ファイル +878/−191、回帰7件追加。既存の支払前検査と履歴再生を共有し、台帳・wire・DB・署名形式は追加なし。99行は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代の署名済み有限目録、再提示、閉鎖とFullの通常受付、R06系5件は提供者別の全期間履行と回収・失権・精算、R05・R17は審査済み読取器と再計算器、独立承認と原因別解除が残る。①は型検査、ビルド、回帰実行と[全46行・TB1追加6群](t13-recovery-closure-drill.md#funds253)、R19独立監査・R63資源実測・R66性能を担当。
 
 累積構文検査はLLMarket Rust 1099、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio専用枝867deaeは変更なし。差分検査、LLMarket 348a9547dc・Studio 44faee8ea8への仮マージは競合なし。既存のAGENTS.md変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予約額不足でプレビューのみ。公開操作・実資金操作・配備・pushなし。
+
+<a id="handoff254"></a>
+
+## 第254回　受理票と支払原本を復元する範囲
+
+- 3fe054d496。positive_assignment_archiveの通常再読、restoredの再起動・取込、snapshotの送出で元の料金表、数量、A/J合算の当初作業上限を共有。実際の復元処理の費用は別計数。AdmissionSourceで直前のOpen/Joinと受理票の署名対象の入力・手数料・受理時の時計・正規長を比較する。Jはretained_join_fee_limit_v2で元の同意と署名に一致する個人原資の初期feeを取得。残高や未決額を代用しない。送信側は直前の境界と計数のみを保持し、再起動・取込は逆読で照合後に順読する。終了検査はAと各Jの受付直後の物理ordinalにある同一取引の受理票を要求。重複する支払権を作らない。
+- 新規Openの受付は未完。RFC-0010 §11.1は未割当のwire番号・署名domainを指定しない。現行(2,1)のOpenとop13から将来の有限目録、直前席、次の交代番号に対する同意は導けない。first_archiveは旧版を拒否し、新版の正規呼出元は未接続。署名対象と搬送の割当後、受理原本の作成・最終確認期間の全片再提示、取消後の確認行を含む未消費履歴、閉鎖からFullへ進める。旧版の取消・返金条件は変更なし。
+- 35d0be8393。gc2_court_restore_selectedのretained_suppliersで下限より前の資料請求・応答と有償参照取引が残るとき、元の予約、受理時計、本人署名、担当と請求額を再照合。正規欠落と一時失敗・破損を区別し、後続の支払へ加算しない。受理した子とUTXO差分なしに支払完了や未提供を推定しない。
+- 34f8d88bc5。trust/review/payments/replayのreplay_protected_prefixで最後の共通親の支払キューと同じ読取からV1・V2の選択中の未決・既払全行を照合し、切り離された未決行だけ旧原本から元の順序で復元する。再計算で不一致・余剰・欠落を拒否。
+
+①の対象回帰は次のとおり。
+
+- R01系は `original_tariff_and_work_follow_all_metadata_receipts_in_either_replay_direction`、`snapshot_and_reverse_walk_pair_admissions_with_only_the_immediate_populated_operation`、`retained_join_reopens_original_consent_signature_and_position_with_or_without_case`、`retention_reopens_exact_typed_receipt_and_pays_only_unsettled_units`。
+- R06系は `archived_material_fees_reopen_the_original_reservation_and_exact_turn_kind`、`released_material_reopens_only_the_retained_reply_and_its_charged_reference`、`material_response_on_the_floor_needs_its_selected_child_and_exact_paid_pair`。
+- R05・R17は `displaced_recomputation_reopens_paid_and_pending_rows_at_the_join_and_retains_only_the_detached_tail`、`displaced_payments_require_the_complete_selected_parent_queue_even_with_no_shared_edges`。
+
+e594715807からRust 16ファイル +662/−114、回帰4件追加。新規台帳・DB・署名・wire変更なし。実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は上記新版、R06系5件は提供者別全期間の履行・回収・失権・全額精算、R05系2件は独立承認表・審査済み読取器と再計算器・原因別解除を残す。①が型検査、ビルド、実行、[全46行とTB1追加6群](t13-recovery-closure-drill.md#funds254)、R19独立監査・R63資源実測・R66性能を別判定。
+
+累積構文検査はLLMarket Rust 1099、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio専用枝867deaeは変更なし。差分検査、LLMarket 348a9547dc・Studio 44faee8ea8への仮マージは競合なし。AGENTS.mdの既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予約額不足でプレビューのみ。公開操作・実資金操作・配備・pushなし。
