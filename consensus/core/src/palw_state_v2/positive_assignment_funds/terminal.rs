@@ -1080,13 +1080,7 @@ impl History<'_> {
                 }
                 (Some(f), Some(record::Case { used: u, head: journal, services, worker }), outcome)
             }
-            (None, Journal::Unused { carrier: open, controls: records, .. }) => {
-                NativeAssignmentRulesV2::from_original_material_data_v2(row, self.open)
-                    .ok()?
-                    .verify_unused_close_v2(self.prefix, row.id(), self.open, open, records)
-                    .ok()?;
-                (None, None, Outcome::Failure)
-            }
+            (None, Journal::Unused { .. }) => (None, None, Outcome::Failure),
             _ => return None,
         };
         let service = super::super::positive_assignment::inventory::closing_service_v2(
@@ -1151,14 +1145,31 @@ impl History<'_> {
             joins.push(funds.original_outpoint);
             Some(funds.funding_origin)
         });
-        rows.check_assignment_projection_v2(&rooted, p, self.open.native_assignment_journal_storage_limit_v2(), ordered).ok()?;
+        let decision =
+            rows.check_assignment_projection_v2(&rooted, p, self.open.native_assignment_journal_storage_limit_v2(), ordered).ok()?;
+        let (heap, mut work) = self.open.terminal_image_caps()?;
+        match (self.journal, decision.as_ref()) {
+            (Journal::Used { .. }, None) => {}
+            (Journal::Unused { carrier, controls, legacy_close }, Some(frame)) => {
+                let rules = NativeAssignmentRulesV2::from_original_material_data_v2(row, self.open).ok()?;
+                if let Some(index) = legacy_close {
+                    if u64::try_from(index).ok()?.checked_add(1)? != frame.header.ordinal {
+                        return None;
+                    }
+                    rules.verify_unused_close_v2(self.prefix, row.id(), self.open, carrier, controls).ok()?;
+                } else {
+                    rules.verify_unused_terminal_v2(self.prefix, &rooted, self.open, controls, frame, heap, &mut work).ok()?;
+                }
+            }
+            _ => return None,
+        }
         self.phase.fixed.reconcile(
             &accounts,
             window,
             &self.open.native_preimages.assignment_fees,
             &self.open.native_preimages.physical,
         )?;
-        let payment_count = self.phase.fixed.check_selected(self, &rows, &accounts, (provider, recipient), window)?;
+        let payment_count = self.phase.fixed.check_selected(self, &rows, &accounts, (provider, recipient), window, work)?;
         let (issued, ordinals) = closed.prior_payments(
             &rooted,
             window,
@@ -1170,6 +1181,7 @@ impl History<'_> {
                 controls: self.journal.admissions().1,
                 max_payload: p.max_frame_bytes,
                 remaining: payment_count,
+                unused_close: decision,
             },
         )?;
         let payments = close_accounts(&accounts, &issued, window, case, &joins)?;

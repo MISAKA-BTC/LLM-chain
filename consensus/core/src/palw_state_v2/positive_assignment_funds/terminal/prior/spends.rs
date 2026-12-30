@@ -1,16 +1,14 @@
 //! Shared physical controls for poster and joined-prover partial payments.
 //! A Case source payment belongs to its separate Case journal.
 use super::*;
-use misaka_palw_positive_contract::assignment::{
-    funding_relay_rows::{FundingRelayAuthorizationRowV2, FundingRelayCustodyRowV2},
-    journal::{ASSIGNMENT_JOURNAL_HEADER_BYTES_V2, AssignmentJournalRecordViewV2},
-};
+use misaka_palw_positive_contract::assignment::funding_relay_rows::{FundingRelayAuthorizationRowV2, FundingRelayCustodyRowV2};
 
 pub(in super::super) struct Spends<'a> {
     pub(in super::super) prefix: &'a PalwChainStateV2,
     pub(in super::super) controls: &'a [NativeCommittedAssignmentRecordV2],
     pub(in super::super) max_payload: u64,
     pub(in super::super) remaining: usize,
+    pub(in super::super) unused_close: Option<misaka_palw_positive_contract::assignment::rows::AssignmentJournalFrameRow>,
 }
 
 pub(super) struct Event<'a> {
@@ -35,24 +33,18 @@ impl<'a> Spends<'a> {
         let ordinal = u64::try_from(i).ok()?.checked_add(1)?;
         let key = NativeRowKey::AssignmentJournalFrame { assignment, ordinal };
         let NativeRowBody::AssignmentJournalFrame(frame) = PositiveRowsV2::new(self.prefix).read(key).ok()??.body else { return None };
-        let limit = self.max_payload.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64)?;
-        let data = AssignmentJournalRecordViewV2::decode(record.raw(), limit).ok()?;
-        if frame.header.kind != AssignmentJournalEventKindV2::Settlement || frame.header.origin != at || data.frame() != frame {
-            return None;
-        }
-        let (boundary, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(&data, self.max_payload).ok()?;
+        let (data, _) =
+            crate::palw_state_v2::positive_assignment::reopen_control(record, assignment, ordinal, self.max_payload).ok()?;
         let carrier = record.carriage();
         let before = carrier.prefix_state().ok()?;
-        if carrier.origin() != at
-            || boundary.selected_parent.0 != carrier.selected_parent().as_bytes()
+        if frame.header.kind != AssignmentJournalEventKindV2::Settlement
+            || frame.header.origin != at
+            || data.frame() != frame
+            || carrier.origin() != at
             || carrier.selected_parent() != before.last_point()?.block
-            || boundary.pre_event_root.0 != before.state_root().as_bytes()
-            || carrier.transaction().subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-            || carrier.transaction().payload.strip_prefix(&[1, 0, 176])? != body
         {
             return None;
         }
-        boundary.check_populated_data(carrier.transaction(), carrier.entries(), carrier.fee()).ok()?;
         // A partial payment, just like Full, has exactly one selected
         // locked input. A second A, C, J, bond or escrow cannot fund fees.
         let purpose = match first.funding {

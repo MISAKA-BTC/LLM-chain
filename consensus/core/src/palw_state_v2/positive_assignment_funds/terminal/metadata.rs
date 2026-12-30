@@ -172,6 +172,7 @@ impl Originals<'_> {
         accounts: &[Account<'_>],
         worker: (PrincipalId, Digest),
         window: Window,
+        mut remaining_work: u64,
     ) -> Option<usize> {
         let (provider, recipient) = worker;
         let assignment = accounts.first()?.assignment;
@@ -184,7 +185,7 @@ impl Originals<'_> {
         let schedule = &history.open.native_preimages.source_policy.work;
         // A and all J receipts share the original replay ceiling. A
         // reservation alone never certifies any completed checks.
-        let (_, mut remaining_work) = history.open.terminal_image_caps()?;
+        // Continue from the same allowance as the unused tenure replay.
         let mut positions = Vec::new();
         let confirmations = self.entries.iter().filter(|e| e.confirmation.is_some()).count();
         let count = confirmations.checked_add(self.entries.len())?;

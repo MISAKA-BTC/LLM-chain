@@ -114,9 +114,12 @@ fn ordered_history(
     total_bytes: u64,
     mut joins: impl Iterator<Item = Option<AcceptedOrigin>>,
     mut read: impl FnMut(u64) -> Result<AssignmentJournalFrameRow, PositiveRowErrorV2>,
-) -> Result<(), PositiveRowErrorV2> {
+) -> Result<Option<AssignmentJournalFrameRow>, PositiveRowErrorV2> {
     use misaka_palw_positive_contract::assignment::journal::AssignmentJournalEventKindV2 as Kind;
     let wrong = PositiveRowErrorV2::InconsistentLinks;
+    // Keep the actual accepted decision. A later A/J debit or independent
+    // retention receipt can be the tip without changing this authority.
+    let mut close = None;
     let mut step = AssignmentStatusV2::Open;
     measure_assignment_journal_v2(head, origin, max_frames, max_record, total_bytes, |i| {
         let frame = read(i)?;
@@ -139,8 +142,14 @@ fn ordered_history(
                 }
                 step = AssignmentStatusV2::Consumed { case: u.case, result: u.result };
             }
-            Kind::Cancel if step == AssignmentStatusV2::Open => step = AssignmentStatusV2::Cancelled,
-            Kind::Expire if step == AssignmentStatusV2::Open => step = AssignmentStatusV2::ExpiredUnconsumed,
+            Kind::Cancel | Kind::Expire if step == AssignmentStatusV2::Open => {
+                close = Some(frame);
+                step = if frame.header.kind == Kind::Cancel {
+                    AssignmentStatusV2::Cancelled
+                } else {
+                    AssignmentStatusV2::ExpiredUnconsumed
+                };
+            }
             Kind::MetadataReceipt | Kind::Settlement => {}
             _ => return Err(wrong),
         }
@@ -149,7 +158,7 @@ fn ordered_history(
     if status != step || joins.next().is_some() || use_row.is_some() != matches!(step, AssignmentStatusV2::Consumed { .. }) {
         return Err(wrong);
     }
-    Ok(())
+    Ok(close)
 }
 
 /// Role keys are sorted by bond, not by admission. Check every role even
@@ -243,7 +252,7 @@ impl PositiveRowsV2<'_> {
         policy: &misaka_palw_positive_contract::assignment::policy::AssignmentPolicyV2,
         total_bytes: u64,
         joins: impl Iterator<Item = Option<AcceptedOrigin>>,
-    ) -> Result<(), PositiveRowErrorV2> {
+    ) -> Result<Option<AssignmentJournalFrameRow>, PositiveRowErrorV2> {
         let row = &rooted.assignment;
         let assignment = row.id();
         if row.assignment_policy != policy.id() || row.last_event != rooted.journal.origin || rooted.journal.assignment != assignment {
@@ -403,11 +412,52 @@ mod assignment_journal_extent_tests {
         let a = Some(first.header.origin);
         let b = Some(second.header.origin);
         let closed = AssignmentStatusV2::Cancelled;
-        check(&[a, b], closed).unwrap();
+        assert_eq!(check(&[a, b], closed).unwrap(), Some(cancel));
         for bad in [&[a][..], &[b, a], &[a, a], &[None, b], &[a, b, None], &[a, Some(fee.header.origin)]] {
             assert!(check(bad, closed).is_err());
         }
         assert!(check(&[a, b], AssignmentStatusV2::ExpiredUnconsumed).is_err());
+    }
+
+    #[test]
+    fn unused_decision_survives_service_debits_and_later_retention_on_one_daa() {
+        use AssignmentJournalEventKindV2 as E;
+        let walk = |decision, later, status| {
+            let mut frames: Vec<AssignmentJournalFrameRow> = Vec::new();
+            let mut head = None;
+            let mut previous = Digest([0; 64]);
+            for kind in
+                [E::Open, E::MetadataReceipt, E::JoinProver, E::MetadataReceipt, E::Settlement, decision, later, E::MetadataReceipt]
+            {
+                let mut f = frame(frames.len() as u64, previous, kind, 10);
+                if matches!(frames.len(), 1 | 3) {
+                    f.header.origin = AcceptedOrigin { event_ordinal: 1, ..frames.last().unwrap().header.origin };
+                    f.payload.origin = f.header.origin;
+                }
+                head = Some(f.append_to(head.as_ref(), 100).unwrap());
+                previous = f.header.id();
+                frames.push(f);
+            }
+            ordered_history(
+                &head.unwrap(),
+                frames[0].header.origin,
+                None,
+                status,
+                8,
+                1024,
+                8192,
+                [Some(frames[2].header.origin)].into_iter(),
+                |i| Ok(frames[i as usize]),
+            )
+        };
+        for (kind, status) in [(E::Cancel, AssignmentStatusV2::Cancelled), (E::Expire, AssignmentStatusV2::ExpiredUnconsumed)] {
+            let actual = walk(kind, E::Settlement, status).unwrap().unwrap();
+            assert_eq!((actual.header.kind, actual.header.ordinal), (kind, 5));
+            assert!(walk(E::Settlement, E::Settlement, status).is_err());
+            for bad in [E::Cancel, E::Expire, E::JoinProver, E::BindResult] {
+                assert!(walk(kind, bad, status).is_err());
+            }
+        }
     }
 
     #[test]
@@ -437,7 +487,7 @@ mod assignment_journal_extent_tests {
                 Ok(frames[i as usize])
             })
         };
-        check(Some(u)).unwrap();
+        assert_eq!(check(Some(u)).unwrap(), None);
         assert!(check(None).is_err());
         u.binding.digest = join.header.id();
         assert!(check(Some(u)).is_err());

@@ -133,17 +133,41 @@ impl NativeAssignmentRulesV2 {
         available: u64,
         remaining: &mut u64,
     ) -> Result<(), PalwStateV2Error> {
+        self.replay_prover_tenures_v2(
+            state,
+            backing.assignment(),
+            backing.material(),
+            backing.assignment_records(),
+            Some(backing),
+            available,
+            remaining,
+        )
+        .map(|_| ())
+    }
+
+    // The same physical Join is replayed with or without an assigned
+    // Case. A closed unused contract has no Case events, but still owns
+    // the complete set of retired roles, J payments and R2 predecessors.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn replay_prover_tenures_v2(
+        &self,
+        state: &PalwChainStateV2,
+        a: &AssignmentRow,
+        material: &AssignmentAdmissionMaterialV2,
+        controls: &[NativeCommittedAssignmentRecordV2],
+        backing: Option<&NativeCommittedAssignedCaseV2>,
+        available: u64,
+        remaining: &mut u64,
+    ) -> Result<AssignmentRoleRow, PalwStateV2Error> {
         let capacity = || {
             PalwStateV2Error::NativeContextUnavailable(
                 crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
             )
         };
-        let a = backing.assignment();
         let id = a.id();
         let policy = self.assignment_policy();
-        let controls = backing.assignment_records();
-        let cases = backing.records();
-        let schedule = &backing.material().native_preimages.source_policy.work;
+        let cases = backing.map(|b| b.records()).unwrap_or_default();
+        let schedule = &material.native_preimages.source_policy.work;
         let charge = |remaining: &mut u64, signatures, reads, bytes| -> Result<(), PalwStateV2Error> {
             let work = schedule.court_operation_work(signatures, reads, 0, 0).map_err(refusal)?;
             let wire = if bytes == 0 { 0 } else { schedule.court_body_work(bytes).map_err(refusal)? };
@@ -165,7 +189,10 @@ impl NativeAssignmentRulesV2 {
         workspace_lease.materialized_v1();
         let mut count = 0usize;
         let mut events = cases.iter().peekable();
-        let bound = cases.first().ok_or_else(missing_assignment_history)?.carriage().origin();
+        let bound = match backing {
+            Some(_) => Some(cases.first().ok_or_else(missing_assignment_history)?.carriage().origin()),
+            None => None,
+        };
         let mut previous = a.origin;
         let mut verify_until = |role: &AssignmentRoleRow, until: Option<AcceptedOrigin>| {
             visit_tenure(
@@ -201,9 +228,11 @@ impl NativeAssignmentRulesV2 {
                 let view = AssignmentJournalRecordViewV2::decode(record.raw(), record.raw().len() as u64).map_err(refusal)?;
                 let h = view.header();
                 let key = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal: index as u64 + 1 };
-                let (_, receipt) = AssignmentControlBoundaryV2::metadata_from_record_data_v2(&view, policy.max_frame_bytes).map_err(refusal)?;
+                let (_, receipt) =
+                    AssignmentControlBoundaryV2::metadata_from_record_data_v2(&view, policy.max_frame_bytes).map_err(refusal)?;
                 if receipt.purpose != misaka_palw_positive_contract::assignment::journal::AssignmentMetadataPurposeV2::Admission
-                    || h.origin != c.origin() || !h.is_receipt_of(prior.carriage().origin())
+                    || h.origin != c.origin()
+                    || !h.is_receipt_of(prior.carriage().origin())
                     || prior.carriage().origin().event_ordinal != 0
                     || rows.read(key).map_err(refusal)?.map(|v| v.body) != Some(NativeRowBody::AssignmentJournalFrame(view.frame()))
                 {
@@ -232,7 +261,7 @@ impl NativeAssignmentRulesV2 {
             // Also read the preceding journal head, selected frame and
             // the original Assignment and, after binding, both copies of
             // the Use and the two Case rows bracketing the handover.
-            let bound_before = before_handover(bound, Some(at))?;
+            let bound_before = bound.map(|event| before_handover(event, Some(at))).transpose()?.unwrap_or(false);
             let reads = if relay { 19 } else { 8 };
             charge(remaining, if relay { 3 } else { 1 }, reads + if bound_before { 7 } else { 4 }, tx.payload.len() as u64)?;
             let Some(NativeRowBody::AssignmentJournalHead(head)) =
@@ -248,8 +277,18 @@ impl NativeAssignmentRulesV2 {
             if !join_link(&head, &frame, index, predecessor, at) {
                 return Err(refusal("prover change does not extend its own Assignment control"));
             }
+            if backing.is_none() {
+                // The Case loader already matches its literal controls.
+                // Reopen the same populated boundary on the unused path.
+                charge(remaining, 0, 1, record.raw().len() as u64)?;
+                let (selected, _) = close::reopen_control(record, id, head.next_ordinal, policy.max_frame_bytes)?;
+                if selected.frame() != frame {
+                    return Err(refusal("unused Join differs from selected physical frame"));
+                }
+            }
             let prior_use = before.read(NativeRowKey::AssignmentUse(id)).map_err(refusal)?.map(|v| v.body);
             let case = if bound_before {
+                let (bound, backing) = bound.zip(backing).ok_or_else(missing_assignment_history)?;
                 let Some(NativeRowBody::AssignmentUse(used)) = prior_use else {
                     return Err(missing_assignment_history());
                 };
@@ -316,7 +355,12 @@ impl NativeAssignmentRulesV2 {
             {
                 return Err(refusal("prover handover differs from the original accepted control"));
             }
-            next.authenticate(a).map_err(refusal)?;
+            // The unused close has already authenticated every selected
+            // role in assignment_role_accounts_v2_at. Case replay owns
+            // that signature check here.
+            if backing.is_some() {
+                next.authenticate(a).map_err(refusal)?;
+            }
             close::check_join_carriage(self, &rows, prefix, a, &next, tx, spare, |selected, refund_before| {
                 // The structural capital check also reads the tip pair.
                 charge(remaining, 0, 2, 0)?;
@@ -382,7 +426,8 @@ impl NativeAssignmentRulesV2 {
             return Err(refusal("no remaining active prover at the selected Assignment"));
         }
         exact_count(state, key(id, original), count.checked_add(1).ok_or_else(capacity)?)?;
-        exact_count(state, NativeRowKey::AssignmentProverFunding { assignment: id, prover: original }, count)
+        exact_count(state, NativeRowKey::AssignmentProverFunding { assignment: id, prover: original }, count)?;
+        Ok(current)
     }
 }
 

@@ -21,8 +21,15 @@ fn missing() -> PalwStateV2Error {
 
 #[derive(Clone, Copy)]
 pub(super) enum Journal<'a> {
-    Used { archive: &'a NativeCommittedAssignedCaseV2, bind_index: usize },
-    Unused { carrier: &'a NativeAcceptedCaseCarriageV2, controls: &'a [NativeCommittedAssignmentRecordV2], close_index: usize },
+    Used {
+        archive: &'a NativeCommittedAssignedCaseV2,
+        bind_index: usize,
+    },
+    Unused {
+        carrier: &'a NativeAcceptedCaseCarriageV2,
+        controls: &'a [NativeCommittedAssignmentRecordV2],
+        legacy_close: Option<usize>,
+    },
 }
 
 impl<'a> Journal<'a> {
@@ -139,8 +146,9 @@ impl<'a> History<'a, ()> {
         Ok(Self { prefix, open, journal: Journal::Used { archive, bind_index: at }, phase: () })
     }
 
-    /// Derive the first unused return from the original control, even
-    /// when the current head is the subsequent partial settlement.
+    /// Bind the archive to the actual selected head. Only the original
+    /// r1 path can infer a close from the length of the payment suffix.
+    /// The full inventory obtains its decision from the ordered projection.
     pub(in crate::palw_state_v2) fn unused(
         prefix: &'a PalwChainStateV2,
         rooted: &PositiveAssignmentRowsV2,
@@ -150,13 +158,9 @@ impl<'a> History<'a, ()> {
     ) -> Result<Self, PalwStateV2Error> {
         let row = &rooted.assignment;
         let head = rooted.journal;
-        let last = rooted.funding.last_settlement;
-        let n = close_index(row.status, controls.len(), last)?;
-        let terminal = controls[n].carriage();
-        if !matches!(
-            (row.status, terminal.transaction().payload.get(7)),
-            (Status::Cancelled, Some(10)) | (Status::ExpiredUnconsumed, Some(11))
-        ) || rooted.use_row.is_some()
+        if !matches!(row.status, Status::Cancelled | Status::ExpiredUnconsumed)
+            || controls.is_empty()
+            || rooted.use_row.is_some()
             || row.id() != open.assignment
             || head.assignment != open.assignment
             || row.origin != open.origin
@@ -165,16 +169,31 @@ impl<'a> History<'a, ()> {
             || head.next_ordinal > u64::from(open.assignment_policy.max_history_frames)
             || head.next_ordinal.checked_sub(1) != u64::try_from(controls.len()).ok()
             || controls.last().is_none_or(|c| c.carriage().origin() != head.origin)
-            || last.is_some_and(|paid| paid.origin != head.origin || !precedes(controls[n].carriage().origin(), paid.origin))
         {
             return Err(refused("unused history differs from selected Open, close or payment"));
         }
-        Ok(Self { prefix, open, journal: Journal::Unused { carrier, controls, close_index: n }, phase: () })
+        let legacy_close = if (open.version, open.revision) == (2, 1) {
+            let last = rooted.funding.last_settlement;
+            let n = close_index(row.status, controls.len(), last)?;
+            let terminal = controls[n].carriage();
+            if !matches!(
+                (row.status, terminal.transaction().payload.get(7)),
+                (Status::Cancelled, Some(10)) | (Status::ExpiredUnconsumed, Some(11))
+            ) || last.is_some_and(|paid| paid.origin != head.origin || !precedes(terminal.origin(), paid.origin))
+            {
+                return Err(refused("r1 close differs from the original first-return suffix"));
+            }
+            Some(n)
+        } else {
+            open.check_row(row).map_err(refused)?;
+            None
+        };
+        Ok(Self { prefix, open, journal: Journal::Unused { carrier, controls, legacy_close }, phase: () })
     }
 
     pub(in crate::palw_state_v2) fn first_return(&self) -> Result<&'a [NativeCommittedAssignmentRecordV2], PalwStateV2Error> {
-        let Journal::Unused { controls, close_index, .. } = self.journal else {
-            return Err(refused("Case cannot return unused capital"));
+        let Journal::Unused { controls, legacy_close: Some(close_index), .. } = self.journal else {
+            return Err(refused("first unused return requires its original r1 close"));
         };
         if close_index.checked_add(1) != Some(controls.len()) {
             return Err(refused("first unused return requires the terminal control, not a prior payment"));

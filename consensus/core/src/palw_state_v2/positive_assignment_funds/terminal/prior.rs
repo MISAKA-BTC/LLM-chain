@@ -247,7 +247,7 @@ impl Closed<'_> {
         let mut worker = 0u64;
         let mut partials = poster::Paid::default();
         let mut ordinals = batch::Ordinals::default();
-        if rooted.use_row.is_some() != service_end.is_some() {
+        if rooted.use_row.is_some() != service_end.is_some() || rooted.use_row.is_none() != spends.unused_close.is_some() {
             return None;
         }
         let prefix = settlement_prefix(id);
@@ -336,7 +336,16 @@ impl Closed<'_> {
                     worker = worker.checked_add(s.amount)?;
                 }
                 L::CapitalReturn | L::Refund | L::Burn => {
-                    if s.funding != F::Poster {
+                    if s.funding != F::Poster
+                        || (s.leg == L::Refund
+                            && rooted.use_row.is_none()
+                            && !crate::palw_positive_assignment_funds_v2::unused_return_matches_v2(
+                                a.status,
+                                a.bundle.terms.result_before_daa,
+                                spends.unused_close.as_ref()?,
+                                &s,
+                            ))
+                    {
                         return None;
                     }
                 }

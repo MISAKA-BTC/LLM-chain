@@ -48,6 +48,7 @@ pub struct CheckedUnconsumedAssignmentCloseV2 {
 }
 
 mod close;
+pub(super) use close::reopen_control;
 pub use close::{UnusedAssignmentRefundQuoteV2, unused_assignment_refund_quote_v2};
 pub(super) mod inventory;
 pub(super) mod prover_history;
@@ -1315,14 +1316,16 @@ impl TransitionBuilder<'_> {
         )?;
         if incoming.is_some() {
             order_join_origins(&mut origins)?;
-            PositiveRowsV2::new(&self.state)
+            if PositiveRowsV2::new(&self.state)
                 .check_assignment_projection_v2(
                     &selected,
                     policy,
                     rules.original_history_storage_limit_v2().ok_or_else(missing_assignment_history)?,
                     origins.into_iter().map(Some),
                 )
-                .map_err(refusal)?;
+                .map_err(refusal)?.is_some() {
+                return Err(refusal("a prover cannot join a closed Assignment"));
+            }
         }
         if roles >= policy.max_role_candidates || joins >= policy.max_prover_joins {
             return Err(refusal("original Assignment role or join cap exhausted"));

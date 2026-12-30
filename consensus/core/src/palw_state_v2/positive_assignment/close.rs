@@ -11,6 +11,38 @@ use crate::{
 };
 use misaka_palw_positive_contract::assignment::journal::AssignmentJournalRecordViewV2;
 
+/// Reopen a primary operation at its actual pre-event root. The journal
+/// payload includes the populated input commitment, not just the signed
+/// transaction body. Both the legacy and full close use this comparison.
+pub(in crate::palw_state_v2) fn reopen_control(
+    record: &NativeCommittedAssignmentRecordV2,
+    id: AssignmentId,
+    ordinal: u64,
+    max: u64,
+) -> Result<(AssignmentJournalRecordViewV2<'_>, &[u8]), PalwStateV2Error> {
+    use misaka_palw_positive_contract::assignment::journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2;
+    let extent = max.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64).ok_or_else(missing_assignment_history)?;
+    let view = AssignmentJournalRecordViewV2::decode(record.raw(), extent).map_err(refusal)?;
+    let frame = view.frame();
+    let (boundary, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(&view, max).map_err(refusal)?;
+    let c = record.carriage();
+    let prefix = c.prefix_state().map_err(|_| missing_assignment_history())?;
+    let tx = c.transaction();
+    if frame.header.ordinal != ordinal
+        || boundary.origin != c.origin()
+        || boundary.origin.event_ordinal != 0
+        || boundary.assignment != id
+        || boundary.pre_event_root.0 != prefix.state_root().as_bytes()
+        || boundary.selected_parent.0 != c.selected_parent().as_bytes()
+        || tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+        || tx.payload.strip_prefix(&[1, 0, 176]) != Some(body)
+    {
+        return Err(refusal("Assignment control differs from the original carrier"));
+    }
+    boundary.check_populated_data(tx, c.entries(), c.fee()).map_err(refusal)?;
+    Ok((view, body))
+}
+
 /// Rebuild the join against the prefix immediately before F. A matching
 /// present-day key, changed R, or equal balance on another output is not
 /// evidence of the original consent. This read cannot create a role or
@@ -468,6 +500,26 @@ pub fn unused_assignment_refund_quote_v2(
     })
 }
 
+// The close changes only the status and journal. Later physical debits
+// must preserve the source but may legitimately advance the current coin.
+fn close_edge(
+    current: &crate::palw_positive_rows_v2::assignment::PositiveAssignmentRowsV2,
+    before: &crate::palw_positive_rows_v2::assignment::PositiveAssignmentRowsV2,
+    after: &crate::palw_positive_rows_v2::assignment::PositiveAssignmentRowsV2,
+    previous: AcceptedOrigin,
+    frame: AssignmentJournalFrameRow,
+) -> bool {
+    let a = &current.assignment;
+    before.use_row.is_none()
+        && after.use_row.is_none()
+        && before.journal.origin == previous
+        && before.assignment == (AssignmentRow { status: AssignmentStatusV2::Open, last_event: previous, ..a.clone() })
+        && after.assignment == (AssignmentRow { last_event: frame.header.origin, ..a.clone() })
+        && before.funding == after.funding
+        && inventory::same_poster_source_v2(&before.funding, &current.funding)
+        && frame.append_to(Some(&before.journal), current.journal.retention_until_daa).ok() == Some(after.journal)
+}
+
 impl NativeAssignmentRulesV2 {
     /// VP supplies only previously accepted controls in physical journal
     /// order. Recheck every prefix and the literal closing operation before
@@ -503,13 +555,15 @@ impl NativeAssignmentRulesV2 {
         // One frame per prior op13, followed by the accepted Cancel or
         // Expire. Compare the complete journal with the independent carrier
         // positions before using the resulting role/account snapshot.
-        rows.check_assignment_projection_v2(
-            &rooted,
-            policy,
-            material.native_assignment_journal_storage_limit_v2(),
-            records.iter().take(joins as usize).map(|r| Some(r.carriage().origin())),
-        )
-        .map_err(refusal)?;
+        let decision = rows
+            .check_assignment_projection_v2(
+                &rooted,
+                policy,
+                material.native_assignment_journal_storage_limit_v2(),
+                records.iter().take(joins as usize).map(|r| Some(r.carriage().origin())),
+            )
+            .map_err(refusal)?
+            .ok_or_else(missing_assignment_history)?;
         let mut previous = a.origin;
         let mut incumbent = prover_history::role_at(&rows, id, terms.prover)?;
         let mut tip = None;
@@ -520,31 +574,21 @@ impl NativeAssignmentRulesV2 {
             let mut expected = a.clone();
             expected.status = AssignmentStatusV2::Open;
             expected.last_event = previous;
-            let view = AssignmentJournalRecordViewV2::decode(record.raw(), record.raw().len() as u64).map_err(refusal)?;
-            let frame = view.frame();
-            let (boundary, body) =
-                AssignmentControlBoundaryV2::native_body_from_record_data_v2(&view, policy.max_frame_bytes).map_err(refusal)?;
             let tx = c.transaction();
             let ordinal = index as u64 + 1;
+            let (view, body) = reopen_control(record, id, ordinal, policy.max_frame_bytes)?;
+            let frame = view.frame();
             if before.assignment != expected
                 || &before.funding != f
                 || before.use_row.is_some()
                 || before.journal.next_ordinal != ordinal
                 || before.journal.origin != previous
                 || tip.is_some_and(|t| t != before.journal)
-                || frame.header.ordinal != ordinal
-                || boundary.origin != c.origin()
-                || boundary.assignment != id
-                || boundary.pre_event_root.0 != prefix.state_root().as_bytes()
-                || boundary.selected_parent.0 != c.selected_parent().as_bytes()
-                || tx.payload.get(..3) != Some(&[1, 0, 176])
-                || tx.payload.get(3..) != Some(body)
                 || rows.read(NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal }).map_err(refusal)?.map(|v| v.body)
                     != Some(NativeRowBody::AssignmentJournalFrame(frame))
             {
                 return Err(refusal("unconsumed control does not extend its accepted prefix"));
             }
-            boundary.check_populated_data(tx, c.entries(), c.fee()).map_err(refusal)?;
             tip = Some(frame.append_to(Some(&before.journal), rooted.journal.retention_until_daa).map_err(refusal)?);
             previous = c.origin();
             let summary = scan_assignment_body_v2(body, limits).map_err(refusal)?;
@@ -587,7 +631,10 @@ impl NativeAssignmentRulesV2 {
                 continue;
             }
             let now = previous.accepted_daa;
-            if tip != Some(rooted.journal) || close_status(frame.header.kind, now, a.bundle.terms.result_before_daa)? != a.status {
+            if decision != frame
+                || tip != Some(rooted.journal)
+                || close_status(frame.header.kind, now, a.bundle.terms.result_before_daa)? != a.status
+            {
                 return Err(refusal("close is not the accepted terminal Assignment control"));
             }
             authenticate_close(prefix, a, f, Some(&material.native_preimages.cancellation), &op, now)?;
@@ -606,6 +653,78 @@ impl NativeAssignmentRulesV2 {
             });
         }
         Ok(self)
+    }
+
+    /// A signed extended Open may carry earned payments on either side of
+    /// the decision. Never issue a legacy first-return capability here.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::palw_state_v2) fn verify_unused_terminal_v2(
+        &self,
+        state: &PalwChainStateV2,
+        current: &crate::palw_positive_rows_v2::assignment::PositiveAssignmentRowsV2,
+        material: &AssignmentAdmissionMaterialV2,
+        records: &[NativeCommittedAssignmentRecordV2],
+        decision: &AssignmentJournalFrameRow,
+        available: u64,
+        remaining: &mut u64,
+    ) -> Result<(), PalwStateV2Error> {
+        let a = &current.assignment;
+        let id = a.id();
+        let policy = &material.assignment_policy;
+        let ordinal = decision.header.ordinal;
+        let now = decision.header.origin.accepted_daa;
+        if (material.version, material.revision) == (2, 1)
+            || self.original_material() != Some(a.admission_material)
+            || current.use_row.is_some()
+            || current.journal.next_ordinal.checked_sub(1) != u64::try_from(records.len()).ok()
+            || current.journal.next_ordinal > u64::from(policy.max_history_frames)
+            || decision.header.assignment != id
+            || close_status(decision.header.kind, now, a.bundle.terms.result_before_daa)? != a.status
+        {
+            return Err(refusal("unused terminal decision differs from its original contract"));
+        }
+        let index = ordinal.checked_sub(1).and_then(|n| usize::try_from(n).ok()).ok_or_else(missing_assignment_history)?;
+        let record = records.get(index).ok_or_else(missing_assignment_history)?;
+        let work = &material.native_preimages.source_policy.work;
+        let signatures = if decision.header.kind == AssignmentJournalEventKindV2::Cancel { 2 } else { 0 };
+        let cost = work.court_operation_work(signatures, 13, 0, 0).map_err(refusal)?;
+        let wire = work.court_body_work(record.raw().len() as u64).map_err(refusal)?;
+        *remaining = remaining.checked_sub(cost).and_then(|n| n.checked_sub(wire)).ok_or_else(missing_assignment_history)?;
+        let (view, body) = reopen_control(record, id, ordinal, policy.max_frame_bytes)?;
+        let frame = view.frame();
+        if frame != *decision {
+            return Err(refusal("unused decision differs from selected physical frame"));
+        }
+        let incumbent = self.replay_prover_tenures_v2(state, a, material, records, None, available, remaining)?;
+        let prefix = record.carriage().prefix_state().map_err(|_| missing_assignment_history())?;
+        let post = match records.get(index + 1) {
+            Some(r) => r.carriage().prefix_state().map_err(|_| missing_assignment_history())?,
+            None => state,
+        };
+        let rows = PositiveRowsV2::new(prefix);
+        let next = PositiveRowsV2::new(post);
+        let before = rows.assignment(id).map_err(refusal)?;
+        let after = next.assignment(id).map_err(refusal)?;
+        let previous = index.checked_sub(1).map_or(a.origin, |i| records[i].carriage().origin());
+        let key = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal };
+        if rows.read(key).map_err(refusal)?.is_some()
+            || next.read(key).map_err(refusal)?.map(|r| r.body) != Some(NativeRowBody::AssignmentJournalFrame(frame))
+            || !close_edge(current, &before, &after, previous, frame)
+        {
+            return Err(refusal("unused close changes the accepted source or another control"));
+        }
+        prover_history::check_incumbent(&incumbent, &rows, decision.header.origin, false)?;
+        let limits = self.body_limits().map_err(refusal)?;
+        let scan = scan_assignment_body_v2(body, limits).map_err(refusal)?;
+        if scan.heap > available {
+            return Err(missing_assignment_history());
+        }
+        let lease = reserve_native_pending_requests_v1(scan.heap)
+            .map_err(PalwStateV2Error::NativeResource)?
+            .ok_or_else(missing_assignment_history)?;
+        let op = decode_assignment_body_v2(body, limits).map_err(refusal)?.operation;
+        lease.materialized_v1();
+        authenticate_close(prefix, a, &before.funding, Some(&material.native_preimages.cancellation), &op, now)
     }
 
     /// Re-open an unused Assignment for the all-account comparison. A
@@ -633,20 +752,13 @@ impl NativeAssignmentRulesV2 {
         let mut expected = former.assignment.clone();
         expected.last_event = last.origin;
         let tx = carrier.transaction();
-        let view = AssignmentJournalRecordViewV2::decode(spend.raw(), spend.raw().len() as u64).map_err(refusal)?;
+        let (view, _) = reopen_control(spend, id, former.journal.next_ordinal, material.assignment_policy.max_frame_bytes)?;
         let frame = view.frame();
-        let (boundary, raw) =
-            AssignmentControlBoundaryV2::native_body_from_record_data_v2(&view, material.assignment_policy.max_frame_bytes)
-                .map_err(refusal)?;
         if current.assignment != expected
             || current.use_row.is_some()
             || frame.header.kind != AssignmentJournalEventKindV2::Settlement
             || frame.payload != last
             || carrier.origin() != last.origin
-            || boundary.assignment != id
-            || boundary.selected_parent.0 != carrier.selected_parent().as_bytes()
-            || boundary.pre_event_root.0 != prefix.state_root().as_bytes()
-            || tx.payload.get(3..) != Some(raw)
             || frame.append_to(Some(&former.journal), former.journal.retention_until_daa).map_err(refusal)? != current.journal
             || rows
                 .read(NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal: frame.header.ordinal })
@@ -656,7 +768,6 @@ impl NativeAssignmentRulesV2 {
         {
             return Err(refusal("unused return differs from the selected pre-payment history"));
         }
-        boundary.check_populated_data(tx, carrier.entries(), carrier.fee()).map_err(refusal)?;
         let n = carrier.entries().len();
         let bytes =
             n.checked_mul(std::mem::size_of::<u64>()).and_then(|n| u64::try_from(n).ok()).ok_or_else(missing_assignment_history)?;
@@ -756,6 +867,50 @@ mod tests {
         assert_eq!(assignment_checker_room_v2(512, 511).unwrap(), 1);
         assert!(assignment_checker_room_v2(512, 512).is_err());
         assert!(assignment_checker_room_v2(512, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn unused_close_does_not_move_capital_or_replace_the_original_source() {
+        use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
+        use crate::palw_positive_rows_v2::assignment::PositiveAssignmentRowsV2 as Image;
+        use misaka_palw_positive_contract::{assignment::journal::AssignmentJournalHeaderV2, rows::AcceptedMaterial};
+        let (a, funding, _, _) = journal_fixture();
+        let previous = a.origin;
+        let at = AcceptedOrigin { accepted_tx_ordinal: previous.accepted_tx_ordinal + 1, ..previous };
+        let head = AssignmentJournalHeadRow {
+            assignment: a.id(),
+            origin: previous,
+            next_ordinal: 1,
+            last_frame: Digest([7; 64]),
+            retention_until_daa: a.bundle.terms.reserve_until_daa,
+        };
+        let payload = AcceptedMaterial { origin: at, digest: Digest([8; 64]) };
+        let frame = AssignmentJournalFrameRow {
+            header: AssignmentJournalHeaderV2 {
+                version: 2,
+                revision: 1,
+                assignment: a.id(),
+                ordinal: 1,
+                previous: head.last_frame,
+                kind: AssignmentJournalEventKindV2::Cancel,
+                origin: at,
+                payload_digest: payload.digest,
+                payload_bytes: 10,
+            },
+            payload,
+        };
+        let next = frame.append_to(Some(&head), head.retention_until_daa).unwrap();
+        let before = Image { assignment: a.clone(), funding: funding.clone(), journal: head, use_row: None };
+        let closed = AssignmentRow { status: AssignmentStatusV2::Cancelled, last_event: at, ..a };
+        let mut after = Image { assignment: closed.clone(), funding: funding.clone(), journal: next, use_row: None };
+        let mut current = Image { assignment: closed, funding, journal: next, use_row: None };
+        assert!(close_edge(&current, &before, &after, previous, frame));
+        assert!(!close_edge(&current, &before, &after, at, frame));
+        after.funding.current_outpoint = None;
+        assert!(!close_edge(&current, &before, &after, previous, frame));
+        after.funding = before.funding.clone();
+        current.funding.original_outpoint.index += 1;
+        assert!(!close_edge(&current, &before, &after, previous, frame));
     }
 
     #[test]

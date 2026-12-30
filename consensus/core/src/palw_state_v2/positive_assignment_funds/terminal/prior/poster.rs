@@ -55,6 +55,21 @@ impl Paid {
         let mut active = None;
         self.visit(|group| {
             let event = spends.reopen(group)?;
+            if let Some(close) = spends.unused_close.as_ref() {
+                if group.first()?.leg == Leg::Refund
+                    && (event.a.assignment.status != rooted.assignment.status
+                        || event.a.use_row.is_some()
+                        || event.a.journal.next_ordinal <= close.header.ordinal
+                        || event
+                            .prior
+                            .read(NativeRowKey::AssignmentJournalFrame { assignment: f.assignment, ordinal: close.header.ordinal })
+                            .ok()??
+                            .body
+                            != NativeRowBody::AssignmentJournalFrame(*close))
+                {
+                    return None;
+                }
+            }
             let before = &event.carrier.prefix_state().ok()?.kernel_route_state_v1()?.aux;
             spends::retained_rotation(active, before, event.after_aux, aux, cursor.current, Purpose::PosterA)?;
             let old = &event.a.funding;
