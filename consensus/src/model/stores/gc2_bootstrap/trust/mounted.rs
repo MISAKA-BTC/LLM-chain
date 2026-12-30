@@ -223,18 +223,26 @@ impl Inbox {
             // A mount is never an authority on the local observation.
             // Before reading its claimed branch from the selected history,
             // require a byte-exact opening of the original local intent.
-            let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
-            let (activation, bounds) = registration::notice_frame_contract(profile).ok_or(io::ErrorKind::Unsupported)?;
-            if activation.checkpoint != guard.release.digest {
-                return Err(invalid("mounted original has another active checkpoint"));
-            }
-            let maximum = bounds.maximum(activation.max_notice_bytes)?;
-            let frame = profile.manifest().certification.max_certificate_bytes;
+            let approval = approved.zip(approved_bytes);
+            let (maximum, frame) = source.read_limits(
+                guard,
+                id,
+                approval,
+                |branch| original::limits(guard, params, native, branch),
+                || {
+                    let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
+                    let (activation, bounds) = registration::notice_frame_contract(profile).ok_or(io::ErrorKind::Unsupported)?;
+                    if activation.checkpoint != guard.release.digest {
+                        return Err(invalid("mounted original has another active checkpoint"));
+                    }
+                    Ok((bounds.maximum(activation.max_notice_bytes)?, profile.manifest().certification.max_certificate_bytes))
+                },
+            )?;
             return source.reacquire(
                 guard,
                 id,
                 (maximum, frame),
-                approved.zip(approved_bytes),
+                approval,
                 |local| reader.notice_reference(guard.manifest.block, local),
                 |branch, position, paid, data| {
                     if original::limits(guard, params, native, branch)? != (maximum, frame) {

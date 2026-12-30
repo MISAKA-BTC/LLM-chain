@@ -60,6 +60,35 @@ impl Interrupted {
         Ok(Some(Self { partial: Some(file), local_branch }))
     }
 
+    // A network frame filter may be ambiguous across release versions.
+    // Once we know the old observation, only its own DAA may select the
+    // original size and frame contract. Never use an unpinned remote
+    // branch to trigger a historical read.
+    pub(super) fn read_limits(
+        &self,
+        guard: &Guard,
+        id: Hash64,
+        approval: Option<(&str, u64)>,
+        historical: impl FnOnce(Hash64) -> io::Result<(u32, u32)>,
+        frame: impl FnOnce() -> io::Result<(u32, u32)>,
+    ) -> io::Result<(u32, u32)> {
+        if let Some(branch) = self.local_branch {
+            return historical(branch);
+        }
+        // Keep the existing one-pass path when there is a single filter.
+        // Never bypass an explicit checkpoint mismatch or invalid bounds.
+        let pin = match (frame(), approval) {
+            (Err(e), Some(pin)) if e.kind() == io::ErrorKind::Unsupported => pin,
+            (result, _) => return result,
+        };
+        let inbox = guard.inbox.as_ref().ok_or_else(|| unavailable("missing independent notice original"))?;
+        inbox.check_mount()?;
+        let path = inbox.root.join(format!("notice-{id}"));
+        let branch = guard.pinned_notice_branch(id, &path, pin)?;
+        inbox.check_mount()?;
+        historical(branch)
+    }
+
     pub(super) fn reacquire(
         self,
         guard: &Guard,
@@ -324,6 +353,76 @@ mod tests {
                 assert!(g.is_held() && g.permit().is_err());
             }
         }
+    }
+
+    #[test]
+    fn interrupted_notice_selects_historical_limits_only_for_a_local_or_doubly_pinned_branch() {
+        let h = Hash64::from_u64_word;
+        let (id, branch, paid) = (h(60), h(61), h(62));
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let root = dir.path().canonicalize().unwrap();
+        let evidence = root.join("local");
+        let archive = root.join("archive");
+        fs::create_dir(&evidence).unwrap();
+        fs::create_dir(&archive).unwrap();
+        let mut guard = local(&evidence);
+        guard.inbox = Some(Inbox::open(&archive, &evidence).unwrap());
+        guard.seal(true).unwrap();
+        guard.publish_companion().unwrap();
+        guard.mark_stopped().unwrap();
+        let name = format!("notice-{id}");
+        let intent = evidence.join(format!("pending-v1-{name}"));
+        let stage = evidence.join(format!("staging-v1-{name}"));
+        let remote = archive.join(&name);
+        let read = || Interrupted::before_header(&stage, guard.manifest, id).unwrap().unwrap();
+        let absent = || Err(io::ErrorKind::Unsupported.into());
+        let history = |at| {
+            assert_eq!(at, branch);
+            Ok((20000, 400))
+        };
+        fs::write(&stage, borsh::to_vec(&(guard.manifest, id, branch)).unwrap()).unwrap();
+        assert_eq!(read().read_limits(&guard, id, None, history, || panic!()).unwrap(), (20000, 400));
+        assert!(read().read_limits(&guard, id, None, |_| Err(unavailable("stale branch")), || panic!()).is_err());
+        fs::remove_file(&stage).unwrap();
+        let body = [PREFIX.as_slice(), &[9; 16384]].concat();
+        let bytes =
+            borsh::to_vec(&(guard.manifest, id, branch, None::<Location>, guard.manifest.roots.liabilities, paid, body.as_slice()))
+                .unwrap();
+        let hash = sha256_reader(bytes.as_slice()).unwrap();
+        let approval = Some((hash.as_str(), bytes.len() as u64));
+        fs::write(&remote, &bytes).unwrap();
+        let pin = Sha256::new().chain_update(name.as_bytes()).chain_update([0]).chain_update(&bytes).finalize();
+        assert!(read().read_limits(&guard, id, approval, |_| panic!(), absent).is_err());
+        fs::write(&intent, [1; 32]).unwrap();
+        assert!(read().read_limits(&guard, id, approval, |_| panic!(), absent).is_err());
+        fs::write(&intent, &pin).unwrap();
+        assert!(read().read_limits(&guard, id, None, |_| panic!(), absent).is_err());
+        assert!(read().read_limits(&guard, id, approval, |_| panic!(), || Err(invalid("checkpoint differs"))).is_err());
+        assert_eq!(read().read_limits(&guard, id, approval, |_| panic!(), || Ok((3, 4))).unwrap(), (3, 4));
+        assert!(read().read_limits(&guard, id, Some(("wrong", bytes.len() as u64)), |_| panic!(), absent).is_err());
+        let mut changed = bytes.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        fs::write(&remote, &changed).unwrap();
+        assert!(read().read_limits(&guard, id, approval, |_| panic!(), absent).is_err());
+        fs::write(&remote, &bytes).unwrap();
+        let limits = read().read_limits(&guard, id, approval, history, absent).unwrap();
+        assert_eq!(limits, (20000, 400));
+        assert!(!stage.exists() && !evidence.join(&name).exists() && intent.exists());
+        read()
+            .reacquire(
+                &guard,
+                id,
+                limits,
+                approval,
+                |_| panic!(),
+                |at, location, reference, content| {
+                    assert_eq!((at, location, reference, content), (branch, None, paid, body.as_slice()));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(fs::read(evidence.join(name)).unwrap(), bytes);
+        assert!(!intent.exists() && guard.is_held() && guard.permit().is_err());
     }
 
     #[test]

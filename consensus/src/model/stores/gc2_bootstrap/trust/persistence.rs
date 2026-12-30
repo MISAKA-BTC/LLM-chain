@@ -139,14 +139,16 @@ fn compare(mut file: &File, pieces: &[&[u8]], resume: bool) -> io::Result<()> {
 }
 
 impl Pending {
+    fn intent_hash(reason: &str) -> Sha256 {
+        Sha256::new().chain_update(reason.as_bytes()).chain_update([0])
+    }
+
     fn new(dir: &Path, reason: &str, pieces: &[&[u8]]) -> io::Result<Self> {
         // Caller supplies only fixed local labels or normalized notice IDs.
         if reason.is_empty() || incomplete(reason) || !reason.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
             return Err(invalid("invalid safety incident name"));
         }
-        let mut hash = Sha256::new();
-        hash.update(reason.as_bytes());
-        hash.update([0]);
+        let mut hash = Self::intent_hash(reason);
         for piece in pieces {
             hash.update(piece);
         }
@@ -391,6 +393,61 @@ impl Guard {
         compare(&original, &[&raw], false)?;
         self.check_stopped_owner()?;
         pending.finish(self, &intent, &original)
+    }
+
+    // Without a complete local branch, the cold reader can identify
+    // the original observation only from the exact approved envelope
+    // opening the prior owner's durable intent. Stream the same bytes
+    // into both digests before trusting a branch or allocating the body.
+    pub(super) fn pinned_notice_branch(
+        &self,
+        id: super::Hash64,
+        source: &Path,
+        (digest, length): (&str, u64),
+    ) -> io::Result<super::Hash64> {
+        self.check_stopped_owner()?;
+        let name = format!("notice-{id}");
+        let intent_path = self.evidence.join(format!("{INTENT}{name}"));
+        if !regular(&intent_path)? || !regular(source)? {
+            return Err(unavailable("missing retained notice intent or approved envelope"));
+        }
+        let intent = File::open(&intent_path)?;
+        intent.try_lock_shared().map_err(io::Error::from)?;
+        private(&intent, &intent_path)?;
+        let file = File::open(source)?;
+        mounted::same(&file, source)?;
+        let max_header = borsh::object_length(&self.manifest)? as u64 + 4 * 64 + 73 + 4;
+        if length == 0 || length > max_header + u64::from(u32::MAX) || file.metadata()?.len() != length {
+            return Err(invalid("mounted notice differs from its approved length"));
+        }
+        let mut input = (&file).take(length + 1);
+        let mut head = vec![0; length.min(max_header) as usize];
+        input.read_exact(&mut head)?;
+        let mut data = head.as_slice().chain(&mut input);
+        let mut raw = Sha256::new();
+        let mut saved = Pending::intent_hash(&name);
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = data.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            raw.update(&buf[..n]);
+            saved.update(&buf[..n]);
+        }
+        if input.limit() != 1 || file.metadata()?.len() != length || faster_hex::hex_string(&raw.finalize()) != digest {
+            return Err(invalid("mounted notice differs from the independently pinned original"));
+        }
+        compare(&intent, &[&saved.finalize()], false)?;
+        private(&intent, &intent_path)?;
+        mounted::same(&file, source)?;
+        self.check_stopped_owner()?;
+        let mut header = head.as_slice();
+        let (size, _, branch, _) = mounted::prefix(&mut header, self.manifest, id, u32::MAX)?;
+        if (head.len() - header.len()) as u64 + u64::from(size) != length {
+            return Err(invalid("approved notice has an incomplete envelope"));
+        }
+        Ok(branch)
     }
 
     // The mounted copy supplies only candidate bytes. The original intent
