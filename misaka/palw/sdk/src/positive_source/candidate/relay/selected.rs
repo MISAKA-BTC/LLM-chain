@@ -1,7 +1,9 @@
 //! Reopen selected C coins using the observed acceptance positions. The
 //! caller still owns the external fee coin, permission and submission.
 use super::*;
+mod fee;
 use crate::positive_source::selected_relay_inputs;
+use fee::FeeSource;
 use kaspa_consensus_core::{
     mass::transaction_estimated_serialized_size,
     palw_native_resource_v1::NativeHeapV1,
@@ -138,7 +140,7 @@ impl PaymentCandidate {
         window: CaseRelayWindow,
         external_fee: (TransactionOutpoint, &UtxoEntry, u64),
     ) -> io::Result<CaseRelayPlan> {
-        self.selected_relay(client, params, report, Request::Prepare(window), external_fee).await
+        self.selected_relay(client, params, report, Request::Prepare(window), FeeSource::Pinned(external_fee)).await
     }
 
     /// On restart derive the pending lookup from the original fee input
@@ -150,7 +152,7 @@ impl PaymentCandidate {
         report: &Observation,
         external_fee: (TransactionOutpoint, &UtxoEntry, u64),
     ) -> io::Result<CaseRelayPlan> {
-        self.selected_relay(client, params, report, Request::Reopen(None), external_fee).await
+        self.selected_relay(client, params, report, Request::Reopen(None), FeeSource::Pinned(external_fee)).await
     }
 
     async fn selected_relay(
@@ -159,7 +161,7 @@ impl PaymentCandidate {
         params: &Params,
         report: &Observation,
         request: Request,
-        external_fee: (TransactionOutpoint, &UtxoEntry, u64),
+        fee: FeeSource<'_>,
     ) -> io::Result<CaseRelayPlan> {
         let s = report.status.as_ref().map_err(|_| held())?;
         let basis = s.basis.ok_or_else(held)?;
@@ -172,9 +174,7 @@ impl PaymentCandidate {
             || self.amount.checked_add(self.continuation) != Some(self.input_amount)
             || self.amount == 0
             || self.continuation == 0
-            || external_fee.0 == self.debit
-            || external_fee.2 == 0
-            || external_fee.2 > external_fee.1.amount
+            || !fee.possible(self, s.original)
         {
             return Err(held());
         }
@@ -289,13 +289,15 @@ impl PaymentCandidate {
             deposit: &deposit,
             prior_spends: &prior_spends,
         };
-        match request {
+        let current = prior_spends.last().unwrap_or(&deposit);
+        let coin = fee.resolve(client, params, report, self, current).await?;
+        let external_fee = (coin.point, &coin.entry, coin.fee);
+        let plan = match request {
             Request::Prepare(window) => self.prepare_case_relay(client, params, report, &archive, window, external_fee).await,
             Request::Reopen(_) => {
                 let pending = if let Some(pending) = input.pending {
                     pending
                 } else {
-                    let current = prior_spends.last().unwrap_or(&deposit);
                     let spend = self.unsigned(current, external_fee.0, external_fee.1, external_fee.2)?;
                     let outpoint = TransactionOutpoint::new(spend.id(), 1);
                     let selected = selected_relay_inputs(client, report, Some(outpoint)).await?;
@@ -316,7 +318,9 @@ impl PaymentCandidate {
                 };
                 self.reopen_case_relay(client, params, report, &archive, (&pending.0, &pending.1, pending.2), external_fee).await
             }
-        }
+        }?;
+        coin.confirm(client, report, &plan.spend).await?;
+        Ok(plan)
     }
 }
 
@@ -333,7 +337,13 @@ impl CaseRelayPlan {
         let point = TransactionOutpoint::new(self.spend.id(), 1);
         let refreshed = self
             .candidate
-            .selected_relay(client, params, report, Request::Reopen(Some(point)), (external, &self.fee_entry, self.external_fee))
+            .selected_relay(
+                client,
+                params,
+                report,
+                Request::Reopen(Some(point)),
+                FeeSource::Pinned((external, &self.fee_entry, self.external_fee)),
+            )
             .await?;
         if refreshed.terms != self.terms
             || refreshed.key != self.key
