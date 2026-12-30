@@ -78,6 +78,33 @@ pub(in crate::positive_source::candidate::relay) fn observed(
     Ok(fees)
 }
 
+// Reopen only the pair live at the debit. A subsequently collected
+// registration need not exist in the current projection.
+fn predecessor(
+    params: &Params,
+    before: &PalwStateCarriageVerifiedV1,
+    funds: &FundingRow,
+    next: &FundingRelayTermsV2,
+    amount: u64,
+) -> io::Result<()> {
+    let rows = PositiveRowsV2::new(&before.state);
+    let read = |key| rows.read(key).map_err(|_| held())?.map(|row| row.body).ok_or_else(held);
+    let funding = funds.current_outpoint.ok_or_else(held)?;
+    let purpose = RelayFundingPurposeV2::CaseC;
+    let NativeRowBody::FundingRelayAuthorization(auth) = read(NativeRowKey::FundingRelayAuthorization { funding, purpose })? else {
+        return Err(held());
+    };
+    let NativeRowBody::FundingRelayCustody(custody) = read(NativeRowKey::FundingRelayCustody { funding, purpose })? else {
+        return Err(held());
+    };
+    let created = funds.last_settlement.map_or(funds.funding_origin, |m| m.origin);
+    if !auth.origin.in_earlier_block_than(created) {
+        return Err(held());
+    }
+    check_predecessor_package_v2(next, &auth, &custody, &funds.payer_key, created, amount).map_err(|_| held())?;
+    poster::selected_pair(params, &auth, &custody, &funds.payer_key, before.parent_daa)
+}
+
 // The registration must be in an earlier accepting block. Its pending
 // pair survives in the state committed by the op12 header, even when the
 // continuation has since moved and today's projection has another pair.
@@ -129,6 +156,7 @@ fn pending(
     }
     check_registered_at(at.accepted_daa, settlement.accepted_daa, t.register_before_daa, t.funding_admission_before_daa)?;
     check_case_relay_continuation_account_v2(&t, &a.assignment, &current, at).map_err(|_| held())?;
+    predecessor(params, before, &current, &t, locked.amount)?;
     poster::selected_pair(params, &auth, &custody, payer, before.parent_daa)?;
     let receipt = posted::original(&before.state, report, delivery, &a.assignment)?;
     Ok(Box::new(Prior { auth, custody, funds: current, receipt }))

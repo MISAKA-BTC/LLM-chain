@@ -75,6 +75,47 @@ impl Room {
     }
 }
 
+// Keep one digest per paid unit, not one per payment. Rebuild the set
+// on every selected projection. Earlier R2 rows may already be collected.
+struct PaidResponses {
+    ids: Vec<[u8; 64]>,
+    unpaid: [u8; 64],
+}
+
+impl PaidResponses {
+    fn new(room: &mut Room, unpaid: Hash64) -> io::Result<Self> {
+        let bytes = room.units.checked_mul(64).ok_or_else(capacity)?;
+        room.reserve(bytes, 0, 0, 0, 0)?;
+        let mut ids = Vec::new();
+        ids.try_reserve_exact(usize::try_from(room.units).map_err(|_| capacity())?).map_err(|_| capacity())?;
+        Ok(Self { ids, unpaid: unpaid.as_bytes() })
+    }
+
+    fn record(&mut self, payment: AcceptedOrigin, receipt: misaka_palw_positive_contract::rows::AcceptedMaterial) -> io::Result<()> {
+        let at = receipt.origin;
+        if at.event_ordinal != 0
+            || at.accepted_tx_ordinal == 0
+            || at.carrier_block == at.accepting_block
+            || receipt.digest.0 != at.carrier_transaction.0
+            || receipt.digest.0 == self.unpaid
+            || !assignment_tx_precedes_v2(at, payment)
+            || self.ids.len() >= self.ids.capacity()
+        {
+            return Err(held());
+        }
+        self.ids.push(receipt.digest.0);
+        Ok(())
+    }
+
+    fn finish(mut self, expected: u64) -> io::Result<()> {
+        self.ids.sort_unstable();
+        if self.ids.len() as u64 != expected || self.ids.windows(2).any(|w| w[0] == w[1]) {
+            return Err(held());
+        }
+        Ok(())
+    }
+}
+
 fn checked_position(prior: AcceptedOrigin, origin: AcceptedOrigin, now: u64) -> io::Result<Position> {
     if origin.event_ordinal != 0
         || origin.accepted_tx_ordinal == 0
@@ -399,6 +440,8 @@ impl PaymentCandidate {
         drop(open);
         let mut prior_spends = Vec::new();
         prior_spends.try_reserve_exact(count).map_err(|_| capacity())?;
+        let Charge::Unpaid { response, .. } = s.charge else { return Err(held()) };
+        let mut paid_responses = PaidResponses::new(&mut room, response.digest)?;
         let mut deposit = None;
         let mut prior = input.assignment.origin;
         for (i, origin) in std::iter::once(f.funding_origin).chain(input.spends.iter().copied()).enumerate() {
@@ -410,6 +453,23 @@ impl PaymentCandidate {
                 room.retain(tx, limits, &schedule, i == 0)?;
                 if i == 0 {
                     check_deposit(&input, tx, limits)?;
+                } else {
+                    let body = decode_assignment_body_v2(tx.payload.get(3..).ok_or_else(held)?, limits).map_err(|_| held())?;
+                    let PositiveAssignmentNativeOperationV2::SettleAssignment { receipts, .. } = body.operation else {
+                        return Err(held());
+                    };
+                    for receipt in receipts {
+                        if !assignment_tx_precedes_v2(f.funding_origin, receipt.origin) {
+                            return Err(held());
+                        }
+                        paid_responses.record(origin, receipt)?;
+                    }
+                    if i == count {
+                        let registration = input.bound.0.origin;
+                        if !assignment_tx_precedes_v2(prior, registration) || !registration.in_earlier_block_than(origin) {
+                            return Err(held());
+                        }
+                    }
                 }
                 Ok(tx.clone())
             })
@@ -424,6 +484,7 @@ impl PaymentCandidate {
         if room.units != 0 {
             return Err(held());
         }
+        paid_responses.finish(basis.paid.units)?;
         let deposit = deposit.ok_or_else(held)?;
         let archive = CaseRelayArchive {
             assignment: &input.assignment,
@@ -606,6 +667,26 @@ mod tests {
         }
         room.reserve(10, 1, 20, 10, 2).unwrap();
         assert_eq!((room.heap, room.scratch, room.bytes, room.work, room.units), (25, 25, 0, 0, 0));
+    }
+
+    #[test]
+    fn selected_prior_debits_require_distinct_literal_responses_before_their_own_payment() {
+        let receipt = |origin: AcceptedOrigin| AcceptedMaterial { digest: Digest(origin.carrier_transaction.0), origin };
+        let mut room = Room { heap: 128, scratch: 0, bytes: 80, work: 200, units: 2 };
+        let unpaid = Hash64::from_bytes(at(7).carrier_transaction.0);
+        let mut history = PaidResponses::new(&mut room, unpaid).unwrap();
+        assert!(PaidResponses::new(&mut room, unpaid).is_err());
+        assert!(history.record(at(4), receipt(at(5))).is_err());
+        assert!(history.record(at(9), receipt(at(7))).is_err());
+        assert!(history.record(at(4), AcceptedMaterial { digest: Digest([99; 64]), ..receipt(at(1)) }).is_err());
+        history.record(at(4), receipt(at(1))).unwrap();
+        history.record(at(6), receipt(at(1))).unwrap();
+        assert!(history.finish(2).is_err());
+        room.heap = 128;
+        let mut history = PaidResponses::new(&mut room, unpaid).unwrap();
+        history.record(at(4), receipt(at(2))).unwrap();
+        history.record(at(4), receipt(at(1))).unwrap();
+        history.finish(2).unwrap();
     }
 
     #[test]

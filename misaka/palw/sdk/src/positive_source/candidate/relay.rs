@@ -223,6 +223,23 @@ fn check_legs(s: &Selected, f: &FundingRow) -> io::Result<()> {
     Ok(())
 }
 
+// Historical op12 can batch several receipts and return
+// ordinary change to multiple owners. Only the first input funds C.
+fn case_tail(tx: &Transaction, cursor: NativeOutpoint, payees: usize) -> io::Result<&TransactionOutput> {
+    let (debit, others) = tx.inputs.split_first().ok_or_else(held)?;
+    let (next, change) = tx.outputs.get(payees..).and_then(|outputs| outputs.split_first()).ok_or_else(held)?;
+    if payees == 0
+        || debit.previous_outpoint != native_assignment_outpoint_v2(cursor)
+        || others.iter().any(|i| i.previous_outpoint == debit.previous_outpoint)
+        || (!change.is_empty() && others.is_empty())
+        || change.iter().any(|o| o.value == 0)
+        || next.value == 0
+    {
+        return Err(held());
+    }
+    Ok(next)
+}
+
 impl CaseRelayArchive<'_> {
     fn current(&self, s: &Selected, limits: AssignmentBodyLimitsV2, max: u32) -> io::Result<&Transaction> {
         let f = self.funding;
@@ -240,12 +257,12 @@ impl CaseRelayArchive<'_> {
             return Err(held());
         }
         let mut cursor = f.original_outpoint;
+        let mut predecessor = None;
         let mut balance = initial.value;
         let mut units = 0u64;
         for tx in self.prior_spends {
             if !tx.id_is_current()
                 || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
-                || tx.inputs.first().map(|i| i.previous_outpoint) != Some(native_assignment_outpoint_v2(cursor))
                 || tx.payload.get(..8) != Some(&[1, 0, 176, 2, 0, 1, 0, 12])
             {
                 return Err(held());
@@ -258,7 +275,7 @@ impl CaseRelayArchive<'_> {
             if assignment != self.assignment.id() || case != self.case.case || receipts.is_empty() {
                 return Err(held());
             }
-            let next = tx.outputs.get(receipts.len()).ok_or_else(held)?;
+            let next = case_tail(tx, cursor, receipts.len())?;
             let paid = tx.outputs[..receipts.len()]
                 .iter()
                 .try_fold(0u64, |sum, o| {
@@ -267,15 +284,16 @@ impl CaseRelayArchive<'_> {
                         .flatten()
                 })
                 .ok_or_else(held)?;
-            if next.value == 0 || next.value.checked_add(paid) != Some(balance) || next.script_public_key != initial.script_public_key
-            {
+            if next.value.checked_add(paid) != Some(balance) || next.script_public_key != initial.script_public_key {
                 return Err(held());
             }
             balance = next.value;
             units = units.checked_add(receipts.len() as u64).ok_or_else(held)?;
+            predecessor = Some(cursor);
             cursor = point(tx, u32::try_from(receipts.len()).map_err(|_| held())?);
         }
-        if Some(cursor) != f.current_outpoint
+        if self.bound_custody.binding.is_none_or(|b| b.predecessor != predecessor)
+            || Some(cursor) != f.current_outpoint
             || balance != s.basis.ok_or_else(held)?.current_locked
             || units != s.basis.ok_or_else(held)?.paid.units
             || initial.value.checked_sub(balance) != Some(s.paid)
@@ -582,6 +600,27 @@ mod tests {
         assert!(check_cutoff(110, 10, 100, 100).is_err());
         assert!(check_cutoff(1, 10, 90, 100).is_err());
     }
+    #[test]
+    fn case_history_keeps_batched_continuation_separate_from_ordinary_change() {
+        let h = Hash64::from_u64_word;
+        let mut tx = Transaction::default();
+        let input = |n| TransactionInput::new(TransactionOutpoint::new(h(n), 0), vec![], 0, 1);
+        let output = |value, n| TransactionOutput::new(value, p2pkh_mldsa87_spk(&h(n).as_bytes()));
+        let cursor = NativeOutpoint { transaction: NativeHash64(h(1).as_bytes()), index: 0 };
+        tx.inputs = vec![input(1), input(2), input(3)];
+        tx.outputs = vec![output(8, 4), output(12, 4), output(80, 1), output(15, 2), output(11, 3)];
+        assert_eq!(case_tail(&tx, cursor, 2).unwrap().value, 80);
+        assert!(case_tail(&tx, NativeOutpoint { index: 1, ..cursor }, 2).is_err());
+        tx.inputs[2] = input(1);
+        assert!(case_tail(&tx, cursor, 2).is_err());
+        tx.inputs.truncate(1);
+        assert!(case_tail(&tx, cursor, 2).is_err());
+        tx.outputs.truncate(3);
+        assert_eq!(case_tail(&tx, cursor, 2).unwrap().value, 80);
+        tx.outputs[2].value = 0;
+        assert!(case_tail(&tx, cursor, 2).is_err());
+    }
+
     #[test]
     fn case_r2_uses_the_exact_spend_id_and_second_output_after_each_debit() {
         let h = Hash64::from_u64_word;

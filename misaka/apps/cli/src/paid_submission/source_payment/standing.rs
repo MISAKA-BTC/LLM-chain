@@ -256,8 +256,23 @@ impl Series {
     }
 }
 
+// Only compare aggregate balances within one pinned selection. The unit
+// price and receipt differ between queries. New duties may legitimately
+// change the aggregates observed on a later pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Account {
+    current: Point,
+    locked: u64,
+    paid: u64,
+    reserved: u64,
+    unpaid: u64,
+    fee_remaining: u64,
+}
+
 #[derive(Default)]
 struct Prefix {
+    account: Option<Account>,
+    previous: Option<Receipt>,
     publication: Option<(Hash64, Hash64, u64, u64)>,
     seen: std::collections::BTreeSet<UnitKey>,
 }
@@ -265,7 +280,50 @@ struct Prefix {
 impl Prefix {
     fn observe(&mut self, o: &Observation, scope: Option<SourceScopeV2>) -> CliResult {
         let s = o.status.as_ref().map_err(|_| held())?;
-        self.accept((s.state_root, s.accepted_prefix, s.generation, s.import_epoch), unit_key(scope, o.query.unit))
+        self.accept((s.state_root, s.accepted_prefix, s.generation, s.import_epoch), unit_key(scope, o.query.unit))?;
+        let account = Account {
+            current: s.current.ok_or_else(held)?,
+            locked: s.basis.ok_or_else(held)?.current_locked,
+            paid: s.paid,
+            reserved: s.reserved,
+            unpaid: s.unpaid,
+            fee_remaining: s.fee_remaining,
+        };
+        self.record(account, s.charge)
+    }
+    fn record(&mut self, account: Account, charge: Charge) -> CliResult {
+        if self.account.is_some_and(|prior| prior != account) {
+            return Err(held());
+        }
+        if let Charge::Paid { settlement, debit, .. } = charge {
+            // Every consecutive op12 needs a distinct successor registration
+            // accepted after the prior debit and before this accepting block.
+            if self.previous.is_some_and(|prev| {
+                debit != Point::new(prev.transaction, 1)
+                    || settlement.accepting_block == prev.accepting_block
+                    || settlement.accepted_blue_score <= prev.accepted_blue_score
+                    || settlement.accepted_daa < prev.accepted_daa
+            }) {
+                return Err(held());
+            }
+            self.previous = Some(settlement);
+        }
+        self.account = Some(account);
+        Ok(())
+    }
+    fn check_cursor(&self, cursor: Point, locked: u64, complete: bool) -> CliResult {
+        if let Some(account) = self.account {
+            // A later, unrelated debit cannot reopen an already completed
+            // series. It also cannot supply a new cursor for a partial one.
+            if account.current == cursor {
+                if account.locked != locked {
+                    return Err(held());
+                }
+            } else if !complete || account.locked >= locked || account.current.transaction_id == cursor.transaction_id {
+                return Err(held());
+            }
+        }
+        Ok(())
     }
     fn accept(&mut self, stamp: (Hash64, Hash64, u64, u64), unit: UnitKey) -> CliResult {
         if self.publication.is_some_and(|p| p != stamp) || !self.seen.insert(unit) {
@@ -412,6 +470,7 @@ async fn tick(
         cursor = Point::new(g.spend_id, 1);
     }
     let paid = saved.len();
+    prefix.check_cursor(cursor, locked, paid == series.units.len())?;
     let next = if paid == series.units.len() {
         None
     } else {
@@ -579,6 +638,35 @@ mod tests {
         assert_eq!(continue_paid(s.payer, remaining, 40, &tx).unwrap(), 20);
         tx.outputs[1] = output(20, s.recipient);
         assert!(continue_paid(s.payer, remaining, 40, &tx).is_err());
+    }
+    #[test]
+    fn series_holds_disconnected_or_reordered_debits_and_only_allows_later_payments_after_completion() {
+        let h = Hash64::from_u64_word;
+        let at = |n: u64| Receipt {
+            digest: h(n),
+            transaction: h(n),
+            accepting_block: h(n + 10),
+            accepted_daa: 40,
+            accepted_blue_score: n,
+            tx_ordinal: 1,
+            event_ordinal: 0,
+        };
+        let paid = |n: u64, debit| Charge::Paid { duty: at(1), response: at(2), settlement: at(n), debit, output: point(n) };
+        let live = Account { current: Point::new(h(6), 1), locked: 20, paid: 80, reserved: 1, unpaid: 4, fee_remaining: 10 };
+        let first = Point::new(h(4), 1);
+        let mut prefix = Prefix::default();
+        prefix.record(live, paid(4, point(9))).unwrap();
+        assert!(prefix.record(live, paid(3, first)).is_err());
+        assert!(prefix.record(live, paid(6, Point::new(h(4), 2))).is_err());
+        assert!(prefix.record(Account { paid: 79, ..live }, paid(6, first)).is_err());
+        assert!(prefix.check_cursor(first, 60, false).is_err());
+        prefix.check_cursor(first, 60, true).unwrap();
+        assert!(prefix.check_cursor(first, 20, true).is_err());
+        prefix.record(live, paid(6, first)).unwrap();
+        prefix.check_cursor(live.current, 20, false).unwrap();
+        assert!(prefix.check_cursor(live.current, 21, true).is_err());
+        let mut resumed = Prefix::default();
+        resumed.record(Account { reserved: 2, ..live }, paid(4, point(9))).unwrap();
     }
     #[test]
     fn case_series_caps_cover_every_unit_and_the_gross_registration_fee_once() {
