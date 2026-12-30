@@ -40,6 +40,7 @@ impl VerifiedPayments {
             return Err(invalid("prior payout state differs from committed writer publication"));
         }
         let result = self.check_committed(
+            block,
             next.base.ledger_tip,
             |id| prior.state().external_payout_lock(id),
             |id| state.external_payout_lock(id),
@@ -51,6 +52,7 @@ impl VerifiedPayments {
 
     fn check_committed(
         &self,
+        prior_tip: Hash64,
         tip: Hash64,
         mut previous: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
         mut current: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
@@ -60,11 +62,26 @@ impl VerifiedPayments {
         // reserved for cold review. Several requests can share a block.
         let mut displaced = BTreeSet::new();
         for &id in &self.pending {
-            let Some(row) = previous(id)? else { continue };
-            let Some(receipt) = row.paid else { continue };
-            if current(id)? != Some(row) && displaced.insert(receipt.block) && (receipt.block == tip || accepted(receipt.block, tip)?)
-            {
-                return Err(super::super::super::unavailable("selected writer lost a payout made after recovery"));
+            let prior = previous(id)?;
+            let next = current(id)?;
+            if prior == next {
+                continue;
+            }
+            // A changed acceptance must belong exclusively to the side
+            // that records it. In particular a previously unpaid tip
+            // cannot acquire a receipt dated in its own selected prefix.
+            // A genuine reorg may replace one detached acceptance with
+            // another, even if their DAA scores happen to match.
+            for (row, other_tip, reason) in [
+                (prior, tip, "selected writer lost a payout made after recovery"),
+                (next, prior_tip, "new payout contradicts the preceding committed writer state"),
+            ] {
+                if let Some(receipt) = row.and_then(|row| row.paid)
+                    && displaced.insert((receipt.block, other_tip))
+                    && (receipt.block == other_tip || accepted(receipt.block, other_tip)?)
+                {
+                    return Err(super::super::super::unavailable(reason));
+                }
             }
         }
         Ok(())
@@ -137,9 +154,9 @@ mod tests {
         // The candidate's own lock and receipt checks still run. Neither
         // an unspent nor an absent prior request establishes a payment.
         for prior in [None, Some(lock)] {
-            history.check_committed(h(24), |_| Ok(prior), |_| panic!(), |_, _| panic!()).unwrap();
+            history.check_committed(h(23), h(24), |_| Ok(prior), |_| Ok(prior), |_, _| panic!()).unwrap();
         }
-        history.check_committed(h(24), |_| Ok(Some(paid)), |_| Ok(Some(paid)), |_, _| panic!()).unwrap();
+        history.check_committed(h(23), h(24), |_| Ok(Some(paid)), |_| Ok(Some(paid)), |_, _| panic!()).unwrap();
         for changed in [
             None,
             Some(lock),
@@ -149,19 +166,79 @@ mod tests {
             let check = |tip, selected| {
                 let mut selected = Some(selected);
                 history.check_committed(
+                    h(23),
                     tip,
                     |_| Ok(Some(paid)),
                     |_| Ok(changed),
                     |block, to| {
-                        assert_eq!((block, to), (payment.block, tip));
+                        assert_eq!(block, payment.block);
+                        if to == h(23) {
+                            // This acceptance was present in the previous
+                            // publication and cannot be rewritten there.
+                            return Ok(true);
+                        }
+                        assert_eq!(to, tip);
                         selected.take().unwrap()
                     },
                 )
             };
             assert!(check(payment.block, Ok(false)).is_err());
             assert!(check(h(26), Ok(true)).is_err());
-            check(h(27), Ok(false)).unwrap();
+            assert_eq!(check(h(27), Ok(false)).is_ok(), changed.is_none_or(|row| row.paid.is_none()));
             assert_eq!(check(h(28), Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+    }
+
+    #[test]
+    fn recovered_writer_cannot_backdate_a_new_payment_into_the_committed_unpaid_prefix() {
+        let h = Hash64::from_u64_word;
+        let (lock, payment) = payout_fixture();
+        let paid = v2::LockRow { paid: Some(payment), ..lock };
+        let history = recovered(&lock);
+        for prior in [None, Some(lock)] {
+            let check = |previous, selected: io::Result<bool>| {
+                let mut answer = Some(selected);
+                history.check_committed(
+                    previous,
+                    h(65),
+                    |_| Ok(prior),
+                    |_| Ok(Some(paid)),
+                    |block, tip| {
+                        assert_eq!((block, tip), (payment.block, previous));
+                        answer.take().unwrap()
+                    },
+                )
+            };
+            assert!(check(payment.block, Ok(false)).is_err());
+            assert!(check(h(64), Ok(true)).is_err());
+            assert_eq!(check(h(64), Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            check(h(64), Ok(false)).unwrap();
+        }
+    }
+
+    #[test]
+    fn recovered_writer_checks_both_sides_of_a_replacement_even_with_equal_daa() {
+        let h = Hash64::from_u64_word;
+        let (lock, payment) = payout_fixture();
+        let paid = v2::LockRow { paid: Some(payment), ..lock };
+        let replacement = v2::Payment { block: h(70), tx: h(71), ..payment };
+        let other = v2::LockRow { paid: Some(replacement), ..lock };
+        let history = recovered(&lock);
+        for (old_shared, new_shared) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut visits = Vec::new();
+            let result = history.check_committed(
+                h(72),
+                h(73),
+                |_| Ok(Some(paid)),
+                |_| Ok(Some(other)),
+                |block, tip| {
+                    visits.push((block, tip));
+                    Ok(if block == payment.block { old_shared } else { new_shared })
+                },
+            );
+            assert_eq!(result.is_ok(), !(old_shared || new_shared));
+            let expected = [(payment.block, h(73)), (replacement.block, h(72))];
+            assert_eq!(visits.as_slice(), &expected[..if old_shared { 1 } else { 2 }]);
         }
     }
 
@@ -178,10 +255,14 @@ mod tests {
         let history = recovered(&lock);
         let veto = |prior, current| {
             guard.veto(false, || {
-                history.check_committed(Hash64::from_u64_word(50), |_| Ok(Some(prior)), |_| Ok(Some(current)), |_, _| Ok(true))
+                let h = Hash64::from_u64_word;
+                history.check_committed(h(49), h(50), |_| Ok(Some(prior)), |_| Ok(Some(current)), |_, tip| Ok(tip == h(50)))
             })
         };
         assert!(veto(lock, paid).is_none());
+        let backdated = v2::LockRow { paid: Some(v2::Payment { block: Hash64::from_u64_word(49), ..payment }), ..lock };
+        drop(veto(lock, backdated).unwrap());
+        drop(guard.permit().unwrap());
         assert!(veto(lock, lock).is_none());
         drop(veto(paid, lock).unwrap());
         drop(guard.permit().unwrap());
