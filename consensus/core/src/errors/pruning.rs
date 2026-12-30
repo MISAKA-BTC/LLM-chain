@@ -135,6 +135,14 @@ pub enum PruningImportError {
     #[error("PQ pruning point {0} needs the authenticated state at selected parent {1}")]
     MissingPqPruningParent(BlockHash, BlockHash),
 
+    /// The verified rows require an original absent from both the local
+    /// archive and the snapshot. Another donor can supply it.
+    #[error("missing original PALW relay charges at pruning point {0}")]
+    MissingPalwRelayCharges(BlockHash),
+
+    #[error("missing original PALW Assignment or Case journal at pruning point {0}")]
+    MissingPalwAssignmentJournals(BlockHash),
+
     /// A verified local input or its persisted copy failed a structural
     /// check. This is not evidence against the remote pruning proof.
     #[error("inconsistent local pruning data at {0}: {1}")]

@@ -76,6 +76,20 @@ async fn recent_context_points(consensus: &ConsensusProxy, point: BlockHash) -> 
     consensus.clone().spawn_blocking(move |api| api.ibd_recent_pruning_points_v1(point, 4)).await.map_err(Into::into)
 }
 
+// Legacy peers can omit either archive when the receiver already owns
+// the selected originals. Only the importer can establish a shortfall.
+fn palw_snapshot_import_error(error: PruningImportError) -> ProtocolError {
+    match error {
+        PruningImportError::MissingPalwRelayCharges(point) => {
+            ProtocolError::PruningSidecarUnavailable("PALW relay charges", point.to_string())
+        }
+        PruningImportError::MissingPalwAssignmentJournals(point) => {
+            ProtocolError::PruningSidecarUnavailable("PALW assignment journals", point.to_string())
+        }
+        other => other.into(),
+    }
+}
+
 pub(super) async fn import_context_header(consensus: &ConsensusProxy, hash: BlockHash) -> Result<Arc<Header>, ProtocolError> {
     consensus.async_get_header(hash).await.map_err(|error| match error {
         ConsensusError::History(..) => error.into(),
@@ -3472,7 +3486,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             let _receive_lease = receive_lease;
             let mut reader = journals.as_mut().map(|archive| archive.reader());
             api.import_pruning_point_palw_with_charges_v2(import_session, carriage, declarations, complete, charges, reader.as_mut())
-        }).await?;
+        }).await.map_err(palw_snapshot_import_error)?;
         info!("imported PALW state and validated class material for pruning point {}", pruning_point);
         Ok(())
     }
@@ -3970,6 +3984,28 @@ mod switch_budget_tests {
         IbdFlow::receive_proof_reply(&mut route, &mut pending, deadline, budget, &valid).await.unwrap();
         assert!(!pending);
         assert!(route.is_empty());
+    }
+
+    #[test]
+    fn only_missing_palw_originals_request_another_snapshot_donor() {
+        use super::{BlockHash, ProtocolError, PruningImportError, palw_snapshot_import_error};
+
+        let point = BlockHash::from_u64_word(78);
+        for missing in [
+            PruningImportError::MissingPalwRelayCharges(point),
+            PruningImportError::MissingPalwAssignmentJournals(point),
+        ] {
+            let error = palw_snapshot_import_error(missing);
+            assert!(!error.is_local_native_resource_unavailable());
+            assert!(matches!(error, ProtocolError::PruningSidecarUnavailable(_, id) if id == point.to_string()));
+        }
+        let wait = PruningImportError::PruningPointImportContextUnavailable(point, "missing local capacity".into());
+        assert!(palw_snapshot_import_error(wait).is_local_native_resource_unavailable());
+        let invalid = PruningImportError::ImportedPalwStateInvalid(point, point, "wrong journal".into());
+        assert!(matches!(
+            palw_snapshot_import_error(invalid),
+            ProtocolError::PruningImportError(PruningImportError::ImportedPalwStateInvalid(..))
+        ));
     }
 
     #[tokio::test]

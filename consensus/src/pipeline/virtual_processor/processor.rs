@@ -480,6 +480,61 @@ fn reserve_import_page<T: serde::Serialize>(
         .map_err(|error| pruning_utxo_io_fault(point, "page reservation", availability::native(error)))
 }
 
+// Only the relay partition lookup emits KeyNotFound when neither source
+// supplies the original. Do not apply this rule to other snapshot stores.
+fn pruning_relay_stage_fault(
+    point: BlockHash,
+    supplied: bool,
+    error: StoreError,
+    context: impl FnOnce(StoreError) -> PruningImportError,
+) -> PruningImportError {
+    match error {
+        StoreError::KeyNotFound(_) if !supplied => PruningImportError::MissingPalwRelayCharges(point),
+        other => context(other),
+    }
+}
+
+fn pruning_journal_stage_fault(
+    point: BlockHash,
+    expected_root: kaspa_hashes::Hash64,
+    supplied: bool,
+    error: std::io::Error,
+) -> PruningImportError {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::NotFound if !supplied => PruningImportError::MissingPalwAssignmentJournals(point),
+        ErrorKind::InvalidData => PruningImportError::ImportedPalwStateInvalid(point, expected_root, error.to_string()),
+        _ => PruningImportError::PruningPointImportContextUnavailable(point, error.to_string()),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pruning_missing_legacy_originals_are_distinct_from_capacity_and_invalid_records() {
+    use kaspa_database::prelude::DbKey;
+    use std::io::ErrorKind;
+
+    let point = BlockHash::from_u64_word(17);
+    let missing = || StoreError::KeyNotFound(DbKey::new(&[1], [2; 64]));
+    let relay = |supplied, error| {
+        pruning_relay_stage_fault(point, supplied, error, |e| {
+            PruningImportError::PruningPointImportContextUnavailable(point, e.to_string())
+        })
+    };
+    let journal = |supplied, kind: ErrorKind| pruning_journal_stage_fault(point, BlockHash::from_u64_word(18), supplied, kind.into());
+    assert!(matches!(relay(false, missing()), PruningImportError::MissingPalwRelayCharges(p) if p == point));
+    assert!(matches!(journal(false, ErrorKind::NotFound), PruningImportError::MissingPalwAssignmentJournals(p) if p == point));
+    for error in [
+        relay(true, missing()),
+        relay(false, StoreError::LocalResourceUnavailable("archive busy".into())),
+        journal(true, ErrorKind::NotFound),
+        journal(false, ErrorKind::WouldBlock),
+    ] {
+        assert!(matches!(error, PruningImportError::PruningPointImportContextUnavailable(p, _) if p == point));
+    }
+    assert!(matches!(journal(true, ErrorKind::InvalidData), PruningImportError::ImportedPalwStateInvalid(p, _, _) if p == point));
+}
+
 fn pruning_utxo_store_fault(point: BlockHash, stage: &str, error: StoreError) -> PruningImportError {
     pruning_utxo_io_fault(point, stage, crate::consensus::reader_store_io_error(error))
 }
@@ -8279,15 +8334,11 @@ impl VirtualStateProcessor {
         // registration bytes. Abandon the entire batch on any mismatch.
         let _relay_write = store
             .stage_snapshot_relays_v2(&mut batch, state.kernel_route_state_v1().map(|route| &route.aux), charges.as_ref())
-            .map_err(context_error)?;
+            .map_err(|error| pruning_relay_stage_fault(pruning_point, charges.is_some(), error, context_error))?;
+        let supplied_journals = journals.is_some();
         let _journal_write = self
             .stage_pruning_journals_v2(&store, &state, journals, &mut batch)
-            .map_err(|error| match error.kind() {
-                std::io::ErrorKind::InvalidData => PruningImportError::ImportedPalwStateInvalid(
-                    pruning_point, expected_root, error.to_string(),
-                ),
-                _ => PruningImportError::PruningPointImportContextUnavailable(pruning_point, error.to_string()),
-            })?;
+            .map_err(|error| pruning_journal_stage_fault(pruning_point, expected_root, supplied_journals, error))?;
         // The PALW sidecar is installed before IBD replaces the UTXO set. An OS
         // crash between those steps must leave a durable incomplete-import flag.
         let mut pruning_meta_write = self.pruning_meta_stores.write();
