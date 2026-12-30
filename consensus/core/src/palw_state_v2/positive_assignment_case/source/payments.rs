@@ -21,22 +21,37 @@ pub(super) fn carrier(tx: &crate::tx::Transaction) -> Result<Digest, PalwStateV2
     Ok(Digest(*state.finalize().as_array()))
 }
 
+// Only completed sources are payable here. CaseFeeReserve::new protects
+// a positive non-source reserve, so even paying every earned unit cannot
+// empty the fee leg. The native ledger also checks the exact outstanding
+// reservations and prices. A terminal refund uses check_full_balance.
+fn unpaid_sources(funding: &FundingRow, case: &CaseRow) -> Result<u64, PalwStateV2Error> {
+    source_floor(case.usage.fee, funding.fee.paid, 0, 0).filter(|unpaid| *unpaid < funding.fee.remaining).ok_or_else(mismatch)
+}
+
 // No receipt vector survives preflight. Each entry has an explicit tag
 // so a variable-length receipt list cannot absorb the custody suffix.
-pub(super) struct Projection(blake2b_simd::State);
+pub(super) struct Projection {
+    digest: blake2b_simd::State,
+    unpaid: u64,
+}
 impl Projection {
     pub(super) fn begin(f: &FundingRow, c: &CaseRow, h: &JournalHeadRow) -> Result<Self, PalwStateV2Error> {
         cursor::check_head(f, c, h)?;
+        let unpaid = unpaid_sources(f, c)?;
         let mut state = blake2b_simd::State::new();
         borsh::to_writer(&mut state, &(f, c, h)).map_err(refuse)?;
-        Ok(Self(state))
+        Ok(Self { digest: state, unpaid })
     }
     pub(super) fn receipt(&mut self, r: &ServiceReceiptRow, amount: u64) -> Result<(), PalwStateV2Error> {
-        borsh::to_writer(&mut self.0, &(1u8, r, amount)).map_err(refuse)
+        let unpaid = self.unpaid.checked_sub(amount).ok_or_else(mismatch)?;
+        borsh::to_writer(&mut self.digest, &(1u8, r, amount)).map_err(refuse)?;
+        self.unpaid = unpaid;
+        Ok(())
     }
     pub(super) fn finish(mut self, custody: Option<&FundingRelayCustodyRowV2>) -> Result<Digest, PalwStateV2Error> {
-        borsh::to_writer(&mut self.0, &(0u8, custody)).map_err(refuse)?;
-        Ok(Digest(*self.0.finalize().as_array()))
+        borsh::to_writer(&mut self.digest, &(0u8, custody)).map_err(refuse)?;
+        Ok(Digest(*self.digest.finalize().as_array()))
     }
 }
 
@@ -243,8 +258,9 @@ fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider:
     if !crate::palw_state_v2::positive_assignment_funds::settlement::case_progress(&expected, &actual) {
         return Err(mismatch());
     }
-    expected.fee = debit_assignment_leg_v2(expected.fee, AssignmentLegDebitV2 { paid: total, ..Default::default() }, 0)
-        .map_err(|_| mismatch())?;
+    expected.fee =
+        debit_assignment_leg_v2(expected.fee, AssignmentLegDebitV2 { paid: total, ..Default::default() }, projection.unpaid)
+            .map_err(|_| mismatch())?;
     let remaining = crate::palw_positive_assignment_funds_v2::case_cursor_value_v2(&expected).map_err(|_| mismatch())?;
     expected.current_outpoint = (remaining > 0).then_some(NativeOutpoint {
         transaction: origin.carrier_transaction,
@@ -475,7 +491,8 @@ mod tests {
             })
             .unwrap()
         };
-        let prior = CaseRow { last_event: material(7).origin, ..prior };
+        let mut prior = CaseRow { last_event: material(7).origin, ..prior };
+        prior.usage.fee = 4;
         let tx = crate::tx::Transaction::default();
         let event =
             source_material(AcceptedOrigin { carrier_transaction: NativeHash64(tx.id().as_bytes()), ..material(10).origin }).unwrap();
@@ -510,15 +527,15 @@ mod tests {
                 additional_work: 1,
                 settlement: None,
             };
-            expected.receipt(&row, 3).unwrap();
+            expected.receipt(&row, 2).unwrap();
             let obligation = PalwSettlementObligationV1::assignment_service_v2(id, row.response.digest, provider);
             let marker = PalwSettlementOnceRowV1 {
                 version: crate::palw_settlement_once_v1::PALW_SETTLEMENT_ONCE_ROW_VERSION_V1,
                 obligation,
                 consumer: PalwSettlementConsumerV1::AssignmentNativeUtxo,
-                amount: 3,
+                amount: 2,
                 settled_daa: event.origin.accepted_daa,
-                debit: PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(debit), amount: 3 },
+                debit: PalwSettlementDebitV1::NativeUtxo { outpoint: native_assignment_outpoint_v2(debit), amount: 2 },
             };
             entries.push(PalwDeltaEntryV2::KernelRouteRow {
                 table: PALW_SETTLEMENT_ONCE_TABLE_V1,
@@ -532,8 +549,8 @@ mod tests {
             ));
         }
         let mut after = funding.clone();
-        after.fee.paid = 6;
-        after.fee.remaining = 4;
+        after.fee.paid = 4;
+        after.fee.remaining = 6;
         after.current_outpoint = Some(NativeOutpoint { transaction: event.origin.carrier_transaction, index: 2 });
         after.last_settlement = Some(event);
         entries.push(change(NativeRowBody::Funding(funding), NativeRowBody::Funding(after)));
@@ -549,6 +566,45 @@ mod tests {
             }),
         ));
         (entries, id, provider, expected.finish(None).unwrap())
+    }
+
+    #[test]
+    fn case_partial_debit_cannot_spend_beyond_the_earned_prefix() {
+        let (mut entries, id, provider, _) = rows();
+        let (mut before, mut after) = pair(&entries[5], |v| if let NativeRowBody::Case(c) = v { Some(c) } else { None }).unwrap();
+        // Both receipts and the balanced successor still agree on 2 + 2.
+        // A later delivery cannot retroactively cover the second receipt.
+        for earned in [5, 4, 3, 0] {
+            before.usage.fee = earned;
+            after.usage.fee = earned;
+            entries[5] = change(NativeRowBody::Case(before), NativeRowBody::Case(after));
+            assert_eq!(check_group(&entries, id, provider).is_ok(), earned >= 4);
+        }
+    }
+
+    #[test]
+    fn case_partial_allowance_excludes_prior_payments_and_preserves_other_services() {
+        let (_, _, mut case, mut funding, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        funding.fee.paid = 2;
+        funding.fee.remaining -= 2;
+        case.usage.fee = 1;
+        assert!(unpaid_sources(&funding, &case).is_err());
+        case.usage.fee = 2;
+        assert_eq!(unpaid_sources(&funding, &case).unwrap(), 0);
+        case.usage.fee = 5;
+        assert_eq!(unpaid_sources(&funding, &case).unwrap(), 3);
+        // Even the tightest accepted source quote leaves a positive
+        // non-source reserve before the separate Full transition.
+        funding.fee.initial = 6;
+        funding.basis.required_fee = 6;
+        funding.initial_locked -= 4;
+        funding.fee.remaining = 4;
+        assert_eq!(unpaid_sources(&funding, &case).unwrap(), 3);
+        funding.fee.initial = 5;
+        funding.basis.required_fee = 5;
+        funding.initial_locked -= 1;
+        funding.fee.remaining = 3;
+        assert!(unpaid_sources(&funding, &case).is_err());
     }
 
     #[test]
@@ -955,9 +1011,9 @@ mod tests {
         let mut tx = crate::tx::Transaction::default();
         tx.payload = vec![1, 0, 176];
         tx.payload.extend_from_slice(&borsh::to_vec(&body).unwrap());
-        let out = crate::tx::TransactionOutput::new(3, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&recipient.0));
+        let out = crate::tx::TransactionOutput::new(2, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&recipient.0));
         tx.outputs = vec![out.clone(), out];
-        assert_eq!(archive::ordered(&tx, &entries, id, case, recipient).unwrap().paid(), 6);
+        assert_eq!(archive::ordered(&tx, &entries, id, case, recipient).unwrap().paid(), 4);
         entries[..4].rotate_left(2);
         check_group(&entries, id, provider).unwrap();
         assert!(archive::ordered(&tx, &entries, id, case, recipient).is_err());

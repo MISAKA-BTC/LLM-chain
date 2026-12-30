@@ -213,6 +213,9 @@ pub(in crate::palw_state_v2) fn replay(aux: &Aux, key: &[u8], old: &[u8], new: O
         return Err(mismatch());
     }
     predecessor(aux, &before, event.origin, |_, a, case| {
+        // The Case still reflects the prefix before this payment on
+        // both attach and detach. Count all prior debits exactly once.
+        unpaid_sources(&after, case)?;
         let had_relay = bound(aux, a, case, &before, None, None)?;
         // A cooperative contract cannot be upgraded by installing an R2
         // during replay. A required live R cannot vanish on this same CAS.
@@ -286,6 +289,7 @@ mod tests {
             .unwrap()
         };
         case.last_event = event(7).origin;
+        case.usage.fee = 4;
         let head =
             JournalHeadRow { case: case.case, sequence: 7, previous: Digest([41; 64]), head: Digest([42; 64]), history: event(7) };
         old.last_settlement = None;
@@ -331,6 +335,15 @@ mod tests {
         put(&mut aux, NativeRowBody::Case(CaseRow { last_event: event(8).origin, ..case }));
         put(&mut aux, NativeRowBody::JournalHead(JournalHeadRow { sequence: 8, history: event(8), ..head }));
         again(&aux, &new).unwrap();
+        let mut short = CaseRow { last_event: event(8).origin, ..case };
+        short.usage.fee = new.fee.paid;
+        put(&mut aux, NativeRowBody::Case(short));
+        assert!(again(&aux, &new).is_err());
+        put(&mut aux, NativeRowBody::Funding(later.clone()));
+        assert!(again(&aux, &new).is_err());
+        put(&mut aux, NativeRowBody::Case(CaseRow { last_event: event(8).origin, ..case }));
+        again(&aux, &new).unwrap();
+        put(&mut aux, NativeRowBody::Funding(new.clone()));
         let mut displaced = new.clone();
         displaced.current_outpoint.as_mut().unwrap().transaction.0[0] ^= 1;
         assert!(again(&aux, &displaced).is_err());
