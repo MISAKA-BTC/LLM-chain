@@ -247,3 +247,5 @@
 第177回 LLMarket `edcd5219dd 47d1ca9cbf 2293e34e4c 1b3db294e8 c6849e50a8 769867bae0 1f38ea9425`、Studio `e99ccd4`。[支払位置・Court不成功履歴・認可量・発行元と成熟時の残高検査](t13-implementation-finish92-handoff.md#handoff177)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
 
 第178回 LLMarket `dba3e3241c 82aebe1aa2 e1d5175355 bf2034a33d 63a0c9d61e`、Studio `e99ccd4`。[原契約の返金期限、資料対価の位置、認可量と復旧履歴](t13-implementation-finish92-handoff.md#handoff178)。0001・0009・0010・0012・0016・0018・0020に対応。要修正19行の判定を維持。
+
+第179回 LLMarket `6b00fa347c ec14545529 2384dd1bbb 9272dd1034 2c78f6fbaa`、Studio `e99ccd4`。[先代の原予約、保管料の留保、SCHEDULEの見積、署名停止とWalletへの付与](t13-implementation-finish92-handoff.md#handoff179)。0001・0009・0010・0012・0016・0018・0020。要修正19行を継続。

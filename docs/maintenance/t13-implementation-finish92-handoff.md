@@ -1488,3 +1488,31 @@ T13新規Genesis。第177回 `9b32c6d6f8` からの差分。[99行](t13-implemen
 仕様枝 `6261f0c428`。既存の対象v8の元Job・Finalとpayout_payload、成熟時の容量、Walletへの加算、永久LP、本人ML-DSA-87入力、SDKとStudioの受賞由来・現残高の区別を再照合。今回の変更で再実装なし。①は `wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell` と第177回の旧版回帰を継続する。
 
 Rust 28ファイル +636/−198、新規回帰7件と既存回帰の拡張。LLMarket `6f285d48b3`、復旧枝 `84193b6da2`、仕様枝を含む仮マージで競合なし。前回の仮統合に今回分を重ねた結果も一致。Studio `e99ccd4` は変更なし、統合先 `44faee8` と競合なし。構文確認はLLMarket Rust 855（関数内のinclude断片1件を含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。[合成API](t13-recovery-closure-api.md)は予算の予約上限で未送信、採用なし。型検査・ビルド・実証、R19独立監査、R63資源実測、R66性能検証は①が担当。T12移行、公開発効、実資金操作、配備、pushなし。
+
+<a id="handoff179"></a>
+## 第179回　先代の予約、未払とWalletへの付与
+
+T13新規Genesis。仕様枝 `6261f0c428`。第178回 `0e636eef05` 以降の[99行](t13-implementation-finish92.md)は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。下記は静的確認。[①の全46項目と追加条件](t13-recovery-closure-drill.md#funds179)は未実行。
+
+### M01・M03　Wallet直接付与
+
+`2c78f6fbaa`。RFC-0016 §5.1の対象版では元の確認記録から選択親、Final位置、発行DAAを取得し、POSITIONの宛先判定で元Jobの購入条件を再利用する。発行元の違い、Finalより早い発行、元の期限を越す発行は拒否。確認記録・UTXO・署名・DB形式を変更せず、成熟前検査、内部購入、永久LP復元、受取先の読取に同じ判定を使用。対象外の旧Bond残高は移さない。ML-DSA-87の本人入力を使う市場とD07を分け、受取人へ中間移転を要求しない。
+
+①は `preallocated_confirmation_slot_never_grows_when_filled_or_accepts_truncated_vectors`、`wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart` の変更と、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`mdc24_issue_position_and_permanent_lp_share_one_reversible_journal`、`permanent_lp_reopens_original_curve_without_turning_receipt_into_balance`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell` を確認する。
+
+### R01・02・20〜25・30　先代の予約
+
+`6b00fa347c`。A・Cの先代2行を取り出す2か所を統合し、登録と履歴再生で精算時の拘束検査を共有。Aの元確保期限と後継の余裕を照合し、Cの返金終端は元Openの責任原本から取得。Caseを先代の認可・保管と同じ位置まで戻し、元の資金出力、責任、予約と選択した支出由来の継続予約を照合。新規の未拘束Cの条件は維持。C後継だけにCaseの読取1件と保持領域を追加した。初回・継続・欠落は `case_successor_reopens_the_original_reservation_even_when_the_balance_matches`、`registration_reopens_collected_predecessor_rows_only_in_their_own_history`、`retained_cursor_reopens_the_original_or_rotated_reservation_for_its_own_purpose`、`case_relay_requires_original_open_and_registration_replay_budget`。r1の署名に先代・次の序数・交代目録がないため新規Joinを開けない。A・Jの目録、Cの受付・検査費の権利、交代前の役務別全額精算、本人返金・責任解除の通常経路が残る。
+
+### R07・09・10・13・14・26　保管留保と不成功
+
+`ec14545529`。GC2の復元と不成功照合は保管予約を出資元ごとに再読。撤回前と再適用後の子の未払に原残高と今回の加算が残ることを確認する。①は `same_edge_failure_requires_the_actual_child_credit_and_replay_preserves_the_prior_row`、`selected_service_credits_merge_once_then_drain_and_restore_with_the_parent`、`storage_reopen_requires_the_original_publication_and_held_first_after_release`、`selected_refund_reopens_unused_storage_but_never_consumes_a_signed_provider_hold` を確認。予約と初回の資料だけでは保管者ごとの履行・失権を判定できない。保管料の実支払、失権分の返金、不成功時の全口自動精算が残る。
+
+### R03・04とR05・17
+
+- `2384dd1bbb`。SCHEDULE両版の新規見積に支払署名1件を含める。確定した子時計を用い、手数料選択後にも再照合。受付・再生には再加算しない。①は `schedule_opening_preview_and_paid_replay_count_the_same_payer_before_any_signature_retry`、`tx_preview_checks_the_accepting_evidence_fence_and_requires_a_matching_child_clock`、`both_schedule_openings_keep_the_quoted_generation_until_dispatch` を確認。複数搬送・全ブロックの照合とSCHEDULE初回24件、TFO2履歴込み21件、旧CALL 59対8の超過構成が残る。未発効の上限表は変更なし。
+- `9272dd1034`。外部writerは復旧履歴の検査前後に同一ファイルから発行原本とgenesisを再読。CLI引渡しで旧ロックを保ちながら許可を再取得する。①は `live_publication_is_reread_after_review_and_handoff_rechecks_the_stop`、`recovered_writers_check_every_original_even_before_the_next_daemon_poll` を確認。原因別の未採択の解除条件、実原本、独立承認と全writerの復帰実証が残る。
+
+### 統合
+
+Rust 27ファイル +701/−190、新規回帰6件と既存回帰の拡張。LLMarket統合先 `6f285d48b3`、復旧枝 `84193b6da2`、仕様枝を含む仮マージで競合なし。前回の仮統合に今回分を重ねた結果も一致。Studio `e99ccd4` は既存の読取を維持し、統合先 `44faee8` と競合なし。構文確認はLLMarket Rust 855（関数内のinclude断片1件を含む）、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予算の予約上限で8件ともプレビューのみ、回答・採用なし。型検査、ビルド、実動検証、R19独立監査、R63資源実測、R66性能確認は①が担当。T12移行、公開発効、実資金操作、配備、pushなし。
