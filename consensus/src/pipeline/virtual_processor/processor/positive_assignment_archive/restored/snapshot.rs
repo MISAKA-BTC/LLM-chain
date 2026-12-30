@@ -2,7 +2,7 @@
 //! record size. Only Case records need a length prefix. Neither side takes
 //! DB keys, signatures, economic decisions or retention limits from the peer.
 use super::*;
-use crate::model::stores::palw_state_v2::assignment_journal::{AdmissionSource, PaymentOrder, Payments, metadata, retained_control};
+use crate::model::stores::palw_state_v2::assignment_journal::{AdmissionSource, PaymentOrder, Payments, retained_event};
 use kaspa_consensus_core::{palw_positive_rows_v2::restore::PositiveAuxRowsV2, palw_state_v2::PalwStateCarriageV2};
 use misaka_palw_positive_contract::journal::CASE_JOURNAL_MIN_RECORD_BYTES;
 use std::{
@@ -124,10 +124,8 @@ fn write_owner(
                         if view.frame() != f {
                             return Err(invalid("snapshot frame identity"));
                         }
-                        let personal =
-                            retained_control(&view, &mut payments, |key| get(aux, key).ok()).map_err(reader_store_io_error)?;
-                        if let Some((boundary, receipt)) = metadata(&view).map_err(reader_store_io_error)? {
-                            payments.check_metadata_payment(&f, &receipt).map_err(reader_store_io_error)?;
+                        let (personal, invoice) = retained_event(&view, &mut payments, aux).map_err(reader_store_io_error)?;
+                        if let Some((boundary, receipt)) = invoice {
                             let worker =
                                 *provider.get_or_insert_with(|| misaka_palw_positive_contract::identity::principal(&a.worker_key));
                             if receipt.provider != worker

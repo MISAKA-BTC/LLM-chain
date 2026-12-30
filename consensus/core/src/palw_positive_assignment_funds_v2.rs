@@ -454,7 +454,7 @@ pub(crate) fn unpaid_first_source_v2(earned: u64, paid: u64, unspent: u64, unpai
 /// A payment number belongs to the Assignment, leg and party. Switching
 /// funding accounts cannot start a second sequence. Several tranches of a
 /// single spend may occupy the same event, but must share its one input.
-pub(crate) fn assignment_payment_follows_v2(
+pub fn assignment_payment_follows_v2(
     prev: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
     row: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
 ) -> bool {

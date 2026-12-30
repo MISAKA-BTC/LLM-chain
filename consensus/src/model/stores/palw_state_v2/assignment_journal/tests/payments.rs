@@ -549,3 +549,122 @@ fn retained_paid_storage_requires_one_exact_earlier_writer_payload_before_public
         assert!(read(&swapped).unwrap().check_metadata_payment(&f, &r).is_err());
     }
 }
+
+// Exercise the shared live/cold reader on real envelopes, including a
+// retired prover. The original op12 bodies still match when only the
+// selected amount changes. The writer event must catch that mismatch.
+#[test]
+fn live_and_cold_payment_walks_bind_retired_invoices_before_an_unused_return() {
+    use AssignmentJournalEventKindV2 as Kind;
+    let mut a = assignment();
+    let id = a.id();
+    let (mut aux, [first, second]) = selected_provers(&a);
+    a.status = AssignmentStatusV2::ExpiredUnconsumed;
+    let poster = AssignmentSettlementRow { receipt: a.admission_material, ..service(&a, 5, 0, 61) };
+    let personal = AssignmentSettlementRow {
+        receipt: AcceptedMaterial { origin: origin(2), digest: d(80) },
+        funding: AssignmentSettlementFundingV2::Prover(bond(80)),
+        amount: 2,
+        debit: bond(42),
+        ..service(&a, 6, 1, 62)
+    };
+    let writer = |s: AssignmentSettlementRow| {
+        let at = AcceptedOrigin { event_ordinal: 1, ..s.receipt.origin };
+        let (_, r) = invoice(&a, at, AssignmentMetadataPurposeV2::Admission, s.amount);
+        record(id, at, Kind::MetadataReceipt, &borsh::to_vec(&r).unwrap())
+    };
+    let spend = |s: AssignmentSettlementRow| {
+        let body = borsh::to_vec(&(2u16, 1u16, 12u8, id, None::<CaseId>, [s.receipt].as_slice())).unwrap();
+        record(id, s.origin, Kind::Settlement, &body)
+    };
+    let at = AcceptedOrigin { accepted_daa: a.bundle.terms.result_before_daa, ..origin(7) };
+    let close = record(id, at, Kind::Expire, &borsh::to_vec(&(2u16, 1u16, 11u8, id)).unwrap());
+    let events = [writer(poster), first, writer(personal), second, spend(poster), spend(personal), close];
+    let walk = |aux: &Aux, order| -> StoreResult<()> {
+        let mut p = Payments::for_history(aux, &a, 65536, 1 << 22, order, events.len() as u64 + 1, None)?;
+        let mut invoices = 0;
+        for i in 0..events.len() {
+            let n = match order {
+                PaymentOrder::Export => i,
+                PaymentOrder::Reopen => events.len() - 1 - i,
+            };
+            let view = AssignmentJournalRecordViewV2::decode(&events[n], 65536).unwrap();
+            let (limit, data) = retained_event(&view, &mut p, aux)?;
+            assert_eq!(limit, (n == 1 || n == 3).then_some(5));
+            if let Some((boundary, r)) = data {
+                assert_eq!(boundary.origin, view.header().origin);
+                assert_eq!(r.fee, if n == 0 { poster.amount } else { personal.amount });
+                invoices += 1;
+            }
+        }
+        assert_eq!(invoices, 2);
+        p.finish()
+    };
+    add_row(&mut aux, NativeRowBody::AssignmentSettlement(poster));
+    let orphan = aux.clone();
+    add_row(&mut aux, NativeRowBody::AssignmentSettlement(personal));
+    for order in [PaymentOrder::Export, PaymentOrder::Reopen] {
+        walk(&aux, order).unwrap();
+        assert!(walk(&orphan, order).is_err());
+        for bad in [
+            AssignmentSettlementRow { amount: 1, ..personal },
+            AssignmentSettlementRow { amount: 16, ..poster },
+            AssignmentSettlementRow { ordinal: 2, origin: origin(8), ..personal },
+        ] {
+            let mut changed = aux.clone();
+            add_row(&mut changed, NativeRowBody::AssignmentSettlement(bad));
+            assert!(walk(&changed, order).is_err());
+        }
+    }
+}
+
+#[test]
+fn service_ordinals_follow_debits_across_sources_including_a_two_receipt_spend() {
+    let a = assignment();
+    let (base, _) = selected_provers(&a);
+    // J's service is paid first despite A's earlier admission. Both
+    // A services share the next debit, so must remain in source order
+    // inside it even while reopening the archive in reverse.
+    let j = AssignmentSettlementRow {
+        funding: AssignmentSettlementFundingV2::Prover(bond(80)),
+        receipt: AcceptedMaterial { origin: origin(2), digest: d(80) },
+        amount: 2,
+        ..service(&a, 6, 0, 61)
+    };
+    let (frame, data) = invoice(&a, origin(5), AssignmentMetadataPurposeV2::FixedMetadataRetention, 17);
+    let first = AssignmentSettlementRow { debit: bond(42), receipt: a.admission_material, ..service(&a, 7, 1, 62) };
+    let second = AssignmentSettlementRow { debit: bond(42), receipt: frame.payload, ..service(&a, 7, 2, 63) };
+    for order in [PaymentOrder::Export, PaymentOrder::Reopen] {
+        let walk = |lines: [AssignmentSettlementRow; 3]| -> StoreResult<()> {
+            let mut aux = base.clone();
+            for s in lines {
+                add_row(&mut aux, NativeRowBody::AssignmentSettlement(s));
+            }
+            let mut p = Payments::for_history(&aux, &a, 65536, 1 << 22, order, 6, None)?;
+            let poster = |p: &mut Payments<'_>| check(p, origin(7), a.id(), None, &[first.receipt, second.receipt]);
+            if matches!(order, PaymentOrder::Reopen) {
+                poster(&mut p)?;
+            }
+            check(&mut p, origin(6), a.id(), None, &[j.receipt])?;
+            if matches!(order, PaymentOrder::Export) {
+                poster(&mut p)?;
+            }
+            p.check_metadata_payment(&frame, &data)?;
+            p.finish_services()?;
+            p.finish_debits()
+        };
+        walk([second, first, j]).unwrap();
+        for bad in [
+            [j, AssignmentSettlementRow { ordinal: 2, ..first }, AssignmentSettlementRow { ordinal: 3, ..second }],
+            [
+                AssignmentSettlementRow { ordinal: 2, ..j },
+                AssignmentSettlementRow { ordinal: 0, ..first },
+                AssignmentSettlementRow { ordinal: 1, ..second },
+            ],
+            [AssignmentSettlementRow { once: AcceptedMaterial { digest: first.once.digest, ..j.once }, ..j }, first, second],
+            [AssignmentSettlementRow { debit: first.debit, ..j }, first, second],
+        ] {
+            assert!(walk(bad).is_err());
+        }
+    }
+}

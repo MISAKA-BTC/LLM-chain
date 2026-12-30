@@ -853,6 +853,7 @@ impl VirtualStateProcessor {
     ) -> Result<Vec<NativeCommittedAssignmentRecordV2>, NativeAssignmentArchiveErrorV2> {
         use NativeAssignmentArchiveErrorV2 as E;
 
+        use crate::model::stores::palw_state_v2::assignment_journal::{PaymentOrder, Payments, retained_event};
         let id = open.assignment.id();
         let rows = PositiveRowsV2::new(state);
         let Some(NativeRowBody::AssignmentJournalHead(head)) = rows
@@ -888,6 +889,24 @@ impl VirtualStateProcessor {
         lease.materialized_v1();
         let mut remaining_storage =
             maximum_storage.checked_sub(open.raw.len() as u64).ok_or(E::Invalid("original Open exceeds Assignment journal extent"))?;
+        // The live Case and unused-return paths see actual pre-event
+        // transactions. Independently join their literal records to the
+        // selected payment rows and complete roster, just as at restart.
+        let aux = &state.kernel_route_state_v1().ok_or(E::Unavailable("Assignment history route"))?.aux;
+        let selected_fault = |e| archive_store_fault_v2(e, "Assignment controls and selected payment history");
+        let mut payments = Payments::for_history(
+            aux,
+            &open.assignment,
+            *remaining_heap,
+            *remaining_work,
+            PaymentOrder::Export,
+            head.next_ordinal,
+            Some(&open.material),
+        )
+        .map_err(selected_fault)?;
+        let temporary = payments.heap;
+        *remaining_heap = remaining_heap.checked_sub(temporary).ok_or(E::Unavailable("selected payment index heap"))?;
+        charge_archive_work_v2(remaining_work, payments.work)?;
         // Recorded work belongs to one original budget for A and all J.
         // The cost of restoring their actual transactions is metered apart.
         let mut receipt_work = open.material.custody.replay_work;
@@ -932,9 +951,8 @@ impl VirtualStateProcessor {
                 .map(|n| controls[n].carriage().prefix_state())
                 .transpose()
                 .map_err(|_| E::Unavailable("original Result payout prefix"))?;
-            let accepted = if frame.header.kind == AssignmentJournalEventKindV2::MetadataReceipt {
-                let (boundary, receipt) = AssignmentControlBoundaryV2::metadata_from_record_data_v2(&record, payload)
-                    .map_err(|_| E::Invalid("retained metadata receipt framing"))?;
+            let (_, invoice) = retained_event(&record, &mut payments, aux).map_err(selected_fault)?;
+            let accepted = if let Some((boundary, receipt)) = invoice {
                 if receipt.purpose != AssignmentMetadataPurposeV2::Admission {
                     return Err(E::Unavailable("signed fixed catalogue and final presentation required"));
                 }
@@ -1012,6 +1030,10 @@ impl VirtualStateProcessor {
         if prior != head || poster.last_settlement != last_poster_payment.map(|(event, _)| event) {
             return Err(E::Invalid("Assignment control history differs from rooted head or payment cursor"));
         }
+        // Consume the index before restoring its temporary heap headroom.
+        // Decoding, joins and comparisons stay charged to this replay.
+        payments.finish().map_err(selected_fault)?;
+        *remaining_heap = remaining_heap.checked_add(temporary).ok_or(E::Invalid("selected payment heap overflow"))?;
         let creator = last_poster_payment.map_or(&open.carriage, |(_, n)| controls[n].carriage());
         *remaining_work = open
             .material

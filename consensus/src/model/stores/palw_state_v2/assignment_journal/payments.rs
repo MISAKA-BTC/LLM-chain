@@ -37,8 +37,9 @@ fn payment(key: &[u8], raw: &[u8]) -> StoreResult<AssignmentSettlementRow> {
     Ok(row)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) enum PaymentOrder {
+    #[default]
     Export,
     Reopen,
 }
@@ -56,6 +57,7 @@ pub(crate) struct Payments<'a> {
     close: Option<&'a AssignmentRow>,
     // One decision per unused return, independent of journal walk direction.
     unused_refund: Option<AssignmentSettlementRow>,
+    order: PaymentOrder,
     next: usize,
     pub(crate) work: u64,
     pub(crate) heap: u64,
@@ -128,6 +130,7 @@ impl<'a> Payments<'a> {
             None
         };
         let initial = Self {
+            order,
             close,
             after_close: close.is_some() && matches!(order, PaymentOrder::Reopen),
             used,
@@ -176,10 +179,9 @@ impl<'a> Payments<'a> {
             }
             links.push(Link { at: position(row.origin), service: row.leg == Leg::ServiceFee, ordinal: row.ordinal, key, raw });
         }
-        match order {
-            PaymentOrder::Export => links.sort_unstable_by_key(|link| (link.at, link.ordinal)),
-            PaymentOrder::Reopen => links.sort_unstable_by_key(|link| (std::cmp::Reverse(link.at), link.ordinal)),
-        }
+        // Both readers must see the same predecessor across different
+        // debits. Reverse only the traversal of whole payment groups.
+        links.sort_unstable_by_key(|link| (link.at, link.ordinal));
         Ok(Self { links, work: charge, heap: index, _lease: Some(lease), unused_refund, ..initial })
     }
 
@@ -188,11 +190,13 @@ impl<'a> Payments<'a> {
     // order is always ascending, including across ordinal 255 -> 256.
     pub(crate) fn check(&mut self, h: &AssignmentJournalHeaderV2, body: &[u8]) -> StoreResult<()> {
         let at = position(h.origin);
-        let pending = &self.links[self.next..];
-        let group = &pending[..pending.iter().take_while(|link| link.at == at).count()];
-        if group.is_empty() {
-            return Err(corrupt("settlement frame lacks its selected debit"));
+        let same = |a: &Link<'_>, b: &Link<'_>| a.at == b.at;
+        let group = match self.order {
+            PaymentOrder::Export => self.links[self.next..].chunk_by(same).next(),
+            PaymentOrder::Reopen => self.links[..self.links.len() - self.next].chunk_by(same).next_back(),
         }
+        .filter(|group| group[0].at == at)
+        .ok_or_else(|| corrupt("settlement frame lacks its selected debit"))?;
         AssignmentControlBoundaryV2::check_retained_receipts_v2(
             h,
             body,

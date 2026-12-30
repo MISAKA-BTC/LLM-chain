@@ -42,7 +42,7 @@ pub(crate) fn metadata(
 // A selected header hash also commits to the bytes of the control.
 // Reopen their subject independently before exposing any forward event.
 // Open itself is checked against the accepted material by the cold owner.
-pub(crate) fn retained_control(
+fn retained_control(
     view: &AssignmentJournalRecordViewV2<'_>,
     payments: &mut Payments<'_>,
     read: impl FnMut(NativeRowKey) -> Option<NativeRowBody>,
@@ -65,6 +65,25 @@ pub(crate) fn retained_control(
         return Err(corrupt("unexpected Assignment control"));
     }
     Ok(None)
+}
+
+/// Use the same selected rows for live continuation, cold recovery and
+/// snapshot export. This is separate from validating the actual transaction
+/// and the pre-event writes, which cannot rule out extra or missing tip rows.
+pub(crate) fn retained_event(
+    view: &AssignmentJournalRecordViewV2<'_>,
+    payments: &mut Payments<'_>,
+    aux: &kaspa_consensus_core::palw_positive_rows_v2::restore::PositiveAuxRowsV2,
+) -> StoreResult<(Option<u64>, Option<(AssignmentControlBoundaryV2, AssignmentMetadataReceiptV2)>)> {
+    if let Some((boundary, receipt)) = metadata(view)? {
+        payments.check_metadata_payment(&view.frame(), &receipt)?;
+        return Ok((None, Some((boundary, receipt))));
+    }
+    let personal = retained_control(view, payments, |key| {
+        let k = key.encode();
+        decode(&k, aux.get(&(KERNEL_AUX_TABLE, k.clone()))?).ok()
+    })?;
+    Ok((personal, None))
 }
 
 // Export and restore walk in opposite directions. Only the immediately
@@ -684,9 +703,7 @@ impl DbPalwStateV2Store {
                 if h.id() != expected || h.assignment != assignment || h.ordinal != ordinal {
                     return Err(corrupt("persisted frame chain identity"));
                 }
-                let personal = retained_control(view, &mut payments, |key| {
-                    kaspa_consensus_core::palw_positive_rows_v2::PositiveRowsV2::new(state).read(key).ok().flatten().map(|r| r.body)
-                })?;
+                let (personal, invoice) = retained_event(view, &mut payments, aux)?;
                 if let Some((child, boundary, child_receipt)) = pending_receipt.take() {
                     let purpose = child_receipt.purpose;
                     if !AssignmentControlBoundaryV2::metadata_position_v2(purpose, &child, h.origin) {
@@ -700,8 +717,7 @@ impl DbPalwStateV2Store {
                         }
                     }
                 }
-                if let Some((boundary, receipt)) = metadata(view)? {
-                    payments.check_metadata_payment(&view.frame(), &receipt)?;
+                if let Some((boundary, receipt)) = invoice {
                     if worker.is_none() {
                         hash_work = work(rows.assignment.worker_key.len())?;
                         bound(add(hash_work, receipt_work)?, limits.max_work)?;

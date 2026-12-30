@@ -1,7 +1,7 @@
 //! Reconcile actual service debits with typed writer receipts during the
 //! existing journal walk. No receipt, even if present, authorizes a debit.
 use super::*;
-use kaspa_consensus_core::palw_positive_assignment_funds_v2::fixed_service_purpose_v2;
+use kaspa_consensus_core::palw_positive_assignment_funds_v2::{assignment_payment_follows_v2, fixed_service_purpose_v2};
 use misaka_palw_positive_contract::assignment::{AssignmentRoleV2, rows::AssignmentSettlementFundingV2 as Source};
 
 // One operation per transaction. Admission DATA is a second event of
@@ -54,10 +54,18 @@ impl Payments<'_> {
         }
         lease.materialized_v1();
         let terms = &a.bundle.terms;
+        let mut previous = None;
         for (i, link) in self.links.iter().enumerate().filter(|(_, l)| l.service) {
             // Reopen once for classification and at most once on a match.
             self.work = bound(add(self.work, mul(2, link.raw.len() as u64)?)?, work)?;
             let s = payment(link.key, link.raw)?;
+            // A and every J pay the same fixed worker. A change of
+            // funding source cannot restart its ServiceFee sequence.
+            // C's service receipts belong to the separate Case journal.
+            if previous.as_ref().map_or(s.ordinal != 0, |p| !assignment_payment_follows_v2(p, &s)) {
+                return Err(corrupt("nonconsecutive fixed service payment across original sources"));
+            }
+            previous = Some(s);
             let admitted = match s.funding {
                 Source::Poster => a.admission_material,
                 Source::Prover(bond) => {
