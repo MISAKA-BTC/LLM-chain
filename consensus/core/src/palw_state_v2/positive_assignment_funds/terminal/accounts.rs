@@ -116,7 +116,11 @@ impl History<'_> {
         let mut services = units.iter();
         let assignment = rooted.assignment.id();
         let close = self.phase.close;
-        accounts.push(poster(&rooted.funding, rooted.assignment.bundle.id(), close, outcome, services.next()?)?);
+        let initial = poster(&rooted.funding, rooted.assignment.bundle.id(), close, outcome, services.next()?)?;
+        if initial.unpaid_service()? != rooted.funding.earned_service_due {
+            return None;
+        }
+        accounts.push(initial);
         let rows = PositiveRowsV2::new(self.prefix);
         if let Some(f) = case {
             let NativeRowBody::Case(c) = rows.read(NativeRowKey::Case(f.consent.case)).ok()??.body else { return None };
@@ -157,7 +161,7 @@ impl History<'_> {
             if f.original_outpoint != funding || f.consent.prover != prover {
                 return None;
             }
-            accounts.push(Account {
+            let joined = Account {
                 assignment,
                 purpose,
                 original: funding,
@@ -173,7 +177,11 @@ impl History<'_> {
                 burn: [0; 4],
                 outcome,
                 close,
-            });
+            };
+            if joined.unpaid_service()? != f.earned_service_due {
+                return None;
+            }
+            accounts.push(joined);
         }
         services.next().is_none().then_some(accounts)
     }
@@ -205,6 +213,9 @@ impl Account<'_> {
         let [worker, fee, capital, surplus] = self.final_legs()?;
         let (input, before) = match (&mut original, self.purpose) {
             (NativeRowBody::AssignmentFunding(f), Purpose::PosterA) => {
+                if fee.paid.checked_sub(f.fee.paid)? != f.earned_service_due {
+                    return None;
+                }
                 let before = [f.worker, f.fee, f.capital, f.surplus];
                 f.worker = worker;
                 f.fee = fee;
@@ -225,6 +236,9 @@ impl Account<'_> {
                 (f.current_outpoint.take()?, before)
             }
             (NativeRowBody::AssignmentProverFunding(f), Purpose::ProverJoin) => {
+                if fee.paid.checked_sub(f.fee.paid)? != f.earned_service_due {
+                    return None;
+                }
                 let before = [EMPTY, f.fee, f.capital, f.surplus];
                 f.fee = fee;
                 f.capital = capital;
@@ -339,6 +353,11 @@ mod tests {
         last.digest = Digest(tx.id().as_bytes());
         let pending = NativeRowBody::AssignmentFunding(f.clone());
         assert_eq!(record::paid_origin(&after, pending.clone(), pending.clone()), Some(None));
+        for stale in [f.earned_service_due - 1, f.earned_service_due + 1] {
+            let mut wrong = f.clone();
+            wrong.earned_service_due = stale;
+            assert!(after.settled_body(NativeRowBody::AssignmentFunding(wrong), last).is_none());
+        }
         let settled = after.settled_body(pending.clone(), last).unwrap();
         assert_eq!(record::paid_origin(&after, pending.clone(), settled.clone()), Some(Some(last.origin)));
         let NativeRowBody::AssignmentFunding(mut stale) = settled.clone() else { unreachable!() };

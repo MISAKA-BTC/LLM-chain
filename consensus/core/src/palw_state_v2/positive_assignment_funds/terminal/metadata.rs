@@ -6,18 +6,32 @@ use super::*;
 use crate::palw_positive_assignment_funds_v2::{AssignmentPhysicalProfileV2, AssignmentPhysicalUsageV2};
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 use std::collections::BTreeSet;
+mod receipt;
 
 pub(in super::super) struct Confirmation<'a> {
     pub before: AcceptedOrigin,
     pub first: AcceptedOrigin,
     pub parts: &'a [Part<'a>],
     pub max_parts: u32,
+    // Mandatory work reconstructed by the native presentation owner.
+    // It is checked against the writer receipt, never used as a price.
+    pub work: u64,
+}
+
+// A separately recorded admission receipt is evidence of the existing
+// Open/Join charge. It does not confer a second service or choose a price.
+#[derive(Clone, Copy)]
+pub(in super::super) struct AdmissionReceipt {
+    pub position: u64,
+    pub accepted: AcceptedMaterial,
+    pub work: u64,
 }
 
 pub(in super::super) struct Original<'a> {
     pub join: Option<Earlier>,
     pub measured: Metadata<'a>,
     pub admission: &'a [u8],
+    pub admission_receipt: Option<AdmissionReceipt>,
     // One canonical original per item, independent of transport boundaries.
     pub items: &'a [&'a [u8]],
     pub manifest: Digest,
@@ -80,18 +94,52 @@ fn same_admission(origin: AcceptedOrigin, position: u64, bytes: &[u8], actual: A
 }
 
 impl Originals<'_> {
-    /// Match canonical admission bytes to independently selected carriers
-    /// before pricing. This does not manufacture the signed catalogue or a
-    /// confirmation from the ordinary Open custody preimages.
-    pub(super) fn check_admissions(
+    /// Match each repriced unit against the independently selected
+    /// originals before any paid amount can be deducted. A/J admissions
+    /// use Open and Join themselves. Only a complete re-presentation
+    /// can consume a native retention receipt, in actual journal order.
+    pub(super) fn check_selected(
         &self,
         journal: Journal<'_>,
         rows: &PositiveRowsV2<'_>,
-        assignment: AssignmentId,
-        provider: PrincipalId,
-        recipient: Digest,
+        accounts: &[Account<'_>],
+        worker: (PrincipalId, Digest),
+        max_payload: u64,
     ) -> Option<()> {
+        let (provider, recipient) = worker;
+        let assignment = accounts.first()?.assignment;
         let (open, controls) = journal.admissions();
+        let mut positions = Vec::new();
+        let confirmations = self.entries.iter().filter(|e| e.confirmation.is_some()).count();
+        let admissions = self.entries.iter().filter(|e| e.admission_receipt.is_some()).count();
+        let count = confirmations.checked_add(admissions)?;
+        if count > controls.len() {
+            return None;
+        }
+        positions.try_reserve_exact(count).ok()?;
+        let mut fixed = self.entries.iter();
+        for account in accounts {
+            if account.purpose == Purpose::CaseC {
+                continue;
+            }
+            let entry = fixed.next()?;
+            if let Some(record) = entry.admission_receipt {
+                positions.push((record.position, account.service.first()?, entry));
+            }
+            if let Some(unit) = account.service.get(1) {
+                entry.confirmation.as_ref()?;
+                positions.push((unit.position, unit, entry));
+            } else if !matches!(entry.measured.final_check, ServiceEnd::NotProvided(_)) || entry.confirmation.is_some() {
+                return None;
+            }
+        }
+        if fixed.next().is_some() {
+            return None;
+        }
+        // Orders of joining and confirming need not agree. Never use
+        // dense account numbers as Assignment journal ordinals.
+        positions.sort_unstable_by_key(|(position, _, _)| *position);
+        let mut due = positions.into_iter();
         let mut originals = self.entries.iter();
         let mut check = |ordinal: u64, carrier: &NativeAcceptedCaseCarriageV2| {
             let original = originals.next()?;
@@ -124,10 +172,23 @@ impl Originals<'_> {
             }
             match frame.header.kind {
                 AssignmentJournalEventKindV2::Open | AssignmentJournalEventKindV2::JoinProver => check(ordinal, carrier)?,
+                AssignmentJournalEventKindV2::MetadataReceipt => {
+                    let record = controls.get(index.checked_sub(1)?)?;
+                    let receipt = receipt::retained(&frame, record, max_payload)?;
+                    let (position, service, entry) = due.next()?;
+                    if position != ordinal {
+                        return None;
+                    }
+                    match service.purpose {
+                        0 => receipt::admission(&frame, &receipt, entry, service)?,
+                        1 => receipt::retention(&frame, &receipt, entry, service)?,
+                        _ => return None,
+                    }
+                }
                 _ => {}
             }
         }
-        originals.next().is_none().then_some(())
+        (originals.next().is_none() && due.next().is_none()).then_some(())
     }
 
     pub(super) fn reconcile(
@@ -171,7 +232,10 @@ impl Originals<'_> {
                 (ServiceEnd::Supplied(proof), Some(c)) => {
                     // A and all accepted J share one Open clock and the
                     // same first selected position crossing its threshold.
-                    if check_anchor.replace(c.first).is_some_and(|anchor| anchor != c.first) {
+                    if c.work == 0
+                        || c.work == u64::MAX
+                        || check_anchor.replace((c.before, c.first)).is_some_and(|anchor| anchor != (c.before, c.first))
+                    {
                         return None;
                     }
                     let last = window.presentation(
@@ -348,10 +412,11 @@ mod tests {
             join: None,
             measured,
             admission: b"xy",
+            admission_receipt: None,
             items: &[b"x"],
             manifest: part.manifest,
             split: &[b"x"],
-            confirmation: Some(Confirmation { before: row.reservation.origin, first: anchor, parts: &parts, max_parts: 1 }),
+            confirmation: Some(Confirmation { before: row.reservation.origin, first: anchor, parts: &parts, max_parts: 1, work: 3 }),
         };
         let check = |account: &Account<'_>, entry: &Original<'_>| {
             Originals { entries: std::slice::from_ref(entry), catalogues: &[], limits: Addition::default() }.reconcile(
@@ -423,6 +488,7 @@ mod tests {
             join: Some(join),
             measured: Metadata { original, admission: admitted, admitted_position: 8, check_position: 9, ..entry.measured },
             admission: b"yz",
+            admission_receipt: None,
             items: &[b"y"],
             manifest: catalogue,
             split: &[b"y"],

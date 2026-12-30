@@ -327,6 +327,15 @@ fn follows_service(prev: &Unit, next: &Unit) -> bool {
 }
 
 impl Account<'_> {
+    // Include services paid by earlier partial transactions in the
+    // original inventory, then deduct the selected payments exactly once.
+    fn unpaid_service(&self) -> Option<u64> {
+        let earned = self.service.iter().try_fold(0u64, |n, u| n.checked_add(u.amount))?;
+        let fee = self.legs[1];
+        let due = earned.checked_sub(fee.paid)?;
+        (due <= fee.remaining).then_some(due)
+    }
+
     // Derive each tranche once from its own original balance. The
     // wire outputs combine refunds, while the once markers and funding
     // rows keep the per-leg split. None of these creates a new claim.
@@ -335,13 +344,13 @@ impl Account<'_> {
         if self.outcome == Outcome::Pending || self.burn[0] != 0 || self.burn[3] != 0 {
             return None;
         }
-        let earned = self.service.iter().try_fold(0u64, |n, u| n.checked_add(u.amount))?;
+        let unpaid = self.unpaid_service()?;
         let mut debits = [AssignmentLegDebitV2::default(); 4];
         for (i, leg) in self.legs.iter().enumerate() {
             leg.validate().ok()?;
             let paid = match i {
                 0 if matches!(self.outcome, Outcome::Success(_)) => leg.remaining,
-                1 => earned.checked_sub(leg.paid)?,
+                1 => unpaid,
                 _ => 0,
             };
             let burned = self.burn[i];
@@ -1130,7 +1139,6 @@ impl History<'_> {
         )
         .ok()?;
         let (provider, recipient) = (service.provider, service.recipient);
-        self.phase.fixed.check_admissions(self.journal, &rows, row.id(), provider, recipient)?;
         let case = funding.as_ref().map(|f| f.original_outpoint);
         let service_end = case_record.as_ref().map(|c| c.services);
         let units = self.services(&rooted, window, funding.as_ref().zip(service_end.map(|s| s.source_units)))?;
@@ -1170,7 +1178,17 @@ impl History<'_> {
             {
                 return None;
             }
-            prior::fixed_units(account.service, funds.funding_origin, provider, recipient, window)?;
+            let key = NativeRowKey::AssignmentRole {
+                assignment: row.id(),
+                role: misaka_palw_positive_contract::assignment::AssignmentRoleV2::Prover,
+                bond: funds.consent.prover,
+            };
+            let NativeRowBody::AssignmentRole(role) = rows.read(key).ok()??.body else { return None };
+            // This role may have retired. Only its actual Join admission
+            // can identify the fixed unit, not another material at the same
+            // transaction or a second receipt with a different digest.
+            crate::palw_positive_assignment_funds_v2::check_join_owner_v2(row, &role, &funds).ok()?;
+            prior::fixed_units(account.service, role.admission, provider, recipient, window)?;
             joins.push(funds.original_outpoint);
             Some(funds.funding_origin)
         });
@@ -1181,6 +1199,7 @@ impl History<'_> {
             &self.open.native_preimages.assignment_fees,
             &self.open.native_preimages.physical,
         )?;
+        self.phase.fixed.check_selected(self.journal, &rows, &accounts, (provider, recipient), p.max_frame_bytes)?;
         let (issued, ordinals) =
             closed.prior_payments(&rooted, window, service_end.as_ref(), &selected.kernel_route_state_v1()?.aux, &completed)?;
         let payments = close_accounts(&accounts, &issued, window, case, &joins)?;

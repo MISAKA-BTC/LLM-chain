@@ -86,16 +86,17 @@ impl<'a> Services<'a> {
 // retention check fails. Other services belong to the separate Case.
 pub(super) fn fixed_units(
     units: &[Unit],
-    start: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    admitted: AcceptedMaterial,
     provider: PrincipalId,
     recipient: Digest,
     window: Window,
 ) -> Option<()> {
+    let start = admitted.origin;
     let admission = units.first()?;
     if start.accepted_daa >= window.check_at
         || units.len() > 2
         || admission.purpose != 0
-        || admission.proof.origin != start
+        || admission.proof != admitted
         || admission.id != admission.proof.digest
         || units.iter().any(|u| u.party != provider || u.recipient != recipient || u.id != admission.id)
     {
@@ -103,6 +104,8 @@ pub(super) fn fixed_units(
     }
     if let Some(check) = units.get(1) {
         if check.purpose != 1
+            || check.account != admission.account
+            || check.proof.digest == admission.proof.digest
             || check.position <= admission.position
             || !precedes(start, check.proof.origin)
             || !(window.check_at..window.refund_at).contains(&check.proof.origin.accepted_daa)
@@ -219,7 +222,7 @@ impl Closed<'_> {
         let poster = self.accounts.first()?;
         let provider = principal(&a.worker_key);
         let recipient = Digest(kaspa_hashes::blake2b_512_address_payload(&a.worker_key).as_bytes());
-        fixed_units(poster.service, a.origin, provider, recipient, window)?;
+        fixed_units(poster.service, a.admission_material, provider, recipient, window)?;
         let mut joins = BTreeMap::new();
         for (i, account) in self.accounts.iter().enumerate().filter(|(_, acc)| acc.purpose == Purpose::ProverJoin) {
             let key = (account.original.transaction.0, account.original.index);
@@ -523,7 +526,7 @@ mod tests {
     #[test]
     fn fixed_metadata_remains_with_the_initial_worker_across_every_join() {
         let (row, ..) = fixture(&[2; PUBKEY_BYTES]);
-        let start = row.funding_origin;
+        let start = row.reservation;
         let window = Window::new(30, 40, 10, 5, 40, 30, 29).unwrap();
         let first = Unit {
             account: row.original_outpoint,
@@ -543,6 +546,16 @@ mod tests {
         let valid = |units: &[Unit]| fixed_units(units, start, first.party, first.recipient, window).is_some();
         assert!(valid(&[first]));
         assert!(valid(&[first, retained]));
+        let mut alias = first;
+        alias.proof.digest.0[0] ^= 1;
+        alias.id = alias.proof.digest;
+        assert!(!valid(&[alias]));
+        let mut wrong = retained;
+        wrong.account.index += 1;
+        assert!(!valid(&[first, wrong]));
+        wrong = retained;
+        wrong.proof.digest = first.proof.digest;
+        assert!(!valid(&[first, wrong]));
         assert!(!valid(&[]));
         assert!(!valid(&[retained]));
         assert!(!valid(&[first, Unit { party: PrincipalId(Digest([88; 64])), ..retained }]));
