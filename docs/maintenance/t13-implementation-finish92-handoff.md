@@ -3125,3 +3125,15 @@ e594715807からRust 16ファイル +662/−114、回帰4件追加。新規台�
 df7f621247からRust 13ファイル +584/−71、回帰7件追加。DB・署名・wire変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付、R06系5件は保存下限前の実支出と既払、提供者別全期間履行・失権・全額精算、R05系2件は配布原本、審査済み読取器・再計算器、独立承認と原因別解除が残る。①が型検査・ビルド・実行、[全46行とTB1追加6群](t13-recovery-closure-drill.md#funds255)、R19独立監査・R63資源実測・R66性能を別判定する。
 
 累積構文検査はLLMarket Rust 1099、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio専用枝867deaeは変更なし。差分検査、LLMarket 348a9547dc・Studio 44faee8ea8への仮マージで競合なし。既存のAGENTS.md変更は保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビューのみ。公開操作・実資金操作・配備・pushなし。
+
+<a id="handoff256"></a>
+## 第256回　支払前からのCase照合と実際の資料費
+
+- bf915c8234。通常受付と履歴でop9の完全な正規本文を共用し、二度目の署名付き本文の復号を削除。支払がなくてもAssignment journal出力・逆順読取でUseを必要とし、Result、Case、A・C原資、署名原本を比較する。交代と部分支払はUseとの選択順を共用し、同じ取引内の順序付けと取消・失効後の交代を拒否する。本人署名の検証は既存の実行経路に残す。①は `retained_bind_reopens_the_original_literal_and_signatures_after_both_cursors_move`、`no_payment_can_substitute_for_bind_or_reopen_a_closed_join_slot`、`retained_join_reopens_original_consent_signature_and_position_with_or_without_case`、`restored_join_requires_exact_carrier_and_the_signed_side_of_the_case_boundary` を確認。
+- d4475a965b。SDKで資料別のC口支払のFull入力を取得し、拘束原資と外部手数料の所有者、両ALL署名、継続、釣銭、保管massを再計算。CLIは実手数料が承認額と異なる場合に保留。資料指定なしの旧照会は維持。op14登録の実支出は本体で確認し、今回のSDK照合はop12のみ。①は `scoped_case_reopens_spent_debit_and_sponsor_with_exact_fee_or_change`、`case_series_reopens_the_frozen_window_and_refuses_an_outbox_rollback` を確認。
+- 96fd20f4ea。GC2の資料費・参照料に再利用する釣銭を同一Claimの保存範囲内で生成・支出の両辺と照合。①は `reused_reference_change_requires_its_exact_creation_and_later_physical_debit`、`material_tip_reuse_keeps_the_prior_gross_required_without_claiming_a_tip_spend` で出力番号と時点を確認。先端で消費が未確定の入力を区別する。
+- d609110db2。復旧の支払審査後も審査したexportと位置・原時計・内部root・実行commitmentを確認。①は `inherited_payments_require_the_reviewed_export_execution_even_at_the_same_tip`、`recovery_reader_does_not_retain_partial_or_repeated_observations` で同じ先端の実行相違と読取途中の結果を拒否することを確認。
+
+28352bb30dからRust 22ファイル +894/−151、回帰7件追加。DB・署名・wire変更なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付、R06系5件は保存下限前やClaim間の実支出・全期間履行・失権・全額精算、R05系2件は実原本・独立承認・審査済み読取器と再計算器・原因別解除が残る。EVM非搭載時の有償PQ起動条件は[第255回](#handoff255)と同じ。型検査・ビルド・回帰実行・[46行とTB1追加6群](t13-recovery-closure-drill.md#funds256)・R19独立監査・R63資源実測・R66性能は①の担当。
+
+累積構文検査はLLMarket Rust 1099、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝Rust 26、Studio Rust 30、TS 19、TSX 11。Studio専用枝867deaeは変更なし。差分検査、LLMarket 348a9547dc・Studio 44faee8ea8への仮マージで競合なし。既存のAGENTS.md変更は保全。[合成入力8件](t13-recovery-closure-api.md)は共通予約額不足でプレビューのみ。公開操作・実資金操作・配備・pushなし。
