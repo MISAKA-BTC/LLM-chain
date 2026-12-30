@@ -208,7 +208,16 @@ impl<'a> UtxoArchiveViewV2<'a> {
         Ok(changed)
     }
 
-    pub(crate) fn find_removed_v2(&self, point: TransactionOutpoint) -> Result<Option<ArchiveUtxoEntryV2<'a>>, StoreError> {
+    /// A consumed input cannot remain in the additions, including a
+    /// same-prefix creation which must cancel out of both maps.
+    pub(crate) fn spent_input_v2(&self, point: TransactionOutpoint) -> Result<Option<ArchiveUtxoEntryV2<'a>>, StoreError> {
+        let mut added = self.added;
+        visit_utxo_map_v2(&mut added, |at, _| {
+            if at == point {
+                return Err(StoreError::DataInconsistency("spent input remains in UTXO additions".into()));
+            }
+            Ok(())
+        })?;
         let mut raw = self.removed;
         let mut found = None;
         visit_utxo_map_v2(&mut raw, |at, entry| {
@@ -267,6 +276,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn assignment_spent_input_cannot_survive_the_net_change_at_the_same_index() {
+        let point = TransactionOutpoint::new(BlockHash::from_u64_word(7), 2);
+        let mut diff = UtxoDiff::default();
+        diff.add.insert(point, UtxoEntry::default());
+        diff.remove.insert(point, UtxoEntry::default());
+        let raw = bincode::serialize(&diff).unwrap();
+        let archive = UtxoArchiveViewV2::new(&raw).unwrap();
+        assert!(archive.spent_input_v2(point).is_err());
+        assert!(archive.spent_input_v2(TransactionOutpoint::new(point.transaction_id, 1)).unwrap().is_none());
+    }
+
+    #[test]
     fn pinned_utxo_archive_reopens_and_reads_only_original_inputs() {
         let hash = |byte| BlockHash::from_bytes([byte; 64]);
         let added = TransactionOutpoint::new(hash(1), 0);
@@ -280,14 +301,15 @@ mod tests {
         assert!(view.touches_any_v2(&[added]).unwrap());
         assert!(view.touches_any_v2(&[removed]).unwrap());
         assert!(!view.touches_any_v2(&[TransactionOutpoint::new(hash(1), 1)]).unwrap());
-        assert!(view.find_removed_v2(added).unwrap().is_none());
-        assert_eq!(view.find_removed_v2(removed).unwrap().unwrap().to_entry_v2(), entry);
+        assert!(view.spent_input_v2(added).is_err());
+        assert!(view.spent_input_v2(TransactionOutpoint::new(hash(1), 1)).unwrap().is_none());
+        assert_eq!(view.spent_input_v2(removed).unwrap().unwrap().to_entry_v2(), entry);
         assert!(UtxoArchiveViewV2::new(&raw[..raw.len() - 1]).is_err());
         let mut bad = raw.clone();
         *bad.last_mut().unwrap() = 2;
         assert!(UtxoArchiveViewV2::new(&bad).is_err());
         let duplicate = bincode::serialize(&(diff.add.clone(), vec![(removed, entry.clone()), (removed, entry.clone())])).unwrap();
-        assert!(UtxoArchiveViewV2::new(&duplicate).unwrap().find_removed_v2(removed).is_err());
+        assert!(UtxoArchiveViewV2::new(&duplicate).unwrap().spent_input_v2(removed).is_err());
 
         let dir = kaspa_database::utils::get_kaspa_tempdir();
         let open = |create| {
@@ -307,7 +329,7 @@ mod tests {
         let restored = store
             .with_utxo_archive_v2(block, raw.len() as u64, |view, bytes| {
                 assert_eq!(bytes, raw.len() as u64);
-                view.find_removed_v2(removed).unwrap().unwrap().to_entry_v2()
+                view.spent_input_v2(removed).unwrap().unwrap().to_entry_v2()
             })
             .unwrap();
         assert_eq!(restored, entry);

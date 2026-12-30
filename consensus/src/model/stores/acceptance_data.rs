@@ -183,22 +183,34 @@ impl<'a> AcceptanceArchiveViewV2<'a> {
 
     /// The archived input may refer to a transaction earlier in the same
     /// accepting prefix. The bound is exclusive and spans all mergeset blocks.
-    pub(crate) fn find_before_v2(
+    /// Scan the tail too. A repeated creator or a creation after the
+    /// spender is inconsistent with a single authenticated origin.
+    pub(crate) fn input_creator_v2(
         &self,
         before: u32,
+        (carrier, index, spender): (BlockHash, u32, BlockHash),
         transaction: kaspa_consensus_core::TransactionId,
     ) -> Result<Option<ArchiveOriginV2>, StoreError> {
         let mut found = None;
+        let mut conflict = false;
+        let mut pinned = false;
         visit_acceptance_bytes_v2(self.0, |ordinal, origin| {
-            if ordinal >= u64::from(before) {
-                return true;
+            let at = ordinal == u64::from(before);
+            if at || origin.1.transaction_id == spender || (origin.0 == carrier && origin.1.index_within_block == index) {
+                pinned = at && origin.0 == carrier && origin.1.index_within_block == index && origin.1.transaction_id == spender;
+                if !pinned {
+                    conflict = true;
+                    return true;
+                }
             }
             if origin.1.transaction_id == transaction {
-                found = Some(origin);
-                return true;
+                conflict = ordinal >= u64::from(before) || found.replace(origin).is_some();
             }
-            false
+            conflict
         })?;
+        if conflict || !pinned {
+            return Err(StoreError::DataInconsistency("archived spender or unique earlier creator differs".into()));
+        }
         Ok(found)
     }
 }
@@ -322,6 +334,27 @@ mod tests {
     }
 
     #[test]
+    fn assignment_creator_must_be_unique_across_all_accepting_groups() {
+        let h = BlockHash::from_u64_word;
+        let group = |n, transaction_id| MergesetBlockAcceptanceData {
+            block_hash: h(n),
+            accepted_transactions: vec![AcceptedTxEntry { transaction_id, index_within_block: 1 }],
+        };
+        let raw = bincode::serialize(&vec![group(1, h(3)), group(2, h(4)), group(5, h(3))]).unwrap();
+        let archive = AcceptanceArchiveViewV2::new(&raw).unwrap();
+        let at = (h(2), 1, h(4));
+        assert!(archive.input_creator_v2(1, at, h(3)).is_err());
+        assert!(archive.input_creator_v2(1, at, h(9)).unwrap().is_none());
+        for other in [(h(7), 1, h(4)), (h(2), 0, h(4)), (h(2), 1, h(7))] {
+            assert!(archive.input_creator_v2(1, other, h(9)).is_err());
+        }
+        // The current transaction cannot be accepted twice either.
+        assert!(archive.input_creator_v2(2, (h(5), 1, h(3)), h(4)).is_err());
+        let raw = bincode::serialize(&vec![group(1, h(3)), group(5, h(3)), group(2, h(4))]).unwrap();
+        assert!(AcceptanceArchiveViewV2::new(&raw).unwrap().input_creator_v2(2, at, h(3)).is_err());
+    }
+
+    #[test]
     fn bounded_acceptance_lookup_matches_persisted_bincode_ordinals() {
         let block = |n| BlockHash::from_bytes([n; 64]);
         let body = AcceptanceDataEntry(Arc::new(vec![
@@ -345,11 +378,14 @@ mod tests {
         }
         assert!(accepted_origin_from_bytes_v2(&raw, 3).unwrap().is_none());
         let archive = AcceptanceArchiveViewV2::new(&raw).unwrap();
-        assert!(archive.find_before_v2(1, block(4)).unwrap().is_none());
-        let (creator, entry) = archive.find_before_v2(2, block(4)).unwrap().unwrap();
+        let second = (block(2), 7, block(4));
+        let third = (block(5), 3, block(6));
+        assert!(archive.input_creator_v2(1, second, block(4)).is_err());
+        assert!(archive.input_creator_v2(1, second, block(8)).unwrap().is_none());
+        let (creator, entry) = archive.input_creator_v2(2, third, block(4)).unwrap().unwrap();
         assert_eq!((creator, entry.index_within_block), (block(2), 7));
-        assert!(archive.find_before_v2(2, block(6)).unwrap().is_none());
-        assert_eq!(archive.find_before_v2(3, block(6)).unwrap().unwrap().0, block(5));
+        assert!(archive.input_creator_v2(1, second, block(6)).is_err());
+        assert!(archive.input_creator_v2(3, third, block(6)).is_err());
         assert!(AcceptanceArchiveViewV2::new(&raw[..raw.len() - 1]).is_err());
         assert!(accepted_origin_from_bytes_v2(&raw[..raw.len() - 1], 0).is_err());
         let dir = kaspa_database::utils::get_kaspa_tempdir();
@@ -375,7 +411,7 @@ mod tests {
 
         assert!(store.with_accepted_archive_v2(accepting, raw.len() as u64 - 1, |_| ()).is_err());
         let earlier = store
-            .with_accepted_archive_v2(accepting, raw.len() as u64, |view| view.find_before_v2(2, block(4)))
+            .with_accepted_archive_v2(accepting, raw.len() as u64, |view| view.input_creator_v2(2, third, block(4)))
             .unwrap()
             .unwrap()
             .unwrap();

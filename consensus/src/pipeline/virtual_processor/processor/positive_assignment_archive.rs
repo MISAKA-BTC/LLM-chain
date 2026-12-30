@@ -2071,7 +2071,7 @@ impl VirtualStateProcessor {
                     .with_accepted_archive_v2(accepting, acceptance_bytes, |acceptance| {
                         self.restore_original_archive_inputs_v2(
                             (&acceptance, &diff),
-                            origin,
+                            (origin, accepted.index_within_block),
                             tx,
                             maximum_heap,
                             (size_of::<NativeAcceptedCaseCarriageV2>() + size_of::<[usize; 2]>()) as u64,
@@ -2373,7 +2373,7 @@ impl VirtualStateProcessor {
                     .with_accepted_archive_v2(accepting, acceptance_bytes, |acceptance| {
                         self.restore_original_archive_inputs_v2(
                             (&acceptance, &diff),
-                            replay.origin,
+                            (replay.origin, replay.index),
                             tx,
                             input_heap,
                             0,
@@ -2988,7 +2988,7 @@ impl VirtualStateProcessor {
     fn restore_original_archive_inputs_v2(
         &self,
         (acceptance, diff): (&AcceptanceArchiveViewV2<'_>, &UtxoArchiveViewV2<'_>),
-        origin: AcceptedOrigin,
+        (origin, index): (AcceptedOrigin, u32),
         tx: &kaspa_consensus_core::tx::Transaction,
         maximum_heap: u64,
         owner_heap: u64,
@@ -3011,21 +3011,10 @@ impl VirtualStateProcessor {
             if tx.inputs[..position].iter().any(|prior| prior.previous_outpoint == input.previous_outpoint) {
                 return Err(E::Invalid("duplicate original input"));
             }
-            let bytes = if let Some(entry) =
-                diff.find_removed_v2(input.previous_outpoint).map_err(|_| E::Invalid("original removed input archive"))?
-            {
-                entry.script.len() as u64
-            } else {
-                self.with_prior_assignment_output_v2(
-                    acceptance,
-                    origin,
-                    input.previous_outpoint,
-                    maximum_heap,
-                    &mut load_creator,
-                    |output, _| output.script_public_key.script().len() as u64,
-                )?
-                .ok_or(E::Unavailable("original populated input or same-prefix creator"))?
-            };
+            let bytes = Self::original_assignment_input_v2(
+                (acceptance, diff), (origin, index), input.previous_outpoint, maximum_heap, &mut load_creator,
+                |entry| entry.script.len() as u64, |output, _| output.script_public_key.script().len() as u64,
+            )?;
             heap = heap.checked_add(bytes).ok_or(E::Invalid("input script heap overflow"))?;
         }
         // Full validator scratch is owned by its actual native implementation;
@@ -3041,21 +3030,11 @@ impl VirtualStateProcessor {
             return Err(E::Unavailable("original input slots exceed the admitted allocation"));
         }
         for input in &tx.inputs {
-            let entry = if let Some(entry) =
-                diff.find_removed_v2(input.previous_outpoint).map_err(|_| E::Invalid("original removed input archive"))?
-            {
-                entry.to_entry_v2()
-            } else {
-                self.with_prior_assignment_output_v2(
-                    acceptance,
-                    origin,
-                    input.previous_outpoint,
-                    maximum_heap - heap,
-                    &mut load_creator,
-                    |output, coinbase| UtxoEntry::new(output.value, output.script_public_key.clone(), origin.accepted_daa, coinbase),
-                )?
-                .ok_or(E::Unavailable("same-prefix original creator disappeared"))?
-            };
+            let entry = Self::original_assignment_input_v2(
+                (acceptance, diff), (origin, index), input.previous_outpoint, maximum_heap - heap, &mut load_creator,
+                |entry| entry.to_entry_v2(),
+                |output, coinbase| UtxoEntry::new(output.value, output.script_public_key.clone(), origin.accepted_daa, coinbase),
+            )?;
             entries.push(entry);
         }
         lease.materialized_v1();
@@ -3064,21 +3043,29 @@ impl VirtualStateProcessor {
 
     /// Same accepting-prefix creator outputs disappear from net UTXO diffs;
     /// resolve them only from ACTUAL earlier accepted transaction bodies.
-    fn with_prior_assignment_output_v2<T>(
-        &self,
-        acceptance: &AcceptanceArchiveViewV2<'_>,
-        origin: AcceptedOrigin,
+    fn original_assignment_input_v2<T>(
+        (acceptance, diff): (&AcceptanceArchiveViewV2<'_>, &UtxoArchiveViewV2<'_>),
+        (origin, index): (AcceptedOrigin, u32),
         outpoint: kaspa_consensus_core::tx::TransactionOutpoint,
         maximum_heap: u64,
         load_creator: &mut impl FnMut(BlockHash, u32, u64) -> Result<ArchivedTransactionV2, NativeAssignmentArchiveErrorV2>,
-        mut visit: impl FnMut(&kaspa_consensus_core::tx::TransactionOutput, bool) -> T,
-    ) -> Result<Option<T>, NativeAssignmentArchiveErrorV2> {
+        removed: impl FnOnce(crate::model::stores::utxo_diffs::ArchiveUtxoEntryV2<'_>) -> T,
+        visit: impl FnOnce(&kaspa_consensus_core::tx::TransactionOutput, bool) -> T,
+    ) -> Result<T, NativeAssignmentArchiveErrorV2> {
         use NativeAssignmentArchiveErrorV2 as E;
-        let Some((block, entry)) = acceptance
-            .find_before_v2(origin.accepted_tx_ordinal, outpoint.transaction_id)
-            .map_err(|_| E::Invalid("original acceptance archive traversal"))?
-        else {
-            return Ok(None);
+        let debit = diff.spent_input_v2(outpoint).map_err(|_| E::Invalid("original spent input archive"))?;
+        let prior = acceptance
+            .input_creator_v2(
+                origin.accepted_tx_ordinal,
+                (BlockHash::from_bytes(origin.carrier_block.0), index, BlockHash::from_bytes(origin.carrier_transaction.0)),
+                outpoint.transaction_id,
+            )
+            .map_err(|_| E::Invalid("original acceptance archive traversal"))?;
+        let (block, entry) = match (debit, prior) {
+            (Some(coin), None) => return Ok(removed(coin)),
+            (None, Some(creator)) => creator,
+            (None, None) => return Err(E::Unavailable("original populated input or same-prefix creator")),
+            (Some(_), Some(_)) => return Err(E::Invalid("original input has both a removal and a same-prefix creator")),
         };
         let creator = load_creator(block, entry.index_within_block, maximum_heap)?;
         let tx = &creator.transaction;
@@ -3087,7 +3074,7 @@ impl VirtualStateProcessor {
         }
         tx.outputs
             .get(outpoint.index as usize)
-            .map(|output| Some(visit(output, tx.is_coinbase())))
+            .map(|output| visit(output, tx.is_coinbase()))
             .ok_or(E::Invalid("earlier creator output index"))
     }
 }
