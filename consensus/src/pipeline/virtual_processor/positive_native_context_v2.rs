@@ -641,8 +641,7 @@ impl VirtualStateProcessor {
         let (case_contract_material, case_contract_work) = if matches!(
             auth.terms.target,
             RelayTargetV2::InitialCase { .. } | RelayTargetV2::InitialProver { .. } | RelayTargetV2::Continuation { .. }
-        )
-        {
+        ) {
             let (material, work) = self.case_relay_original_contract_v2(parent, state, &auth.terms, &auth.physical, workspace)
                 .map_err(|why| match why {
                     crate::pipeline::virtual_processor::processor::positive_assignment_archive::NativeAssignmentArchiveErrorV2::Resource(why) => why,
@@ -725,11 +724,7 @@ impl VirtualStateProcessor {
             // C's exact original contract is checked at R's actual accepted
             // prefix in the payer replay. Its registration uses R's own policy.
             RelayTargetV2::InitialCase { .. } => true,
-            RelayTargetV2::InitialProver { .. } => case_contract_material.is_some(),
-            RelayTargetV2::Continuation { .. } => {
-                auth.terms.funding_purpose
-                    != misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin
-            }
+            RelayTargetV2::InitialProver { .. } | RelayTargetV2::Continuation { .. } => case_contract_material.is_some(),
         };
         let profile = AssignmentFundingRelayProfileV2::capture_at_intake(params, origin.accepted_daa)
             .map_err(|_| fault("original relay intake profile unavailable"))?;
@@ -1025,13 +1020,9 @@ impl PositiveCarrierPhaseTwoV2 {
             let mut source_rotation = None;
             let output = if let Some(physical) = relay_cap {
                 let Ok(body) = FundingRelayRegistrationBodyV2::decode(&tx.payload[3..], physical.max_frame_bytes) else { continue };
-                let case_relay = matches!(body.terms.funding_purpose, RelayFundingPurposeV2::CaseC | RelayFundingPurposeV2::PosterA);
-                let personal = matches!(body.terms.target, RelayTargetV2::InitialProver { .. });
-                if !personal && !matches!(body.terms.target, RelayTargetV2::InitialAssignment { .. } | RelayTargetV2::InitialCase { .. })
-                    && !(case_relay && matches!(body.terms.target, RelayTargetV2::Continuation { .. }))
-                {
-                    continue;
-                }
+                // Decode has checked the target/purpose pair. Both J forms
+                // additionally require the exact archived registration.
+                let personal = body.terms.funding_purpose == RelayFundingPurposeV2::ProverJoin;
                 if let Some(state) = selected_parent_state {
                     pending_relay = processor.check_exact_relay_archive_v2(
                         carrier.prefix.selected_parent,

@@ -1181,6 +1181,12 @@ impl VirtualStateProcessor {
             || row.bundle.terms.branch_anchor != terms.contract_anchor
             || match terms.target {
                 RelayTargetV2::InitialProver { prover, .. } => prover != terms.payer_bond || prover == row.bundle.terms.prover,
+                RelayTargetV2::Continuation { .. }
+                    if terms.funding_purpose
+                        == misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin =>
+                {
+                    terms.payer_bond == row.bundle.terms.prover
+                }
                 _ => row.bundle.terms.poster != terms.payer_bond,
             }
         {
@@ -2022,7 +2028,7 @@ impl VirtualStateProcessor {
         let _lease = reserve_native_pending_requests_v1(scratch)
             .map_err(E::Resource)?
             .ok_or(E::Unavailable("relay payer replay workspace owner"))?;
-        let mut case_key = None;
+        let mut companion_key = None;
         let mut continuation_assignment = None;
         let (contract_key, poster_nonce) = match terms.target {
             RelayTargetV2::InitialAssignment { poster_nonce, .. } => {
@@ -2031,10 +2037,7 @@ impl VirtualStateProcessor {
             RelayTargetV2::InitialCase { .. } | RelayTargetV2::InitialProver { .. } => {
                 (NativeRowKey::Assignment(terms.assignment), None)
             }
-            RelayTargetV2::Continuation { .. }
-                if terms.funding_purpose
-                    != misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin =>
-            {
+            RelayTargetV2::Continuation { .. } => {
                 use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2;
                 let assignment_key = NativeRowKey::Assignment(terms.assignment);
                 let encoded = (KERNEL_AUX_TABLE, assignment_key.encode());
@@ -2050,11 +2053,20 @@ impl VirtualStateProcessor {
                     == misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA
                 {
                     NativeRowKey::AssignmentFunding(terms.assignment)
+                } else if terms.funding_purpose
+                    == misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin
+                {
+                    companion_key = Some(NativeRowKey::AssignmentRole {
+                        assignment: terms.assignment,
+                        role: misaka_palw_positive_contract::assignment::AssignmentRoleV2::Prover,
+                        bond: terms.payer_bond,
+                    });
+                    NativeRowKey::AssignmentProverFunding { assignment: terms.assignment, prover: terms.payer_bond }
                 } else {
                     let AssignmentStatusV2::Consumed { case, .. } = assignment.status else {
                         return Err(E::Invalid("continuation Assignment was not consumed"));
                     };
-                    case_key = Some(NativeRowKey::Case(case));
+                    companion_key = Some(NativeRowKey::Case(case));
                     NativeRowKey::Funding(case)
                 };
                 if replay.case_contract_material.map(AssignmentRelayOpenV2::material) != Some(assignment.admission_material) {
@@ -2063,7 +2075,6 @@ impl VirtualStateProcessor {
                 continuation_assignment = Some(assignment);
                 (key, None)
             }
-            _ => return Err(E::Unavailable("original relay payer contract owner")),
         };
         let funding = terms.funding_outpoint;
         let purpose = terms.funding_purpose;
@@ -2101,7 +2112,7 @@ impl VirtualStateProcessor {
             if poster_nonce.is_some() { (read_nonce(raw)?, None) } else { (None, Some(RelayCaseHistoryRowV2::new(raw)?)) };
         // contract_key already tracks the actual account. Only rewind
         // distinct keys here, on the same walk up to the registration.
-        let mut prior_case = None;
+        let mut prior_companion = None;
         let mut prior_pair = if let RelayTargetV2::Continuation { predecessor, .. } = terms.target {
             let mut load = |key: NativeRowKey| -> Result<PreviousRelayV2, E> {
                 let key = (KERNEL_AUX_TABLE, key.encode());
@@ -2109,7 +2120,7 @@ impl VirtualStateProcessor {
                 replay.charge(1, bytes.map_or(0, |v| v.len() as u64))?;
                 Ok(PreviousRelayV2 { key: key.1, image: RelayCaseHistoryRowV2::new(bytes)? })
             };
-            prior_case = case_key.map(&mut load).transpose()?;
+            prior_companion = companion_key.map(&mut load).transpose()?;
             Some([
                 load(NativeRowKey::FundingRelayAuthorization { funding: predecessor, purpose })?,
                 load(NativeRowKey::FundingRelayCustody { funding: predecessor, purpose })?,
@@ -2137,7 +2148,7 @@ impl VirtualStateProcessor {
                 return Err(E::Invalid("original relay payer delta clock differs"));
             }
             for (index, entry) in delta.entries.iter().enumerate().rev() {
-                if let Some(case) = &mut prior_case
+                if let Some(case) = &mut prior_companion
                     && let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new } = entry
                     && case.rewind(key, old.as_deref(), new.as_deref())?
                 {
@@ -2195,7 +2206,7 @@ impl VirtualStateProcessor {
                             let bytes = case_row
                                 .as_ref()
                                 .and_then(RelayCaseHistoryRowV2::raw)
-                                .ok_or(E::Invalid("Case funding missing at successor registration"))?;
+                                .ok_or(E::Invalid("funding missing at successor registration"))?;
                             replay.charge(0, 8 * bytes.len() as u64)?;
                             let open = replay.case_contract_material.ok_or(E::Unavailable("original successor Open"))?;
                             let (auth, custody) = read_previous_relay_v2(prior_pair.as_ref(), &mut replay)?;
@@ -2227,6 +2238,36 @@ impl VirtualStateProcessor {
                                     &custody,
                                 )
                                 .map_err(|_| E::Invalid("successor differs from its bound poster reservation"))?;
+                            } else if purpose
+                                == misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin
+                            {
+                                let NativeRowBody::AssignmentProverFunding(account) = NativeRowValue::decode(&contract_key.1, bytes)
+                                    .map_err(|_| E::Invalid("successor personal funding codec"))?
+                                    .body
+                                else {
+                                    return Err(E::Invalid("successor personal funding kind"));
+                                };
+                                let NativeRowBody::AssignmentRole(role) = prior_companion
+                                    .as_ref()
+                                    .ok_or(E::Unavailable("successor personal role history"))?
+                                    .read(&mut replay)?
+                                else {
+                                    return Err(E::Invalid("successor personal role kind"));
+                                };
+                                if account.payer_key != authorization.payer_key {
+                                    return Err(E::Invalid("successor differs from personal funding key"));
+                                }
+                                open.check_join_predecessor_v2(
+                                    assignment,
+                                    &role,
+                                    &account,
+                                    terms,
+                                    replay.origin,
+                                    authorization.policy.rollback_margin_daa,
+                                    &auth,
+                                    &custody,
+                                )
+                                .map_err(|_| E::Invalid("successor differs from its bound personal reservation"))?;
                             } else {
                                 let NativeRowBody::Funding(account) = NativeRowValue::decode(&contract_key.1, bytes)
                                     .map_err(|_| E::Invalid("successor funding codec"))?
@@ -2245,7 +2286,7 @@ impl VirtualStateProcessor {
                                 )
                                 .map_err(|_| E::Invalid("successor differs from historical Case cursor"))?;
                                 let NativeRowBody::Case(original_case) =
-                                    prior_case.as_ref().ok_or(E::Unavailable("successor Case history"))?.read(&mut replay)?
+                                    prior_companion.as_ref().ok_or(E::Unavailable("successor Case history"))?.read(&mut replay)?
                                 else {
                                     return Err(E::Invalid("successor Case row kind"));
                                 };

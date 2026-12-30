@@ -21,9 +21,15 @@ fn insert(rows: &mut PositiveAuxRowsV2, body: Body) {
 }
 
 fn open() -> (PositiveAuxRowsV2, AssignmentRow, AssignmentRoleRow, AssignmentJournalHeadRow) {
+    open_with_retention(500)
+}
+
+fn open_with_retention(retention: u64) -> (PositiveAuxRowsV2, AssignmentRow, AssignmentRoleRow, AssignmentJournalHeadRow) {
     use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture_for;
     use AssignmentRoleV2::*;
     let (mut a, mut f, ..) = journal_fixture_for(*ml::generate_key_pair([14; 32]).verification_key.as_ref());
+    a.source_consent.budget.retention_until = retention;
+    a.bundle.source_consent = a.source_consent.id();
     let mut rows = PositiveAuxRowsV2::new();
     let t = a.bundle.terms;
     let mut incumbent = None;
@@ -421,4 +427,166 @@ fn unused_close_replays_only_on_its_original_side_of_the_result_cutoff() {
             assert!(check_delta(&delta).is_err());
         }
     }
+}
+
+#[path = "../../../../../tests/support/funding_relay.rs"]
+mod relay_probe;
+
+#[test]
+fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
+    use crate::{
+        Hash64, palw_positive_assignment_funds_v2::assignment_relay_rotation_reservation_v2,
+        palw_positive_assignment_material_v2::AssignmentRelayOpenV2,
+        palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2, palw_state_v2::check_bound_join_relay_v2,
+        tx::TransactionOutpoint,
+    };
+    use misaka_palw_positive_contract::assignment::{funding_relay::*, funding_relay_rows::*};
+    let (mut rows, a, prior, mut head) = open_with_retention(480);
+    let at = |tag, ordinal, score| AcceptedOrigin {
+        accepting_block: NativeHash64([score; 64]),
+        carrier_block: NativeHash64([score; 64]),
+        carrier_transaction: NativeHash64([tag; 64]),
+        accepted_blue_score: u64::from(score),
+        accepted_tx_ordinal: ordinal,
+        ..a.origin
+    };
+    // R after Open at the same DAA. F follows in another accepting block.
+    let registration = AcceptedOrigin { accepted_tx_ordinal: 2, carrier_transaction: NativeHash64([20; 64]), ..a.origin };
+    head.origin = at(30, 0, 11);
+    for e in handover(&a, &prior, head, 31) {
+        let PalwDeltaEntryV2::KernelRouteRow { table, key, new: Some(after), .. } = e else { panic!() };
+        rows.insert((table, key), after);
+    }
+    let prover = NativeOutpoint { transaction: NativeHash64([81; 64]), index: 1 };
+    let read = |key: NativeRowKey| {
+        let k = key.encode();
+        NativeRowValue::decode(&k, &rows[&(KERNEL_AUX_TABLE, k.clone())]).unwrap().body
+    };
+    let Body::AssignmentProverFunding(mut f) = read(NativeRowKey::AssignmentProverFunding { assignment: a.id(), prover }) else {
+        panic!()
+    };
+    let Body::AssignmentRole(role) =
+        read(NativeRowKey::AssignmentRole { assignment: a.id(), role: AssignmentRoleV2::Prover, bond: prover })
+    else {
+        panic!()
+    };
+    let fence = relay_probe::relay_fence(0);
+    let key = role.key;
+    let original = f.original_outpoint;
+    let terms = FundingRelayTermsV2 {
+        version: 2,
+        revision: 1,
+        contract_network: a.bundle.terms.network,
+        contract_ruleset: a.bundle.terms.ruleset,
+        assignment: a.id(),
+        contract_anchor: a.bundle.terms.branch_anchor,
+        relay_ruleset: Digest([5; 64]),
+        relay_policy: fence.policy.id(),
+        payer_bond: prover,
+        payer: f.consent.payer,
+        refund_payload: Digest(kaspa_hashes::blake2b_512_address_payload(&key).as_bytes()),
+        funding_purpose: RelayFundingPurposeV2::ProverJoin,
+        target: RelayTargetV2::InitialProver { prover, join: f.consent.id() },
+        funding_outpoint: original,
+        expected_amount: 20,
+        template: RelayTemplateV2::NativeOp12NoCaseNoReceiptsV1,
+        register_before_daa: 100,
+        funding_admission_before_daa: 200,
+        custody_until_daa: 510,
+        metadata_fee_schedule: fence.fees.id(),
+        physical_custody_profile: fence.physical.id(),
+        max_metadata_fee: 1_000_000_000,
+    };
+    let sign = |terms: FundingRelayTermsV2, origin: AcceptedOrigin| {
+        let keys = ml::generate_key_pair([31; 32]);
+        let p = terms.funding_outpoint;
+        let template = FundingRelaySignatureTemplateV2::new(
+            a.id(),
+            TransactionOutpoint::new(Hash64::from_bytes(p.transaction.0), p.index),
+            terms.expected_amount,
+            key,
+        )
+        .unwrap();
+        let body = FundingRelayRegistrationBodyV2 {
+            version: 2,
+            revision: 1,
+            operation: 14,
+            terms,
+            purpose_signature: *ml::sign(&keys.signing_key, &terms.id().0, FUNDING_RELAY_REGISTER_CONTEXT_V2, [53; 32])
+                .unwrap()
+                .as_ref(),
+            relay_signature: template.sign(&keys.signing_key, [54; 32]).unwrap(),
+        };
+        let fee = fence.fees.registration_quote(&fence.policy, &fence.physical, &terms, origin.accepted_daa).unwrap().fee;
+        FundingRelayAuthorizationRowV2::registration_rows(
+            &body,
+            key,
+            origin,
+            fence.policy,
+            fence.fees,
+            fence.physical,
+            FundingRelayCarrierFeesV2::new(fee, 0, fee, 0).unwrap(),
+        )
+        .unwrap()
+    };
+    let (auth, mut custody) = sign(terms, registration);
+    let binding = FundingRelayBindingV2 {
+        origin: f.funding_origin,
+        original_funding: original,
+        predecessor: None,
+        original_contract: f.consent.id(),
+        reservation: f.reservation,
+    };
+    custody.binding = Some(binding);
+    insert(&mut rows, Body::FundingRelayAuthorization(auth.clone()));
+    insert(&mut rows, Body::FundingRelayCustody(custody.clone()));
+    validate_positive_aux_restore_v2(&rows).unwrap();
+    let mut wrong = custody.clone();
+    wrong.binding.as_mut().unwrap().reservation.digest = Digest([99; 64]);
+    insert(&mut rows, Body::FundingRelayCustody(wrong));
+    assert!(validate_positive_aux_restore_v2(&rows).is_err());
+
+    let spend = at(44, 1, 12);
+    let next = FundingRelayTermsV2 {
+        funding_outpoint: NativeOutpoint { transaction: spend.carrier_transaction, index: 1 },
+        expected_amount: 18,
+        target: RelayTargetV2::Continuation {
+            original_funding: original,
+            predecessor: original,
+            parent_spend: spend.carrier_transaction,
+            original_contract: f.consent.id(),
+        },
+        ..terms
+    };
+    let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
+    let r2 = at(43, 2, 11);
+    let check = |r: &AssignmentRoleRow, t: &FundingRelayTermsV2, prev: &FundingRelayCustodyRowV2| {
+        open.check_join_predecessor_v2(&a, r, &f, t, r2, 10, &auth, prev)
+    };
+    check(&role, &next, &custody).unwrap();
+    assert!(check(&prior, &next, &custody).is_err());
+    for amount in [9, 20, 21] {
+        assert!(check(&role, &FundingRelayTermsV2 { expected_amount: amount, ..next }, &custody).is_err());
+    }
+    let mut pending = custody.clone();
+    pending.binding = None;
+    assert!(check(&role, &next, &pending).is_err());
+    assert!(check(&role, &FundingRelayTermsV2 { custody_until_daa: 509, ..next }, &custody).is_err());
+    let (auth2, mut hold) = sign(next, r2);
+    hold.binding = Some(FundingRelayBindingV2 {
+        origin: spend,
+        predecessor: Some(original),
+        reservation: assignment_relay_rotation_reservation_v2(spend, f.reservation, hold.reservation),
+        ..binding
+    });
+    f.current_outpoint = Some(next.funding_outpoint);
+    f.last_settlement = Some(AcceptedMaterial { origin: spend, digest: Digest([55; 64]) });
+    f.fee.paid += 2;
+    f.fee.remaining -= 2;
+    f.earned_service_due = 0;
+    f.validate_shape().unwrap();
+    check_bound_join_relay_v2(&a, &f, &auth2, &hold, Some(500)).unwrap();
+    f.fee.paid -= 1;
+    f.fee.remaining += 1;
+    assert!(check_bound_join_relay_v2(&a, &f, &auth2, &hold, Some(500)).is_err());
 }

@@ -3,8 +3,8 @@
 //! carrier, fee burn, current/rollback custody and account binding history.
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
-    case_relay_rotation_reservation_v2, check_bound_initial_case_relay_v2, check_initial_assignment_relay_target_v2,
-    relay_origin_precedes_v2, relay_registered_before_funding_v2,
+    assignment_tx_precedes_v2, case_relay_rotation_reservation_v2, check_bound_initial_case_relay_v2,
+    check_initial_assignment_relay_target_v2, relay_origin_precedes_v2, relay_registered_before_funding_v2,
 };
 use misaka_palw_positive_contract::assignment::{funding_relay::*, funding_relay_rows::*};
 // The registration writer installs authorization, then pending custody.
@@ -146,8 +146,41 @@ impl Reader<'_> {
                     self.validate_assignment_relay_rotation(&auth, row, binding)?;
                     add(&mut self.report.retained_poster_rotations, 1)?;
                 }
-                // The active owner has no other binding transition. In
-                // particular a pending row cannot install a prover account.
+                RelayTargetV2::InitialProver { .. } | RelayTargetV2::Continuation { .. }
+                    if row.purpose == RelayFundingPurposeV2::ProverJoin =>
+                {
+                    let assignment = auth.terms.assignment;
+                    let prover = auth.terms.payer_bond;
+                    let NativeRowBody::Assignment(a) = self.required(NativeRowKey::Assignment(assignment))? else {
+                        return Err(PositiveRowErrorV2::WrongRowKind);
+                    };
+                    let NativeRowBody::AssignmentProverFunding(account) =
+                        self.required(NativeRowKey::AssignmentProverFunding { assignment, prover })?
+                    else {
+                        return Err(PositiveRowErrorV2::WrongRowKind);
+                    };
+                    crate::palw_state_v2::check_bound_join_relay_v2(&a, &account, &auth, row, None)?;
+                    if binding.predecessor.is_some() {
+                        self.control_frame(assignment, binding.origin, AssignmentJournalEventKindV2::Settlement)?;
+                        self.validate_predecessor(&auth, binding)?;
+                        add(&mut self.report.retained_join_rotations, 1)?;
+                    } else if let Some(funding) = account.current_outpoint.filter(|p| *p != account.original_outpoint) {
+                        // Original custody can survive a rotation for rollback.
+                        // It cannot substitute for the current continuation.
+                        let NativeRowBody::FundingRelayCustody(current) =
+                            self.required(NativeRowKey::FundingRelayCustody { funding, purpose: row.purpose })?
+                        else {
+                            return Err(PositiveRowErrorV2::WrongRowKind);
+                        };
+                        if current.binding.is_none_or(|b| {
+                            b.original_funding != account.original_outpoint
+                                || b.original_contract != account.consent.id()
+                                || account.last_settlement.is_none_or(|last| last.origin != b.origin)
+                        }) {
+                            return inconsistent();
+                        }
+                    }
+                }
                 _ => return inconsistent(),
             }
         }
@@ -437,8 +470,9 @@ pub(super) fn retained_rotation(
     predecessor: (NativeOutpoint, AcceptedOrigin),
     event: AcceptedOrigin,
     remaining: u64,
-    purpose: RelayFundingPurposeV2,
+    source: (RelayFundingPurposeV2, NativeOutpoint),
 ) -> Result<bool, PositiveRowErrorV2> {
+    let (purpose, original) = source;
     let (previous, funded) = predecessor;
     let key = NativeRowKey::FundingRelayCustody { funding: output, purpose }.encode();
     add(&mut reader.report.reference_reads, 1)?;
@@ -457,8 +491,9 @@ pub(super) fn retained_rotation(
     else {
         return Err(PositiveRowErrorV2::WrongRowKind);
     };
-    if auth.terms.assignment != assignment
-        || !relay_origin_precedes_v2(funded, auth.origin)
+    if binding.original_funding != original
+        || auth.terms.assignment != assignment
+        || !assignment_tx_precedes_v2(funded, auth.origin)
         || !relay_registered_before_funding_v2(auth.origin, event)
         || auth.origin.accepted_daa >= auth.terms.register_before_daa
         || event.accepted_daa >= auth.terms.funding_admission_before_daa
@@ -469,7 +504,7 @@ pub(super) fn retained_rotation(
     match purpose {
         RelayFundingPurposeV2::PosterA => add(&mut reader.report.matched_poster_rotations, 1),
         RelayFundingPurposeV2::CaseC => add(&mut reader.report.matched_case_rotations, 1),
-        RelayFundingPurposeV2::ProverJoin => inconsistent(),
+        RelayFundingPurposeV2::ProverJoin => add(&mut reader.report.matched_join_rotations, 1),
     }?;
     Ok(true)
 }
@@ -484,7 +519,7 @@ fn check_retained_predecessor(
     if previous.original_contract != next.original_contract
         || previous.original_funding != next.original_funding
         || amount >= previous_amount
-        || !relay_origin_precedes_v2(previous.origin, registration)
+        || !assignment_tx_precedes_v2(previous.origin, registration)
         || !relay_registered_before_funding_v2(registration, next.origin)
     {
         return inconsistent();

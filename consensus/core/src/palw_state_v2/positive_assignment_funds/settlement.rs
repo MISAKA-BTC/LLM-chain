@@ -18,22 +18,30 @@ pub(in crate::palw_state_v2) fn retained_reservation(
     last: Option<AcceptedMaterial>,
     custody: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,
 ) -> bool {
+    reservation_at(original, last.map(|m| m.origin), custody)
+}
+
+// A rollback package is checked at its own historical debit, which may
+// precede the live cursor by more than one payment.
+pub(super) fn reservation_at(
+    original: AcceptedMaterial,
+    last: Option<AcceptedOrigin>,
+    custody: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,
+) -> bool {
     use crate::palw_positive_assignment_funds_v2::{assignment_relay_rotation_reservation_v2, case_relay_rotation_reservation_v2};
     use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2 as Purpose;
     let Some(binding) = custody.binding else { return false };
     let Some(spend) = last else {
         return binding.predecessor.is_none() && binding.origin == original.origin && binding.reservation == original;
     };
-    if binding.predecessor.is_none() || binding.origin != spend.origin {
+    if binding.predecessor.is_none() || binding.origin != spend {
         return false;
     }
     let expected = match custody.purpose {
         // A and J are Assignment accounts. For J the original is the
         // personal lease and the pending material commits to ProverJoin.
-        Purpose::PosterA | Purpose::ProverJoin => {
-            assignment_relay_rotation_reservation_v2(spend.origin, original, custody.reservation)
-        }
-        Purpose::CaseC => case_relay_rotation_reservation_v2(spend.origin, original, custody.reservation),
+        Purpose::PosterA | Purpose::ProverJoin => assignment_relay_rotation_reservation_v2(spend, original, custody.reservation),
+        Purpose::CaseC => case_relay_rotation_reservation_v2(spend, original, custody.reservation),
     };
     binding.reservation == expected
 }

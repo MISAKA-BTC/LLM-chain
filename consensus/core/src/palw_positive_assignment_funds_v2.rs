@@ -1386,9 +1386,9 @@ pub fn case_funding_coin_matches_v2(
         })
 }
 
-// A and C use the same accepted R2 position. Validate the carrier
+// A, C and J use the same accepted R2 position. Validate the carrier
 // separately so a re-used outpoint still reports an identity mismatch.
-fn check_rotation_registration(
+pub(crate) fn check_rotation_registration(
     terms: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
     previous: misaka_palw_positive_contract::rows::AcceptedOrigin,
     registration: misaka_palw_positive_contract::rows::AcceptedOrigin,

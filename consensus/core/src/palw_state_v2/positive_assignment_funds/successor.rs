@@ -18,9 +18,9 @@ use misaka_palw_positive_contract::{
     assignment::{
         AssignmentRoleV2,
         funding_relay::{FundingRelayTermsV2, RelayFundingPurposeV2, RelayTargetV2},
-        funding_relay_rows::FundingRelayBindingV2,
+        funding_relay_rows::{FundingRelayAuthorizationRowV2, FundingRelayBindingV2, FundingRelayCustodyRowV2},
         role_actions::AssignmentProverJoinV2,
-        rows::{AssignmentProverFundingRow, AssignmentRoleAuthorizationV2, AssignmentRoleRow, AssignmentStatusV2},
+        rows::{AssignmentProverFundingRow, AssignmentRoleAuthorizationV2, AssignmentRoleRow, AssignmentRow, AssignmentStatusV2},
     },
     identity::{PUBKEY_BYTES, SIGNATURE_BYTES},
     messages::ClaimStatus,
@@ -552,6 +552,95 @@ pub(in crate::palw_state_v2) fn prior_relay_covers(
         && service_cutoff >= refund_before.max(personal_retention)
 }
 
+/// A retained J belongs to the role which funded it. Shape and linkage
+/// only: the selected prefix still supplies signature and spend evidence.
+/// Cold row scans lack Open's signed window and can only check its floor.
+pub(crate) fn check_bound_join_relay_v2(
+    a: &AssignmentRow,
+    f: &AssignmentProverFundingRow,
+    auth: &FundingRelayAuthorizationRowV2,
+    custody: &FundingRelayCustodyRowV2,
+    refund_before: Option<u64>,
+) -> Result<(), ContractError> {
+    use crate::palw_positive_assignment_funds_v2::{check_rotation_carriers_v2, relay_covers_refund_v2};
+    custody.check_pair(auth)?;
+    let binding = custody.binding.ok_or(ContractError::Identity)?;
+    let t = &auth.terms;
+    let at = f.funding_origin;
+    let signed = &a.bundle.terms;
+    let margin = auth.policy.rollback_margin_daa;
+    if custody.purpose != RelayFundingPurposeV2::ProverJoin
+        || auth.payer_key != f.payer_key
+        || t.assignment != a.id()
+        || f.assignment != t.assignment
+        || binding.original_funding != f.original_outpoint
+        || binding.original_contract != f.consent.id()
+        || !super::settlement::reservation_at(f.reservation, binding.predecessor.map(|_| binding.origin), custody)
+        || refund_before.is_some_and(|end| end > signed.reserve_until_daa)
+        || !relay_covers_refund_v2(custody.retention_until_daa, margin, a.source_consent.budget.retention_until, refund_before)
+        || custody.retention_until_daa.checked_sub(margin).is_none_or(|end| end < f.consent.retention_until_daa)
+    {
+        return Err(ContractError::Identity);
+    }
+    if binding.predecessor.is_none() {
+        if binding.origin != at || !assignment_tx_precedes_v2(a.origin, auth.origin) {
+            return Err(ContractError::Identity);
+        }
+        return target(t, &f.consent, &a.bundle, &f.payer_key, f.original_outpoint, f.initial_locked, at.accepted_daa);
+    }
+    check_rotation_carriers_v2(t, auth.origin)?;
+    let last = f.last_settlement.ok_or(ContractError::Identity)?;
+    let live = binding.origin == last.origin;
+    let left = f.remaining()?;
+    if t.contract_network != signed.network
+        || t.contract_ruleset != signed.ruleset
+        || t.contract_anchor != signed.branch_anchor
+        || t.payer_bond != f.consent.prover
+        || t.payer != f.consent.payer
+        || t.refund_payload.0 != kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes()
+        || !assignment_tx_precedes_v2(at, auth.origin)
+        || t.expected_amount >= f.initial_locked
+        || live != (f.current_outpoint == Some(custody.funding_outpoint))
+        || (live && t.expected_amount != left)
+        || (!live && (!assignment_tx_precedes_v2(binding.origin, last.origin) || t.expected_amount <= left))
+    {
+        return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
+impl crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2 {
+    /// Check the original R2 registration prefix. No authority to admit
+    /// a new Join, consume the predecessor, or skip the literal signatures.
+    pub fn check_join_predecessor_v2(
+        self,
+        a: &AssignmentRow,
+        role: &AssignmentRoleRow,
+        f: &AssignmentProverFundingRow,
+        next: &FundingRelayTermsV2,
+        registration: AcceptedOrigin,
+        margin: u64,
+        auth: &FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
+    ) -> Result<(), ContractError> {
+        use crate::palw_positive_assignment_funds_v2::{check_predecessor_package_v2, check_rotation_registration};
+        next.validate_shape()?;
+        check_join_owner_v2(a, role, f)?;
+        check_bound_join_relay_v2(a, f, auth, custody, Some(self.refund_before))?;
+        let at = f.last_settlement.map_or(f.funding_origin, |last| last.origin);
+        if self.material != a.admission_material
+            || Some(auth.terms.funding_outpoint) != f.current_outpoint
+            || !protected_capital(f.capital, f.liability_floor)
+            || next.expected_amount < f.liability_floor
+            || next.custody_until_daa.checked_sub(margin).is_none_or(|end| end < self.refund_before.max(f.consent.retention_until_daa))
+        {
+            return Err(ContractError::Identity);
+        }
+        check_rotation_registration(next, at, registration)?;
+        check_predecessor_package_v2(next, auth, custody, &f.payer_key, at, f.remaining()?)
+    }
+}
+
 /// Resolve the original, immutable personal lock before allowing another
 /// admission or preparing a terminal distribution. The role is the one
 /// that accepted the work, including retired seats, never today's winner.
@@ -576,34 +665,11 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
     else {
         return None;
     };
-    custody.check_pair(&auth).ok()?;
     let at = f.funding_origin;
-    if refund_before <= a.source_consent.budget.retention_until || refund_before > a.bundle.terms.reserve_until_daa {
+    if !protected_capital(f.capital, f.liability_floor) {
         return None;
     }
-    let retention = refund_before.max(f.consent.retention_until_daa);
-    target(&auth.terms, &f.consent, &a.bundle, &role.key, funding, f.initial_locked, at.accepted_daa).ok()?;
-    if auth.payer_key != role.key
-        || !prior_relay_covers(
-            a.origin,
-            auth.origin,
-            at,
-            custody.retention_until_daa.checked_sub(auth.policy.rollback_margin_daa)?,
-            refund_before,
-            f.consent.retention_until_daa,
-        )
-        || custody.binding
-            != Some(FundingRelayBindingV2 {
-                origin: at,
-                original_funding: funding,
-                predecessor: None,
-                original_contract: f.consent.id(),
-                reservation: f.reservation,
-            })
-        || !protected_capital(f.capital, f.liability_floor)
-    {
-        return None;
-    }
+    check_bound_join_relay_v2(a, f, &auth, &custody, Some(refund_before)).ok()?;
     // R can never relabel A or C as a J. Read the actual consumed Case
     // instead of trusting a caller-supplied list of occupied outpoints.
     let selected = rows.assignment(a.id()).ok()?;
@@ -619,41 +685,11 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
         else {
             return None;
         };
-        hold.check_pair(&next).ok()?;
-        let binding = hold.binding?;
-        let t = next.terms;
-        crate::palw_positive_assignment_funds_v2::check_rotation_carriers_v2(&t, next.origin).ok()?;
-        if !super::settlement::retained_reservation(f.reservation, Some(last), &hold) {
+        check_bound_join_relay_v2(a, f, &next, &hold, Some(refund_before)).ok()?;
+        if hold.binding?.origin != last.origin || hold.binding?.predecessor.is_none() {
             return None;
         }
-        if t.assignment != a.id()
-            || t.contract_network != auth.terms.contract_network
-            || t.contract_ruleset != auth.terms.contract_ruleset
-            || t.contract_anchor != auth.terms.contract_anchor
-            || t.payer_bond != role.bond
-            || t.payer != f.consent.payer
-            || t.refund_payload != auth.terms.refund_payload
-            || next.payer_key != role.key
-            || t.expected_amount != f.remaining().ok()?
-            || t.expected_amount >= f.initial_locked
-            || !relay_origin_precedes_v2(at, next.origin)
-            || !crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2(next.origin, last.origin)
-            || binding.origin != last.origin
-            || binding.original_funding != funding
-            || binding.original_contract != f.consent.id()
-            || binding.predecessor.is_none_or(|p| p == current)
-            || t.target
-                != (RelayTargetV2::Continuation {
-                    original_funding: funding,
-                    predecessor: binding.predecessor?,
-                    parent_spend: current.transaction,
-                    original_contract: f.consent.id(),
-                })
-            || hold.retention_until_daa.checked_sub(next.policy.rollback_margin_daa)? < retention
-        {
-            return None;
-        }
-        t.authenticate_purpose(&next.payer_key, &next.purpose_signature).ok()?;
+        next.terms.authenticate_purpose(&next.payer_key, &next.purpose_signature).ok()?;
     }
     let aliases = |p| p == funding || p == current;
     if &selected.assignment != a

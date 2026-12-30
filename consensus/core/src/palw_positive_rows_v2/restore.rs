@@ -45,6 +45,8 @@ pub struct PositiveRestoreReportV2 {
     pub matched_case_rotations: u64,
     pub retained_poster_rotations: u64,
     pub matched_poster_rotations: u64,
+    pub retained_join_rotations: u64,
+    pub matched_join_rotations: u64,
 }
 fn add(value: &mut u64, n: u64) -> Result<(), PositiveRowErrorV2> {
     *value = value.checked_add(n).ok_or(ContractError::Budget)?;
@@ -636,6 +638,7 @@ fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveR
     // the exact Assignment and original contract. An extra retained bound
     // successor therefore cannot hide behind another Case's payment.
     if reader.report.retained_case_rotations != reader.report.matched_case_rotations
+        || reader.report.retained_join_rotations != reader.report.matched_join_rotations
         || reader.report.retained_poster_rotations != reader.report.matched_poster_rotations
     {
         return inconsistent();

@@ -17,13 +17,15 @@ fn observe_debit(last: &mut Option<AcceptedOrigin>, event: AcceptedOrigin) -> Re
 }
 
 impl Reader<'_> {
-    fn check_last_poster_relay(
+    fn check_last_relay(
         &mut self,
-        account: &AssignmentFundingRow,
+        assignment: AssignmentId,
+        purpose: misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2,
+        current: Option<NativeOutpoint>,
+        last: Option<AcceptedOrigin>,
         input: NativeOutpoint,
         before: u64,
     ) -> Result<(), PositiveRowErrorV2> {
-        use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA;
         let aux = self.aux;
         // Earlier profiles have no R. A retained R must name this precise
         // input and balance, even if another coin has the same value.
@@ -32,20 +34,17 @@ impl Reader<'_> {
             add(&mut self.report.reference_reads, 1)?;
             aux.get(&(KERNEL_AUX_TABLE, key.clone())).map(|v| self.decode(&key, v)).transpose()
         };
-        if let Some(row) = read(NativeRowKey::FundingRelayAuthorization { funding: input, purpose: PosterA })? {
+        if let Some(row) = read(NativeRowKey::FundingRelayAuthorization { funding: input, purpose })? {
             let NativeRowBody::FundingRelayAuthorization(auth) = row else { return inconsistent() };
-            if auth.terms.assignment != account.assignment || auth.terms.expected_amount != before {
+            if auth.terms.assignment != assignment || auth.terms.expected_amount != before {
                 return inconsistent();
             }
         }
-        if let Some(output) = account.current_outpoint
-            && let Some(row) = read(NativeRowKey::FundingRelayCustody { funding: output, purpose: PosterA })?
+        if let Some(output) = current
+            && let Some(row) = read(NativeRowKey::FundingRelayCustody { funding: output, purpose })?
         {
             let NativeRowBody::FundingRelayCustody(custody) = row else { return inconsistent() };
-            if custody
-                .binding
-                .is_none_or(|b| b.predecessor != Some(input) || Some(b.origin) != account.last_settlement.map(|m| m.origin))
-            {
+            if custody.binding.is_none_or(|b| b.predecessor != Some(input) || Some(b.origin) != last) {
                 return inconsistent();
             }
         }

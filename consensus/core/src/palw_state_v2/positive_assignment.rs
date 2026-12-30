@@ -1931,7 +1931,7 @@ impl TransitionBuilder<'_> {
             terms.funding_purpose == RelayFundingPurposeV2::CaseC && matches!(terms.target, RelayTargetV2::Continuation { .. });
         // Only a byte-identical prior J can be replayed at this version.
         // RequiresRelay does not sign an Open replacement catalogue.
-        let personal_retry = matches!(terms.target, RelayTargetV2::InitialProver { .. }) && replay.is_some();
+        let personal_retry = terms.funding_purpose == RelayFundingPurposeV2::ProverJoin && replay.is_some();
         if !matches!(terms.target, RelayTargetV2::InitialAssignment { .. } | RelayTargetV2::InitialCase { .. })
             && !personal_retry
             && !case_continuation

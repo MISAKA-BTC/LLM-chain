@@ -141,7 +141,15 @@ impl Ledger {
                         [poster.worker, poster.fee, poster.capital, poster.surplus].map(|leg| leg.refunded),
                     )?;
                     poster_totals = account.check(lines, |output, previous, event, left| {
-                        retained_rotation(reader, poster.assignment, output, previous, event, left, RelayFundingPurposeV2::PosterA)
+                        retained_rotation(
+                            reader,
+                            poster.assignment,
+                            output,
+                            previous,
+                            event,
+                            left,
+                            (RelayFundingPurposeV2::PosterA, poster.original_outpoint),
+                        )
                     })?;
                 }
                 Owner::Prover(prover) => {
@@ -154,7 +162,14 @@ impl Ledger {
             return inconsistent();
         }
         match (poster_totals.last_input, poster.last_settlement) {
-            (Some((input, before)), Some(_)) => reader.check_last_poster_relay(poster, input, before)?,
+            (Some((input, before)), Some(_)) => reader.check_last_relay(
+                poster.assignment,
+                RelayFundingPurposeV2::PosterA,
+                poster.current_outpoint,
+                poster.last_settlement.map(|m| m.origin),
+                input,
+                before,
+            )?,
             (None, None)
                 if poster.current_outpoint == Some(poster.original_outpoint) && poster.remaining()? == poster.initial_locked => {}
             _ => return inconsistent(),
@@ -302,7 +317,12 @@ fn check_join(
         row.consent.payer,
         [0, row.fee.refunded, row.capital.refunded, row.surplus.refunded],
     )?;
-    let totals = account.check(lines, |_, _, _, _| Ok(false))?;
+    let purpose = RelayFundingPurposeV2::ProverJoin;
+    let totals = account.check(lines, |output, previous, event, left| {
+        retained_rotation(reader, assignment, output, previous, event, left, (purpose, row.original_outpoint))
+    })?;
+    let Some((input, before)) = totals.last_input else { return inconsistent() };
+    reader.check_last_relay(assignment, purpose, account.current, account.last, input, before)?;
     totals.check_legs(&[row.fee, row.capital, row.surplus], 0, row.fee.paid)
 }
 

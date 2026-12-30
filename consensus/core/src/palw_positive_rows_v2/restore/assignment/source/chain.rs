@@ -68,7 +68,15 @@ pub(super) fn check(
             (input, AssignmentSettlementLegV2::ServiceFee, d.amount)
         },
         |output, previous, event, remaining| {
-            retained_rotation(reader, assignment, output, previous, event, remaining, RelayFundingPurposeV2::CaseC)
+            retained_rotation(
+                reader,
+                assignment,
+                output,
+                previous,
+                event,
+                remaining,
+                (RelayFundingPurposeV2::CaseC, f.original_outpoint),
+            )
         },
     )?;
     if totals.service > f.fee.initial || totals.service != f.fee.paid || f.last_settlement.is_some_and(|m| !literal(m)) {

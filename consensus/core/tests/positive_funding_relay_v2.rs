@@ -373,50 +373,12 @@ fn relay_delta_restores_the_same_pair_and_never_installs_an_orphan_or_resigned_i
     assert_eq!(restarted.state_root(), child.state_root());
 }
 
+#[path = "support/funding_relay.rs"]
+mod relay_probe;
+
 fn metadata_preimages() -> (FundingRelayFeeScheduleV2, FundingRelayPhysicalProfileV2, FundingRelayPolicyV2) {
-    let fees = FundingRelayFeeScheduleV2 {
-        version: 2,
-        revision: 1,
-        admission: 1,
-        per_signature: 1,
-        per_frame_byte: 1,
-        per_retained_byte_daa: 1,
-        per_database_byte: 1,
-        per_replay_read: 1,
-        per_replay_work: 1,
-        retirement: 1,
-    };
-    let physical = FundingRelayPhysicalProfileV2 {
-        version: 2,
-        revision: 1,
-        max_frame_bytes: 64_000,
-        max_decoded_bytes: 64_000,
-        max_heap_bytes: 128_000,
-        max_retained_bytes: 64_000,
-        max_database_bytes: 128_000,
-        max_batch_bytes: 256_000,
-        max_replay_reads: 100,
-        max_replay_work: 1_000_000,
-        max_signatures: 2,
-    };
-    let policy = FundingRelayPolicyV2 {
-        version: 2,
-        revision: 1,
-        max_pending_global: 100,
-        max_pending_per_poster: 10,
-        max_pending_per_prover: 10,
-        max_account_candidates: 3,
-        max_account_continuations: 5,
-        max_stored_rows: 1000,
-        max_declared_amount: 1_000_000,
-        register_window_daa: 100,
-        funding_window_daa: 300,
-        custody_window_daa: 1000,
-        rollback_margin_daa: 10,
-        metadata_fee_schedule: fees.id(),
-        physical_custody_profile: physical.id(),
-    };
-    (fees, physical, policy)
+    let fence = relay_probe::relay_fence(0);
+    (fence.fees, fence.physical, fence.policy)
 }
 
 #[test]
@@ -629,8 +591,13 @@ fn case_relay_requires_original_open_and_registration_replay_budget() {
         RelayTargetV2::Continuation { original_funding: prior, predecessor: prior, parent_spend: spend, original_contract: d(87) };
     physical.max_replay_work = u64::MAX;
     let case_heap = pending_funding_relay_payer_scratch_v2(&terms);
-    for (purpose, minimum) in [(RelayFundingPurposeV2::CaseC, 25), (RelayFundingPurposeV2::PosterA, 24)] {
+    for (purpose, minimum) in
+        [(RelayFundingPurposeV2::CaseC, 25), (RelayFundingPurposeV2::ProverJoin, 25), (RelayFundingPurposeV2::PosterA, 24)]
+    {
         terms.funding_purpose = purpose;
+        if purpose == RelayFundingPurposeV2::ProverJoin {
+            assert_eq!(pending_funding_relay_payer_scratch_v2(&terms), case_heap);
+        }
         for reads in 21..=minimum {
             physical.max_replay_reads = reads;
             assert_eq!(check_case_relay_minimum_replay_v2(&terms, &physical, payload_bytes).is_ok(), reads == minimum);
