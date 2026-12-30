@@ -2,6 +2,7 @@
 pub mod handover;
 pub mod intent;
 pub mod funded;
+pub mod promotion;
 
 use super::{
     rebootstrap::{RecoveryPurpose, RecoveryReceipt},
@@ -216,6 +217,22 @@ impl CommonRoleFreeze {
         })
     }
 
+    /// The release determines a single permutation. Legacy contracts consume
+    /// only its first four entries and keep their original assignment encoding.
+    pub fn ranking(
+        &self,
+        verified_round: Hash64,
+        verified_freeze: Hash64,
+        seed: &Tb1BeaconSeed,
+    ) -> Result<Vec<CommonRoleSeat>, &'static str> {
+        if verified_round != self.round || verified_freeze != self.id() {
+            return Err("ROLE certificate differs from frozen roster");
+        }
+        let mut ranked = self.candidates.clone();
+        rank(&mut ranked, self.round, verified_freeze, seed.as_bytes());
+        Ok(ranked)
+    }
+
     pub fn assignment(
         &self,
         verified_round: Hash64,
@@ -224,11 +241,7 @@ impl CommonRoleFreeze {
         block: Hash64,
         parent: Hash64,
     ) -> Result<CommonRoleAssignment, &'static str> {
-        if verified_round != self.round || verified_freeze != self.id() {
-            return Err("ROLE certificate differs from frozen roster");
-        }
-        let mut ranked = self.candidates.clone();
-        rank(&mut ranked, self.round, verified_freeze, seed.as_bytes());
+        let ranked = self.ranking(verified_round, verified_freeze, seed)?;
         Ok(CommonRoleAssignment {
             block,
             parent,
@@ -359,6 +372,9 @@ mod tests {
         };
         let seed = Tb1BeaconSeed::from_retained([6; 32]);
         let accepted = frozen.assignment(frozen.round, frozen.id(), &seed, id(22), id(21)).unwrap();
+        let ranked = frozen.ranking(frozen.round, frozen.id(), &seed).unwrap();
+        assert_eq!(ranked.len(), frozen.candidates.len());
+        assert_eq!(accepted.seats.as_slice(), &ranked[..4]);
         assert_eq!(borsh::to_vec(&frozen).unwrap().len(), 489 + 132 * frozen.candidates.len());
         assert_eq!(borsh::to_vec(&accepted).unwrap().len(), 784);
         assert_eq!(accepted.seats.map(|s| s.operator).into_iter().collect::<BTreeSet<_>>().len(), 4);

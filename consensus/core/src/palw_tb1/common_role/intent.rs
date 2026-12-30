@@ -1,4 +1,6 @@
 //! Pre-draw ROLE consent. These signatures cannot authorize a duty or a payment.
+pub mod succession;
+
 use super::{CommonRoleSeat, CommonRoleTerms, RoleSource, digest, handover::generation::Rules};
 use crate::{
     Hash64,
@@ -124,7 +126,7 @@ fn reduce(rows: &mut Vec<Entry>, entry: Entry, max: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn key_id(keys: &[Hash64; 4]) -> Hash64 {
+pub fn key_id(keys: &[Hash64; 4]) -> Hash64 {
     digest(b"MISAKA/TB1/intent/keys/v1", &borsh::to_vec(keys).expect("four keys"))
 }
 

@@ -186,6 +186,33 @@ pub fn successor_vote_intent(root: &Path, epoch: &CommonVssEpoch,
     Ok(())
 }
 
+/// A conditional ballot consumes the same pre-provisioned signer slot as a
+/// legacy ballot by this authority. Never create the journal during recovery.
+pub fn record_conditional_vote(
+    root: &Path, epoch: &CommonVssEpoch, seat: usize, key: &MLDSA87KeyPair,
+    statement: &kaspa_consensus_core::palw_tb1::common_role::handover::conditional::Statement,
+    current: impl Fn() -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
+    use kaspa_consensus_core::palw_tb1::common_role::handover::conditional::DOMAIN;
+    if epoch.authority_id != Some(statement.parent_authority) || epoch.assignment != statement.parent_assignment
+        || epoch.keys.get(seat).is_none_or(|k| k.as_slice() != key.verification_key.as_slice())
+    {
+        return Err(invalid("conditional handover differs from original custody"));
+    }
+    let dir = directory(root, epoch);
+    verify_marker(&dir.with_extension("provisioned"), &epoch.assignment.as_bytes())?;
+    let intent = root.join(format!("conditional-intent-{}", statement.transition.key()));
+    let check = || {
+        current()?;
+        verify_marker(&intent, &statement.id().as_bytes())
+    };
+    let vote = short_vote::record_bound(
+        &dir, handover_lock(statement.parent_authority), seat as u8, key, &statement.message(), DOMAIN, check,
+    )?;
+    statement.verify_vote(&epoch.keys, seat, &vote)?;
+    Ok(vote)
+}
+
 pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize, short: bool) -> io::Result<()> {
     let key = epoch.keys.get(seat).ok_or_else(|| invalid("unknown common custody seat"))?;
     let mut manifest = OpenOptions::new().create_new(true).write(true).mode(0o600).open(dir.join("role-journal"))?;
@@ -566,6 +593,24 @@ impl CommonRoleJournals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conditional_and_legacy_authority_cannot_sign_against_the_same_custody_slot() {
+        use kaspa_consensus_core::palw_tb1::common_role::handover::conditional::DOMAIN;
+        let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([8; 32]);
+        let dir = tempfile::tempdir().unwrap();
+        let slot = handover_lock(Hash64::from_u64_word(1));
+        let vote = || short_vote::record_bound(dir.path(), slot, 0, &key, b"conditional", DOMAIN, || Ok(()));
+        assert!(vote().is_err());
+        short_vote::provision(dir.path(), slot).unwrap();
+        let original = vote().unwrap();
+        assert!(short_vote::check_reservation(dir.path(), slot, b"legacy", true).is_err());
+        assert_eq!(vote().unwrap(), original);
+        let other = tempfile::tempdir().unwrap();
+        short_vote::provision(other.path(), slot).unwrap();
+        assert!(short_vote::check_reservation(other.path(), slot, b"legacy", true).unwrap());
+        assert!(short_vote::record_bound(other.path(), slot, 0, &key, b"conditional", DOMAIN, || Ok(())).is_err());
+    }
 
     #[test]
     fn isolated_release_recovery_requires_the_reserved_signed_message() {

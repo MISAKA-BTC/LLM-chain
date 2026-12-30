@@ -108,6 +108,17 @@ impl<'a, R: Ord + Copy> Tb1ReleaseSet<'a, R> {
         max_release_records: usize,
         max_message_bytes: usize,
     ) -> Result<Self, Tb1PolynomialError> {
+        Self::new_in_domain(cut, qualified, resolved, max_release_records, max_message_bytes, signatures::RELEASE_CONTEXT)
+    }
+
+    pub(super) fn new_in_domain(
+        cut: &Tb1ReleaseCut<'a>,
+        qualified: &Tb1Qualification<'a>,
+        resolved: &BTreeMap<R, Tb1SignedRelease<'a, '_>>,
+        max_release_records: usize,
+        max_message_bytes: usize,
+        domain: &[u8],
+    ) -> Result<Self, Tb1PolynomialError> {
         let context = cut.context;
         if context.round_ref != qualified.round_ref || context.qual_root != qualified.qual_root {
             return Err(Tb1PolynomialError::ReleaseContext);
@@ -131,7 +142,7 @@ impl<'a, R: Ord + Copy> Tb1ReleaseSet<'a, R> {
                     return None;
                 }
                 let msg = qualified.holder_release_message(&row, key, max_message_bytes).ok()?;
-                signatures::verify(key, signed.signature, &msg, signatures::RELEASE_CONTEXT).then_some((id, row))
+                signatures::verify(key, signed.signature, &msg, domain).then_some((id, row))
             })
             .collect();
         Ok(Self { context, roster: qualified.roster.coordinates, f: qualified.roster.f, qualified: qualified.dealers, releases })
