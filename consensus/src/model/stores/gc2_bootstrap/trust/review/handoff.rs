@@ -513,7 +513,7 @@ fn inspect_selected_cut(
         return Err(invalid("missing selected writer history"));
     }
     let reader = Reader::Opening(native);
-    let opened = later.open_signed_points(old, reader, cut, &inherited)?;
+    let opened = later.open_payment_points(old, reader, cut, &inherited)?;
     later.reopened(cut.tip, opened, |a, b| reader.ancestor(a, b))
 }
 

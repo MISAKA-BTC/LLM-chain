@@ -876,7 +876,7 @@ impl Guard {
         }
         // This stopped reader must not publish observations as writer
         // authority. The cold factory will reopen them on its own cut.
-        drop(later.open_signed_points(self, reader, cut, &inherited)?);
+        drop(later.open_payment_points(self, reader, cut, &inherited)?);
         drop(inherited);
         later.confirm(cut.tip, |a, b| reader.ancestor(a, b))?;
         self.reviewing(Progress::Distribution);

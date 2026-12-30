@@ -688,11 +688,11 @@ impl Snapshot<'_> {
                 std::cmp::Ordering::Less => rows = &rows[mid + 1..],
                 std::cmp::Ordering::Greater => rows = &rows[..mid],
                 std::cmp::Ordering::Equal => {
-                    return protected::check_lock(self.block, self.daa, prior, lock, receipt);
+                    return protected::check_opened_row(self.block, self.daa, prior, lock, receipt);
                 }
             }
         }
-        Err(invalid("signed recovery prefix has no matching pending lock"))
+        Err(invalid("reviewed payment point has no matching payout row"))
     }
 }
 
@@ -788,8 +788,10 @@ impl<'a> Settlements<'a> {
     // in record(). Distinct payments can share a block or a fee parent,
     // never a transaction or the same output of that parent.
     fn observe(&mut self, request: Hash64, locked: &v2::LockRow, receipt: v2::Payment) -> io::Result<()> {
-        if let Some(point) = self.snapshots.get(&receipt.prefix.block) {
-            point.check(request, locked, receipt)?;
+        for block in [receipt.prefix.block, receipt.block] {
+            if let Some(point) = self.snapshots.get(&block) {
+                point.check(request, locked, receipt)?;
+            }
         }
         if let Some(original) = self.receipts.get(&request) {
             return if *original == (receipt, locked.daa) {
@@ -922,6 +924,11 @@ impl VerifiedPayments {
             }
         }
         for (receipt, locked) in current.receipts.values() {
+            if let Some(&(_, daa)) = self.intermediate.get(&receipt.block)
+                && receipt.daa != daa
+            {
+                return Err(invalid("selected payout moved the clock of an already opened payment block"));
+            }
             if let Some(&(root, daa)) = self.intermediate.get(&receipt.prefix.block)
                 && (receipt.prefix.root != root || *locked >= daa || daa > receipt.daa)
             {
