@@ -149,7 +149,7 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     let after = plan.accepted_funding_row_v2(&frame, &payload).unwrap();
     let mut entries = Vec::new();
     for (ordinal, due) in plan.authorization.dues.iter().enumerate() {
-        let once = obligation(&f, due).unwrap();
+        let once = due.obligation(&f).unwrap();
         let marker = assignment_marker(once, f.original_outpoint, due.amount, now);
         entries.push(PalwDeltaEntryV2::KernelRouteRow {
             table: PALW_SETTLEMENT_ONCE_TABLE_V1,

@@ -1830,6 +1830,23 @@ pub struct AssignmentFundingProjectionV2 {
     pub current_outpoint: Option<NativeOutpoint>,
 }
 
+/// Identical reserve transitions for the tentative spend and the selected
+/// journal. A service claim is discharged only by a payment, never by
+/// refunding or burning its backing. Later service can increase a floor.
+pub(crate) fn poster_reserves_preserved_v2(
+    before: &AssignmentFundingRow,
+    worker: BalanceLeg,
+    fee: BalanceLeg,
+    capital: BalanceLeg,
+    protected: [u64; 3],
+) -> bool {
+    let covered =
+        |floor: u64, retained: u64, released: Option<u64>| released.is_some_and(|amount| retained >= floor.saturating_sub(amount));
+    covered(before.worker_reserve, protected[0], before.worker.remaining.checked_sub(worker.remaining))
+        && covered(before.earned_service_due, protected[1], fee.paid.checked_sub(before.fee.paid))
+        && covered(before.liability_floor, protected[2], before.capital.remaining.checked_sub(capital.remaining))
+}
+
 /// Actual populated UTXO data for one accepted transaction. This stays
 /// in the transition workspace. The native writer has its own Full carrier
 /// and produces the persistent boundary independently.
@@ -1990,12 +2007,16 @@ impl AssignmentSpendPlanV2 {
         use misaka_palw_positive_contract::assignment::rows::AssignmentSettlementLegV2;
         let header = &frame.header;
         let accepted = frame.payload;
+        let prior = self.old.last_settlement.map_or(self.old.funding_origin, |m| m.origin);
         if header.kind != AssignmentJournalEventKindV2::Settlement
             || header.assignment != self.old.assignment
             || accepted.origin != header.origin
             || accepted.digest != header.payload_digest
             || accepted.origin.carrier_transaction.0 != self.transaction.as_bytes()
             || accepted.origin.accepted_daa != self.daa
+            || accepted.origin.event_ordinal != 0
+            || accepted.origin.carrier_transaction == prior.carrier_transaction
+            || !relay_origin_precedes_v2(prior, accepted.origin)
         {
             return Err(AssignmentFundsErrorV2::Input);
         }
@@ -2107,7 +2128,7 @@ pub fn qualify_assignment_spend_v2(
         || transaction.inputs.first().is_none_or(|i| i.previous_outpoint != current)
         || transaction.inputs.iter().filter(|i| i.previous_outpoint == current).count() != 1
         || input_amounts[0] != row.remaining()?
-        || now < row.funding_origin.accepted_daa
+        || now < row.last_settlement.map_or(row.funding_origin, |m| m.origin).accepted_daa
     {
         return Err(AssignmentFundsErrorV2::Input);
     }
@@ -2127,8 +2148,11 @@ pub fn qualify_assignment_spend_v2(
             return Err(AssignmentFundsErrorV2::Due);
         }
         let debit = due.debit()?;
-        if due.receipt.origin.accepted_daa > now || !seen.insert((due.source_leg, due.kind as u8, due.receipt.digest.0, due.party.0.0))
-        {
+        // Refund tranches are identified by the original coin and the
+        // previous returned amount. Changing a receipt cannot split one
+        // tranche. A burn cannot be repeated under another source leg.
+        let once = due.obligation(row).map_err(|_| AssignmentFundsErrorV2::Due)?;
+        if due.receipt.origin.accepted_daa > now || !seen.insert(once.id_v1()) {
             return Err(AssignmentFundsErrorV2::Due);
         }
         let leg = &mut debits[due.source_leg as usize];
@@ -2158,6 +2182,10 @@ pub fn qualify_assignment_spend_v2(
     let fee = debit_assignment_leg_v2(row.fee, debits[1], authorization.protected_after[1])?;
     let capital = debit_assignment_leg_v2(row.capital, debits[2], authorization.protected_after[2])?;
     let surplus = debit_assignment_leg_v2(row.surplus, debits[3], authorization.protected_after[3])?;
+    let [reward_floor, service_floor, liability_floor, _] = authorization.protected_after;
+    if !poster_reserves_preserved_v2(row, worker, fee, capital, [reward_floor, service_floor, liability_floor]) {
+        return Err(AssignmentFundsErrorV2::ProtectedFloor);
+    }
     let tail = spend
         .finish(input_amounts.iter().copied(), &row.authorization.refund_payload.0, returned_now, burned_now)
         .map_err(spend_error)?;

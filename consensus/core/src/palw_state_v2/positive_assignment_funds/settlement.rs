@@ -91,13 +91,15 @@ pub(in crate::palw_state_v2) fn poster_relay_cursor(
 }
 
 pub(in crate::palw_state_v2) fn poster_progress(old: &AssignmentFundingRow, new: &AssignmentFundingRow) -> bool {
-    let covered =
-        |floor: u64, retained: u64, released: Option<u64>| released.is_some_and(|amount| retained >= floor.saturating_sub(amount));
     crate::palw_state_v2::positive_assignment::inventory::same_poster_source_v2(old, new)
         && advances([old.worker, old.fee, old.capital, old.surplus], [new.worker, new.fee, new.capital, new.surplus])
-        && covered(old.worker_reserve, new.worker_reserve, old.worker.remaining.checked_sub(new.worker.remaining))
-        && covered(old.earned_service_due, new.earned_service_due, new.fee.paid.checked_sub(old.fee.paid))
-        && covered(old.liability_floor, new.liability_floor, old.capital.remaining.checked_sub(new.capital.remaining))
+        && crate::palw_positive_assignment_funds_v2::poster_reserves_preserved_v2(
+            old,
+            new.worker,
+            new.fee,
+            new.capital,
+            [new.worker_reserve, new.earned_service_due, new.liability_floor],
+        )
 }
 
 /// While C still has a continuation, r1 only moves the original response
@@ -412,7 +414,7 @@ pub(in crate::palw_state_v2) fn check_plan(
             || row.party != due.party
             || row.recipient != due.recipient
             || row.receipt != due.receipt
-            || paid.obligation != obligation(&plan.old, due)?
+            || paid.obligation != due.obligation(&plan.old)?
         {
             return Err(mismatch());
         }
@@ -510,7 +512,7 @@ impl Paid {
             receipt: row.receipt,
         };
         due.debit().map_err(|_| mismatch())?;
-        if m.obligation != obligation(old, &due)? || due.receipt.origin.accepted_daa > row.origin.accepted_daa {
+        if m.obligation != due.obligation(old)? || due.receipt.origin.accepted_daa > row.origin.accepted_daa {
             return Err(mismatch());
         }
         if matches!(row.leg, Leg::WorkerPayment | Leg::ServiceFee) {

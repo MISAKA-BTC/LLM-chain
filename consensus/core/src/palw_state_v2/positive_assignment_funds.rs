@@ -119,37 +119,38 @@ pub(super) fn settlement_prefix(id: AssignmentId) -> Vec<u8> {
     prefix
 }
 
-/// Service/worker/burn identity is independent of which funding account pays
-/// it. Refund tranches instead bind the original actual coin and previous
-/// refunded quantity. No caller-chosen settlement-row ordinal resets the once.
-pub(super) fn obligation(
-    row: &AssignmentFundingRow,
-    due: &AssignmentAuthorizedDueV2,
-) -> Result<PalwSettlementObligationV1, PalwStateV2Error> {
-    use AssignmentSettlementLegV2 as L;
-    let (leg, subject, ordinal) = match due.kind {
-        L::WorkerPayment => return Ok(PalwSettlementObligationV1::assignment_worker_v2(row.assignment, due.party)),
-        L::ServiceFee => return Ok(PalwSettlementObligationV1::assignment_service_v2(row.assignment, due.receipt.digest, due.party)),
-        L::Burn => (
-            PalwSettlementLegV1::AssignmentContractualBurn,
-            palw_settlement_subject_v1(b"assignment-burn/v2", &[&row.assignment.0.0, &due.receipt.digest.0]),
-            0,
-        ),
-        L::CapitalReturn | L::Refund => {
-            let returned = source_leg(row, due.source_leg)?.refunded;
-            if (due.kind == L::CapitalReturn) != (due.source_leg == 2) {
-                return Err(refused("return does not match its original funding leg"));
+impl AssignmentAuthorizedDueV2 {
+    /// Service/worker/burn identity is independent of which funding account pays
+    /// it. Refund tranches instead bind the original actual coin and previous
+    /// refunded quantity. No caller-chosen settlement-row ordinal resets the once.
+    pub(crate) fn obligation(&self, row: &AssignmentFundingRow) -> Result<PalwSettlementObligationV1, PalwStateV2Error> {
+        use AssignmentSettlementLegV2 as L;
+        let (leg, subject, ordinal) = match self.kind {
+            L::WorkerPayment => return Ok(PalwSettlementObligationV1::assignment_worker_v2(row.assignment, self.party)),
+            L::ServiceFee => {
+                return Ok(PalwSettlementObligationV1::assignment_service_v2(row.assignment, self.receipt.digest, self.party));
             }
-            return Ok(PalwSettlementObligationV1::assignment_return_v2(
-                row.assignment,
-                row.original_outpoint,
-                due.source_leg,
-                due.party,
-                returned,
-            ));
-        }
-    };
-    Ok(PalwSettlementObligationV1::with_party(leg, subject, due.party.0.0, ordinal))
+            L::Burn => (
+                PalwSettlementLegV1::AssignmentContractualBurn,
+                palw_settlement_subject_v1(b"assignment-burn/v2", &[&row.assignment.0.0, &self.receipt.digest.0]),
+                0,
+            ),
+            L::CapitalReturn | L::Refund => {
+                let returned = source_leg(row, self.source_leg)?.refunded;
+                if (self.kind == L::CapitalReturn) != (self.source_leg == 2) {
+                    return Err(refused("return does not match its original funding leg"));
+                }
+                return Ok(PalwSettlementObligationV1::assignment_return_v2(
+                    row.assignment,
+                    row.original_outpoint,
+                    self.source_leg,
+                    self.party,
+                    returned,
+                ));
+            }
+        };
+        Ok(PalwSettlementObligationV1::with_party(leg, subject, self.party.0.0, ordinal))
+    }
 }
 
 // Canonical aux140 projection shared by the checkpoint writer, retained
@@ -342,7 +343,7 @@ impl TransitionBuilder<'_> {
         let checkpoint = self.try_checkpoint()?;
         let result = (|| {
             for due in &plan.authorization.dues {
-                let obligation = obligation(&plan.old, due)?;
+                let obligation = due.obligation(&plan.old)?;
                 self.write_assignment_once_v2(
                     obligation,
                     plan.old.current_outpoint.ok_or_else(|| refused("drained before debit"))?,
