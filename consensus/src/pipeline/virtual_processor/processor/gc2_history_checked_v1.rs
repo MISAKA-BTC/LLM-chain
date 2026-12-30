@@ -248,6 +248,9 @@ impl VirtualStateProcessor {
             use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
             return Err(Wait::Storage.error("GC2 compaction paused for storage"));
         }
+        if crate::consensus::factory::inspecting_stopped_gc2_owner(&self.db) {
+            return Err(pending("stopped GC2 inspection cannot compact history"));
+        }
         self.gc2_recovery_guard_v1(view)
     }
 

@@ -37,6 +37,17 @@ fn stable(meta: &PruningMetaStores) -> io::Result<(u64, BlockHash)> {
     Ok((session.epoch, meta.utxoset_position().map_err(pending)?))
 }
 
+// A protection stop permits reconstructing the existing table, never
+// repairing the cursor or creating a new native snapshot.
+fn stopped_position(
+    target: BlockHash, initial: (u64, BlockHash), current: (u64, BlockHash), snapshot_missing: bool,
+) -> io::Result<()> {
+    if initial != current || initial.1 != target || snapshot_missing {
+        return Err(pending("stopped GC2 recovery requires an intact serving point"));
+    }
+    Ok(())
+}
+
 fn index(store: &DbSelectedChainStore, id: BlockHash) -> io::Result<u64> {
     let at = store.get_by_hash(id).map_err(pending)?;
     if store.get_by_index(at).map_err(pending)? != id {
@@ -210,11 +221,54 @@ impl PruningProcessor {
         self.serving_check()
     }
 
+    fn inspect_stopped_serving(&self, target: BlockHash) -> io::Result<()> {
+        let (initial, table) = {
+            let meta = self.pruning_meta_stores.read();
+            (stable(&meta)?, meta.utxo_set.clone_with_new_cache(CachePolicy::Empty))
+        };
+        let selected = || -> io::Result<u64> {
+            let chain = self.selected_chain_store.try_read().ok_or_else(|| pending("GC2 selected chain busy"))?;
+            let at = index(&chain, target)?;
+            if at > chain.get_tip().map_err(pending)?.0 {
+                return Err(invalid("stopped GC2 serving point outside the selected chain"));
+            }
+            Ok(at)
+        };
+        let at = selected()?;
+        let check = || -> io::Result<()> {
+            if self.is_consensus_exiting.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if !crate::consensus::factory::inspecting_stopped_gc2_owner(&self.db)
+                || self.pruning_point_store.read().pruning_point().map_err(pending)? != target
+            {
+                return Err(pending("GC2 stopped reader changed during verification"));
+            }
+            stopped_position(target, initial, stable(&self.pruning_meta_stores.read())?, false)
+        };
+        check()?;
+        let header = self.serving_header(target)?;
+        let scheme = self.config.params.utxo_commitment_scheme_at(header.daa_score);
+        let mut actual = rebuild(&table, scheme, check)?;
+        if actual.finalize() != header.utxo_commitment {
+            return Err(invalid("stopped GC2 serving commitment differs"));
+        }
+        let missing = self.virtual_processor.palw_pruning_snapshot_missing_at_v1(target).map_err(pending)?;
+        if selected()? != at {
+            return Err(pending("GC2 serving index changed during inspection"));
+        }
+        check()?;
+        stopped_position(target, initial, stable(&self.pruning_meta_stores.read())?, missing)
+    }
+
     // VERIFIED reopen only. A crash can precede either serving-table
     // completion or native snapshot publication. Recover those independently
     // of destructive GC, which remains the pruning worker's responsibility.
     pub(crate) fn recover_gc2_serving(&self) -> io::Result<()> {
         let target = self.pruning_point_store.read().pruning_point().map_err(pending)?;
+        if crate::consensus::factory::inspecting_stopped_gc2_owner(&self.db) {
+            return self.inspect_stopped_serving(target);
+        }
         let (_, position) = stable(&self.pruning_meta_stores.read())?;
         if position != target && !self.confirm_pruning_depth_below_virtual(target) {
             return Err(pending("GC2 serving target lacks ordinary pruning depth"));
@@ -240,6 +294,17 @@ mod tests {
 
     fn id(n: u64) -> BlockHash {
         BlockHash::from_u64_word(n)
+    }
+
+    #[test]
+    fn stopped_serving_rejects_repairs_unpublished_snapshots_and_import_epoch_changes() {
+        let point = id(19);
+        let before = (7, point);
+        assert!(stopped_position(point, before, before, false).is_ok());
+        assert!(stopped_position(point, before, before, true).is_err());
+        assert!(stopped_position(id(20), before, before, false).is_err());
+        assert!(stopped_position(point, before, (8, point), false).is_err());
+        assert!(stopped_position(point, before, (7, id(18)), false).is_err());
     }
 
     #[test]

@@ -54,7 +54,9 @@ impl CarrierFloorV1 {
         if let Some(view) = &self.capture {
             // Never extend a pinned window during a long cold scan. The
             // pruned-import preflight separately mandates a window for v2.
-            crate::model::stores::gc2_bootstrap::freshness::ready(&vp.native_redemption_params_v33, false)?;
+            if !crate::consensus::factory::inspecting_stopped_gc2_owner(&vp.db) {
+                crate::model::stores::gc2_bootstrap::freshness::ready(&vp.native_redemption_params_v33, false)?;
+            }
             vp.check_palw_historical_capture_v1(view)?;
         }
         Ok(())

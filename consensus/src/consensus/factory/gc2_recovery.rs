@@ -17,6 +17,9 @@ use kaspa_utils::storage_budget::{self, LocalVolumeHold, StorageCategory, Storag
 use std::io;
 
 mod archive;
+mod inspection;
+pub(crate) use inspection::inspecting_stopped_gc2_owner;
+pub(super) use inspection::Reopen;
 pub(super) const ARCHIVE: &[u8] = b"gc2/recovery/local-archive/v1";
 pub(super) const PENDING: &[u8] = b"gc2/recovery/pending/v1";
 pub(super) const CHECKING: &[u8] = b"gc2/recovery/checking/v1";
@@ -357,23 +360,10 @@ impl MultiConsensusManagementStore {
 impl Factory {
     pub(super) fn recheck_verified_owner(
         &self, key: u64, db: &Arc<DB>, progress: &mut Recorder<'_>,
-    ) -> ConsensusCreationResult<Option<(BlockHash, BlockHash)>> {
+    ) -> ConsensusCreationResult<Reopen> {
         progress.retry(|_| {
             let meta = self.management_store.read().writer_metadata().map_err(availability::completed)?;
-            let token = meta.props.get(VERIFIED).ok_or_else(|| invalid("missing GC2 published owner"))?;
-            if meta.current_consensus_key != Some(key) {
-                return Err(availability::generation_changed("GC2 published owner changed during open"));
-            }
-            if !valid_intent(key, token) || token.len() <= 72 {
-                return Err(invalid("invalid GC2 published owner"));
-            }
-            let previous = archive::reopen(&meta, db, &self.config)?;
-            bind_checked(db, token)?;
-            let mut props = meta.props;
-            trust::stage(&self.config.params, &mut props, true, |_, _| Err(invalid("cannot replace a live origin on reopen")))?;
-            // A matched DB is not yet a checked native history. Defer both
-            // local and companion permits to finish_recovery_handoff.
-            Ok(previous)
+            Reopen::begin(&self.config, db, key, meta)
         }).map_err(hold)
     }
 
@@ -381,25 +371,19 @@ impl Factory {
     // allowed here is the checked trust head of this exact reopened owner.
     pub(super) fn finish_recovery_handoff(
         &self, key: u64, db: &Arc<DB>, consensus: &Consensus, generation: &Generation,
-        previous: Option<(BlockHash, BlockHash)>, progress: &mut Recorder<'_>,
+        reopen: &Reopen, progress: &mut Recorder<'_>,
     ) -> ConsensusCreationResult<()> {
         let params = &self.config.params;
         if trust::candidate(params).map_err(hold)?.is_none() { return Ok(()); }
         let before = self.management_store.read().writer_metadata().map_err(hold)?;
-        let token = before.props.get(VERIFIED).ok_or_else(|| hold("missing recovery owner"))?;
-        if before.current_consensus_key != Some(key)
-            || before.staging_consensus_key.is_some()
-            || [PENDING, RETIRING, CHECKING, DISCARD].iter().any(|name| before.props.contains_key(*name))
-            || token.len() <= 72 || !token.starts_with(&mark(key, &generation.pin))
+        reopen.confirm(&before, db).map_err(hold)?;
+        let token = &before.props[VERIFIED];
+        if before.current_consensus_key != Some(key) || !token.starts_with(&mark(key, &generation.pin))
+            || archive::reopen(&before, db, &self.config).map_err(hold)? != reopen.archive_heads
+            || reopen.archive_heads.is_some_and(|(tip, _)| tip != generation.block())
         {
-            return Err(hold("recovery handoff requires the unchanged VERIFIED owner"));
+            return Err(hold("GC2 owner or archived history changed during cold replay"));
         }
-        if archive::reopen(&before, db, &self.config).map_err(hold)? != previous
-            || previous.is_some_and(|(tip, _)| tip != generation.block())
-        {
-            return Err(hold("GC2 archival history changed during cold replay"));
-        }
-        bind_checked(db,token).map_err(hold)?;
         let checked = trust::check_recovered_cut(params, consensus).map_err(hold)?;
         let changed = trust::adopt(params, consensus, &before.props, |stage| {
             let mut store = self.management_store.write();
