@@ -228,7 +228,7 @@ impl Guard {
         trust::mounted::same(previous, &live)?;
         trust::mounted::same(&file, &staged)?;
         fs::rename(&staged, &live)?;
-        File::open(&self.evidence)?.sync_all()?;
+        // The cold publisher syncs the rename even when resumed after a crash.
         trust::mounted::same(&file, &live)?;
         Ok(file)
     }

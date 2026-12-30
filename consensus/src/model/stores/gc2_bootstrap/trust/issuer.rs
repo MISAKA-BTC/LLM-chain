@@ -57,6 +57,13 @@ impl Publication {
     }
 }
 
+fn sync_directory(path: &Path) -> io::Result<()> {
+    let directory = File::open(path)?;
+    super::mounted::same(&directory, path)?;
+    directory.sync_all()?;
+    super::mounted::same(&directory, path)
+}
+
 impl Guard {
     // The caller excludes marker readers and holds the installed owner
     // exclusively. Only a verified archive can select this publication.
@@ -65,13 +72,43 @@ impl Guard {
             if !self.history.is_empty() {
                 return Err(invalid("cannot publish a partial recovery history"));
             }
-            return Ok(Publication { recovery: None, owner });
+            return self.issue_installed(owner, None, sync_directory);
         };
         self.confirm_archives()?;
         let records = self.history.iter().chain([current]).map(|archive| archive.writer_record()).collect::<io::Result<Vec<_>>>()?;
-        let publication = Publication::recovered(owner, &self.evidence, self.release, &records)?;
+        let publication = self.issue_installed(owner, Some((&current.target, &records)), sync_directory)?;
         self.confirm_archives()?;
         Ok(publication)
+    }
+
+    // A restart can see the installed name even if the previous process
+    // never finished syncing the rename. Complete both directory barriers
+    // under the exclusive marker, including on a retry of the same owner.
+    // A live lease recheck never comes through this cold publication path.
+    fn issue_installed(
+        &self,
+        owner: File,
+        recovered: Option<(&super::ManifestV1, &[companion::recovery::Record])>,
+        mut sync: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<Publication> {
+        let Some((target, records)) = recovered else {
+            // First adoption already synced the directory before VERIFIED.
+            if self.manifest.previous != super::Hash64::default() {
+                sync(&self.evidence)?;
+            }
+            return Ok(Publication { recovery: None, owner });
+        };
+        let record = records.last().ok_or_else(|| invalid("missing recovery writer record"))?;
+        // The handoff moved an entire directory. Later generations only
+        // moved the pending owner out of that same recovery archive.
+        let destination = if *target == self.manifest {
+            self.evidence.parent().ok_or_else(|| invalid("missing custody parent"))?
+        } else {
+            self.evidence.as_path()
+        };
+        sync(destination)?;
+        sync(&record.adopt.archive)?;
+        Publication::recovered(owner, &self.evidence, self.release, records)
     }
 
     /// Pin the actual issuer before publishing it, or on first inspection
@@ -465,7 +502,8 @@ impl Guard {
                     fs::hard_link(&staged, &path)?;
                     fs::remove_file(&staged)?;
                 }
-                File::open(&self.evidence)?.sync_all()?;
+                // The caller syncs the directory before the first commit
+                // or, for a successor, before granting a cold lease.
                 f
             }
         };
@@ -736,6 +774,75 @@ fn publisher_refuses_a_copied_retained_issuer_or_an_extra_stop_before_creating_t
     assert!(reader.try_lock_shared().is_err());
     drop(published);
     reader.try_lock_shared().unwrap();
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn cold_recovery_retries_both_rename_barriers_before_publishing_the_same_owner() {
+    use super::{Ordering, tests::local};
+    for successor in [false, true] {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let root = dir.path().canonicalize().unwrap();
+        let (previous, records) = recovered_fixture(&root);
+        let target = previous.manifest;
+        let mut guard = local(&previous.evidence);
+        guard.release = previous.release;
+        guard.manifest = target;
+        drop(previous);
+        let archive = &records[0].adopt.archive;
+        let live = guard.evidence.join(companion::OWNER);
+        if successor {
+            fs::rename(&live, archive.join(companion::recovery::RETAINED)).unwrap();
+            guard.manifest.generation += 1;
+            guard.manifest.previous = target.digest().unwrap();
+            fs::write(&live, borsh::to_vec(&guard.manifest).unwrap()).unwrap();
+        }
+        guard.operator = guard.manifest.digest().unwrap();
+        guard.release.digest = guard.operator;
+        assert!(guard.healthy(true).unwrap());
+        let watch = companion::recovery::Watch::for_writer(&guard.evidence, guard.release, &records).unwrap();
+        let marker = File::open(guard.evidence.join(HEALTHY)).unwrap();
+        let owner = File::open(&live).unwrap();
+        let destination = if successor { &guard.evidence } else { &root };
+        let expected = [destination.clone(), archive.clone()];
+        for fail_at in [1, 2, 0] {
+            guard.seal_publication().unwrap();
+            let mut synced = Vec::new();
+            let mut selected = false;
+            let result = guard.publish_with(
+                |installed| {
+                    guard.issue_installed(installed, Some((&target, &records)), |path| {
+                        assert!(marker.try_lock_shared().is_err() && owner.try_lock_shared().is_err());
+                        assert!(!watch.path().exists());
+                        synced.push(path.to_owned());
+                        if synced.len() == fail_at {
+                            return Err(io::ErrorKind::StorageFull.into());
+                        }
+                        sync_directory(path)
+                    })
+                },
+                || {
+                    selected = true;
+                    super::mounted::same(&owner, &live)
+                },
+            );
+            assert!(!guard.is_held());
+            super::mounted::same(&owner, &live).unwrap();
+            if fail_at != 0 {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
+                assert_eq!(synced.as_slice(), &expected[..fail_at]);
+                assert!(!selected && !guard.published.load(Ordering::Acquire));
+                assert!(!watch.path().exists() && guard.permit().is_err());
+                owner.try_lock().unwrap();
+                owner.unlock().unwrap();
+            } else {
+                result.unwrap();
+                assert_eq!(synced.as_slice(), &expected[..]);
+                assert!(selected && File::open(watch.path()).unwrap().try_lock_shared().is_err());
+                drop(guard.permit().unwrap());
+            }
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -1134,11 +1241,23 @@ fn only_the_checked_successor_installation_may_replace_a_cold_predecessor() {
             assert!(next.is_held() && next.evidence.join("lost-custody-v1").is_file());
             assert!(next.permit().is_err());
         } else {
-            let refused = next.publish_with(|_installed| Err(io::ErrorKind::OutOfMemory.into()), || panic!("lease unavailable"));
-            assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::OutOfMemory);
+            let unsynced = next.publish_with(
+                |installed| {
+                    next.issue_installed(installed, None, |path| {
+                        assert_eq!(path, next.evidence.as_path());
+                        Err(io::ErrorKind::StorageFull.into())
+                    })
+                },
+                || panic!("unsynced local owner reached selection"),
+            );
+            assert_eq!(unsynced.unwrap_err().kind(), io::ErrorKind::StorageFull);
             assert!(!next.is_held() && next.permit().is_err());
             let installed = File::open(&owner).unwrap();
             assert!(super::mounted::same(&old, &owner).is_err());
+            next.seal_publication().unwrap();
+            let refused = next.publish_with(|_installed| Err(io::ErrorKind::OutOfMemory.into()), || panic!("lease unavailable"));
+            assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::OutOfMemory);
+            assert!(!next.is_held() && next.permit().is_err());
             next.seal_publication().unwrap();
             next.publish_writer(|| super::mounted::same(&installed, &owner)).unwrap();
             assert_eq!(next.check_known_issuer().unwrap(), Some(next.manifest));

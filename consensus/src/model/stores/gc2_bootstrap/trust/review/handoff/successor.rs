@@ -168,8 +168,7 @@ impl Archive {
         }
         self.published_owner(&staged)?;
         fs::rename(&staged, path)?;
-        File::open(path.parent().ok_or_else(|| invalid("missing custody directory"))?)?.sync_all()?;
-        File::open(root)?.sync_all()?;
+        // The cold publisher syncs the rename even when resumed after a crash.
         self.published_owner(path)?;
         Ok(file)
     }
