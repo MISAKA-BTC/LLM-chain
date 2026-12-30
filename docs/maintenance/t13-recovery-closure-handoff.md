@@ -261,3 +261,5 @@
 第184回 LLMarket `bafe14242b 879ad5f6ec 1dde2edefe 8da65d8fdd 241809cf01`、Studio `5760f2d`。[署名の集約、交代と終了、解放後の支払原本、SCHEDULEの初回と復旧writer](t13-implementation-finish92-handoff.md#handoff184)。0001・0009・0010・0012・0018。要修正19行を継続。
 
 第185回 LLMarket `2ab7a56b2d ef433f15b2 ecfed8e311 2fc4c50514 c0cfc35023`、Studio `5760f2d`。[支払前のP、資料解放の再試行、TFO2の実検証数と復旧後の初回発行](t13-implementation-finish92-handoff.md#handoff185)。0001・0009・0010・0012・0018。要修正19行を継続。
+
+第186回 LLMarket `b1561a7dd3 bbd86108ff dc8bcff5f0 55bcfc03bb 595d5e845d`、Studio `690996f`。[C口の全要求、解放後の留保、TFO2、復旧後の選択履歴とWallet購入待ち](t13-implementation-finish92-handoff.md#handoff186)。0001・0009・0010・0012・0018。要修正19行を継続。
