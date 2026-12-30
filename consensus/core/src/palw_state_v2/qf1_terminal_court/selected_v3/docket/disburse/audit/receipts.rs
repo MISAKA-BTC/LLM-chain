@@ -28,7 +28,7 @@ impl Receipts {
         balances: &Accounts,
         sources: &BTreeMap<Hash64, Origin>,
     ) -> io::Result<()> {
-        visit_holds(book, records, balances, |row| {
+        visit_holds(book, records, balances, None, |row| {
             let source = row.entry.start.source;
             let ids = self.deposits.get(&source).ok_or_else(invalid)?;
             let origin = sources.get(&source).ok_or_else(invalid)?;
@@ -175,8 +175,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn selected_refund_reopens_unused_storage_but_never_consumes_a_signed_provider_hold() {
+    fn reserved_filing() -> (Book, Part, [Carrier; 2]) {
         use court::{accepted::Announcement, settlement::Provider};
         let h = Hash64::from_u64_word;
         let (mut first, part) = upload::test_filing_prefix();
@@ -195,8 +194,6 @@ mod tests {
         ];
         let providers: Vec<_> = s.quote.providers.iter().map(|p| p.recipient).collect();
         let approvals = providers.iter().map(|&actor| upload::Approval { actor, signature: vec![1] }).collect();
-        let start = e.origin.block;
-        let refund = s.refund;
         let source = s.source;
         let to = e.parts[0].fee_recipient;
         // Synthetic markers enter after signature validation, as in the
@@ -236,7 +233,101 @@ mod tests {
             record: Record::Publish(announcement, approvals),
             ..carrier.clone()
         };
-        let records = [publication, carrier];
+        (first, part, [publication, carrier])
+    }
+
+    fn journal(book: &Book, balances: &Accounts, records: &[Carrier]) -> Journal {
+        let claim = book.times.claim;
+        let Record::Publish(a, _) = &records[0].record else { unreachable!() };
+        let accepted = book.times.g14.unwrap().origin;
+        let g14 = Publication {
+            claim,
+            original: book.times.original,
+            certificate: Hash64::default(),
+            manifest: book.times.manifest,
+            lease: book.times.lease,
+            supply_start: accepted,
+            accepted,
+        };
+        let economic =
+            Publication { certificate: book.times.certified.unwrap().0, accepted: book.times.economic.unwrap().origin, ..g14 };
+        Journal {
+            lease: a.lease.clone(),
+            g14,
+            economic: Some(economic),
+            book: book.clone(),
+            accepted: records.to_vec(),
+            balances: balances.clone(),
+        }
+    }
+
+    #[test]
+    fn first_preflight_binds_the_full_signed_price_even_with_equal_deposits() {
+        let (book, part, records) = reserved_filing();
+        let before = money::derive(&book).unwrap();
+        let selected = journal(&book, &before, &records);
+        let mut start = book.entries[&part.case].start.clone();
+        let amount = start.quote.total().unwrap();
+        let grant = court::settlement::Source {
+            id: start.source,
+            owner: start.payer,
+            currency: selected.lease.currency,
+            asset: court::settlement::Asset::Service,
+            opening: amount,
+            recipient: start.quote.providers[0].recipient,
+            refund: start.refund,
+            burn: selected.lease.burn,
+            cap: amount,
+        };
+        selected.check_price(&grant, &start).unwrap();
+        assert!(selected.check_price(&court::settlement::Source { currency: grant.burn, ..grant }, &start).is_err());
+        start.quote.providers[0].bytes -= 1;
+        start.quote.providers[1].bytes += 1;
+        assert_eq!(start.quote.total().unwrap(), amount);
+        assert!(selected.check_price(&grant, &start).is_err());
+    }
+
+    #[test]
+    fn writer_checks_the_signed_storage_split_before_posting_an_abandonment_refund() {
+        let h = Hash64::from_u64_word;
+        let (first, part, records) = reserved_filing();
+        let before = money::derive(&first).unwrap();
+        let source = first.entries[&part.case].start.source;
+        let refund = first.entries[&part.case].start.refund;
+        let cut = Observed { block: h(91), daa: 3, ms: part.accepted.ms + 1 };
+        let mut correct = journal(&first, &before, &records);
+        correct.finish(cut).unwrap();
+        let balance = &correct.balances[&source];
+        assert_eq!(balance.refund, Some((refund, 15)));
+        assert_eq!(balance.retained().unwrap(), 5);
+        let mut missing = journal(&first, &before, &records);
+        missing.accepted.pop();
+        assert!(missing.finish(cut).is_err());
+        let mut repriced = journal(&first, &before, &records);
+        let Record::Publish(a, _) = &mut repriced.accepted[0].record else { unreachable!() };
+        let q = &mut a.lease.quotes[0].1;
+        q.providers[0].bytes -= 1;
+        q.providers[1].bytes += 1;
+        assert_eq!(q.total().unwrap(), before[&source].opening);
+        assert!(repriced.finish(cut).is_err());
+        let mut redirected = correct.balances.clone();
+        redirected.get_mut(&source).unwrap().refund = Some((h(99), 15));
+        let at = terminal_position(cut.block, cut.ms);
+        assert!(visit_holds(&correct.book, &records, &redirected, Some(at), |_| Ok(())).is_err());
+        visit_holds(&correct.book, &records, &correct.balances, Some(Position { block: h(92), ..at }), |_| panic!("old release"))
+            .unwrap();
+    }
+
+    #[test]
+    fn selected_refund_reopens_unused_storage_but_never_consumes_a_signed_provider_hold() {
+        let h = Hash64::from_u64_word;
+        let (first, part, records) = reserved_filing();
+        let claim = first.times.claim;
+        let e = &first.entries[&part.case];
+        let start = e.origin.block;
+        let refund = e.start.refund;
+        let source = e.start.source;
+        let to = e.parts[0].fee_recipient;
         let mut end = first.clone();
         let at = Position { block: h(91), ms: part.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
         end.sweep(at, &[(part.case, BTreeSet::new())].into()).unwrap();
@@ -258,7 +349,7 @@ mod tests {
         allocations.insert(refund, 2);
         allocations.insert(to, 3);
         assert_eq!(swapped[&source].deposit().unwrap(), after[&source].deposit().unwrap());
-        assert!(visit_holds(&end, &records, &swapped, |_| Ok(())).is_err());
+        assert!(visit_holds(&end, &records, &swapped, None, |_| Ok(())).is_err());
         assert!(setup(&records[1..]).is_err());
         let mut changed = records.clone();
         let Record::Publish(_, signatures) = &mut changed[0].record else { unreachable!() };
@@ -271,30 +362,8 @@ mod tests {
         assert_eq!(audit.receipts.reserves.len(), 2);
         // Use the real framed docket and adjacent queue rows. A
         // delivery drain precedes the refund on this very same edge.
-        let framed = |book: &Book, balances: &Accounts| {
-            let Record::Publish(a, _) = &records[0].record else { unreachable!() };
-            let accepted = book.times.g14.unwrap().origin;
-            let g14 = Publication {
-                claim,
-                original: book.times.original,
-                certificate: Hash64::default(),
-                manifest: book.times.manifest,
-                lease: book.times.lease,
-                supply_start: accepted,
-                accepted,
-            };
-            let economic =
-                Publication { certificate: book.times.certified.unwrap().0, accepted: book.times.economic.unwrap().origin, ..g14 };
-            let j = Journal {
-                lease: a.lease.clone(),
-                g14,
-                economic: Some(economic),
-                book: book.clone(),
-                accepted: records.to_vec(),
-                balances: balances.clone(),
-            };
-            borsh::to_vec(&borsh::to_vec(&j).unwrap()).unwrap()
-        };
+        let framed =
+            |book: &Book, balances: &Accounts| borsh::to_vec(&borsh::to_vec(&journal(book, balances, &records)).unwrap()).unwrap();
         let update = |old, new| Entry::KernelRouteRow { table: TABLE, key: key(DOCKET, claim), old, new: Some(new) };
         let credit = |payload, amount| Entry::Payout {
             key: palw_panel_payout_key_v1(&payload),

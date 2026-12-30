@@ -68,6 +68,7 @@ impl State {
     ) -> io::Result<()> {
         book.times.check_receipts(Some(g14), economic, false)?;
         self.registered_funding(book, &start, &f)?;
+        self.check_published_price_v3(book, &start, g14, economic)?;
         let tip = Observed::new(self.last_point().ok_or_else(invalid)?, self)?;
         let receipts = std::iter::once(g14).chain(economic).flat_map(|p| [(p.accepted, false), (p.supply_start, false)]);
         let anchors = [Some(row.original), row.g14.map(|p| p.0), row.certificate.map(|p| p.0)].into_iter().flatten();
@@ -90,11 +91,18 @@ impl State {
     /// Recheck retained approvals before using a registered service grant.
     /// The balance is the original opening, never an inferred current balance.
     pub fn check_gc2_court_escrow_v3(&self, book: &Book, id: upload::Case, f: &Funding<'_>) -> io::Result<()> {
+        self.gc2_court_escrow_basis_v3(book, id, f).map(drop)
+    }
+
+    pub(crate) fn gc2_court_escrow_basis_v3(&self, book: &Book, id: upload::Case, f: &Funding<'_>) -> io::Result<Book> {
         book.occupancy_before_sweep()?;
         book.check_capacity(f.calendar, f.carried, None, false)?;
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
         capacity::check_upload(route, book, f.carried, None)?;
-        self.check_retained_grant(book, id, f)
+        self.check_retained_grant(book, id, f)?;
+        let selected = self.gc2_court_service_v3(book.times.claim)?.ok_or(io::ErrorKind::WouldBlock)?;
+        check_selected_grant(&selected, book, id)?;
+        Ok(selected)
     }
 
     fn check_retained_grant(&self, book: &Book, id: upload::Case, f: &Funding<'_>) -> io::Result<()> {
@@ -111,6 +119,33 @@ impl State {
         }
         Ok(())
     }
+}
+
+// The native judge can be looking at the ready prefix just before
+// the selected release. Match its complete paid prefix, including the
+// signed provider allocation, without requiring that later ruling yet.
+fn check_selected_grant(selected: &Book, book: &Book, id: upload::Case) -> io::Result<()> {
+    let actual = selected.entries.get(&id).ok_or_else(invalid)?;
+    let supplied = book.entries.get(&id).ok_or_else(invalid)?;
+    if selected.scope != book.scope
+        || selected.times.claim != book.times.claim
+        || selected.times.lease != book.times.lease
+        || supplied.start != actual.start
+        || supplied.ordinary_source != actual.ordinary_source
+        || supplied.origin != actual.origin
+        || supplied.window != actual.window
+        || supplied.parts != actual.parts
+        || supplied.supply_fault != actual.supply_fault
+        || match (book.releases.get(&id), selected.releases.get(&id)) {
+            (None, Some(r)) => {
+                supplied.status != upload::Status::Ready || !matches!(r.status, upload::Status::Dismissed | upload::Status::Refuted)
+            }
+            (given, expected) => given != expected,
+        }
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn check_step_points(
@@ -295,6 +330,30 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escrow_reopens_the_selected_provider_and_cannot_import_a_forfeiture() {
+        let h = Hash64::from_u64_word;
+        let (prefix, part) = upload::test_filing_prefix();
+        let id = part.case;
+        let at = court::Position { block: h(98), ms: part.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
+        let mut selected = prefix.clone();
+        selected.sweep(at, &[(id, BTreeSet::new())].into()).unwrap();
+        check_selected_grant(&selected, &selected, id).unwrap();
+        check_selected_grant(&prefix, &prefix, id).unwrap();
+        assert!(check_selected_grant(&selected, &prefix, id).is_err());
+
+        let mut repriced = prefix.clone();
+        let q = &mut repriced.entries.get_mut(&id).unwrap().start.quote;
+        q.providers[0].recipient = h(91);
+        assert_eq!(q.total().unwrap(), prefix.entries[&id].start.quote.total().unwrap());
+        assert!(check_selected_grant(&prefix, &repriced, id).is_err());
+
+        let mut redirected = prefix;
+        redirected.sweep(at, &[(id, BTreeSet::from([h(31)]))].into()).unwrap();
+        assert!(redirected.releases[&id].fees.refund > selected.releases[&id].fees.refund);
+        assert!(check_selected_grant(&selected, &redirected, id).is_err());
+    }
 
     #[test]
     fn a_same_clock_sibling_or_missing_last_point_cannot_claim_an_upload_or_refund() {

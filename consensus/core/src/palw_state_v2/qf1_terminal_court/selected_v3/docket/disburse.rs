@@ -187,21 +187,27 @@ impl ServiceCash {
 // before accepting any failure disposition. Use the selected source,
 // never a sum by provider: the same recipient can already have a paid
 // delivery or a queued refund without having earned a storage payment.
-fn visit_holds<'a>(
+pub(super) fn visit_holds<'a>(
     book: &'a Book,
     records: &'a [Carrier],
     balances: &Accounts,
+    at: Option<Position>,
     mut visit: impl FnMut(court::accepted::StorageOriginals<'a>) -> io::Result<()>,
 ) -> io::Result<()> {
     // The publication reader groups shares by the selected First. Sum
     // the actual positive obligations once, including retired slots.
     let mut selected = None;
     let mut remaining = 0u64;
-    court::accepted::StorageOriginals::visit_assignments(book, records, |row| {
+    court::accepted::StorageOriginals::visit_assignments(book, records, at, |row| {
         let source = row.entry.start.source;
         let balance = balances.get(&source).ok_or_else(invalid)?;
         if selected != Some(source) {
-            if remaining != 0 || balance.deposit()? != row.balance {
+            if remaining != 0
+                || balance.deposit()? != row.balance
+                || balance.refund != Some((row.entry.start.refund, row.release.fees.refund))
+                || balance.judgment != row.release.adjudicator.map(|to| (to, row.release.fees.adjudication))
+                || balance.delivery != row.release.delivery
+            {
                 return Err(invalid());
             }
             selected = Some(source);
@@ -264,7 +270,7 @@ impl State {
             queue::current(self, &j.book, &j.balances, at)?;
         }
         if !j.book.releases.is_empty() {
-            visit_holds(&j.book, &j.accepted, &j.balances, |row| {
+            visit_holds(&j.book, &j.accepted, &j.balances, None, |row| {
                 if let Some(priors) = cash {
                     let prior = priors.get(&row.entry.start.source).ok_or_else(invalid)?;
                     if row.balance.prior(prior.paid, prior.credited)? != *prior {

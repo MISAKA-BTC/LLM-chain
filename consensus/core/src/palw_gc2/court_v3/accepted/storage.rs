@@ -42,7 +42,7 @@ impl<'a> StorageOriginals<'a> {
         if resume_inventory.is_some_and(|id| id != inventory) {
             return Err(invalid());
         }
-        Self::visit_assignments(book, records, visit)?;
+        Self::visit_assignments(book, records, None, visit)?;
         Ok(inventory)
     }
 
@@ -51,8 +51,18 @@ impl<'a> StorageOriginals<'a> {
     pub(crate) fn visit_assignments(
         book: &'a upload::Book,
         records: &'a [Carrier],
+        at: Option<Position>,
         mut visit: impl FnMut(Self) -> io::Result<()>,
     ) -> io::Result<()> {
+        // The writer needs only the releases on this exact edge. Older
+        // releases keep their independent allocation, even at a tied clock.
+        let expected = match at {
+            Some(at) => book.releases.values().filter(|r| r.accepted == at).count(),
+            None => book.releases.len(),
+        };
+        if at.is_some() && expected == 0 {
+            return Ok(());
+        }
         let mut announcements = [None, None];
         let mut closed = 0usize;
         for first in records {
@@ -68,6 +78,9 @@ impl<'a> StorageOriginals<'a> {
                 Record::First(s, signatures, body) => (s, signatures, body),
             };
             let Some(release) = book.releases.get(&s.case) else { continue };
+            if at.is_some_and(|cut| release.accepted != cut) {
+                continue;
+            }
             let entry = book.entries.get(&s.case).ok_or_else(invalid)?;
             let (publication, announcement, signatures) = announcements[usize::from(s.economic)].ok_or_else(invalid)?;
             let opening = s.quote.total()?;
@@ -139,7 +152,7 @@ impl<'a> StorageOriginals<'a> {
             }
             closed = closed.checked_add(1).ok_or_else(invalid)?;
         }
-        if closed != book.releases.len() {
+        if closed != expected {
             return Err(invalid());
         }
         Ok(())

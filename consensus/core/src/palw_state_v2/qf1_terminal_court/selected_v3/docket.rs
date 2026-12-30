@@ -152,15 +152,24 @@ impl Journal {
         self.check_filing(c, row, s, commitment, record.ordinary, value)
     }
 
-    fn check_filing(&self, c: &Contract, row: &Selected, s: &upload::Start, commitment: Hash64, ordinary: Hash64, value: u64) -> io::Result<()> {
+    fn check_filing(
+        &self,
+        c: &Contract,
+        row: &Selected,
+        s: &upload::Start,
+        commitment: Hash64,
+        ordinary: Hash64,
+        value: u64,
+    ) -> io::Result<()> {
         let src = c.sources.iter().find(|r| r.id == s.source).ok_or_else(invalid)?;
         s.check_original(row.claim, row.original.block, commitment)?;
         s.check_service(src, ordinary, value)?;
+        self.check_price(src, s)
+    }
+
+    fn check_price(&self, src: &court::settlement::Source, s: &upload::Start) -> io::Result<()> {
         let idx = self.lease.quotes.binary_search_by_key(&s.bytes, |r| r.0).map_err(|_| invalid())?;
-        if src.currency != self.lease.currency
-            || src.burn != self.lease.burn
-            || self.lease.quotes[idx].1 != s.quote
-        {
+        if src.currency != self.lease.currency || src.burn != self.lease.burn || self.lease.quotes[idx].1 != s.quote {
             return Err(invalid());
         }
         Ok(())
@@ -292,7 +301,10 @@ impl Journal {
         self.book.sweep(cut, &pending)?;
         self.book.check_snapshot()?;
         self.balances = money::derive(&self.book)?;
-        Ok(())
+        // Before posting any refund, bind this edge's residual custody
+        // charges to the signed Publish and the actual First debit. Reuse
+        // the selected audit join without reopening retired generations.
+        disburse::visit_holds(&self.book, &self.accepted, &self.balances, Some(cut), |_| Ok(()))
     }
 }
 struct Environment<'a> {
@@ -613,6 +625,24 @@ impl State {
         let row = self.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
         let contract = history::check(route, &row, &j)?;
         Ok(Some((j, contract)))
+    }
+
+    /// The standalone preflight has no transaction stream to authenticate
+    /// a new Publish. Reopen the selected one before quoting a First.
+    /// In-block Publish + First still go through Journal::append together.
+    pub(super) fn check_published_price_v3(
+        &self,
+        book: &Book,
+        s: &upload::Start,
+        g14: Publication,
+        economic: Option<Publication>,
+    ) -> io::Result<()> {
+        let (journal, contract) = self.checked_docket_v3(book.times.claim)?.ok_or(io::ErrorKind::WouldBlock)?;
+        if journal.g14 != g14 || journal.economic != economic || &journal.book != book {
+            return Err(invalid());
+        }
+        let source = contract.sources.iter().find(|r| r.id == s.source).ok_or_else(invalid)?;
+        journal.check_price(source, s)
     }
 
     /// The retained reader must also open the accepting blocks, contributing

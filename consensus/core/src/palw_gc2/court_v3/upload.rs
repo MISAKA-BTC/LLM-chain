@@ -675,7 +675,7 @@ impl Book {
         // An outside grant cannot be authenticated from an arbitrary map
         // of caller-supplied keys. This selected reader handles only grants
         // signed into the original service schedule.
-        state.check_gc2_court_escrow_v3(self, id, funding)?;
+        let retained = state.gc2_court_escrow_basis_v3(self, id, funding)?;
         if state.last_point().is_none_or(|point| point.block != now.block)
             || state.selected_rate_clock_ms()? != Some(now.ms)
             || observed.reservation != selected.reservation
@@ -725,7 +725,6 @@ impl Book {
         }
         // An external recheck may reconstruct an existing selected
         // judgment, never create one from a detached, repriced book.
-        let retained = state.gc2_court_service_v3(self.times.claim)?.ok_or(io::ErrorKind::WouldBlock)?;
         self.reopen_judgment(&retained, id, now, recipient, result)
     }
 
