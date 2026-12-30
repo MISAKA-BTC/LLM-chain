@@ -839,6 +839,7 @@ impl VirtualStateProcessor {
             maximum_heap: auth.quote.usage.heap_bytes - workspace,
             acceptance_bytes,
             selected_parent: parent,
+            original_parent,
             state,
             authorization: auth,
             custody,

@@ -413,10 +413,24 @@ pub(in crate::pipeline::virtual_processor) struct RelayCarrierReplayV2<'a> {
     pub maximum_heap: u64,
     pub acceptance_bytes: u64,
     pub selected_parent: BlockHash,
+    pub original_parent: BlockHash,
     pub state: &'a PalwChainStateV2,
     pub authorization: &'a FundingRelayAuthorizationRowV2,
     pub custody: &'a FundingRelayCustodyRowV2,
     pub case_contract_material: Option<AssignmentRelayOpenV2>,
+}
+
+// A projected rewind must follow the same journal edge as full undo.
+// The first native transition may have no preceding native point.
+fn relay_prior_point_v2(
+    current: PalwBlockContextV2,
+    parent: BlockHash,
+    edge: Option<(Option<PalwBlockContextV2>, Option<PalwBlockContextV2>)>,
+) -> Result<Option<PalwBlockContextV2>, NativeAssignmentArchiveErrorV2> {
+    match edge {
+        Some((old, Some(new))) if new == current && parent != current.block && old.is_none_or(|p| p.block == parent) => Ok(old),
+        _ => Err(NativeAssignmentArchiveErrorV2::Invalid("relay delta does not join the selected parent")),
+    }
 }
 
 impl RelayCarrierReplayV2<'_> {
@@ -2290,6 +2304,9 @@ impl VirtualStateProcessor {
                     NativeDecodeErrorV1::Resource(why) => E::Resource(why),
                     NativeDecodeErrorV1::Decode(_) => E::Invalid("archive parent walk could not revert the actual delta"),
                 })?;
+            if next.last_point().is_some_and(|point| point.block != previous) {
+                return Err(E::Invalid("archive undo does not reach the selected parent"));
+            }
             if previous == original_parent {
                 return Ok(NativeArchiveParentV2 { state: next, heap: requests, delta, delta_heap, delta_bytes });
             }
@@ -2372,7 +2389,7 @@ impl VirtualStateProcessor {
         let populated = PopulatedTransaction::new(tx, entries);
         let original_parent =
             if self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| replay.origin.accepted_daa >= p.activation_daa) {
-                let parent = self.gc2_security_parent_checked_v1(accepting).map_err(|_| E::Unavailable("relay PQ parent"))?;
+                let parent = replay.original_parent;
                 let params = self.palw_state_params_v2.as_ref().ok_or(E::Unavailable("native state parameters"))?;
                 let workspace = input_heap.checked_sub(retained_heap).ok_or(E::Unavailable("relay PQ parent heap cap"))?;
                 Some(
@@ -2526,6 +2543,7 @@ impl VirtualStateProcessor {
         };
         let accepting = BlockHash::from_bytes(replay.origin.accepting_block.0);
         let mut cursor = replay.selected_parent;
+        let mut expected = replay.state.last_point().copied().ok_or(E::Unavailable("relay payer selected point"))?;
         // Account for the wire preflights, decode and projected entry walk.
         loop {
             replay.charge(1, 0)?;
@@ -2535,15 +2553,28 @@ impl VirtualStateProcessor {
                 .delta_of_retained_bounded_v2(cursor, replay.remaining_work / ARCHIVE_WORK_PER_DELTA_BYTE_V2, delta_heap)
                 .map_err(|error| archive_store_fault_v2(error, "bounded original relay payer delta"))?;
             replay.charge(0, bytes * ARCHIVE_WORK_PER_DELTA_BYTE_V2)?;
-            if delta.point.block != cursor {
-                return Err(E::Invalid("relay payer history delta block differs"));
+            if delta.point.block != cursor || delta.point != expected {
+                return Err(E::Invalid("relay payer history delta point differs"));
             }
             if cursor == accepting
                 && (delta.point.daa_score != replay.origin.accepted_daa || delta.point.blue_score != replay.origin.accepted_blue_score)
             {
                 return Err(E::Invalid("original relay payer delta clock differs"));
             }
+            let mut edge = None;
+            let mut registered = false;
             for (index, entry) in delta.entries.iter().enumerate().rev() {
+                if let PalwDeltaEntryV2::LastPoint { old, new } = entry {
+                    if edge.replace((*old, *new)).is_some() {
+                        return Err(E::Invalid("multiple relay history point changes"));
+                    }
+                    continue;
+                }
+                // Earlier rows precede registration. Only the block edge
+                // still matters for this bounded, single-pass rewind.
+                if registered {
+                    continue;
+                }
                 if let Some(case) = &mut prior_companion
                     && let PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new } = entry
                     && case.rewind(key, old.as_deref(), new.as_deref())?
@@ -2721,10 +2752,14 @@ impl VirtualStateProcessor {
                                     .map_err(|_| E::Invalid("Case relay original Assignment scope or payer"))?;
                             }
                         }
-                        return Ok(());
+                        registered = true;
                     }
                     _ => {}
                 }
+            }
+            if registered {
+                relay_prior_point_v2(expected, replay.original_parent, edge)?;
+                return Ok(());
             }
             if cursor == accepting {
                 return Err(E::Invalid("original relay registration absent from accepting delta"));
@@ -2733,6 +2768,8 @@ impl VirtualStateProcessor {
             cursor = self
                 .gc2_security_parent_checked_v1(cursor)
                 .map_err(|_| E::Unavailable("relay payer historical selected parent"))?;
+            expected = relay_prior_point_v2(expected, cursor, edge)?
+                .ok_or(E::Invalid("relay history ends before registration"))?;
         }
     }
 
@@ -3091,6 +3128,18 @@ mod archive_fault_tests {
             Err(NativeAssignmentArchiveErrorV2::Unavailable(_))
         ));
         reserve_archive_replay_v2(None, &entries).unwrap();
+    }
+
+    #[test]
+    fn relay_payer_rewind_requires_the_exact_edge_even_at_the_registration_boundary() {
+        let point = |i| PalwBlockContextV2 { block: BlockHash::from_u64_word(i), daa_score: 9, blue_score: 12, subsidy: 0 };
+        let check = |edge| relay_prior_point_v2(point(3), point(1).block, edge);
+        assert_eq!(check(Some((Some(point(1)), Some(point(3))))).unwrap(), Some(point(1)));
+        assert_eq!(check(Some((None, Some(point(3))))).unwrap(), None);
+        assert!(check(None).is_err());
+        assert!(check(Some((Some(point(2)), Some(point(3))))).is_err());
+        assert!(check(Some((Some(point(1)), Some(point(4))))).is_err());
+        assert!(check(Some((Some(point(1)), Some(PalwBlockContextV2 { subsidy: 1, ..point(3) })))).is_err());
     }
 
     #[test]
