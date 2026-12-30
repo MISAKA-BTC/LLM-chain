@@ -107,6 +107,10 @@ impl Spent {
         Ok(())
     }
 
+    pub(super) fn payment_intent(&self, tx: Hash64) -> Option<Hash64> {
+        self.transactions.get(&tx).copied()
+    }
+
     pub(super) fn matches(&self, intent: Hash64, payment: Hash64) -> bool {
         self.transactions.get(&payment) == Some(&intent)
     }

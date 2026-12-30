@@ -736,7 +736,7 @@ pub(super) fn check_selected_writer(
     expected: Gc2VirtualSidecarV2,
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     accepted: impl Fn(Hash64, Hash64) -> io::Result<bool>,
-) -> io::Result<()> {
+) -> io::Result<payments::FeeChanges> {
     let tip = expected.base.ledger_tip;
     if state.last_point().map(|p| p.block) != Some(tip)
         || palw_committed_state_root_v2(state, params) != expected.base.parent_palw_commitment
@@ -758,7 +758,9 @@ pub(super) fn check_selected_writer(
     if owner.archived.is_some() || !owner.history.is_empty() {
         owner.selection.payments()?.check(&settlements, tip, &accepted)?;
     }
-    settlements.confirm(tip, accepted).map(drop)
+    let changes = settlements.fee_changes()?;
+    settlements.confirm(tip, accepted)?;
+    Ok(changes)
 }
 
 fn check_live_prefix(

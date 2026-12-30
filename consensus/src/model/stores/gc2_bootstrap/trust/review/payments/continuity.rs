@@ -58,12 +58,13 @@ fn cached_routes(mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>) -
     }
 }
 
-fn payment_points(
-    changed: &Changed,
+fn payment_points<'a>(
+    changed: &'a Changed,
+    fees: &FeeChanges,
     imported: Hash64,
     tip: Hash64,
     accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
-) -> io::Result<BTreeMap<Hash64, protected::Requests<'_>>> {
+) -> io::Result<BTreeMap<Hash64, protected::Requests<'a>>> {
     use protected::OpeningRow;
     let mut groups: BTreeMap<_, protected::Requests<'_>> = BTreeMap::new();
     let mut selected = cached_routes(accepted);
@@ -87,6 +88,10 @@ fn payment_points(
             groups.entry(receipt.prefix.block).or_default().insert(id, OpeningRow::Settlement(row, receipt));
         } else if *new_reservation {
             return Err(invalid("new payout signature predates its replacement reservation"));
+        } else if let Some(origin) = fees.origin_block(receipt.fee_tx)
+            && selected(imported, origin)?
+        {
+            return Err(invalid("pre-import payout signature spends change created at or after import"));
         }
     }
     Ok(groups)
@@ -137,6 +142,7 @@ impl VerifiedPayments {
         previous: impl FnOnce() -> Option<Gc2VirtualPublication>,
         next: Gc2VirtualSidecarV2,
         state: &PalwChainStateV2,
+        fees: &FeeChanges,
         mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
     ) -> io::Result<()> {
         let Some((block, root)) = self.predecessor_for_replay(previous(), next)? else { return Ok(()) };
@@ -161,7 +167,7 @@ impl VerifiedPayments {
                 |id| state.external_lock(id),
                 &mut accepted,
             )?;
-            let mut groups = payment_points(&changed, imported, tip, accepted)?;
+            let mut groups = payment_points(&changed, fees, imported, tip, accepted)?;
             for &at in legacy.keys() {
                 groups.entry(at).or_default();
             }
@@ -171,6 +177,7 @@ impl VerifiedPayments {
                     protected::check_opening(at, &requests, point.block, view.state_root(), point.daa_score, |id| {
                         view.external_payout_lock(id)
                     })?;
+                    fees.check_group(at, point.daa_score, &requests, |id| view.external_payout_lock(id))?;
                     if let Some(locks) = legacy.get(&at) {
                         for (&id, row) in locks {
                             protected::check_lock_at(row, point.block, point.daa_score, view.external_lock(id)?)?;
@@ -404,7 +411,7 @@ mod tests {
         let changed = history.check_committed(h(93), tip, |_| Ok(Some(lock)), |_| Ok(Some(paid)), |_, _| Ok(false)).unwrap();
         let signed = receipt.prefix.block;
         let accepted = receipt.block;
-        let points = payment_points(&changed, imported, tip, |_, _| Ok(true)).unwrap();
+        let points = payment_points(&changed, &FeeChanges::default(), imported, tip, |_, _| Ok(true)).unwrap();
         assert_eq!(points.len(), 2);
         let read = |block, root, daa, row| protected::check_opening(block, &points[&block], block, root, daa, |_| Ok(row));
         read(signed, receipt.prefix.root, lock.daa + 1, Some(lock)).unwrap();
@@ -415,18 +422,64 @@ mod tests {
         assert!(read(accepted, h(95), receipt.daa + 1, Some(paid)).is_err());
         assert!(read(accepted, h(95), receipt.daa, None).is_err());
         for detached in [(accepted, tip), (signed, accepted)] {
-            assert!(payment_points(&changed, imported, tip, |a, b| Ok((a, b) != detached)).is_err());
+            assert!(payment_points(&changed, &FeeChanges::default(), imported, tip, |a, b| Ok((a, b) != detached)).is_err());
         }
-        let missing = payment_points(&changed, imported, tip, |_, _| Err(io::ErrorKind::WouldBlock.into()));
+        let missing = payment_points(&changed, &FeeChanges::default(), imported, tip, |_, _| Err(io::ErrorKind::WouldBlock.into()));
         assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        let older = payment_points(&changed, imported, tip, |a, b| Ok((a, b) != (imported, signed))).unwrap();
+        let older = payment_points(&changed, &FeeChanges::default(), imported, tip, |a, b| Ok((a, b) != (imported, signed))).unwrap();
         assert_eq!(older.keys().copied().collect::<Vec<_>>(), [accepted]);
         // Neither an unchanged settlement nor its legitimate removal on
         // reorg can trigger a new read of the orphaned payment.
         for current in [lock, paid] {
             let stable = history.check_committed(tip, h(96), |_| Ok(Some(paid)), |_| Ok(Some(current)), |_, _| Ok(false)).unwrap();
-            assert!(payment_points(&stable, imported, h(96), |_, _| panic!()).unwrap().is_empty());
+            assert!(payment_points(&stable, &FeeChanges::default(), imported, h(96), |_, _| panic!()).unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn a_recovered_payment_cannot_use_post_import_fee_change_under_an_older_signature() {
+        let h = Hash64::from_u64_word;
+        let (lock, prior) = payout_fixture();
+        let second = v2::LockRow {
+            request: v2::Request { nonce: 2, source: h(111), ..lock.request },
+            intent_tx: h(112),
+            source_tx: h(113),
+            fee_tx: h(114),
+            ..lock
+        };
+        let signed = h(115);
+        let receipt = v2::Payment {
+            tx: h(116),
+            block: h(117),
+            daa: 17,
+            fee_tx: prior.tx,
+            fee_index: 1,
+            prefix: v2::Prefix { block: signed, root: h(118) },
+            ..prior
+        };
+        let id = second.request.id().unwrap();
+        let mut ledger = Settlements::default();
+        ledger.observe(id, &second, receipt).unwrap();
+        ledger.observe(lock.request.id().unwrap(), &lock, prior).unwrap();
+        let fees = ledger.fee_changes().unwrap();
+        let changed = Changed::from([(id, Change { row: v2::LockRow { paid: Some(receipt), ..second }, new_reservation: false })]);
+        let imported = h(119);
+        let plan = |covered: io::Result<bool>| {
+            let mut answer = Some(covered);
+            payment_points(&changed, &fees, imported, receipt.block, |from, to| {
+                if (from, to) == (imported, prior.block) {
+                    return answer.take().unwrap();
+                }
+                Ok((from, to) != (imported, signed))
+            })
+        };
+        assert_eq!(plan(Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(plan(Ok(true)).is_err());
+        assert_eq!(plan(Ok(false)).unwrap().keys().copied().collect::<Vec<_>>(), [receipt.block]);
+        let selected = payment_points(&changed, &fees, imported, receipt.block, |_, _| Ok(true)).unwrap();
+        let check = |row| fees.check_group(signed, prior.daa + 1, &selected[&signed], |_| Ok(Some(row)));
+        assert!(check(lock).is_err());
+        check(v2::LockRow { paid: Some(prior), ..lock }).unwrap();
     }
 
     #[test]
@@ -442,7 +495,7 @@ mod tests {
         let signed = receipt.prefix.block;
         for fail in [true, false] {
             let mut reads = Vec::new();
-            let plan = payment_points(&changed, h(100), receipt.block, |a, b| {
+            let plan = payment_points(&changed, &FeeChanges::default(), h(100), receipt.block, |a, b| {
                 reads.push((a, b));
                 if fail && b == signed {
                     return Err(io::ErrorKind::WouldBlock.into());
@@ -627,11 +680,18 @@ mod tests {
                     |block, head| Ok([(old.block, before), (lock.block, tip)].contains(&(block, head))),
                 )
                 .unwrap();
-            assert!(payment_points(&changed, imported, tip, |a, b| Ok((a, b) != (imported, lock.block))).is_err());
+            assert!(
+                payment_points(&changed, &FeeChanges::default(), imported, tip, |a, b| Ok((a, b) != (imported, lock.block))).is_err()
+            );
             if current.paid.is_some() {
-                assert!(payment_points(&changed, imported, tip, |a, b| Ok((a, b) != (imported, receipt.prefix.block))).is_err());
+                assert!(
+                    payment_points(&changed, &FeeChanges::default(), imported, tip, |a, b| Ok(
+                        (a, b) != (imported, receipt.prefix.block)
+                    ))
+                    .is_err()
+                );
             }
-            let groups = payment_points(&changed, imported, tip, |_, _| Ok(true)).unwrap();
+            let groups = payment_points(&changed, &FeeChanges::default(), imported, tip, |_, _| Ok(true)).unwrap();
             assert_eq!(groups.len(), if current.paid.is_some() { 3 } else { 1 });
             assert!(!groups.contains_key(&old.block));
             let read = |daa, row| protected::check_opening(lock.block, &groups[&lock.block], lock.block, h(110), daa, |_| Ok(row));

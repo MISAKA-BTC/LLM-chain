@@ -99,6 +99,80 @@ fn check_locks_at(
     Ok(())
 }
 
+// When one reviewed payment funds another, the fee change must already
+// exist at the consumer's signed prefix, not just at final acceptance.
+// This only indexes known receipts. Other inputs still require native
+// carrier and UTXO replay, never a guessed origin from a transaction ID.
+#[derive(Default)]
+pub(in crate::model::stores::gc2_bootstrap::trust) struct FeeChanges(BTreeMap<Hash64, (Hash64, Hash64, v2::Payment)>);
+
+impl FeeChanges {
+    pub(super) fn origin_block(&self, fee_tx: Hash64) -> Option<Hash64> {
+        self.0.get(&fee_tx).map(|(_, _, origin)| origin.block)
+    }
+
+    fn check(
+        &self,
+        receipt: &v2::Payment,
+        daa: u64,
+        mut read: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
+    ) -> io::Result<()> {
+        let Some(&(id, intent, origin)) = self.0.get(&receipt.fee_tx) else { return Ok(()) };
+        if receipt.fee_index != 1 || origin.daa >= daa || origin.block == receipt.prefix.block {
+            return Err(invalid("recovered fee change does not predate the signed payment prefix"));
+        }
+        let row = read(id)?.ok_or_else(|| invalid("signed payout prefix omits the fee change origin"))?;
+        if row.request.id()? != id || row.intent_tx != intent || row.paid != Some(origin) {
+            return Err(invalid("signed payout prefix changed the original fee payment"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_group(
+        &self,
+        block: Hash64,
+        daa: u64,
+        requests: &Requests<'_>,
+        mut read: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
+    ) -> io::Result<()> {
+        if !self.0.is_empty() {
+            for request in requests.values() {
+                if let OpeningRow::Settlement(_, receipt) = request
+                    && receipt.prefix.block == block
+                {
+                    self.check(receipt, daa, &mut read)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Settlements<'_> {
+    // Resolve dependencies after collecting every generation. Only paid
+    // escrow carriers can supply fee change. The full funding check also
+    // excludes other carrier roles and duplicate outpoints.
+    pub(in super::super) fn fee_changes(&self) -> io::Result<FeeChanges> {
+        let wanted: BTreeMap<_, _> =
+            self.receipts.values().filter_map(|(m, _)| self.spent.payment_intent(m.fee_tx).map(|intent| (m.fee_tx, intent))).collect();
+        let mut changes = FeeChanges::default();
+        if wanted.is_empty() {
+            return Ok(changes);
+        }
+        for (&id, &(receipt, _)) in &self.receipts {
+            if let Some(&intent) = wanted.get(&receipt.tx) {
+                changes.0.insert(receipt.tx, (id, intent, receipt));
+            }
+        }
+        for (receipt, _) in self.receipts.values() {
+            if let Some(point) = self.snapshots.get(&receipt.prefix.block) {
+                changes.check(receipt, point.daa, |id| point.payout(id).copied().map(Some))?;
+            }
+        }
+        Ok(changes)
+    }
+}
+
 impl<'a> Settlements<'a> {
     pub(in super::super) fn bind_replay(
         &mut self,
@@ -227,9 +301,19 @@ impl<'a> Settlements<'a> {
     // A later payment of a formerly pending row can refer to another
     // generation's intermediate point. Group across all archives before
     // reading the first point, and never include orphaned reservations.
+    #[cfg(test)]
     fn plan<'b>(
         &'b self,
         inherited: &'b [Inherited<'b>],
+        ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+    ) -> io::Result<BTreeMap<Hash64, Requests<'b>>> {
+        self.plan_with_changes(inherited, &self.fee_changes()?, ancestor)
+    }
+
+    fn plan_with_changes<'b>(
+        &'b self,
+        inherited: &'b [Inherited<'b>],
+        changes: &FeeChanges,
         mut ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
     ) -> io::Result<BTreeMap<Hash64, Requests<'b>>> {
         let mut wanted: BTreeSet<_> = self
@@ -308,6 +392,19 @@ impl<'a> Settlements<'a> {
             let Some((receipt, _)) = self.receipts.get(&id) else { continue };
             if wanted.remove(&receipt.prefix.block) {
                 groups.entry(receipt.prefix.block).or_default();
+            }
+        }
+        // A retained fee origin is also a lower bound on the signing
+        // point. This can cover a gap between ordinary issuer updates
+        // even when the principal reservation predates the first pin.
+        if !wanted.is_empty() && !changes.0.is_empty() {
+            for (receipt, _) in self.receipts.values() {
+                if let Some(origin) = changes.origin_block(receipt.fee_tx)
+                    && (groups.contains_key(&origin) || self.snapshots.contains_key(&origin))
+                    && wanted.remove(&receipt.prefix.block)
+                {
+                    groups.entry(receipt.prefix.block).or_default();
+                }
             }
         }
         // A signature can predate the retained history. For an unknown
@@ -436,7 +533,8 @@ impl<'a> Settlements<'a> {
         self.check_shared_edges()?;
         owner.reviewing(Progress::ProtectedPayments);
         let locks = self.retained_locks(inherited)?;
-        let mut groups = self.plan(inherited, |a, b| reader.ancestor(a, b))?;
+        let changes = self.fee_changes()?;
+        let mut groups = self.plan_with_changes(inherited, &changes, |a, b| reader.ancestor(a, b))?;
         for &block in locks.keys() {
             groups.entry(block).or_default();
         }
@@ -459,6 +557,7 @@ impl<'a> Settlements<'a> {
                     let point = state.last_point().ok_or_else(|| invalid("missing payment position"))?;
                     let root = state.state_root();
                     check_opening(block, &requests, point.block, root, point.daa_score, |id| state.external_payout_lock(id))?;
+                    changes.check_group(block, point.daa_score, &requests, |id| state.external_payout_lock(id))?;
                     if let Some(expected) = locks.get(&block) {
                         check_locks_at(expected, point.block, point.daa_score, |id| state.external_lock(id))?;
                     }
@@ -738,6 +837,71 @@ mod tests {
         check(&paid_branch, pending, complete, false);
         let changed = v2::LockRow { paid: Some(v2::Payment { fee_index: receipt.fee_index + 1, ..receipt }), ..lock };
         check(&paid_branch, complete, External { payouts: &[changed], ..complete }, false);
+    }
+
+    #[test]
+    fn signed_payout_reopens_the_fee_change_origin_before_using_an_older_pending_reservation() {
+        let h = Hash64::from_u64_word;
+        let (first, receipt) = payout_fixture();
+        let paid = v2::LockRow { paid: Some(receipt), ..first };
+        let second = v2::LockRow {
+            request: v2::Request { nonce: 2, source: h(71), ..first.request },
+            source_tx: h(72),
+            fee_tx: h(73),
+            intent_tx: h(74),
+            ..first
+        };
+        let later = v2::Payment {
+            tx: h(75),
+            fee_tx: receipt.tx,
+            fee_index: 1,
+            block: h(76),
+            daa: 18,
+            prefix: v2::Prefix { block: h(77), root: h(78) },
+            ..receipt
+        };
+        let id = first.request.id().unwrap();
+        let next_id = second.request.id().unwrap();
+        let settled = v2::LockRow { paid: Some(later), ..second };
+        let mut source = [paid, second];
+        source.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+        let rows = [paid, settled];
+        let origins = [Inherited::Selected(External { locks: &[], payouts: &rows }, h(79))];
+        for order in [[paid, settled], [settled, paid]] {
+            let mut ledger = Settlements::default();
+            for row in order {
+                ledger.observe(row.request.id().unwrap(), &row, row.paid.unwrap()).unwrap();
+            }
+            // Both principal locks predate the first pin. The retained
+            // fee payment alone places the signature after that pin.
+            let pin = Snapshot { block: receipt.block, daa: receipt.daa, rows: &source, locks: &[] };
+            ledger.snapshots.insert(pin.block, pin);
+            let fees = ledger.fee_changes().unwrap();
+            let plan = ledger.plan_with_changes(&origins, &fees, |_, _| panic!()).unwrap();
+            let signed = later.prefix.block;
+            let group = &plan[&signed];
+            assert!(group.contains_key(&next_id));
+            let check = |daa, row| {
+                fees.check_group(signed, daa, group, |key| {
+                    assert_eq!(key, id);
+                    Ok(row)
+                })
+            };
+            assert!(check(receipt.daa, Some(paid)).is_err());
+            assert!(check(receipt.daa + 1, None).is_err());
+            assert!(check(receipt.daa + 1, Some(first)).is_err());
+            assert!(check(receipt.daa + 1, Some(v2::LockRow { intent_tx: h(80), ..paid })).is_err());
+            assert!(check(receipt.daa + 1, Some(v2::LockRow { paid: Some(v2::Payment { fee: 2, ..receipt }), ..paid })).is_err());
+            let pending = fees.check_group(signed, receipt.daa + 1, group, |_| Err(io::ErrorKind::WouldBlock.into()));
+            assert_eq!(pending.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            check(receipt.daa + 1, Some(paid)).unwrap();
+            // A retained endpoint uses its original inventory, even
+            // when no intermediate reader would be opened for it.
+            ledger.snapshots.insert(signed, Snapshot { block: signed, daa: receipt.daa + 1, rows: &[], ..pin });
+            assert!(ledger.fee_changes().is_err());
+            ledger.snapshots.insert(signed, Snapshot { block: signed, daa: receipt.daa + 1, ..pin });
+            ledger.fee_changes().unwrap();
+        }
     }
 
     #[test]

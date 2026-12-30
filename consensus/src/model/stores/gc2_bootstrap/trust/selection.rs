@@ -170,9 +170,9 @@ impl VerifiedBootstrapV1 {
                 return Err(unavailable("selected branch displaced the pinned import"));
             }
             review::writer_prefix(owner.manifest, row.into(), &accepted)?;
-            review::check_selected_writer(owner, params, row, state, &accepted)?;
+            let fees = review::check_selected_writer(owner, params, row, state, &accepted)?;
             if owner.archived.is_some() || !owner.history.is_empty() {
-                owner.selection.payments()?.check_transition(processor, imported.block(), previous, row, state, accepted)?;
+                owner.selection.payments()?.check_transition(processor, imported.block(), previous, row, state, &fees, accepted)?;
             }
             Ok(())
         })

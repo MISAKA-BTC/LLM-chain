@@ -4,6 +4,7 @@ use super::*;
 mod continuity;
 mod live;
 mod protected;
+pub(in crate::model::stores::gc2_bootstrap::trust) use protected::FeeChanges;
 mod recompute;
 mod replay;
 use kaspa_consensus_core::palw_state_v2::{
