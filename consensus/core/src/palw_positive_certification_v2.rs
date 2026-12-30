@@ -218,6 +218,20 @@ impl PositiveCertificationFixedV2 {
         decided >= maturity && decided >= last && decided <= now && now > last
     }
 
+    /// Ending the Case withdraws P once. Later source payments only move
+    /// Case.last_event, never the withdrawal or the verifier liabilities.
+    pub(crate) fn check_case_withdrawal_v2(&self, case: &CaseRow) -> Result<(), ContractError> {
+        use PositiveCertificationOutcomeV2::Withdrawn;
+        let withdrawn = matches!(self.outcome, Some((Withdrawn, _)));
+        if withdrawn != positive_case_ends_certification_v2(case)
+            || (withdrawn && self.outcome.is_some_and(|(_, at)| at > case.last_event.accepted_daa))
+            || (case.status == misaka_palw_positive_contract::messages::ClaimStatus::EndedUnverified && self.finality.is_some())
+        {
+            return Err(ContractError::Identity);
+        }
+        Ok(())
+    }
+
     /// Apply the same original Case constraints to a recorded release at
     /// payment, online inspection, archive replay and snapshot import.
     pub(crate) fn check_case_release_v2(&self, case: &CaseRow) -> Result<(), ContractError> {
@@ -785,6 +799,7 @@ pub(crate) fn check_assigned_certification_links_v2(
 ) -> Result<(), ContractError> {
     let h = &fixed.header;
     check_positive_certification_result_links_v2(h, result, case)?;
+    fixed.check_case_withdrawal_v2(case)?;
     fixed.check_case_release_v2(case)?;
     if h.assignment != assignment.id()
         || h.worker != assignment.bundle.terms.worker
@@ -817,6 +832,50 @@ pub(crate) fn positive_certification_case_live_v2(
 pub(crate) fn positive_case_ends_certification_v2(case: &CaseRow) -> bool {
     use misaka_palw_positive_contract::messages::ClaimStatus;
     matches!(case.status, ClaimStatus::ClaimRefuted | ClaimStatus::Revoked | ClaimStatus::EndedUnverified)
+}
+
+/// No standalone P writer can create or replace a withdrawal.
+pub(crate) fn check_nonterminal_p_change_v2(mut raw: &[u8]) -> Result<(), ContractError> {
+    let fixed = PositiveCertificationFixedV2::deserialize(&mut raw).map_err(|_| ContractError::NonCanonical)?;
+    if matches!(fixed.outcome, Some((PositiveCertificationOutcomeV2::Withdrawn, _))) {
+        return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
+/// Validate the writer's atomic withdrawal in its original forward order,
+/// including on detach. Only the decision may change. The complete draw,
+/// signatures and collateral stay byte-identical without allocating a vote list.
+pub(crate) fn check_withdrawal_change_v2(
+    prior: &CaseRow,
+    case: &CaseRow,
+    key: &[u8],
+    old: &[u8],
+    new: &[u8],
+) -> Result<(), ContractError> {
+    use ContractError as E;
+    use PositiveCertificationOutcomeV2::Withdrawn;
+    let at = case.last_event;
+    let mut expected = worker_projection_at_debit_v2(key, old, at)?.fixed;
+    if !positive_certification_case_live_v2(&expected.header, prior)?
+        || positive_certification_case_live_v2(&expected.header, case)?
+        || !crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2(expected.header.commit_origin, at)
+        || expected.outcome.is_some_and(|(_, decided)| decided > at.accepted_daa)
+        || expected.liability_release.is_some()
+        || new.len() > MAX_POSITIVE_CERTIFICATION_ROW_BYTES_V2
+    {
+        return Err(E::Identity);
+    }
+    expected.check_case_withdrawal_v2(prior)?;
+    let prefix = borsh::object_length(&expected).map_err(|_| E::NonCanonical)?;
+    let mut tail = new;
+    let after = PositiveCertificationFixedV2::deserialize(&mut tail).map_err(|_| E::NonCanonical)?;
+    expected.outcome = Some((Withdrawn, at.accepted_daa));
+    expected.check_case_withdrawal_v2(case)?;
+    if after != expected || old.get(prefix..) != Some(tail) {
+        return Err(E::Identity);
+    }
+    Ok(())
 }
 
 /// Bind the certification header to the original accepted Result row and
@@ -878,6 +937,7 @@ pub(crate) fn check_worker_terminal_v2(
     let h = &fixed.header;
     h.validate()?;
     check_positive_certification_result_links_v2(h, result, case)?;
+    fixed.check_case_withdrawal_v2(case)?;
     fixed.check_case_release_v2(case)?;
     let (outcome, decided) = fixed.outcome.ok_or(ContractError::Identity)?;
     if decided < h.commit_origin.accepted_daa
@@ -941,7 +1001,7 @@ pub fn positive_certification_failure_v2(
     (now > draw.meta.deadline_daa).then_some(O::NotCertified)
 }
 
-/// A release survives a snapshot only alongside its original positive
+/// A released or withdrawn P survives a snapshot only alongside its original
 /// Case and Result. This check cannot create a release: the selected fold
 /// additionally needs the actual authenticated archive, votes and topology.
 pub(crate) fn check_released_p_snapshot_v2(
@@ -949,7 +1009,7 @@ pub(crate) fn check_released_p_snapshot_v2(
     selected: Option<Option<&crate::palw_state_v2::PalwBlockContextV2>>,
 ) -> std::io::Result<()> {
     use misaka_palw_positive_contract::native::{KERNEL_AUX_TABLE, NativeRowKey};
-    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unbound Positive P collateral release");
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unbound Positive P release or withdrawal");
     let read = |key: NativeRowKey| {
         let key = (KERNEL_AUX_TABLE, key.encode());
         let raw = route.aux.get(&key).ok_or_else(invalid)?;
@@ -958,17 +1018,34 @@ pub(crate) fn check_released_p_snapshot_v2(
     let table = POSITIVE_CERTIFICATION_TABLE_V2;
     for ((_, key), raw) in route.aux.range((table, vec![b'P'])..(table, vec![b'Q'])) {
         let fixed = PositiveCertificationFixedV2::deserialize(&mut raw.as_slice()).map_err(|_| invalid())?;
-        let Some(release) = fixed.liability_release else { continue };
-        // Even before the outer state exposes its selected tip, the release
-        // names a concrete bound for Finish, the draw and every physical vote.
-        retained_projection_at_v2(key, raw, release.point).map_err(|_| invalid())?;
         let h = &fixed.header;
-        let NativeRowBody::Case(case) = read(NativeRowKey::Case(h.case))? else { return Err(invalid()) };
+        let case_key = NativeRowKey::Case(h.case);
+        let terminal =
+            fixed.liability_release.is_some() || matches!(fixed.outcome, Some((PositiveCertificationOutcomeV2::Withdrawn, _)));
+        // A standalone schedule without any Case grants no authority. If the
+        // Case is present, reject a missing withdrawal as well as a spurious one.
+        if !terminal && !route.aux.contains_key(&(KERNEL_AUX_TABLE, case_key.encode())) {
+            continue;
+        }
+        let NativeRowBody::Case(case) = read(case_key)? else { return Err(invalid()) };
+        fixed.check_case_withdrawal_v2(&case).map_err(|_| invalid())?;
+        if !terminal {
+            continue;
+        }
         let NativeRowBody::Result(result) = read(NativeRowKey::Result(h.result))? else { return Err(invalid()) };
         check_positive_certification_result_links_v2(h, &result, &case).map_err(|_| invalid())?;
         fixed.check_case_release_v2(&case).map_err(|_| invalid())?;
+        // Later source payments can advance last_event. Use it only as an
+        // upper bound here. The journal pins the exact withdrawal position.
+        let at = case.last_event;
+        let bound = fixed.liability_release.map(|r| r.point).unwrap_or(PositiveCertificationDrawOriginV2 {
+            block: at.accepting_block,
+            daa: at.accepted_daa,
+            blue_score: at.accepted_blue_score,
+        });
+        retained_projection_at_v2(key, raw, bound).map_err(|_| invalid())?;
         if selected.is_some_and(|tip| {
-            tip.is_none_or(|tip| !release.point.visible_at_v2(NativeHash64(tip.block.as_bytes()), tip.daa_score, tip.blue_score))
+            tip.is_none_or(|tip| !bound.visible_at_v2(NativeHash64(tip.block.as_bytes()), tip.daa_score, tip.blue_score))
         }) {
             return Err(invalid());
         }

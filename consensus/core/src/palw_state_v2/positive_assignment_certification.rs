@@ -717,8 +717,13 @@ impl TransitionBuilder<'_> {
         let checkpoint = self.try_checkpoint()?;
         let update = (|| {
             self.write_kernel_row_encoded_v1(misaka_palw_positive_contract::native::KERNEL_AUX_TABLE, key, Some(value))?;
-            if let Some(outcome) = positive_certification_failure_v2(row, at, false) {
+            let change = positive_certification_failure_v2(row, at, false);
+            if let Some(outcome) = change {
                 row.fixed.outcome = Some((outcome, at));
+            }
+            row.fixed.check_case_withdrawal_v2(case).map_err(refuse)?;
+            row.fixed.check_case_release_v2(case).map_err(refuse)?;
+            if change.is_some() {
                 write(self, row)?;
             }
             Ok(())
@@ -751,6 +756,9 @@ impl TransitionBuilder<'_> {
         let mut owned = read(&self.state, subject, 0)?;
         let row = &mut owned.row;
         let live = case_live(&self.state, &row.fixed.header)?;
+        if !live {
+            return Err(refuse("P withdrawal requires the original Case transition"));
+        }
         let failure = positive_certification_failure_v2(row, ctx.daa_score, live)
             .ok_or_else(|| refuse("no P failure transition at this clock"))?;
         row.fixed.outcome = Some((failure, ctx.daa_score));
@@ -1305,8 +1313,17 @@ mod tests {
         write(&mut builder, &p).unwrap();
         let mut before = builder.state.clone();
         let boundary = builder.entries.len();
+        let prior = case.last_event;
         case.status = ClaimStatus::Revoked;
-        case.last_event.accepted_daa += 1;
+        case.last_event = AcceptedOrigin {
+            accepting_block: NativeHash64([41; 64]),
+            carrier_transaction: NativeHash64([42; 64]),
+            accepted_tx_ordinal: 1,
+            event_ordinal: 0,
+            accepted_daa: prior.accepted_daa + 1,
+            accepted_blue_score: prior.accepted_blue_score + 1,
+            ..prior
+        };
         let mut foreign = case.clone();
         foreign.liability.digest.0[0] ^= 1;
         assert!(builder.write_assignment_aux_v2(NativeRowBody::Case(foreign)).is_err());
@@ -1349,6 +1366,61 @@ mod tests {
         let after = builder.state.state_root();
         let entries = &builder.entries[boundary..];
         assert_eq!(entries.len(), 2);
+        let point = PalwBlockContextV2 {
+            block: Hash64::from_bytes(case.last_event.accepting_block.0),
+            daa_score: now,
+            blue_score: case.last_event.accepted_blue_score,
+            subsidy: 0,
+        };
+        let route = builder.state.kernel_route_state_v1().unwrap();
+        check_released_p_snapshot_v2(route, Some(Some(&point))).unwrap();
+        let other = PalwBlockContextV2 { block: ZERO_HASH64, ..point };
+        assert!(check_released_p_snapshot_v2(route, Some(Some(&other))).is_err());
+        assert!(check_released_p_snapshot_v2(route, Some(None)).is_err());
+
+        let head = |origin, sequence, previous, next| {
+            NativeRowValue::new(NativeRowBody::JournalHead(JournalHeadRow {
+                case: case.case,
+                sequence,
+                previous: Digest([previous; 64]),
+                head: Digest([next; 64]),
+                history: AcceptedMaterial { origin, digest: Digest([17; 64]) },
+            }))
+            .unwrap()
+            .encode()
+            .unwrap()
+        };
+        let mut group = entries.to_vec();
+        group.push(PalwDeltaEntryV2::KernelRouteRow {
+            table: misaka_palw_positive_contract::native::KERNEL_AUX_TABLE,
+            key: NativeRowKey::JournalHead(case.case).encode(),
+            old: Some(head(prior, 7, 15, 16)),
+            new: Some(head(case.last_event, 8, 16, 18)),
+        });
+        let check = |rows: &[PalwDeltaEntryV2]| {
+            crate::palw_state_v2::positive_assignment_funds::settlement::check_selected_entries(&before, point, rows)
+        };
+        check(&group).unwrap();
+        assert!(check(&group[1..2]).is_err());
+        let mut missing = group.clone();
+        missing.remove(1);
+        assert!(check(&missing).is_err());
+        for mutation in 0..5 {
+            let mut changed = group.clone();
+            let PalwDeltaEntryV2::KernelRouteRow { key, old, new: Some(raw), .. } = &mut changed[1] else { unreachable!() };
+            match mutation {
+                0 => key[1] ^= 1,
+                1 => *raw = borsh::to_vec(&bad_time).unwrap(),
+                2 => *old = Some(raw.clone()),
+                3 => *raw = borsh::to_vec(&withdrawn.fixed).unwrap(),
+                _ => {
+                    let mut foreign = withdrawn.clone();
+                    foreign.fixed.header.worker_gain += 1;
+                    *raw = borsh::to_vec(&foreign).unwrap();
+                }
+            }
+            assert!(check(&changed).is_err(), "withdrawal mutation {mutation}");
+        }
         for entry in entries {
             apply_delta_entry(&mut before, entry, false).unwrap();
         }

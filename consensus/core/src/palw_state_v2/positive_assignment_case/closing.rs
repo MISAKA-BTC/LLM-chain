@@ -386,7 +386,10 @@ fn source_certification(
     let fixed = &row.fixed;
     check_assigned_certification_links_v2(fixed, &bundle.result, &bundle.case, backing.assignment(), &m.certification_policy)
         .map_err(refuse)?;
-    if fixed.finality.is_some_and(|f| Some(f.material) != finish || f.material.origin != f.origin) {
+    if fixed.finality.is_some_and(|f| Some(f.material) != finish || f.material.origin != f.origin)
+        || (bundle.case.status == ClaimStatus::EndedUnverified
+            && finish.is_none_or(|f| fixed.outcome.map(|(_, at)| at) != Some(f.origin.accepted_daa)))
+    {
         return Err(refuse("source accounting differs from the original P terminal"));
     }
     let roster = if drawn.is_empty() {

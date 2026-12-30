@@ -8,7 +8,6 @@ use crate::palw_positive_assignment_funds_v2::{
     AssignmentLegDebitV2, case_relay_rotation_reservation_v2, debit_assignment_leg_v2, native_assignment_outpoint_v2,
     relay_origin_precedes_v2,
 };
-use crate::palw_positive_certification_v2::POSITIVE_CERTIFICATION_TABLE_V2;
 use misaka_palw_positive_contract::native::KERNEL_AUX_TABLE;
 
 fn mismatch() -> PalwStateV2Error {
@@ -215,17 +214,13 @@ impl Matched {
     }
 }
 
-fn certification(entry: &PalwDeltaEntryV2) -> bool {
-    matches!(entry, PalwDeltaEntryV2::KernelRouteRow { table: POSITIVE_CERTIFICATION_TABLE_V2, old: Some(_), new: Some(_), .. })
-}
-
 #[inline(never)]
 fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider: PrincipalId) -> Result<Matched, PalwStateV2Error> {
     let (tail, prefix) = entries.split_last().ok_or_else(mismatch)?;
     let (prior_head, head) = pair(tail, |v| if let NativeRowBody::JournalHead(h) = v { Some(h) } else { None })?;
-    let (last, rest) = prefix.split_last().ok_or_else(mismatch)?;
-    let withdraw = certification(last);
-    let (case_row, rest) = if withdraw { rest.split_last().ok_or_else(mismatch)? } else { (last, rest) };
+    // A source debit preserves the Case status, including after expiry.
+    // It cannot be the terminal operation that withdraws a P decision.
+    let (case_row, rest) = prefix.split_last().ok_or_else(mismatch)?;
     let (prior, case) = pair(case_row, |v| if let NativeRowBody::Case(c) = v { Some(c) } else { None })?;
     let (funds, prefix) = rest.split_last().ok_or_else(mismatch)?;
     let (mut expected, actual) = pair(funds, |v| if let NativeRowBody::Funding(f) = v { Some(f) } else { None })?;
@@ -235,7 +230,6 @@ fn check_group(entries: &[PalwDeltaEntryV2], assignment: AssignmentId, provider:
     let last = expected.last_settlement;
     if prefix.len() < 2
         || debit.transaction == origin.carrier_transaction
-        || (withdraw && !crate::palw_positive_certification_v2::positive_case_ends_certification_v2(&case))
         || case != (CaseRow { last_event: origin, ..prior })
         || !relay_origin_precedes_v2(prior.last_event, origin)
         || !relay_origin_precedes_v2(expected.last_settlement.map_or(expected.funding_origin, |m| m.origin), origin)
@@ -385,7 +379,7 @@ pub(in crate::palw_state_v2) fn visit_groups(
             }
             NativeRowKey::Funding(case) => {
                 let first = start.take().ok_or_else(mismatch)?;
-                let end = i + 3 + usize::from(entries.get(i + 2).is_some_and(certification));
+                let end = i.checked_add(3).ok_or_else(mismatch)?;
                 // Do not annex the first two records after a full payment
                 // as a synthetic op12 tail, even for shape-only visitors.
                 let updated = |at: usize| {
@@ -866,6 +860,32 @@ mod tests {
         assert!(check(&diverted, debit, event, 0, remaining).is_err());
         let drained = change(NativeRowBody::Funding(before), NativeRowBody::Funding(after));
         assert!(visit_groups(&[drained], |_, _, _| Ok(())).is_err());
+    }
+
+    #[test]
+    fn source_debit_never_rewrites_withdrawal_after_expiry() {
+        use misaka_palw_positive_contract::messages::{ClaimStatus, WitnessStatus};
+        let (mut entries, id, provider, _) = rows();
+        let (mut prior, mut case) = pair(&entries[5], |body| if let NativeRowBody::Case(c) = body { Some(c) } else { None }).unwrap();
+        for row in [&mut prior, &mut case] {
+            row.status = ClaimStatus::EndedUnverified;
+            row.positive_witness = None;
+            row.witness_status = WitnessStatus::Incomplete;
+        }
+        entries[5] = change(NativeRowBody::Case(prior), NativeRowBody::Case(case));
+        check_group(&entries, id, provider).unwrap();
+        visit_groups(&entries, |_, _, _| Ok(())).unwrap();
+        entries.insert(
+            6,
+            PalwDeltaEntryV2::KernelRouteRow {
+                table: crate::palw_positive_certification_v2::POSITIVE_CERTIFICATION_TABLE_V2,
+                key: vec![b'P'; 65],
+                old: Some(vec![1]),
+                new: Some(vec![2]),
+            },
+        );
+        assert!(check_group(&entries, id, provider).is_err());
+        assert!(visit_groups(&entries, |_, _, _| Ok(())).is_err());
     }
 
     #[test]

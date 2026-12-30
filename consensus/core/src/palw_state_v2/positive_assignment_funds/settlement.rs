@@ -938,7 +938,9 @@ fn check_coverage_step(entries: &[PalwDeltaEntryV2], i: usize, lead: Option<usiz
 #[inline(never)]
 fn case_step(entries: &[PalwDeltaEntryV2], payment: bool) -> Result<(AcceptedOrigin, usize), PalwStateV2Error> {
     use crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2;
-    use crate::palw_positive_certification_v2::POSITIVE_CERTIFICATION_TABLE_V2;
+    use crate::palw_positive_certification_v2::{
+        POSITIVE_CERTIFICATION_TABLE_V2, check_withdrawal_change_v2, positive_case_ends_certification_v2 as ended,
+    };
     let pair = |index: usize| {
         let Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old: Some(a), new: Some(b) }) = entries.get(index)
         else {
@@ -953,12 +955,18 @@ fn case_step(entries: &[PalwDeltaEntryV2], payment: bool) -> Result<(AcceptedOri
     }
     let mut end = 1;
     let mut source = false;
+    if ended(&prior) && !ended(&case) {
+        return Err(mismatch());
+    }
+    let withdraw = !ended(&prior) && ended(&case);
     match entries.get(end) {
-        Some(PalwDeltaEntryV2::KernelRouteRow { table: POSITIVE_CERTIFICATION_TABLE_V2, old: Some(_), new: Some(_), .. })
-            if crate::palw_positive_certification_v2::positive_case_ends_certification_v2(&case) =>
+        Some(PalwDeltaEntryV2::KernelRouteRow { table: POSITIVE_CERTIFICATION_TABLE_V2, key, old: Some(old), new: Some(new) })
+            if !payment && withdraw =>
         {
+            check_withdrawal_change_v2(&prior, &case, key, old, new).map_err(|_| mismatch())?;
             end += 1;
         }
+        _ if withdraw => return Err(mismatch()),
         Some(PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, old, new: Some(raw) })
             if !payment && matches!(key_kind(key)?, NativeRowKey::SourceUnion { .. }) =>
         {
@@ -1050,6 +1058,14 @@ fn visit_entries(
     };
     for (i, entry) in entries.iter().enumerate() {
         let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry else { continue };
+        if *table == crate::palw_positive_certification_v2::POSITIVE_CERTIFICATION_TABLE_V2
+            && key.first() == Some(&b'P')
+            && case_head.is_none()
+        {
+            for raw in [old, new].into_iter().flatten() {
+                crate::palw_positive_certification_v2::check_nonterminal_p_change_v2(raw).map_err(|_| mismatch())?;
+            }
+        }
         if *table == PALW_SETTLEMENT_ONCE_TABLE_V1 {
             marker_owner(key, old.as_deref(), new.as_deref(), entries.get(i + 1))?;
             continue;

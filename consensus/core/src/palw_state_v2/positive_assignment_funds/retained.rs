@@ -386,6 +386,9 @@ impl<'a> RetainedCaseFundingV2<'a> {
                 )?;
             } else if matches!(shape.kind, 5 | 6) {
                 self.packets.terminal(&self.binding, h.origin, record.payload())?;
+                if shape.kind == 6 && self.authority.decided != Some(h.origin.accepted_daa) {
+                    return Err(different());
+                }
                 if shape.kind == 5
                     && let Some(witness) = self.packets.projection().2
                     && let Some(pin) = self.finality.take()
