@@ -77,7 +77,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
             ARCHIVE => {
                 let (_, contract) = registration(route, id)?;
                 let (at, _): (Observed, panel::PoolBookingV2) = borsh::from_slice(raw)?;
-                check_archived_claim(route, id, contract.limits, at)?;
+                let _ = check_archived_claim(route, id, contract.limits, at)?;
             }
             CLAIM => {
                 let row = borsh::from_slice::<Selected>(raw)?;
@@ -144,14 +144,15 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
 
 // A snapshot has no adjacent LastPoint delta. Require the archived
 // parent to cover the actual selected lock, publication and docket too.
-fn check_archived_claim(route: &Route, id: Hash64, limits: court::Limits, at: Observed) -> io::Result<()> {
-    let Some(claim) = read::<Hash64>(route, ISSUED, id)? else { return Ok(()) };
+fn check_archived_claim(route: &Route, id: Hash64, limits: court::Limits, at: Observed) -> io::Result<Option<Selected>> {
+    let Some(claim) = read::<Hash64>(route, ISSUED, id)? else { return Ok(None) };
     let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
     if row.reservation != id || row.claim != claim {
         return Err(invalid());
     }
     row.checked_publication(at, limits, docket::published(route, claim)?)?;
-    docket::checked_through(route, &row, at)
+    docket::checked_through(route, &row, at)?;
+    Ok(Some(row))
 }
 
 fn changed(delta: &PalwStateDeltaV2, prefix: &[u8], id: Hash64) -> bool {
@@ -316,7 +317,14 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 let scope = panel::scope(pool.protocol_profile, pool.registration, pool.exec_slot)?;
                 let deleted = super::super::public_key(panel::POOL, scope);
                 let before = borsh::to_vec(&pool)?;
-                check_archived_claim(route, id, contract.limits, previous)?;
+                // Release need not rewrite CLAIM. Inspect the actual
+                // child after redo and before undo, not the parent pool.
+                if let Some(row) = check_archived_claim(route, id, contract.limits, previous)?
+                    && row.certificate.is_some()
+                    && row.adverse.is_some()
+                {
+                    recovery::read_selected(route, &row, Some(state))?;
+                }
                 if at != previous
                     || !contract.limits.past_reservations(at.ms, &contract.reservations)
                     || pool.reservation != id

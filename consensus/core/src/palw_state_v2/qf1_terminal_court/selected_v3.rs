@@ -630,6 +630,18 @@ pub(in crate::palw_state_v2) fn protect_or_archive(
     if held || !contract.limits.past_reservations(at.ms, &contract.reservations) {
         return Ok(true);
     }
+    // This is the last point with the signed P2 duty pointers still
+    // installed. The panel sweep unlinks them after recording ARCHIVE.
+    let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?;
+    if let Some(claim) = read::<Hash64>(route, ISSUED, pool.reservation).map_err(mismatch)? {
+        let row = read::<Selected>(route, CLAIM, claim).map_err(mismatch)?.ok_or_else(|| mismatch(invalid()))?;
+        if row.reservation != pool.reservation || row.claim != claim {
+            return Err(mismatch(invalid()));
+        }
+        if row.certificate.is_some() && row.adverse.is_some() {
+            recovery::read_selected(route, &row, None).map_err(origin::failure)?;
+        }
+    }
     builder.write_kernel_row_encoded_v1(TABLE, &key(ARCHIVE, pool.reservation), Some(&(at, pool)))?;
     builder.write_kernel_row(TABLE, key(ACTIVE, pool.reservation), None)?;
     Ok(false)
