@@ -866,24 +866,32 @@ impl ReviewedRoots {
 struct Snapshot<'a> {
     block: Hash64,
     daa: u64,
+    locks: &'a [v1::LockRow],
     rows: &'a [v2::LockRow],
 }
 
 impl<'a> Snapshot<'a> {
-    fn payout(self, id: Hash64) -> io::Result<&'a v2::LockRow> {
+    fn find<T>(mut rows: &'a [T], id: Hash64, key: impl Fn(&T) -> io::Result<Hash64>) -> io::Result<&'a T> {
         // The independently opened inventories use native byte order.
         // Search without copying the archive or re-reading selected state.
-        let mut rows = self.rows;
         while !rows.is_empty() {
             let mid = rows.len() / 2;
             let prior = &rows[mid];
-            match prior.request.id()?.as_byte_slice().cmp(id.as_byte_slice()) {
+            match key(prior)?.as_byte_slice().cmp(id.as_byte_slice()) {
                 std::cmp::Ordering::Less => rows = &rows[mid + 1..],
                 std::cmp::Ordering::Greater => rows = &rows[..mid],
                 std::cmp::Ordering::Equal => return Ok(prior),
             }
         }
-        Err(invalid("reviewed payment point has no matching payout row"))
+        Err(invalid("reviewed payment point has no matching external obligation"))
+    }
+
+    fn payout(self, id: Hash64) -> io::Result<&'a v2::LockRow> {
+        Self::find(self.rows, id, |row| row.request.id())
+    }
+
+    fn lock(self, id: Hash64) -> io::Result<&'a v1::LockRow> {
+        Self::find(self.locks, id, |row| row.request.id())
     }
 
     fn check(self, id: Hash64, lock: &v2::LockRow, receipt: v2::Payment) -> io::Result<()> {
@@ -913,9 +921,14 @@ impl<'a> Opening<'a> {
         Ok(ReviewedPoints {
             roots,
             snapshots: [
-                Snapshot { block: old.block, daa: old.daa, rows: self.prior_external.payouts },
-                Snapshot { block: target.block, daa: target.daa, rows: self.corrected_external.payouts },
-                Snapshot { block: export, daa: export_daa, rows: installed.payouts },
+                Snapshot { block: old.block, daa: old.daa, locks: self.prior_external.locks, rows: self.prior_external.payouts },
+                Snapshot {
+                    block: target.block,
+                    daa: target.daa,
+                    locks: self.corrected_external.locks,
+                    rows: self.corrected_external.payouts,
+                },
+                Snapshot { block: export, daa: export_daa, locks: installed.locks, rows: installed.payouts },
             ],
         })
     }
@@ -954,7 +967,7 @@ impl<'a> Settlements<'a> {
         self.pin(reviewed.roots.export)?;
         for point in reviewed.snapshots {
             if *self.snapshots.entry(point.block).or_insert(point) != point {
-                return Err(invalid("recovery approvals disagree on the payout state of one block"));
+                return Err(invalid("recovery approvals disagree on the external obligations of one block"));
             }
         }
         self.prior_roots.insert(predecessor, prior_root);

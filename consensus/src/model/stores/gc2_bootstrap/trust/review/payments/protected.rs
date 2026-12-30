@@ -76,6 +76,24 @@ pub(super) fn check_opening(
     Ok(())
 }
 
+// V1 has its own request namespace and no payout receipt. A V2
+// observation at the same block cannot stand in for the accepting lock.
+type Locks<'a> = BTreeMap<Hash64, &'a v1::LockRow>;
+
+fn check_locks_at(
+    locks: &Locks<'_>,
+    block: Hash64,
+    daa: u64,
+    mut read: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
+) -> io::Result<()> {
+    for (&id, &row) in locks {
+        if row.block != block || row.daa != daa || read(id)?.as_ref() != Some(row) {
+            return Err(invalid("reviewed V1 obligation differs from its original acceptance"));
+        }
+    }
+    Ok(())
+}
+
 impl<'a> Settlements<'a> {
     pub(in super::super) fn bind_replay(
         &mut self,
@@ -218,6 +236,42 @@ impl<'a> Settlements<'a> {
         Ok(groups)
     }
 
+    fn retained_locks<'b>(&self, inherited: &'b [Inherited<'b>]) -> io::Result<BTreeMap<Hash64, Locks<'b>>> {
+        let mut wanted = BTreeMap::<Hash64, Locks<'b>>::new();
+        for origin in inherited {
+            let (rows, selected) = match origin {
+                Inherited::Selected(rows, _) => (rows, None),
+                Inherited::Displaced { rows, selected, .. } => (rows, Some(selected)),
+            };
+            for row in rows.locks.iter().filter(|row| selected.is_none_or(|set| set.contains(&row.block))) {
+                let group = wanted.entry(row.block).or_default();
+                if *group.entry(row.request.id()?).or_insert(row) != row {
+                    return Err(invalid("different V1 originals for the same recovered obligation"));
+                }
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(wanted);
+        }
+        // Endpoints have already been opened. Older locks outside the
+        // retained history must not cause a lookup before the first pin.
+        for (block, point) in &self.snapshots {
+            if let Some(locks) = wanted.remove(block) {
+                check_locks_at(&locks, *block, point.daa, |id| point.lock(id).copied().map(Some))?;
+            }
+        }
+        let mut groups = BTreeMap::new();
+        for edge in self.replayed.iter().flat_map(|path| path.iter()) {
+            if wanted.is_empty() {
+                break;
+            }
+            if let Some(locks) = wanted.remove(&edge.block) {
+                groups.insert(edge.block, locks);
+            }
+        }
+        Ok(groups)
+    }
+
     // Run outside the selected-tip visitor. A route retry must open a new
     // reader and must not keep the result of a partially completed visit.
     pub(in super::super) fn open_payment_points<'b>(
@@ -232,7 +286,12 @@ impl<'a> Settlements<'a> {
             return Ok(verified);
         }
         owner.reviewing(Progress::ProtectedPayments);
-        for (block, requests) in self.plan(inherited, |a, b| reader.ancestor(a, b))? {
+        let locks = self.retained_locks(inherited)?;
+        let mut groups = self.plan(inherited, |a, b| reader.ancestor(a, b))?;
+        for &block in locks.keys() {
+            groups.entry(block).or_default();
+        }
+        for (block, requests) in groups {
             owner.reviewing(
                 if requests.values().any(|request| matches!(request, OpeningRow::Settlement(_, receipt) if receipt.block == block)) {
                     Progress::AcceptedPayments
@@ -251,6 +310,9 @@ impl<'a> Settlements<'a> {
                     let point = state.last_point().ok_or_else(|| invalid("missing payment position"))?;
                     let root = state.state_root();
                     check_opening(block, &requests, point.block, root, point.daa_score, |id| state.external_payout_lock(id))?;
+                    if let Some(expected) = locks.get(&block) {
+                        check_locks_at(expected, point.block, point.daa_score, |id| state.external_lock(id))?;
+                    }
                     complete = Some((root, point.daa_score));
                     Ok(())
                 })?;
@@ -269,6 +331,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retained_v1_locks_require_the_exact_selected_acceptance_and_skip_orphaned_and_older_rows() {
+        let h = Hash64::from_u64_word;
+        let first = legacy_fixture(payout_fixture().0);
+        let another = |nonce, block| v1::LockRow { request: v1::Request { nonce, ..first.request }, block, ..first };
+        let second = another(2, first.block);
+        let detached = another(3, h(70));
+        let older = another(4, h(71));
+        let rows = [first, second, detached, older];
+        let origins = [Inherited::Displaced {
+            rows: External { locks: &rows, payouts: &[] },
+            selected: BTreeSet::from([first.block, older.block]),
+            through: first.block,
+        }];
+        let edges = [
+            Edge { parent: h(73), block: first.block, coinbase: h(74), drain: &[] },
+            Edge { parent: first.block, block: detached.block, coinbase: h(75), drain: &[] },
+        ];
+        let mut ledger = Settlements::default();
+        ledger.replayed.extend([&edges[..], &edges[..]]);
+        let plan = ledger.retained_locks(&origins).unwrap();
+        assert_eq!(plan.len(), 1);
+        let group = &plan[&first.block];
+        assert_eq!(group.len(), 2);
+        let id = first.request.id().unwrap();
+        let check = |observed, daa| check_locks_at(group, first.block, daa, |key| Ok(if key == id { observed } else { Some(second) }));
+        check(Some(first), first.daa).unwrap();
+        assert!(check(Some(first), first.daa + 1).is_err());
+        assert!(check(None, first.daa).is_err());
+        let changed = v1::LockRow { intent_tx: h(76), ..first };
+        assert!(check(Some(changed), first.daa).is_err());
+        assert!(check(Some(v1::LockRow { source_tx: h(77), ..first }), first.daa).is_err());
+
+        // An already opened endpoint is checked locally and not read again.
+        let mut current = [first, second];
+        current.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+        ledger.snapshots.insert(first.block, Snapshot { block: first.block, daa: first.daa, locks: &current, rows: &[] });
+        assert!(ledger.retained_locks(&origins).unwrap().is_empty());
+        ledger.snapshots.get_mut(&first.block).unwrap().daa += 1;
+        assert!(ledger.retained_locks(&origins).is_err());
+        ledger.snapshots.get_mut(&first.block).unwrap().daa = first.daa;
+        ledger.snapshots.get_mut(&first.block).unwrap().locks = &[];
+        assert!(ledger.retained_locks(&origins).is_err());
+    }
+
+    #[test]
     fn reaccepted_payout_after_a_detached_export_opens_only_the_new_lock_and_its_actual_receipt() {
         let h = Hash64::from_u64_word;
         let (archived, receipt) = payout_fixture();
@@ -281,7 +388,7 @@ mod tests {
         let origins = [Inherited::Displaced { rows: External { locks: &[], payouts: &rows }, selected: BTreeSet::new(), through }];
         let collect = |row| {
             let mut ledger = Settlements::default();
-            ledger.snapshots.insert(h(87), Snapshot { block: h(87), daa: 14, rows: &rows });
+            ledger.snapshots.insert(h(87), Snapshot { block: h(87), daa: 14, locks: &[], rows: &rows });
             origins[0].inspect(
                 |_| panic!(),
                 |observed| {
@@ -351,7 +458,7 @@ mod tests {
             (None, lock.daa, false),
         ] {
             let mut history = Settlements::default();
-            history.snapshots.insert(lock.block, Snapshot { block: lock.block, daa, rows: observed.as_slice() });
+            history.snapshots.insert(lock.block, Snapshot { block: lock.block, daa, locks: &[], rows: observed.as_slice() });
             assert_eq!(collect(&mut history).is_ok(), valid);
             if valid {
                 assert!(history.plan(&origins, |_, _| panic!()).unwrap().is_empty());
@@ -404,7 +511,7 @@ mod tests {
         let single = [paid];
         let original = [lock];
         let origins = [Inherited::Selected(External { locks: &[], payouts: &single }, h(66))];
-        history.snapshots.insert(lock.block, Snapshot { block: lock.block, daa: lock.daa, rows: &original });
+        history.snapshots.insert(lock.block, Snapshot { block: lock.block, daa: lock.daa, locks: &[], rows: &original });
         assert!(history.plan(&origins, |_, _| panic!()).unwrap().is_empty());
         history.snapshots.get_mut(&lock.block).unwrap().daa += 1;
         assert!(history.plan(&origins, |_, _| panic!()).is_err());
@@ -532,7 +639,7 @@ mod tests {
             (None, receipt.daa, false),
         ] {
             let mut ledger = Settlements::default();
-            ledger.snapshots.insert(receipt.block, Snapshot { block: receipt.block, daa, rows: observed.as_slice() });
+            ledger.snapshots.insert(receipt.block, Snapshot { block: receipt.block, daa, locks: &[], rows: observed.as_slice() });
             let result = origin.inspect(
                 |_| panic!(),
                 |key| {
@@ -614,7 +721,9 @@ mod tests {
         let error = ledger.open_payment_points(&owner, Reader::Online(&native), cut, &origins).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(*owner.review_progress.lock().unwrap(), Progress::ProtectedPayments);
-        ledger.snapshots.insert(receipt.prefix.block, Snapshot { block: receipt.prefix.block, daa: receipt.daa, rows: &rows });
+        ledger
+            .snapshots
+            .insert(receipt.prefix.block, Snapshot { block: receipt.prefix.block, daa: receipt.daa, locks: &[], rows: &rows });
         assert!(ledger.plan(&origins, |_, _| panic!()).unwrap().is_empty());
         let accepted = [Edge { parent: receipt.prefix.block, block: receipt.block, coinbase: h(36), drain: &[] }];
         ledger.replayed.push(&accepted);
@@ -638,6 +747,14 @@ mod tests {
         unpaid.replayed.push(&reservation);
         let native = Absent { tip: cut.tip, expected: lock.block };
         let error = unpaid.open_payment_points(&owner, Reader::Online(&native), cut, &origins).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(*owner.review_progress.lock().unwrap(), Progress::ProtectedPayments);
+
+        // A V1 lock has no V2 payout row. Its original accepting
+        // block is still required when it falls on a replayed edge.
+        let legacy = [legacy_fixture(lock)];
+        let only_v1 = [Inherited::Selected(External { locks: &legacy, payouts: &[] }, h(33))];
+        let error = unpaid.open_payment_points(&owner, Reader::Online(&native), cut, &only_v1).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(*owner.review_progress.lock().unwrap(), Progress::ProtectedPayments);
 
@@ -697,7 +814,7 @@ mod tests {
             assert!(verified.check(&current, h(43), |_, _| Ok(true)).is_err());
         }
         let mut existing = collect(Some(payment));
-        existing.snapshots.insert(h(41), Snapshot { block: h(41), daa: payment.daa, rows: &paid });
+        existing.snapshots.insert(h(41), Snapshot { block: h(41), daa: payment.daa, locks: &[], rows: &paid });
         let retained = existing.reopened(h(42), BTreeMap::new(), |_, _| Ok(true)).unwrap();
         assert!(retained.later.is_empty());
         assert!(Settlements::default().check_paid(&paid, |_| Ok(Some(lock))).is_err());

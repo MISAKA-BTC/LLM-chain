@@ -108,6 +108,7 @@ fn points_fixture<'a>(roots: ReviewedRoots) -> ReviewedPoints<'a> {
         snapshots: [Hash64::from_u64_word(89), roots.anchor.block, roots.export.block].map(|block| Snapshot {
             block,
             daa: 14,
+            locks: &[],
             rows: &[],
         }),
     }
@@ -500,6 +501,26 @@ fn a_single_receipt_must_match_the_reviewed_anchor_or_export_even_across_archive
 
 #[cfg(test)]
 #[test]
+fn overlapping_recovery_snapshots_must_retain_the_same_v1_inventory() {
+    let h = Hash64::from_u64_word;
+    let lock = legacy_fixture(payout_fixture().0);
+    let original = [lock];
+    let replaced = [v1::LockRow { source_tx: h(101), ..lock }];
+    for slot in 0..3 {
+        let mut points = points_fixture(reviewed_fixture());
+        points.snapshots[slot].locks = &original;
+        for (locks, accepted) in [(&original[..], true), (&replaced[..], false), (&[][..], false)] {
+            let mut later = points;
+            later.snapshots[slot].locks = locks;
+            let mut settlement = Settlements::default();
+            settlement.bind(points, h(100)).unwrap();
+            assert_eq!(settlement.bind(later, h(100)).is_ok(), accepted);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn a_shared_approved_block_keeps_one_inner_root_without_requiring_its_export_to_remain_selected() {
     let first = reviewed_fixture();
     let prior = Hash64::from_u64_word(88);
@@ -578,7 +599,7 @@ fn signed_predecessor_payouts_require_the_inner_root_from_the_replayed_reservati
     let paid = v2::LockRow { paid: Some(receipt), ..lock };
     let pending = [lock];
     let mut points = points_fixture(reviewed_fixture());
-    points.snapshots[0] = Snapshot { block: receipt.prefix.block, daa: receipt.daa, rows: &pending };
+    points.snapshots[0] = Snapshot { block: receipt.prefix.block, daa: receipt.daa, locks: &[], rows: &pending };
     let mut cold = Settlements::default();
     cold.bind(points, h(16)).unwrap();
     // A different payment may refer to an intermediate block. That
@@ -622,7 +643,7 @@ fn protected_payout_lookup_uses_native_request_key_order_and_never_a_neighbourin
     let (lock, receipt) = payout_fixture();
     let mut locks = [1, 2, 3, 4, 5].map(|nonce| v2::LockRow { request: v2::Request { nonce, ..lock.request }, ..lock });
     locks.sort_by_key(|row| row.request.id().unwrap().as_bytes());
-    let point = Snapshot { block: receipt.prefix.block, daa: receipt.daa, rows: &locks };
+    let point = Snapshot { block: receipt.prefix.block, daa: receipt.daa, locks: &[], rows: &locks };
     for row in &locks {
         point.check(row.request.id().unwrap(), row, receipt).unwrap();
     }

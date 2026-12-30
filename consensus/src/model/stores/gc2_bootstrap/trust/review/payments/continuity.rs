@@ -260,7 +260,7 @@ mod tests {
     fn recovered(lock: &v2::LockRow) -> VerifiedPayments {
         let h = Hash64::from_u64_word;
         let mut cold = Settlements::default();
-        let point = Snapshot { block: h(21), daa: 14, rows: std::slice::from_ref(lock) };
+        let point = Snapshot { block: h(21), daa: 14, locks: &[], rows: std::slice::from_ref(lock) };
         cold.snapshots.insert(point.block, point);
         cold.snapshots.insert(h(22), Snapshot { block: h(22), ..point });
         cold.reopened(h(23), BTreeMap::new(), |_, _| panic!()).unwrap()
