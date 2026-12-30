@@ -52,6 +52,52 @@ pub(super) fn check_incumbent(
     Ok(())
 }
 
+/// Read the first Assignment prefix after op13, including the prefix
+/// before an adjacent writer receipt. A later retirement or a J debit at
+/// the tip cannot stand in for the original handover.
+#[inline(never)]
+pub(in crate::palw_state_v2) fn installed_join(
+    post: &PalwChainStateV2,
+    prior: &AssignmentRoleRow,
+    incoming: &AssignmentRoleRow,
+    head: &AssignmentJournalHeadRow,
+    frame: &AssignmentJournalFrameRow,
+) -> Result<AssignmentProverFundingRow, PalwStateV2Error> {
+    let id = frame.header.assignment;
+    let rows = PositiveRowsV2::new(post);
+    let expected = frame.append_to(Some(head), head.retention_until_daa).map_err(refusal)?;
+    let read = |key| rows.read(key).map_err(refusal)?.map(|v| v.body).ok_or_else(missing_assignment_history);
+    if frame.header.kind != AssignmentJournalEventKindV2::JoinProver
+        || !prior.retired
+        || prior.bond == incoming.bond
+        || incoming.origin != frame.header.origin
+        || read(NativeRowKey::AssignmentJournalHead(id))? != NativeRowBody::AssignmentJournalHead(expected)
+        || read(NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal: frame.header.ordinal })?
+            != NativeRowBody::AssignmentJournalFrame(*frame)
+        || role_at(&rows, id, prior.bond)? != *prior
+    {
+        return Err(refusal("handover did not retire the original incumbent at the accepted Join"));
+    }
+    let mut installed = role_at(&rows, id, incoming.bond)?;
+    if installed.retired {
+        return Err(refusal("successor already retired at its own Join"));
+    }
+    installed.retired = incoming.retired;
+    let NativeRowBody::AssignmentProverFunding(f) =
+        read(NativeRowKey::AssignmentProverFunding { assignment: id, prover: incoming.bond })?
+    else {
+        return Err(missing_assignment_history());
+    };
+    if installed != *incoming
+        || f.funding_origin != frame.header.origin
+        || f.last_settlement.is_some()
+        || f.current_outpoint != Some(f.original_outpoint)
+    {
+        return Err(refusal("successor or original lock differs at Join"));
+    }
+    Ok(f)
+}
+
 // A dense join number cannot locate a physical control after a Case
 // bind or a partial payment. Reopen its actual predecessor and Use.
 fn join_link(
@@ -361,7 +407,13 @@ impl NativeAssignmentRulesV2 {
             if backing.is_some() {
                 next.authenticate(a).map_err(refusal)?;
             }
-            close::check_join_carriage(self, &rows, prefix, a, &next, tx, spare, |selected, refund_before| {
+            charge(remaining, 0, 5, 0)?;
+            let after = match controls.get(index + 1) {
+                Some(r) => r.carriage().prefix_state().map_err(|_| missing_assignment_history())?,
+                None => state,
+            };
+            let installed = installed_join(after, &current, &next, &head, &frame)?;
+            close::check_join_carriage(self, &rows, prefix, a, &next, &installed, tx, spare, |selected, refund_before| {
                 // The structural capital check also reads the tip pair.
                 charge(remaining, 0, 2, 0)?;
                 let mut post = state;
@@ -411,7 +463,7 @@ impl NativeAssignmentRulesV2 {
                     account = prior;
                     end = pos;
                 }
-                if account.last_settlement.is_some() || account.current_outpoint != Some(account.original_outpoint) {
+                if account != installed {
                     return Err(refusal("personal payments do not return to the original Join"));
                 }
                 Ok(())

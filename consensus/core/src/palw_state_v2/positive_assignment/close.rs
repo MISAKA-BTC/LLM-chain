@@ -54,6 +54,7 @@ pub(super) fn check_join_carriage(
     prefix: &PalwChainStateV2,
     a: &AssignmentRow,
     role: &AssignmentRoleRow,
+    installed: &AssignmentProverFundingRow,
     tx: &Transaction,
     available: u64,
     check_paid: impl FnOnce(&AssignmentProverFundingRow, u64) -> Result<(), PalwStateV2Error>,
@@ -66,6 +67,7 @@ pub(super) fn check_join_carriage(
     let Some(NativeRowBody::AssignmentProverFunding(f)) = rows.read(key).map_err(refusal)?.map(|v| v.body) else {
         return Err(missing_assignment_history());
     };
+    super::super::positive_assignment_funds::settlement::archive::retained_join(installed, f.clone())?;
     let funding = f.original_outpoint;
     let purpose = RelayFundingPurposeV2::ProverJoin;
     if before.read(key).map_err(refusal)?.is_some()
@@ -624,9 +626,19 @@ impl NativeAssignmentRulesV2 {
                 .map_err(refusal)?;
                 // The cooperative profile also needs the original registered
                 // key and F output. Only RequiresR has a prior relay pair.
-                check_join_carriage(&self, &rows, prefix, a, &role, tx, material.assignment_policy.max_heap_bytes, |_, _| {
-                    Err(refusal("unused first return cannot follow a personal debit"))
-                })?;
+                let after = records[index + 1].carriage().prefix_state().map_err(|_| missing_assignment_history())?;
+                let installed = prover_history::installed_join(after, &incumbent, &role, &before.journal, &frame)?;
+                check_join_carriage(
+                    &self,
+                    &rows,
+                    prefix,
+                    a,
+                    &role,
+                    &installed,
+                    tx,
+                    material.assignment_policy.max_heap_bytes,
+                    |_, _| Err(refusal("unused first return cannot follow a personal debit")),
+                )?;
                 incumbent = role;
                 continue;
             }

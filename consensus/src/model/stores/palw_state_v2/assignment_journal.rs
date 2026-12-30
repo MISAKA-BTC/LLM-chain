@@ -54,10 +54,7 @@ pub(crate) fn retained_control(
     let (_, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(view, u64::from(h.payload_bytes))
         .map_err(|_| corrupt("assignment control envelope or operation differs"))?;
     if h.kind == AssignmentJournalEventKindV2::JoinProver {
-        let used = payments.check_join()?;
-        let fee = kaspa_consensus_core::palw_positive_assignment_funds_v2::retained_join_at_use_v2(&h, body, used, read)
-            .ok_or_else(|| corrupt("retained Join differs from its original Case position or funding"))?;
-        return Ok(Some(fee));
+        return payments.retained_join(&h, body, read).map(Some);
     } else if h.kind == AssignmentJournalEventKindV2::Settlement {
         payments.check(&h, body)?;
     } else if matches!(h.kind, AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire) {
@@ -652,12 +649,14 @@ impl DbPalwStateV2Store {
         let dynamic = add(index, extent.largest_record_bytes)?;
         let held = bound(add(dynamic, fixed_workspace)?, limits.max_heap_bytes)?;
         let aux = &state.kernel_route_state_v1().ok_or_else(|| capacity("missing assignment route"))?.aux;
-        let mut payments = Payments::open(
+        let mut payments = Payments::for_history(
             aux,
             &rows.assignment,
             limits.max_heap_bytes - held,
             limits.max_work - hash_work,
             PaymentOrder::Reopen,
+            head.next_ordinal,
+            open.map(|(_, material)| material),
         )?;
         let receipt_work = payments.work;
         lease.grow_pending_memory_v1(dynamic).map_err(|e| capacity(&e.to_string()))?;

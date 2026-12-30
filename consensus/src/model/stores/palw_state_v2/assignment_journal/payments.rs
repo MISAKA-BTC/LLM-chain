@@ -14,6 +14,8 @@ use misaka_palw_positive_contract::{
     rows::AcceptedOrigin,
 };
 
+mod joins;
+
 type Position = (u64, u32, u32);
 fn position(at: AcceptedOrigin) -> Position {
     (at.accepted_blue_score, at.accepted_tx_ordinal, at.event_ordinal)
@@ -42,6 +44,7 @@ pub(crate) enum PaymentOrder {
 #[derive(Default)]
 pub(crate) struct Payments<'a> {
     links: Vec<Link<'a>>,
+    joins: Option<joins::Walk<'a>>,
     used: Option<AssignmentUseRow>,
     pending_bind: Option<&'a AssignmentRow>,
     // Export starts before any close. A reverse read of a closed
@@ -214,6 +217,16 @@ impl<'a> Payments<'a> {
         Ok(())
     }
 
+    pub(super) fn retained_join(
+        &mut self,
+        header: &AssignmentJournalHeaderV2,
+        body: &[u8],
+        read: impl FnMut(NativeRowKey) -> Option<NativeRowBody>,
+    ) -> StoreResult<u64> {
+        let used = self.check_join()?.copied();
+        self.joins.as_mut().ok_or_else(|| corrupt("Join lacks selected roster"))?.check(header, body, used.as_ref(), read)
+    }
+
     pub(super) fn check_join(&self) -> StoreResult<Option<&AssignmentUseRow>> {
         if self.after_close {
             return Err(corrupt("Join after the selected cancellation or expiry"));
@@ -245,6 +258,9 @@ impl<'a> Payments<'a> {
         }
         if self.pending_bind.is_some() {
             return Err(corrupt("selected Use lacks its BindResult"));
+        }
+        if self.joins.as_ref().is_some_and(|j| j.remaining != 0) {
+            return Err(corrupt("selected prover has no retained Join"));
         }
         self.finish_debits()
     }

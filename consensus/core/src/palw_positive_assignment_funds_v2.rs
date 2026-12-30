@@ -519,6 +519,38 @@ pub fn retained_join_at_use_v2(
     })
 }
 
+/// Join the literal op13 to both selected rows, even for a prover with
+/// no paid work. The original account owner check is shared with live
+/// admission and undo. Signatures are authenticated by the state owner.
+pub fn retained_join_owner_at_use_v2(
+    header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    body: &[u8],
+    assignment: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    used: Option<&misaka_palw_positive_contract::assignment::rows::AssignmentUseRow>,
+    retired: bool,
+    mut read: impl FnMut(misaka_palw_positive_contract::native::NativeRowKey) -> Option<NativeRowBody>,
+) -> Option<u64> {
+    use misaka_palw_positive_contract::{assignment::AssignmentRoleV2, native::NativeRowKey};
+    if header.origin.event_ordinal != 0 {
+        return None;
+    }
+    retained_join_at_use_v2(header, body, used, |key| {
+        let row = read(key)?;
+        let NativeRowBody::AssignmentProverFunding(f) = &row else { return None };
+        let key = NativeRowKey::AssignmentRole {
+            assignment: header.assignment,
+            role: AssignmentRoleV2::Prover,
+            bond: f.consent.prover,
+        };
+        let NativeRowBody::AssignmentRole(role) = read(key)? else { return None };
+        if role.retired != retired {
+            return None;
+        }
+        check_join_owner_v2(assignment, &role, f).ok()?;
+        Some(row)
+    })
+}
+
 /// Bind a retained Join to the original signed J row, including a retired
 /// provider. The optional Case changes the prover offset. Decode only the
 /// fixed-size consent, then compare the complete body without allocating a

@@ -13,7 +13,9 @@ pub struct AssignmentJournalExtentV2 {
 /// Full selected histories know the preceding event kind. A receipt
 /// sharing a carrier must have the same parent as in native delta replay.
 /// Independent retention transactions keep their own acceptance slots.
-pub(super) fn assignment_frame_carrier_v2(
+/// The caller compares frame hashes and ordinals separately. A return
+/// value of None denotes an adjacent admission, never a new carrier.
+pub fn assignment_frame_carrier_v2(
     prior: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
     next: &AssignmentJournalFrameRow,
 ) -> Result<Option<AcceptedOrigin>, PositiveRowErrorV2> {

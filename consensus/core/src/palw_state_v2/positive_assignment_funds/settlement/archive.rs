@@ -150,7 +150,7 @@ pub(in crate::palw_state_v2) fn interval<'a>(
 // At a later tip only a real debit can move this cursor. The grouped
 // settlement walk separately reconciles each intervening payout and refund.
 #[inline(never)]
-fn retained_join(
+pub(in crate::palw_state_v2) fn retained_join(
     original: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
     mut current: misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
 ) -> Result<bool, PalwStateV2Error> {

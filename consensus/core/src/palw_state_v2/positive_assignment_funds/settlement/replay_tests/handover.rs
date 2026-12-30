@@ -727,6 +727,27 @@ fn join_archive_preserves_the_original_lease_after_retirement_and_rejects_repric
     let second = PalwStateDeltaV2 { point: delta.point, entries: handover(&assignment, &prover, tip, 32) };
     let later = apply_delta_v2(&next, &second, &params).unwrap();
     let original = archive::join_image((&state, &next), &delta, 0, frame, None).unwrap();
+    use crate::palw_state_v2::positive_assignment::prover_history::installed_join;
+    let Body::AssignmentRole(retired) = read(1) else { panic!() };
+    let selected = AssignmentRoleRow { retired: true, ..prover.clone() };
+    let installed = |s| installed_join(s, &retired, &selected, &head, &frame);
+    assert_eq!(installed(&next).unwrap(), original);
+    assert!(installed(&state).is_err());
+    assert!(installed(&later).is_err());
+    assert!(installed_join(&next, &prior, &selected, &head, &frame).is_err());
+    for who in [&retired, &prover] {
+        let mut partial = next.clone();
+        let key = NativeRowKey::AssignmentRole { assignment: a.id(), role: AssignmentRoleV2::Prover, bond: who.bond };
+        edit(&mut partial.kernel_route.as_mut().unwrap().aux, key, |body| {
+            let Body::AssignmentRole(r) = body else { panic!() };
+            r.retired = !r.retired;
+        });
+        assert!(installed(&partial).is_err());
+    }
+    let mut no_lock = next.clone();
+    let key = Body::AssignmentProverFunding(original.clone()).key().encode();
+    no_lock.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, key));
+    assert!(installed(&no_lock).is_err());
     assert_eq!(archive::join_image((&state, &later), &delta, 0, frame, None).unwrap(), original);
     assert!(archive::join_image((&state, &later), &delta, 1, frame, None).is_err());
     assert!(archive::join_image((&next, &later), &delta, 0, frame, None).is_err());

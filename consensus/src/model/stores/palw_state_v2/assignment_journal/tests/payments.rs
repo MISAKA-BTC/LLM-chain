@@ -290,3 +290,141 @@ fn no_payment_can_substitute_for_bind_or_reopen_a_closed_join_slot() {
         p.finish().unwrap();
     }
 }
+
+// No Case or payment is needed to retain a personal lock. The native
+// signature verifier owns authentication; this fixture compares originals.
+fn selected_provers(a: &AssignmentRow) -> (Aux, [Vec<u8>; 2]) {
+    use misaka_palw_positive_contract::assignment::role_actions::AssignmentProverJoinV2;
+    let mut aux = Aux::new();
+    let assignment = a.id();
+    let initial = AssignmentRoleRow {
+        assignment,
+        role: AssignmentRoleV2::Prover,
+        bond: a.bundle.terms.prover,
+        key: [7; PUBKEY_BYTES],
+        signature: [8; SIGNATURE_BYTES],
+        bundle: a.bundle.id(),
+        authorization: AssignmentRoleAuthorizationV2::Initial,
+        admission: a.admission_material,
+        funding: None,
+        lease: a.reservation,
+        origin: a.origin,
+        retired: true,
+    };
+    add_row(&mut aux, NativeRowBody::AssignmentRole(initial));
+    // Reverse bond order, intervening writer slots and equal clocks.
+    let controls = [80u8, 30].map(|tag| {
+        let key = [tag; PUBKEY_BYTES];
+        let signature = [tag; SIGNATURE_BYTES];
+        let at = origin(if tag == 80 { 2 } else { 4 });
+        let admission = AcceptedMaterial { origin: at, digest: d(tag) };
+        let prover = bond(tag);
+        let consent = AssignmentProverJoinV2 {
+            version: 2,
+            revision: 1,
+            assignment,
+            original_bundle: a.bundle.id(),
+            case: None,
+            prover,
+            payer: principal(&key),
+            funding_output_index: 0,
+            max_fee: 5,
+            max_capital: 10,
+            max_locked: 20,
+            max_attempts: 1,
+            max_build_work: 10,
+            max_submitted_bytes: 10,
+            max_retained_bytes: 10,
+            admission_before_daa: 100,
+            service_before_daa: 150,
+            retention_until_daa: 500,
+            cancellation_policy: a.bundle.cancellation_policy,
+        };
+        let leg = |n| BalanceLeg { initial: n, remaining: n, paid: 0, refunded: 0, burned: 0 };
+        let coin = NativeOutpoint { transaction: at.carrier_transaction, index: 0 };
+        let role = AssignmentRoleRow {
+            assignment,
+            role: AssignmentRoleV2::Prover,
+            bond: prover,
+            key,
+            signature,
+            bundle: a.bundle.id(),
+            authorization: AssignmentRoleAuthorizationV2::Joined(consent),
+            admission,
+            funding: Some(AcceptedMaterial { origin: at, digest: consent.id() }),
+            lease: admission,
+            origin: at,
+            retired: tag == 80,
+        };
+        let funding = AssignmentProverFundingRow {
+            assignment,
+            consent,
+            payer_key: key,
+            payer_signature: signature,
+            funding_origin: at,
+            original_outpoint: coin,
+            current_outpoint: Some(coin),
+            initial_locked: 20,
+            fee: leg(5),
+            capital: leg(10),
+            surplus: leg(5),
+            earned_service_due: 2,
+            liability_floor: 10,
+            reservation: admission,
+            liability: admission,
+            last_settlement: None,
+        };
+        add_row(&mut aux, NativeRowBody::AssignmentRole(role));
+        add_row(&mut aux, NativeRowBody::AssignmentProverFunding(funding));
+        let body = borsh::to_vec(&(2u16, 1u16, 13u8, consent, signature)).unwrap();
+        record(assignment, at, AssignmentJournalEventKindV2::JoinProver, &body)
+    });
+    (aux, controls)
+}
+
+#[test]
+fn archived_joins_reopen_every_unpaid_role_and_lease_in_both_directions() {
+    let a = assignment();
+    let (aux, controls) = selected_provers(&a);
+    for order in [PaymentOrder::Export, PaymentOrder::Reopen] {
+        let walk = |aux: &Aux, indices: &[usize], frames, work| -> StoreResult<u64> {
+            let mut p = Payments::for_history(aux, &a, 65536, work, order, frames, None)?;
+            for i in indices {
+                let view = AssignmentJournalRecordViewV2::decode(&controls[*i], 65536).unwrap();
+                let fee = retained_control(&view, &mut p, |key| {
+                    let k = key.encode();
+                    decode(&k, aux.get(&(KERNEL_AUX_TABLE, k.clone()))?).ok()
+                })?;
+                assert_eq!(fee, Some(5));
+            }
+            let charged = p.work;
+            p.finish()?;
+            Ok(charged)
+        };
+        let mut indices = [0, 1];
+        if matches!(order, PaymentOrder::Reopen) {
+            indices.reverse();
+        }
+        let cost = walk(&aux, &indices, 5, 1 << 22).unwrap();
+        assert_eq!(walk(&aux, &indices, 5, cost).unwrap(), cost);
+        assert!(walk(&aux, &indices, 5, cost - 1).is_err());
+        assert!(walk(&aux, &indices, 2, cost).is_err());
+        assert!(walk(&aux, &indices[..1], 5, cost).is_err());
+        assert!(walk(&aux, &[indices[0]; 2], 5, cost).is_err());
+        assert!(walk(&aux, &[indices[1], indices[0]], 5, cost).is_err());
+        for bond in [a.bundle.terms.prover, bond(80), bond(30)] {
+            let key = NativeRowKey::AssignmentRole { assignment: a.id(), role: AssignmentRoleV2::Prover, bond }.encode();
+            let mut detached = aux.clone();
+            let raw = detached.remove(&(KERNEL_AUX_TABLE, key.clone())).unwrap();
+            assert!(walk(&detached, &indices, 5, cost).is_err());
+            let NativeRowBody::AssignmentRole(mut r) = decode(&key, &raw).unwrap() else { panic!() };
+            r.retired = !r.retired;
+            add_row(&mut detached, NativeRowBody::AssignmentRole(r.clone()));
+            assert!(walk(&detached, &indices, 5, cost).is_err());
+            r.retired = !r.retired;
+            r.lease.digest = d(123);
+            add_row(&mut detached, NativeRowBody::AssignmentRole(r));
+            assert!(walk(&detached, &indices, 5, cost).is_err());
+        }
+    }
+}

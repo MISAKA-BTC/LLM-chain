@@ -1,7 +1,7 @@
 //! Locate the actual unused close and the first cooperative return. A
 //! retained refund row by itself does not establish its journal position.
 use super::*;
-use kaspa_consensus_core::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2;
+use kaspa_consensus_core::palw_positive_rows_v2::assignment::assignment_frame_carrier_v2;
 use misaka_palw_positive_contract::{
     assignment::{control_material::ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2, rows::AssignmentJournalHeadRow},
     rows::AcceptedMaterial,
@@ -66,7 +66,7 @@ fn walk(
             || h.origin.accepted_daa >= head.retention_until_daa
             || match following {
                 None => h.origin != head.origin,
-                Some(next) => !next.header.is_receipt_of(h.origin) && !assignment_tx_precedes_v2(h.origin, next.header.origin),
+                Some(next) => assignment_frame_carrier_v2(&h, &next).is_err(),
             }
         {
             return Err(unavailable());
@@ -187,6 +187,15 @@ mod tests {
         assert!(check(close.payload, None).is_err());
         assert!(check(metadata.payload, None).is_err());
         assert!(check(close.payload, Some(metadata.header.origin)).is_err());
+
+        // A secondary Admission is possible only after Open or Join.
+        // Rebuild the tip so the carrier rule, not a stale hash, rejects it.
+        let mut shared = metadata;
+        shared.header.origin = AcceptedOrigin { event_ordinal: 1, ..payment.header.origin };
+        shared.payload.origin = shared.header.origin;
+        assert!(shared.header.is_receipt_of(payment.header.origin));
+        let fork = [close, payment, shared];
+        assert!(walk(&head(shared), 4, close.payload, Some(payment.header.origin), |i| Ok(fork[i as usize - 1])).is_err());
     }
 
     #[test]

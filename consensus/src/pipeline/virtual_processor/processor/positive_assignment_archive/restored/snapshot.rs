@@ -82,7 +82,8 @@ fn write_owner(
             };
             let room_left = room(None)?;
             let after_open = original.check_retained_relay_cursors_v2(aux, a, room_left, after_open)?;
-            let mut payments = Payments::open(aux, a, room_left, after_open, PaymentOrder::Export).map_err(reader_store_io_error)?;
+            let mut payments = Payments::for_history(aux, a, room_left, after_open, PaymentOrder::Export, head.next_ordinal, Some(m))
+                .map_err(reader_store_io_error)?;
             let after_open = after_open.checked_sub(payments.work).ok_or_else(|| wait("snapshot receipt work"))?;
             let remaining = |left, worker_bytes| {
                 use crate::model::stores::palw_state_v2::assignment_journal::AssignmentJournalReadReportV2;
@@ -114,6 +115,8 @@ fn write_owner(
                     return Err(wait("snapshot payment index and frame exceed original heap"));
                 }
                 let _record = reserve(len)?;
+                kaspa_consensus_core::palw_positive_rows_v2::assignment::assignment_frame_carrier_v2(&prior, &f)
+                    .map_err(|_| invalid("snapshot Assignment differs from preceding carrier"))?;
                 tip = f.append_to(Some(&tip), head.retention_until_daa).map_err(|_| invalid("snapshot journal order"))?;
                 store
                     .with_positive_assignment_journal_record_v2(tip.last_frame, len, |raw| {

@@ -891,6 +891,7 @@ impl VirtualStateProcessor {
         // Recorded work belongs to one original budget for A and all J.
         // The cost of restoring their actual transactions is metered apart.
         let mut receipt_work = open.material.custody.replay_work;
+        let mut previous_header = open.frame.header;
         let mut prior = open.frame.append_to(None, head.retention_until_daa).map_err(|_| E::Invalid("retained Open head"))?;
         for ordinal in 1..head.next_ordinal {
             charge_archive_work_v2(remaining_work, open.material.native_preimages.source_policy.work.per_control)?;
@@ -904,6 +905,9 @@ impl VirtualStateProcessor {
             if frame.header.assignment != id || frame.header.ordinal != ordinal {
                 return Err(E::Invalid("rooted Assignment control subject"));
             }
+            kaspa_consensus_core::palw_positive_rows_v2::assignment::assignment_frame_carrier_v2(&previous_header, &frame)
+                .map_err(|_| E::Invalid("Assignment control does not follow its original carrier"))?;
+            previous_header = frame.header;
             let next =
                 frame.append_to(Some(&prior), head.retention_until_daa).map_err(|_| E::Invalid("rooted Assignment control chain"))?;
             let payload = u64::from(frame.header.payload_bytes);
