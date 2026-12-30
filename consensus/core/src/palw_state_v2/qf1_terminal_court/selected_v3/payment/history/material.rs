@@ -37,12 +37,65 @@ pub(super) fn grant(run: &[Entry], claim: Hash64, award: Hash64, debt: Debt) -> 
     Ok(())
 }
 
-pub(super) fn current(tip: &State, root: Option<Hash64>, award: Hash64, debt: Debt) -> io::Result<()> {
+pub(super) fn current(tip: &State, claim: Hash64, award: Hash64, debt: Debt) -> io::Result<()> {
     let book = tip.bond_budget().ok_or_else(invalid)?;
-    if book.material_income.get(&material_pending_id_v1(award)).copied() != pending(root, award, debt)? {
+    if book.material_income.get(&material_pending_id_v1(award)).copied() != pending(Some(claim), award, debt)? {
         return Err(invalid());
     }
     Ok(())
+}
+
+// Only for the original v3 activation edge. The native migration first
+// stages every outstanding income without a root, then authenticates
+// named, awarded reporter balances through their consumed verdicts.
+// A legacy payout queue has no such subject and cannot replace either row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Import {
+    Absent,
+    Staged,
+    Bound,
+}
+
+impl Trace {
+    pub(super) fn check_import(&mut self, entries: &[Entry], params: &Params) -> io::Result<()> {
+        // The migration precedes new grants and tranche redemptions.
+        // One scan of this tick, with no replay per reporter or new index.
+        for entry in entries {
+            if let Entry::BondBudgetRow { table: CLAIMS, key, .. } = entry {
+                let id = Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?);
+                if self.awards.contains_key(&id) {
+                    break;
+                }
+            }
+            let Entry::BondBudgetRow { table: MATERIAL, new: Some(new), .. } = entry else { continue };
+            let row: Hold = borsh::from_slice(new)?;
+            let Payment::Pending { income } = row.payment else { continue };
+            let Some(Held(a, _)) = self.awards.get_mut(&income) else { continue };
+            let debt = a.next.ok_or_else(invalid)?;
+            let id = material_pending_id_v1(income);
+            let stage = pending(None, income, debt)?.ok_or_else(invalid)?;
+            a.import = match a.import {
+                Import::Absent => {
+                    write(Some(entry), id, None, Some(stage))?;
+                    Import::Staged
+                }
+                Import::Staged => {
+                    write(Some(entry), id, Some(stage), Some(Hold { root: Some(a.claim), ..stage }))?;
+                    Import::Bound
+                }
+                Import::Bound => return Err(invalid()),
+            };
+        }
+        for Held(a, _) in self.awards.values() {
+            let Some(debt) = a.next else { continue };
+            let remaining = debt.reserved.reward_sompi.checked_sub(debt.consumed.reward_sompi).ok_or_else(invalid)?;
+            let expected = if remaining == 0 { Import::Absent } else { Import::Bound };
+            if params.material_income_active_at(debt.accepted_daa) || a.import != expected {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,12 +145,13 @@ impl Tranche {
     pub(super) fn check_material(
         &self,
         run: &[Entry],
-        root: Option<Hash64>,
+        claim: Hash64,
         next: Debt,
         tip: &State,
         now: u64,
         stage: Stage,
     ) -> io::Result<()> {
+        let root = Some(claim);
         let mut previous = next;
         previous.consumed.reward_sompi = self.offset;
         let before = pending(root, self.award, previous)?;

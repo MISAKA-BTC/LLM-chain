@@ -23,8 +23,74 @@ fn rooted_finder_payment_keeps_its_claim_and_material_hold_through_actual_drain_
 }
 
 #[test]
-fn pre_fence_award_keeps_unknown_material_origin_for_later_tranches_and_drains() {
+fn pre_fence_award_requires_original_import_and_verdict_binding_before_later_tranches() {
     check_finder_income(Some(19));
+}
+
+#[test]
+fn material_import_counts_only_the_outstanding_principal_and_excludes_old_queues() {
+    use crate::palw_bond_budget_v1::{PalwMaterialIncomeV1, material_pending_id_v1};
+    let policy = PalwBondBudgetPolicyV1::unapproved_probe_v1();
+    let params = Params::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0)
+        .unwrap()
+        .with_bond_budget(Some(PalwBondBudgetMirrorV1 { from_daa: 10, policy: policy.clone(), allocation: None }))
+        .with_reporter_income_from(Some(10))
+        .with_material_income_from(Some(20));
+    let mut book = PalwBondBudgetStateV1::new(10, &policy);
+    let mut writes = vec![];
+    book.activate_reporter_income_v2(&mut writes);
+    let award = native_reporter_binding_id_v1(h(7));
+    let bond = Bond(TransactionOutpoint::new(h(2), 0));
+    let queue = reporter_tranche_queue_v1(award, 0);
+    let income = native_queued_income_id_v1(queue, &bond);
+    book.stage_reporter_income_v1(award, bond, 18, 40, &mut writes).unwrap();
+    assert_eq!(book.redeem_reporter_income_v1(&policy, 100, &award, 19, income, 15, &mut writes).unwrap(), 15);
+    let debt = book.claims[&award];
+    let decision = Observed { block: h(25), daa: 17, ms: 5 };
+    let check = |row, entries: &[Entry]| {
+        let mut trace = Trace::default();
+        trace.register(h(99), h(7), h(20), row, decision).unwrap();
+        trace.check_import(entries, &params)
+    };
+    book.activate_material_income_v3(&mut writes);
+    writes.clear();
+    book.put_material_income_v1(
+        material_pending_id_v1(award),
+        Some(PalwMaterialIncomeV1 {
+            root: None,
+            amount: 25,
+            accepted_daa: 18,
+            payment: PalwMaterialPaymentV1::Pending { income: award },
+        }),
+        &mut writes,
+    )
+    .unwrap();
+    // A distinct, already transferred queue remains anonymous.
+    book.put_material_income_v1(
+        h(77),
+        Some(PalwMaterialIncomeV1 {
+            root: None,
+            amount: 15,
+            accepted_daa: 20,
+            payment: PalwMaterialPaymentV1::Queued {
+                income: None,
+                queue: Some(queue),
+                queued_daa: 20,
+                paid_daa: None,
+                release_daa: None,
+            },
+        }),
+        &mut writes,
+    )
+    .unwrap();
+    book.bind_material_income_v1(h(99), award, &mut writes).unwrap();
+    let rows: Vec<Entry> = writes.into_iter().map(Entry::from).collect();
+    check(debt, &rows).unwrap();
+    assert!(check(Debt { consumed: Vector::ZERO, ..debt }, &rows).is_err());
+    assert!(check(debt, &rows[..2]).is_err());
+    let redeemed = Debt { consumed: debt.reserved, ..debt };
+    check(redeemed, &rows[1..2]).unwrap();
+    assert!(check(redeemed, &rows).is_err());
 }
 
 fn check_selected_grant(book: &PalwBondBudgetStateV1, once: &Marker, entries: &[Entry]) {
@@ -138,8 +204,9 @@ fn check_finder_income(material_from: Option<u64>) {
             &mut writes,
         )
         .unwrap();
-        writes.clear();
+        book.bind_material_income_v1(h(99), award, &mut writes).unwrap();
     }
+    let prefix = writes.len();
     assert_eq!(book.redeem_reporter_income_v1(&policy, 100, &award, 19, income, 15, &mut writes).unwrap(), 15);
     let mut open: Vec<Entry> = writes.drain(..).map(Entry::from).collect();
     let m = Marker {
@@ -221,7 +288,7 @@ fn check_finder_income(material_from: Option<u64>) {
     }
     for i in 2..=3 {
         let mut unreserved = open.clone();
-        unreserved.remove(i);
+        unreserved.remove(prefix + i);
         assert!(finish(setup(), &queued, &unreserved, &params).is_err());
     }
     if material {
@@ -229,24 +296,32 @@ fn check_finder_income(material_from: Option<u64>) {
         // replace the original Claim or the unpaid part of its hold.
         for i in [4, 5] {
             let mut omitted = open.clone();
-            omitted.remove(i);
+            omitted.remove(prefix + i);
             assert!(finish(setup(), &queued, &omitted, &params).is_err());
         }
         let mut missing = queued.clone();
         let pending_key = crate::palw_bond_budget_v1::material_pending_id_v1(award);
         missing.bond_budget.as_mut().unwrap().material_income.remove(&pending_key);
         assert!(finish(setup(), &missing, &open, &params).is_err());
-        if rooted {
-            let mut wrong = setup();
-            wrong.awards.get_mut(&award).unwrap().0.claim = h(98);
-            assert!(finish(wrong, &queued, &open, &params).is_err());
-        } else {
-            // A known claim at the tip cannot retrospectively name the
-            // imported hold, even if it names the correct ruling.
-            let mut relabeled = queued.clone();
-            let book = relabeled.bond_budget.as_mut().unwrap();
-            book.material_income.get_mut(&pending_key).unwrap().root = Some(h(99));
-            assert!(finish(setup(), &relabeled, &open, &params).is_err());
+        let mut wrong = setup();
+        wrong.awards.get_mut(&award).unwrap().0.claim = h(98);
+        assert!(finish(wrong, &queued, &open, &params).is_err());
+        if !rooted {
+            for i in 0..prefix {
+                let mut skipped = open.clone();
+                skipped.remove(i);
+                assert!(finish(setup(), &queued, &skipped, &params).is_err(), "missing migration row {i}");
+            }
+            let mut reversed = open.clone();
+            reversed.swap(1, 2);
+            assert!(finish(setup(), &queued, &reversed, &params).is_err());
+            let mut duplicate = open.clone();
+            duplicate.insert(2, open[1].clone());
+            assert!(finish(setup(), &queued, &duplicate, &params).is_err());
+            let mut anonymous = queued.clone();
+            let book = anonymous.bond_budget.as_mut().unwrap();
+            book.material_income.get_mut(&pending_key).unwrap().root = None;
+            assert!(finish(setup(), &anonymous, &open, &params).is_err());
         }
         let mut no_grant = setup();
         no_grant.rewind(&queued, &at(40, 19), &open, None, &params).unwrap();

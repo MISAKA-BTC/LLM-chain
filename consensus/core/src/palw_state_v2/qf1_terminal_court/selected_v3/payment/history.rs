@@ -33,6 +33,7 @@ struct Award {
     payee: Hash64,
     next: Option<Debt>,
     decision: Observed,
+    import: material::Import,
 }
 
 #[derive(Default)]
@@ -41,6 +42,7 @@ pub(in super::super) struct Trace {
     // Hold only the selected receipt until its first transition is seen.
     rulings: BTreeMap<Hash64, Held<Option<(Observed, Qf1RefutationReceipt)>>>,
     awards: BTreeMap<Hash64, Held<Award>>,
+    migrated: bool,
     singles: BTreeMap<Hash64, Held<one_shot::Right>>,
     decisions: BTreeMap<Hash64, Held<(u64, usize)>>,
     payees: BTreeMap<Hash64, Held<()>>,
@@ -62,7 +64,11 @@ impl Trace {
             add(&mut self.payees, payee, ())?;
         }
         self.expect_issue(decision)?;
-        add(&mut self.awards, native_reporter_binding_id_v1(offence), Award { offence, claim, payee, next: Some(debt), decision })
+        add(
+            &mut self.awards,
+            native_reporter_binding_id_v1(offence),
+            Award { offence, claim, payee, next: Some(debt), decision, import: material::Import::Absent },
+        )
     }
 
     fn expect_issue(&mut self, decision: Observed) -> io::Result<()> {
@@ -173,6 +179,19 @@ impl Trace {
         // journal, then the original fence marker (when active) and payout.
         let mut stop = entries.len();
         for (i, e) in entries.iter().enumerate().rev() {
+            if let Entry::BondBudgetHeader { old: Some(before), new: Some(after) } = e
+                && before.version < PALW_BOND_BUDGET_STATE_VERSION_V3
+                && after.version == PALW_BOND_BUDGET_STATE_VERSION_V3
+            {
+                // Later redemptions, even on this very tick, have already
+                // been unwound. This is the original remaining principal.
+                if self.migrated || !params.material_income_active_at(now) {
+                    return Err(invalid());
+                }
+                self.check_import(&entries[i + 1..], params)?;
+                self.migrated = true;
+                continue;
+            }
             let Entry::BondBudgetRow { table: CLAIMS, key, old, new } = e else { continue };
             let key = Hash64::from_bytes(key.as_slice().try_into().map_err(|_| invalid())?);
             let Some(Held(a, _)) = self.awards.get_mut(&key) else { continue };
@@ -202,7 +221,10 @@ impl Trace {
                 let book = tip.bond_budget().ok_or_else(invalid)?;
                 if book.header.version >= PALW_BOND_BUDGET_STATE_VERSION_V3 || rooted {
                     let debt = *book.claims.get(&key).ok_or_else(invalid)?;
-                    material::current(tip, root, key, debt)?;
+                    if !rooted && !self.migrated {
+                        return Err(invalid());
+                    }
+                    material::current(tip, a.claim, key, debt)?;
                 }
                 let decision = a.decision;
                 self.issued(decision)?;
@@ -237,9 +259,9 @@ impl Trace {
             // An absent cache entry must reopen through its actual expiry
             // delta. A sufficiently late tip alone never substitutes for it.
             let expired = self.expired.remove(&income).map(|v| v.0);
-            // A pre-fence debt is imported without a material subject.
-            // Transfers after activation still carry the full hold through
-            // the actual drain and expiry, preserving that unknown origin.
+            // The material fence rebinds a funded reporter remainder
+            // using its consumed verdict before enabling later transfers.
+            // An older queue remains a separate legacy cash receipt.
             if params.material_income_active_at(now) {
                 let stage = match (retired, expired) {
                     (None, None) => material::Stage::Queued,
@@ -247,7 +269,7 @@ impl Trace {
                     (Some((_, _, Some(r), _)), Some((_, _, material::Expiry::One(end)))) if r == end => material::Stage::Expired(r),
                     _ => return Err(invalid()),
                 };
-                tranche.check_material(run, rooted.then_some(a.claim), next, tip, now, stage)?;
+                tranche.check_material(run, a.claim, next, tip, now, stage)?;
             }
             match (payment, live.copied(), expired.map(|r| r.1)) {
                 (Some((_, paid)), Some(r), None) | (Some((_, paid)), None, Some(r)) if r == paid => {}
