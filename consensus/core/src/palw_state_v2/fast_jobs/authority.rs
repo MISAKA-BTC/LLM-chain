@@ -68,6 +68,57 @@ impl PalwChainStateV2 {
             && source.daa_score < lease.original_service_until_exclusive_daa)
     }
 
+    // G1 used the selected recovery, not a predecessor certificate.
+    // Read its original ROLE round even after CURRENT has advanced. Fresh
+    // intake still goes through initial::accepts_job on the selected parent.
+    fn retained_initial_job_source(&self, duty: &FastCycleLeaseReceipt, source: &PalwBlockContextV2) -> io::Result<bool> {
+        let lease = &duty.lease;
+        let recovery = self.tb1_common_initial_recovery()?.ok_or(io::ErrorKind::WouldBlock)?;
+        let terms = &recovery.terms;
+        let service = &terms.terms;
+        if !lease.initial_resident()
+            || terms.generation != lease.role_epoch
+            || terms.assignment() != lease.role_assignment
+            || recovery.block == Hash64::default()
+            || !(service.service_from_daa..service.service_until_exclusive).contains(&source.daa_score)
+            || service.service_until_exclusive != lease.original_service_until_exclusive_daa
+            || service.evidence_until_exclusive != lease.original_evidence_until_exclusive_daa
+            || terms.seats.iter().zip(duty.seats.iter()).any(|(s, pair)| (s.operator, s.bond) != *pair)
+        {
+            return Ok(false);
+        }
+        let round = common_round_ref(lease.role_assignment, RecoveryPurpose::Role);
+        let epoch = CommonVssEpoch::for_role_round(self, round)?.ok_or(io::ErrorKind::WouldBlock)?;
+        let reservation = self.tb1_stage_reservation(lease.role_assignment)?.ok_or(io::ErrorKind::WouldBlock)?;
+        if epoch.assignment != lease.role_assignment
+            || epoch.epoch_number != lease.role_epoch
+            || epoch.authority_block() != Some(recovery.block)
+            || epoch.authority_id.is_none_or(|id| id == Hash64::default())
+            || reservation.assignment != lease.role_assignment
+            || Some(reservation.policy) != epoch.capacity_policy
+            || !(terms.valid_from_daa..terms.deadline_exclusive_daa).contains(&reservation.accepted_daa)
+            || reservation.accepted_blue >= source.blue_score
+            || reservation.accepted_daa > source.daa_score
+        {
+            return Ok(false);
+        }
+        reservation.check_plan_intervals(&terms.plan, service.evidence_until_exclusive)?;
+        // The selected tip can contain a later key opening than the
+        // signed Job snapshot. A matching commitment alone cannot date it.
+        for (seat, key) in epoch.keys.iter().enumerate() {
+            let (block, blue) = self.tb1_common_key_point(epoch.assignment, seat as u8)?.ok_or(io::ErrorKind::WouldBlock)?;
+            if owner_key_commitment(key) != lease.operational_keys[seat]
+                || block == Hash64::default()
+                || block == recovery.block
+                || blue > source.blue_score
+                || (blue == source.blue_score) != (block == source.block)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Observe an already accepted Job, including after a later handover.
     /// Caller-supplied data cannot substitute for a selected receipt.
     pub fn fast_job_window_at_acceptance(&self, duty: &FastCycleLeaseReceipt, row: &AcceptedJobOfferV1) -> io::Result<bool> {
@@ -79,18 +130,25 @@ impl PalwChainStateV2 {
 
     pub(super) fn retained_job_window(&self, duty: &FastCycleLeaseReceipt, row: &AcceptedJobOfferV1) -> io::Result<bool> {
         let lease = &duty.lease;
-        if lease.version == CycleLeaseV1::CERTIFIED_SUCCESSOR {
-            let terms = row.offer.review.as_ref().ok_or_else(|| invalid("certified successor Job lost review terms"))?;
+        if lease.initial_resident() || lease.version == CycleLeaseV1::CERTIFIED_SUCCESSOR {
+            let terms = row.offer.review.as_ref().ok_or_else(|| invalid("resident Job lost review terms"))?;
             let snapshot = self
                 .minimal_review_candidate_snapshot(terms.candidate_snapshot)?
-                .ok_or_else(|| invalid("certified successor Job lost intake source"))?;
+                .ok_or_else(|| invalid("resident Job lost intake source"))?;
             if snapshot.parent.block != row.offer.source_anchor
                 || snapshot.parent.block != terms.snapshot_parent
                 || snapshot.lease != duty.id()
                 || snapshot.parent.blue_score >= row.accepted.blue_score
                 || snapshot.parent.daa_score > row.accepted.daa_score
-                || !self.job_authority_at_source(lease, &snapshot.parent)?
             {
+                return Ok(false);
+            }
+            let authorized = if lease.initial_resident() {
+                self.retained_initial_job_source(duty, &snapshot.parent)?
+            } else {
+                self.job_authority_at_source(lease, &snapshot.parent)?
+            };
+            if !authorized {
                 return Ok(false);
             }
         }
@@ -121,6 +179,53 @@ mod tests {
         lease.role_epoch = 2;
         lease.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
         assert!(!state.fast_job_authority_active(&lease).unwrap());
+    }
+
+    #[test]
+    fn retained_initial_job_keeps_its_recovery_keys_and_service_window_after_handover() {
+        use crate::palw_state_v2::{
+            fast_cycle::tests::{fixture, independent_admission::initial_source},
+            qf1_terminal_court::common_key_point_row,
+        };
+        use crate::palw_tb1::{common_role::handover, stage_capacity::RECORD};
+        let h = Hash64::from_u64_word;
+        let src = initial_source(std::array::from_fn(|i| [i as u8 + 11; 2592]), std::array::from_fn(|i| [i as u8 + 21; 2592]));
+        let mut state = src.selected;
+        let mut duty = fixture().2.receipt().clone();
+        duty.lease = src.lease;
+        let id = duty.lease.role_assignment;
+        duty.seats = state.tb1_common_service_duty(id).unwrap().unwrap().seats;
+        let at = |blue, daa| PalwBlockContextV2 { block: h(blue), blue_score: blue, daa_score: daa, subsidy: 0 };
+        assert!(state.fast_job_authority_active(&duty.lease).unwrap());
+        // This pointer only closes fresh intake. It cannot authorize a
+        // successor or substitute for G1's own retained receipt.
+        state.kernel_route.as_mut().unwrap().aux.insert((TABLE, handover::CURRENT.to_vec()), borsh::to_vec(&h(501)).unwrap());
+        assert!(!state.fast_job_authority_active(&duty.lease).unwrap());
+        let check = |s: &PalwChainStateV2, source| s.retained_initial_job_source(&duty, &source);
+        assert!(check(&state, at(120, 120)).unwrap());
+        assert!(check(&state, at(163, 163)).unwrap());
+        assert!(!check(&state, at(118, 118)).unwrap());
+        assert!(!check(&state, at(120, 114)).unwrap());
+        assert!(!check(&state, at(200, 200)).unwrap());
+        let mut changed = duty.clone();
+        changed.lease.operational_keys.swap(1, 3);
+        assert!(!state.retained_initial_job_source(&changed, &at(120, 120)).unwrap());
+        let mut changed = duty.clone();
+        changed.seats.swap(0, 2);
+        assert!(!state.retained_initial_job_source(&changed, &at(120, 120)).unwrap());
+        let mut changed = state.clone();
+        changed
+            .kernel_route
+            .as_mut()
+            .unwrap()
+            .aux
+            .insert((TABLE, common_key_point_row(id, 3)), borsh::to_vec(&(h(500), 120u64)).unwrap());
+        assert!(!check(&changed, at(120, 120)).unwrap());
+        let key = (TABLE, [RECORD, id.as_byte_slice()].concat());
+        let saved = state.kernel_route.as_mut().unwrap().aux.remove(&key).unwrap();
+        assert!(check(&state, at(120, 120)).is_err());
+        state.kernel_route.as_mut().unwrap().aux.insert(key, saved);
+        assert!(check(&state, at(120, 120)).unwrap());
     }
 
     #[test]
