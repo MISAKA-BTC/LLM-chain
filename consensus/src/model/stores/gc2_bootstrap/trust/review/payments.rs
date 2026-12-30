@@ -155,11 +155,31 @@ impl<'a> Binding<'a> {
     }
 }
 
-pub(super) fn independent(approved: &Approved<'_>) -> io::Result<Opening<'static>> {
-    lookup(INDEPENDENT, Binding::of(approved), approved.anchor)
+// A release can ship either index first. Resolve the exact pair of
+// readers before opening any files, without executing either reader.
+// Status inspection must not walk payment edges or open native state.
+fn resolve<'a>(rows: &[Opening<'a>], approved: &Approved<'_>) -> Result<Opening<'a>, (Progress, io::Error)> {
+    let _ = approved.require_decoder().map_err(|e| (Progress::RecordReader, e))?;
+    let opening = select(rows, Binding::of(approved)).map_err(|e| (Progress::PaymentBinding, e))?;
+    let _ = opening.require_verifier().map_err(|e| (Progress::PaymentReader, e))?;
+    Ok(opening)
 }
 
+pub(super) fn missing_reader(approved: &Approved<'_>) -> Option<Progress> {
+    resolve(INDEPENDENT, approved).err().map(|(step, _)| step)
+}
+
+pub(super) fn independent(approved: &Approved<'_>) -> io::Result<Opening<'static>> {
+    let opening = resolve(INDEPENDENT, approved).map_err(|(_, error)| error)?;
+    reconcile(INDEPENDENT, opening, approved.anchor)
+}
+
+#[cfg(test)]
 fn lookup<'a>(rows: &[Opening<'a>], requested: Binding<'_>, anchor: Hash64) -> io::Result<Opening<'a>> {
+    reconcile(rows, select(rows, requested)?, anchor)
+}
+
+fn select<'a>(rows: &[Opening<'a>], requested: Binding<'_>) -> io::Result<Opening<'a>> {
     // The decoded independent record itself names both manifests.
     // Filtering by those manifests first would hide a second opening
     // that reuses the same original for an incompatible issuer pair.
@@ -168,6 +188,11 @@ fn lookup<'a>(rows: &[Opening<'a>], requested: Binding<'_>, anchor: Hash64) -> i
     if matching.next().is_some() || requested.commitment == Hash64::default() || requested != opening.key {
         return Err(invalid("ambiguous or mismatched independent paid history"));
     }
+    Ok(opening)
+}
+
+fn reconcile<'a>(rows: &[Opening<'a>], opening: Opening<'a>, anchor: Hash64) -> io::Result<Opening<'a>> {
+    let requested = opening.key;
     // A different cause inventory can have a different record hash. For
     // the same old and new pins and the same physical export, however, the
     // selected payments and all three external histories are unique.
@@ -194,6 +219,77 @@ fn lookup<'a>(rows: &[Opening<'a>], requested: Binding<'_>, anchor: Hash64) -> i
         }
     }
     Ok(opening)
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_resolves_both_reviewed_readers_before_opening_the_record_or_recomputing() {
+    use super::super::tests::local;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let old = local(dir.path());
+    let h = Hash64::from_u64_word;
+    let target = ManifestV1 { generation: old.manifest.generation + 1, previous: old.operator, ..old.manifest };
+    let facts = record::Facts {
+        old: old.operator,
+        corrected: target.digest().unwrap(),
+        verifier: target.verifier,
+        profile: target.roots.policy,
+        anchor: target.block,
+        state: target.roots.state,
+        certified: target.roots.authorization_index,
+        liabilities: target.roots.liabilities,
+        paid: h(64),
+        causes: vec!["lost-custody-v1".into()],
+    };
+    let raw = borsh::to_vec(&facts).unwrap();
+    let digest = sha256_reader(raw.as_slice()).unwrap();
+    let approved = Approved {
+        old: old.release,
+        corrected: Release { digest: facts.corrected, ..old.release },
+        local_handoff: false,
+        decoder: Some(record::fixture),
+        record: Original { sha256: &digest, bytes: raw.len() as u64 },
+        generation_sha256: "generation",
+        original_end_ms: target.expires_ms,
+        paid_reference: h(65),
+        profile: facts.profile,
+        anchor: facts.anchor,
+        state: facts.state,
+        certified: facts.certified,
+        liabilities: facts.liabilities,
+        paid: facts.paid,
+        causes: &[Cause { name: "lost-custody-v1", original: Original { sha256: "original", bytes: 1 } }],
+    };
+    let empty = External { locks: &[], payouts: &[] };
+    let opening = Opening {
+        key: Binding::of(&approved),
+        verifier: Some(|_, _, _, _, _, _, _| panic!("lookup must not attest payment")),
+        payments: &[],
+        prior_external: empty,
+        corrected_external: empty,
+        exported_external: None,
+    };
+    let no_decoder = Approved { decoder: None, ..approved };
+    assert_eq!(resolve(&[opening], &no_decoder).err().unwrap().0, Progress::RecordReader);
+    let no_verifier = Opening { verifier: None, ..opening };
+    let (step, error) = resolve(&[no_verifier], &approved).err().unwrap();
+    assert_eq!((step, error.kind()), (Progress::PaymentReader, io::ErrorKind::WouldBlock));
+    let stale = Opening { key: Binding { generation_sha256: "previous", ..opening.key }, ..opening };
+    for missing in [&[][..], &[stale][..], &[opening, opening][..]] {
+        assert_eq!(resolve(missing, &approved).err().unwrap().0, Progress::PaymentBinding);
+    }
+    let waiting = Approved { decoder: Some(|_| panic!("lookup must not decode")), ..approved };
+    assert!(resolve(&[opening], &waiting).is_ok());
+
+    let complete = Opening { verifier: Some(|_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(64))), ..opening };
+    let ready = resolve(&[complete], &approved).unwrap();
+    let path = dir.path().join("record");
+    fs::write(&path, raw).unwrap();
+    approved.check_record(&path, old.manifest, target).unwrap();
+    ready.recompute(old.manifest, target, target.block).unwrap();
+    let wrong = Opening { verifier: Some(|_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(66))), ..complete };
+    assert!(resolve(&[wrong], &approved).unwrap().recompute(old.manifest, target, target.block).is_err());
+    assert!(!approved.local_handoff);
 }
 
 #[cfg(test)]

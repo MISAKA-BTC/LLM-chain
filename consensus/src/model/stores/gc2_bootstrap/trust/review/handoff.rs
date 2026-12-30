@@ -216,6 +216,7 @@ impl Archive {
         if input.destination(destination)?.join("original") != old.evidence || !approved.local_handoff {
             return Err(invalid("recovered issuer does not match durable publication"));
         }
+        let opening = payments::independent(approved)?;
         let originals = sources::Sources::capture(old, input, approved)?;
         let (target, export) = approved.check(old, input)?;
         if target != self.target || read(&old.source)? != target {
@@ -223,7 +224,7 @@ impl Archive {
         }
         remediation::retained(old, approved)?;
         let roots = payments::ReviewedRoots::from_approved(approved, &export);
-        let checked = payments::independent(approved)?.check_archive(old.manifest, target, roots, export.daa)?;
+        let checked = opening.check_archive(old.manifest, target, roots, export.daa)?;
         old.with_drained_writers(|| originals.confirm(old, input, approved))?;
         if let Err(later) = self.payments.set(checked)
             && self.payments.get() != Some(&later)
@@ -319,12 +320,12 @@ impl Guard {
             let old = &archive.old;
             let input = old.review.as_ref().ok_or_else(|| invalid("missing retained payment approval"))?;
             let approved = old.approval(input)?;
+            let opening = payments::independent(approved)?;
             let (target, export) = approved.check(old, input)?;
             if target != archive.target {
                 return Err(invalid("prior payment review has another protected origin"));
             }
             let roots = payments::ReviewedRoots::from_approved(approved, &export);
-            let opening = payments::independent(approved)?;
             continuity([old.manifest.block, target.block, cut.tip], |a, b| reader.ancestor(a, b))?;
             rows.extend([Selected(opening.prior_external, old.manifest.block), Selected(opening.corrected_external, target.block)]);
             // Keep the archived approval across reorgs, but never present

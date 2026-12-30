@@ -107,8 +107,10 @@ impl Guard {
             None => "explicitPinnedRecoveryRecord",
             Some(request) => match self.approval(request) {
                 Err(_) => Progress::Approval.key(),
-                Ok(record) if record.decoder.is_none() => Progress::RecordReader.key(),
-                Ok(_) => self.review_progress.lock().map(|v| v.key()).unwrap_or("localCustodyUnavailable"),
+                Ok(record) => match super::payments::missing_reader(record) {
+                    Some(step) => step.key(),
+                    None => self.review_progress.lock().map(|v| v.key()).unwrap_or("localCustodyUnavailable"),
+                },
             },
         };
         serde_json::json!({

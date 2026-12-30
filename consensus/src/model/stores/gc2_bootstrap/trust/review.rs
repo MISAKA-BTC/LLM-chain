@@ -188,17 +188,28 @@ impl Original<'_> {
 }
 
 impl Approved<'_> {
-    fn predecessor(&self, evidence: &Path, source: &Path, operator: Hash64, input: &Request) -> io::Result<ManifestV1> {
-        let prior = read(&evidence.join(companion::OWNER))?;
-        let target = read(source)?;
-        prior.check_pins(self.old, self.old.digest)?;
-        target.check_pins(self.corrected, operator)?;
-        if self.old.params != self.corrected.params
+    // A record name alone is insufficient to select its readers. Compare
+    // the operator's immutable pins even when the originals are not mounted.
+    fn check_request(&self, input: &Request) -> io::Result<()> {
+        if input.network != self.old.network.to_string()
             || self.corrected.digest != input.operator_digest
             || self.record.sha256 != input.sha256
             || self.generation_sha256 != input.generation_sha256
             || self.paid != input.paid
             || self.paid == Hash64::default()
+        {
+            return Err(invalid("recovery request differs from the independently approved release"));
+        }
+        Ok(())
+    }
+
+    fn predecessor(&self, evidence: &Path, source: &Path, operator: Hash64, input: &Request) -> io::Result<ManifestV1> {
+        self.check_request(input)?;
+        let prior = read(&evidence.join(companion::OWNER))?;
+        let target = read(source)?;
+        prior.check_pins(self.old, self.old.digest)?;
+        target.check_pins(self.corrected, operator)?;
+        if self.old.params != self.corrected.params
             || input.record.starts_with(evidence)
             || input.manifest.starts_with(evidence)
             || input.generation.starts_with(evidence)
@@ -234,15 +245,12 @@ impl Approved<'_> {
     }
 
     fn match_originals(&self, guard: &Guard, input: &Request) -> io::Result<ManifestV1> {
+        self.check_request(input)?;
         if !guard.is_held()
             || self.old != guard.release
-            || input.network != guard.release.network.to_string()
-            || input.sha256 != self.record.sha256
-            || input.operator_digest != self.corrected.digest
             || input.record.starts_with(&guard.evidence)
             || input.manifest.starts_with(&guard.evidence)
             || input.generation.starts_with(&guard.evidence)
-            || self.generation_sha256 != input.generation_sha256
             || input.record == input.manifest
             || input.generation == input.manifest
             || input.record == input.generation
@@ -257,7 +265,7 @@ impl Approved<'_> {
         let target = read(&input.manifest)?;
         self.check_record(&input.record, guard.manifest, target)?;
         target.check_pins(self.corrected, input.operator_digest)?;
-        if target.transition(Some(&guard.manifest))? != Decision::Update || self.paid != input.paid {
+        if target.transition(Some(&guard.manifest))? != Decision::Update {
             return Err(invalid("recovery anchor or approved commitments differ"));
         }
         let mut names = BTreeSet::new();
@@ -415,6 +423,7 @@ struct ReviewInputs {
 impl Guard {
     fn approval(&self, input: &Request) -> io::Result<&'static Approved<'static>> {
         let record = lookup(APPROVED, self.release, &input.sha256, false)?;
+        record.check_request(input)?;
         if self.corrected.as_ref().is_some_and(|(release, _)| *release != record.corrected) {
             return Err(invalid("installed corrected issuer differs from approved recovery pair"));
         }
@@ -443,12 +452,13 @@ impl Guard {
     fn review_inputs(&self, input: &Request) -> io::Result<ReviewInputs> {
         self.reviewing(Progress::Approval);
         let approved = self.approval(input)?;
+        self.reviewing(Progress::PaymentBinding);
+        let paid = payments::independent(approved)?;
         self.reviewing(Progress::PhysicalInputs);
         let originals = sources::Sources::capture(self, input, approved)?;
         self.reviewing(Progress::Originals);
         let (target, export) = approved.check(self, input)?;
         self.reviewing(Progress::PaymentBinding);
-        let paid = payments::independent(approved)?;
         paid.preflight(self, target, export.block)?;
         Ok(ReviewInputs { approved, originals, target, export, paid })
     }
@@ -1753,6 +1763,16 @@ mod tests {
             generation: external.path().join("absent"),
             generation_sha256: "fixture".to_owned(),
         };
+        approved.check_request(&input).unwrap();
+        for other in [
+            Request { network: "wrong".into(), ..input.clone() },
+            Request { operator_digest: q.operator, ..input.clone() },
+            Request { sha256: "another".into(), ..input.clone() },
+            Request { generation_sha256: "other".into(), ..input.clone() },
+            Request { paid: Hash64::default(), ..input.clone() },
+        ] {
+            assert!(approved.check_request(&other).is_err());
+        }
         q.source = input.manifest.clone();
         let versions = [approved];
         assert!(lookup(&versions, q.release, &source_hash, false).is_ok());

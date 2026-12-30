@@ -23,6 +23,10 @@ pub(super) struct Facts {
 }
 
 impl Approved<'_> {
+    pub(super) fn require_decoder(&self) -> io::Result<Decoder> {
+        self.decoder.ok_or_else(|| super::super::unavailable("missing reviewed recovery record reader"))
+    }
+
     pub(super) fn check_record(&self, path: &Path, old: ManifestV1, target: ManifestV1) -> io::Result<()> {
         if old.digest()? != self.old.digest
             || target.digest()? != self.corrected.digest
@@ -37,7 +41,7 @@ impl Approved<'_> {
         {
             return Err(invalid("record scope differs from its protected and corrected origins"));
         }
-        let decode = self.decoder.ok_or_else(|| super::super::unavailable("missing reviewed recovery record reader"))?;
+        let decode = self.require_decoder()?;
         let max = usize::try_from(self.record.bytes).map_err(|_| invalid("unrepresentable recovery record"))?;
         let stat = fs::symlink_metadata(path)?;
         if !path.is_absolute() || !stat.is_file() || max == 0 || stat.len() != self.record.bytes {
