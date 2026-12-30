@@ -73,10 +73,13 @@ impl VirtualStateProcessor {
             if history.next_ordinal > TX_MAX.checks / 2 {
                 return Err(limit());
             }
-            let (_, work) = original(self, state, &a)?;
+            let (relay, work) = original(self, state, &a)?;
             let open = archived_inputs(self, state, a.origin, work, limit)?;
             let result = archived_inputs(self, state, r.origin, work, limit)?;
-            let mut usage = draw_usage(open, result).ok_or_else(limit)?;
+            let used = draw_usage(open, result).ok_or_else(limit)?;
+            // A is checked during both archive loads. Drawing the roster
+            // does not run the initial Case checker or reopen C's package.
+            let mut usage = poster_reads(Usage::default(), used, live_poster_relay(state, &a, relay)?, 2).ok_or_else(limit)?;
             case::controls(state, id, r.origin, history.next_ordinal, limit, |at| {
                 let input = archived_inputs(self, state, at, work, limit)?;
                 usage = add(Usage::default(), usage, input, 2).ok_or_else(limit)?;
@@ -94,7 +97,12 @@ mod tests {
     #[test]
     fn scheduled_draw_charges_both_result_journals_on_each_walk() {
         let ml = Scheme::MlDsa87.cost();
-        assert_eq!(draw_usage(ml, ml), Some(ml.times(14).unwrap()));
+        let base = draw_usage(ml, ml).unwrap();
+        assert_eq!(base, ml.times(14).unwrap());
+        let full = poster_reads(Usage::default(), base, true, 2).unwrap();
+        assert_eq!(full, ml.times(18).unwrap());
+        assert!(add(Usage::default(), full, ml, 2).is_none());
+        assert!(poster_reads(Usage::default(), draw_usage(ml, ml.times(2).unwrap()).unwrap(), true, 2).is_none());
         assert_eq!(draw_usage(ml, ml.times(2).unwrap()), Some(ml.times(18).unwrap()));
         assert!(draw_usage(ml, ml.times(3).unwrap()).is_none());
         // The second witness is SLH. Even two extra full-width reads

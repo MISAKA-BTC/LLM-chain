@@ -38,17 +38,17 @@ fn initial_usage(direct: Usage, relay: bool, open: Usage, result: Usage) -> Opti
 
 // BindResult is already included in the two journal reads above (or
 // in draw_usage for scheduled draws). Keep a single cross-check for both
-// paths. Each accepted Join carries its own Full inputs.
+// paths. Each retained Join or partial debit has its own Full inputs.
+// The selected archive checks the actual payer, outputs and R2 separately.
 pub(super) fn controls(
     state: &PalwChainStateV2,
     id: AssignmentId,
     result: AcceptedOrigin,
     next: u64,
     limit: impl Fn() -> RuleError,
-    mut visit: impl FnMut(AcceptedOrigin) -> Result<(), RuleError>,
+    visit: impl FnMut(AcceptedOrigin) -> Result<(), RuleError>,
 ) -> Result<(), RuleError> {
-    let mut bound = false;
-    for ordinal in 1..next {
+    let frames = (1..next).map(|ordinal| {
         let key = Key::AssignmentJournalFrame { assignment: id, ordinal };
         let Row::AssignmentJournalFrame(frame) =
             PositiveRowsV2::new(state).read(key).map_err(|_| unavailable())?.ok_or_else(unavailable)?.body
@@ -58,14 +58,28 @@ pub(super) fn controls(
         if frame.header.assignment != id || frame.header.ordinal != ordinal {
             return Err(unavailable());
         }
-        match frame.header.kind {
+        Ok((frame.header.kind, frame.header.origin))
+    });
+    visit_controls(frames, result, limit, visit)
+}
+
+fn visit_controls(
+    frames: impl Iterator<Item = Result<(Kind, AcceptedOrigin), RuleError>>,
+    result: AcceptedOrigin,
+    limit: impl Fn() -> RuleError,
+    mut visit: impl FnMut(AcceptedOrigin) -> Result<(), RuleError>,
+) -> Result<(), RuleError> {
+    let mut bound = false;
+    for entry in frames {
+        let (kind, origin) = entry?;
+        match kind {
             Kind::BindResult => {
-                if bound || frame.header.origin != result {
+                if bound || origin != result {
                     return Err(unavailable());
                 }
                 bound = true;
             }
-            Kind::JoinProver => visit(frame.header.origin)?,
+            Kind::JoinProver | Kind::Settlement => visit(origin)?,
             // Keep the same unassigned carriage boundary as
             // load_positive_assignment_carriage_v2.
             Kind::MetadataReceipt => return Err(unavailable()),
@@ -178,7 +192,10 @@ impl Quote<'_> {
         let (relay, work) = original(self.processor, self.state, &a)?;
         let open = self.archived_input_cost(a.origin, work)?;
         let result = self.archived_input_cost(r.origin, work)?;
-        self.extra = initial_usage(self.direct, relay, open, result).ok_or_else(|| self.refuse())?;
+        // initial_usage includes C's original package at checker
+        // construction. The archive independently validates A's package.
+        let used = initial_usage(self.direct, relay, open, result).ok_or_else(|| self.refuse())?;
+        self.extra = poster_reads(self.direct, used, live_poster_relay(self.state, &a, relay)?, 1).ok_or_else(|| self.refuse())?;
         let txid = self.tx.id();
         let state = self.state;
         controls(
@@ -236,6 +253,66 @@ impl Quote<'_> {
 mod tests {
     use super::*;
     use misaka_palw_positive_contract::identity::Digest;
+
+    #[test]
+    fn retained_debit_controls_use_their_actual_full_inputs_on_either_side_of_result() {
+        let at = |n: u8| AcceptedOrigin {
+            accepting_block: NativeHash64([1; 64]),
+            carrier_block: NativeHash64([2; 64]),
+            carrier_transaction: NativeHash64([n; 64]),
+            accepted_tx_ordinal: u32::from(n),
+            event_ordinal: 0,
+            accepted_daa: 8,
+            accepted_blue_score: 7,
+        };
+        let ml = Scheme::MlDsa87.cost();
+        let frames = [(Kind::JoinProver, at(1)), (Kind::Settlement, at(2)), (Kind::BindResult, at(3)), (Kind::Settlement, at(4))];
+        let mut seen = Vec::new();
+        let mut usage = initial_usage(ml, false, ml, ml).unwrap();
+        visit_controls(frames.into_iter().map(Ok), at(3), unavailable, |origin| {
+            seen.push(origin);
+            let inputs = if origin == at(2) { ml.times(2).unwrap() } else { ml };
+            usage = add(ml, usage, inputs, 1).ok_or_else(unavailable)?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, [at(1), at(2), at(4)]);
+        assert_eq!(usage.add_checked(ml).unwrap(), ml.times(18).unwrap());
+        assert!(
+            visit_controls(frames.into_iter().map(Ok), at(3), unavailable, |_| {
+                add(ml, usage, ml, 1).map(drop).ok_or_else(unavailable)
+            })
+            .is_err()
+        );
+        // A retained debit is not an alternative Result binding.
+        for wrong in [Kind::Settlement, Kind::MetadataReceipt, Kind::Cancel, Kind::Expire, Kind::Open] {
+            let mut invalid = frames;
+            invalid[2].0 = wrong;
+            assert!(visit_controls(invalid.into_iter().map(Ok), at(3), unavailable, |_| Ok(())).is_err());
+        }
+        for extra in [Ok((Kind::BindResult, at(3))), Ok((Kind::MetadataReceipt, at(5))), Err(unavailable())] {
+            assert!(visit_controls(frames.into_iter().map(Ok).chain([extra]), at(3), unavailable, |_| Ok(())).is_err());
+        }
+        assert!(visit_controls(frames.into_iter().map(Ok), at(4), unavailable, |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn initial_case_prices_poster_and_source_packages_separately_at_the_selected_cursor() {
+        let ml = Scheme::MlDsa87.cost();
+        // One expiry input, one Open and two reads of Result, the two
+        // original C signatures and the current A package reach the cap.
+        let source = initial_usage(ml, true, ml, ml).unwrap();
+        assert_eq!(source, ml.times(15).unwrap());
+        let both = poster_reads(ml, source, true, 1).unwrap();
+        assert_eq!(ml.add_checked(both).unwrap(), ml.times(18).unwrap());
+        assert_eq!(poster_reads(ml, source, false, 1), Some(source));
+        assert!(poster_reads(ml.times(2).unwrap(), source, true, 1).is_none());
+        let mut block = AuthBlock::default();
+        for price in [ml, both] {
+            block.reserve(price, Declaration::default()).unwrap().finish().unwrap();
+        }
+        assert_eq!(block.used(), ml.times(18).unwrap());
+    }
 
     #[test]
     fn first_case_quote_uses_fixed_subject_and_requester_before_the_signature() {
@@ -322,8 +399,10 @@ mod tests {
         assert!(initial_usage(direct, false, ml, ml.times(2).unwrap()).is_none());
         assert!(initial_usage(direct, true, ml, ml).is_none());
         // A drawn requester pays no additional prover role check.
+        // This fits with C only; a live A pair would exceed the cap.
         let drawn = ml.times(3).unwrap();
         let extra = initial_usage(drawn, true, ml, ml).unwrap();
+        assert!(poster_reads(drawn, extra, true, 1).is_none());
         assert_eq!(drawn.add_checked(extra).unwrap(), ml.times(18).unwrap());
         assert!(add(drawn, extra, ml, 1).is_none());
         let dual = kaspa_consensus_core::pq_accounts::auth_limits::dual();

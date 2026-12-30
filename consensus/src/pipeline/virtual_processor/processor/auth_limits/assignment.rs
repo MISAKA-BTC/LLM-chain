@@ -122,6 +122,29 @@ fn original(processor: &VirtualStateProcessor, state: &PalwChainStateV2, a: &Ass
         .ok_or_else(unavailable)
 }
 
+// load_assignment_control_history_v2 reopens the last A creator after
+// loading the controls. Its current R or R2 has a purpose signature and a
+// relay signature, even when C has a separate pair or A paid long ago.
+// A drained account has no package to verify. Use the original Open profile.
+fn live_poster_relay(state: &PalwChainStateV2, a: &AssignmentRow, relay: bool) -> Result<bool, RuleError> {
+    if !relay {
+        return Ok(false);
+    }
+    let Row::AssignmentFunding(f) =
+        PositiveRowsV2::new(state).read(Key::AssignmentFunding(a.id())).map_err(|_| unavailable())?.ok_or_else(unavailable)?.body
+    else {
+        return Err(unavailable());
+    };
+    if f.authorization != a.bundle.funding || f.funding_origin != a.origin {
+        return Err(unavailable());
+    }
+    Ok(f.current_outpoint.is_some())
+}
+
+fn poster_reads(direct: Usage, used: Usage, live: bool, walks: u64) -> Option<Usage> {
+    add(direct, used, Scheme::MlDsa87.cost(), if live { walks.checked_mul(2)? } else { 0 })
+}
+
 impl Quote<'_> {
     fn refuse(&self) -> RuleError {
         RuleError::TxInIsolationValidationFailed(self.tx.id(), TxRuleError::AuthorizationResourceLimit)
@@ -281,6 +304,9 @@ impl Quote<'_> {
             let Row::AssignmentFunding(f) = self.row(Key::AssignmentFunding(id)).map_err(|_| unavailable())? else {
                 return Err(unavailable());
             };
+            // Both walks verify the current reservation before the
+            // successor below can be read or bound.
+            self.extra = poster_reads(self.direct, self.extra, f.current_outpoint.is_some(), 2).ok_or_else(|| self.refuse())?;
             let funding = self.output(1);
             let purpose = Purpose::PosterA;
             // Unused refunds return worker and surplus. Only retained
@@ -498,8 +524,11 @@ mod tests {
         let ml = Scheme::MlDsa87.cost();
         // No Cancel, no J, one input per historical transaction.
         let cooperative = add(ml, Usage::default(), ml, 2 * (3 + 1 + 1)).unwrap();
-        let with_r = add(ml, cooperative, ml, 2 * (2 + 1)).unwrap();
-        assert!(add(ml, with_r, ml, 2).is_none()); // binding of that same successor
+        let original = poster_reads(ml, cooperative, true, 2).unwrap();
+        assert_eq!(original, ml.times(14).unwrap());
+        assert!(add(ml, original, ml, 2 * (2 + 1)).is_none()); // two successor reads
+        assert_eq!(poster_reads(ml, cooperative, false, 2), Some(cooperative));
+        assert!(poster_reads(ml, cooperative, true, u64::MAX).is_none());
         assert!(add(ml, cooperative, ml, 2 * 2).is_some()); // cooperative Cancel
     }
 
