@@ -100,6 +100,9 @@ fn check_finder_income(material: bool) {
         trace.rewind(tip, &at(25, 17), &[], None, settings)?;
         trace.finish()?.ok_or_else(invalid)
     };
+    // A fence on the award block itself is too late for this conviction.
+    let delayed = params.clone().with_reporter_income_from(Some(18));
+    assert!(finish(setup(), &queued, &open, &delayed).is_err());
     // The next block can arrive after the original queue deadline.
     // Reopen the real sparse-clock writes, including both release keys.
     let mut sparse = queued.bond_budget.clone().unwrap();

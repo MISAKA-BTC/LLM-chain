@@ -10,6 +10,7 @@ use crate::{
 };
 
 mod material;
+mod one_shot;
 mod window;
 
 struct Held<T>(T, Option<NativeDemandLeaseV1>);
@@ -38,6 +39,7 @@ pub(in super::super) struct Trace {
     // Hold only the selected receipt until its first transition is seen.
     rulings: BTreeMap<Hash64, Held<Option<(Observed, Qf1RefutationReceipt)>>>,
     awards: BTreeMap<Hash64, Held<Award>>,
+    singles: BTreeMap<Hash64, Held<one_shot::Right>>,
     decisions: BTreeMap<Hash64, Held<(u64, usize)>>,
     payees: BTreeMap<Hash64, Held<()>>,
     bonds: BTreeMap<Bond, Held<()>>,
@@ -57,6 +59,11 @@ impl Trace {
         if !self.payees.contains_key(&payee) {
             add(&mut self.payees, payee, ())?;
         }
+        self.expect_issue(decision)?;
+        add(&mut self.awards, key, Award { claim, payee, next: Some(debt), decision })
+    }
+
+    fn expect_issue(&mut self, decision: Observed) -> io::Result<()> {
         if let Some(Held((daa, left), _)) = self.decisions.get_mut(&decision.block) {
             if *daa != decision.daa {
                 return Err(invalid());
@@ -65,7 +72,13 @@ impl Trace {
         } else {
             add(&mut self.decisions, decision.block, (decision.daa, 1))?;
         }
-        add(&mut self.awards, key, Award { claim, payee, next: Some(debt), decision })
+        Ok(())
+    }
+
+    fn issued(&mut self, decision: Observed) -> io::Result<()> {
+        let Held((_, left), _) = self.decisions.get_mut(&decision.block).ok_or_else(invalid)?;
+        *left = left.checked_sub(1).ok_or_else(invalid)?;
+        Ok(())
     }
 
     pub(in super::super) fn include(&mut self, state: &State, claim: Hash64, decision: Observed, display: bool) -> io::Result<bool> {
@@ -76,11 +89,14 @@ impl Trace {
             return Err(invalid());
         }
         add(&mut self.rulings, claim, Some(ruling))?;
-        let observed = basis::basis(state, claim, |key, payee, debt| {
+        let observed = basis::basis(state, claim, |item, funded| {
+            let Some((key, debt)) = funded else {
+                return self.register_single(state, item, decision);
+            };
             if debt.accepted_daa < decision.daa {
                 return Err(invalid());
             }
-            self.register(claim, key, payee, debt, decision)?;
+            self.register(claim, key, item.beneficiary.ok_or_else(invalid)?, debt, decision)?;
             Ok(())
         })?;
         // Extend the undo walk even when there is no funded award.
@@ -126,6 +142,7 @@ impl Trace {
         if self.rulings.values().any(|r| r.0.is_some())
             || !self.decisions.is_empty()
             || self.awards.values().any(|a| a.0.next.is_some())
+            || self.singles.values().any(|right| !right.0.complete())
             || self.observed.is_some_and(|v| v.paid.checked_add(v.queued) != Some(v.redeemed))
         {
             return Err(invalid());
@@ -141,8 +158,11 @@ impl Trace {
         payout: Option<(Hash64, Option<u32>)>,
         params: &Params,
     ) -> io::Result<()> {
+        if !self.singles.is_empty() {
+            self.rewind_singles(point, entries, payout, params)?;
+        }
         if self.awards.is_empty() {
-            return Ok(());
+            return self.close_decision(point);
         }
         let now = point.daa_score;
         let window = params.bond_budget().ok_or_else(invalid)?.policy.window_daa;
@@ -161,7 +181,9 @@ impl Trace {
             let rooted = params.material_income_active_at(next.accepted_daa);
             let run = &entries[i + 1..stop];
             let Some(old) = old else {
-                if next.consumed != Vector::ZERO || now != next.accepted_daa {
+                // A later winner reveal cannot convert an existing
+                // one-shot right to a permanent tranche debt.
+                if next.consumed != Vector::ZERO || now != next.accepted_daa || !params.reporter_income_active_at(a.decision.daa) {
                     return Err(invalid());
                 }
                 if rooted {
@@ -169,8 +191,8 @@ impl Trace {
                     let debt = *tip.bond_budget().and_then(|book| book.claims.get(&key)).ok_or_else(invalid)?;
                     material::current(tip, a.claim, key, debt)?;
                 }
-                let Held((_, left), _) = self.decisions.get_mut(&a.decision.block).ok_or_else(invalid)?;
-                *left = left.checked_sub(1).ok_or_else(invalid)?;
+                let decision = a.decision;
+                self.issued(decision)?;
                 stop = i;
                 continue;
             };
@@ -300,8 +322,12 @@ impl Trace {
                 }
             }
         }
+        self.close_decision(point)
+    }
+
+    fn close_decision(&mut self, point: &Point) -> io::Result<()> {
         if let Some(Held((daa, left), _)) = self.decisions.remove(&point.block)
-            && (daa != now || left != 0)
+            && (daa != point.daa_score || left != 0)
         {
             return Err(invalid());
         }
