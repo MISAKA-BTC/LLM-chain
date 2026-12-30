@@ -168,12 +168,19 @@ impl Guard {
     // Only the factory's verified owner can save a loss detected before
     // the publication gate. A preliminary inventory scan stays read-only.
     pub(super) fn seal_publication(&self) -> io::Result<()> {
-        let result = self.seal(false);
-        if result.is_err()
-            && !self.is_held()
-            && (self.check_known_issuer().is_err()
-                || (self.live_marker.get().is_some() && !self.same_marker(&self.evidence.join(HEALTHY)).unwrap_or(false)))
-        {
+        if self.published.load(super::Ordering::Acquire) {
+            return self.recheck_live_custody();
+        }
+        // The predecessor can be intact while the committed successor
+        // or an archived payment original is missing. Preserve that first
+        // failed observation, even if the file subsequently reappears.
+        let result = self.confirm_prepared_custody().and_then(|()| {
+            if !self.companion_present()? {
+                return Err(unavailable("issuer lease changed before publication"));
+            }
+            Ok(())
+        });
+        if result.is_err() && !self.is_held() {
             self.note_custody_loss();
             self.save_detected_loss()?;
         }
@@ -313,9 +320,15 @@ impl Guard {
             }
             super::mounted::same(&marker, &marker_path)
         };
+        // Recheck the physical successor before replacing its incumbent.
+        // Even a busy marker cannot conceal a changed prepared original.
         if gate.is_none()
-            && let Err(error) = self.check_known_issuer()
+            && let Err(error) = self.confirm_prepared_custody()
         {
+            if self.is_held() {
+                // A normal stop has already revoked the issuer.
+                return Err(error);
+            }
             return self.publication_loss(gate, lock.is_ok().then_some(&marker), error);
         }
         if let Err(busy) = lock {

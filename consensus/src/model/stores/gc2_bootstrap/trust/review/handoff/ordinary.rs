@@ -404,6 +404,60 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_committed_successor_stays_stopped_after_restoration_on_either_side_of_the_seal() {
+        for phase in ["seal", "publish", "busy"] {
+            for copied in [false, true] {
+                let dir = kaspa_database::utils::get_kaspa_tempdir();
+                let active = dir.path().join("active");
+                let (head, mut props) = first(&active);
+                let next_owner = next(&active, head);
+                assert!(next_owner.healthy(true).unwrap());
+                next_owner.stage_local_issuer(&mut props, Decision::Update).unwrap();
+                let expected = next_owner.manifest;
+                let raw = borsh::to_vec(&expected).unwrap();
+                props.insert(trust::key(expected.generation), raw.clone());
+                props.insert(HEAD.to_vec(), raw.clone());
+                drop(next_owner);
+
+                let reopened = next(&active, head);
+                assert!(reopened.healthy(true).unwrap());
+                reopened.confirm_retiring_issuer(&props).unwrap();
+                if phase != "seal" {
+                    reopened.seal_publication().unwrap();
+                }
+                let reader = (phase == "busy").then(|| {
+                    let file = File::open(active.join(HEALTHY)).unwrap();
+                    file.try_lock_shared().unwrap();
+                    file
+                });
+                let staged = active.join(STAGING);
+                let saved = dir.path().join("saved");
+                fs::rename(&staged, &saved).unwrap();
+                if copied {
+                    fs::copy(&saved, &staged).unwrap();
+                }
+                let result = if phase == "seal" {
+                    reopened.seal_publication()
+                } else {
+                    reopened.publish_writer(|| panic!("missing prepared issuer reached selected history"))
+                };
+                assert!(result.is_err() && reopened.is_held());
+                assert_eq!(read(&active.join(companion::OWNER)).unwrap(), head);
+                assert_eq!(staged.exists(), copied);
+                assert!(active.join("stopped-v1").is_file());
+                assert_eq!(fs::read(active.join("lost-custody-v1")).unwrap(), raw);
+                drop(reader);
+                fs::rename(saved, staged).unwrap();
+                assert!(reopened.permit().is_err());
+                drop(reopened);
+                let restarted = next(&active, head);
+                assert!(!restarted.healthy(true).unwrap());
+                assert!(restarted.permit().is_err());
+            }
+        }
+    }
+
+    #[test]
     fn only_the_recorded_pending_issuer_can_finish_an_ordinary_cold_restart() {
         let dir = kaspa_database::utils::get_kaspa_tempdir();
         let active = dir.path().join("active");

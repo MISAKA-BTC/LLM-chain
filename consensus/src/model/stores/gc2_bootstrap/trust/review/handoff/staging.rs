@@ -58,6 +58,12 @@ impl Guard {
         if self.published.load(std::sync::atomic::Ordering::Acquire) {
             return self.recheck_live_custody();
         }
+        self.confirm_prepared_custody()
+    }
+
+    // Also called under the publication gate before the issuer rename.
+    // Inspect only files here: a live lease check would reacquire the gate.
+    pub(in crate::model::stores::gc2_bootstrap::trust) fn confirm_prepared_custody(&self) -> io::Result<()> {
         // First adoption has already sealed the marker. During an update
         // the existing marker and incumbent must remain the originals.
         if self.is_held() || !self.inspect_marker_files(false, true)? {
