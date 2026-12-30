@@ -2,7 +2,7 @@
 
 ## 2026-12-30　専用搬送の通常処理と固定配分の検査
 
-[搬送候補の生成から選択受理まで、固定配分の不足と停止条件](docs/maintenance/t12-devnet-succession-progress.md#w11-26)。型検査の対象と再開地点はツリー外の `../evidence/t12-devnet-succession/check26/settings.json` に保存する。
+[搬送候補の生成から選択受理まで、固定配分の不足と停止条件](docs/maintenance/t12-devnet-succession-progress.md#w11-26)。[固定版のビルド、1秒・2秒の比較、最初の容量不足と再開条件](docs/maintenance/t12-devnet-succession-progress.md#w11-27)。実行物6本のSHA256と対象回帰の集計はツリー外の `../evidence/t12-devnet-succession/verified27.json` に保存した。隔離会期は未開始。
 
 ## 2026-12-30　新規GenesisのTB1専用搬送
 
