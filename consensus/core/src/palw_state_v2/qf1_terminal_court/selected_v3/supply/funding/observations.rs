@@ -234,7 +234,7 @@ pub(super) fn check(
     account: &Account,
     payer: Hash64,
     point: Option<Observed>,
-) -> io::Result<()> {
+) -> io::Result<Option<u64>> {
     if point.is_none() {
         let prefix = public_key(SUPPLIER_DEFAULT, claim);
         if route.aux.range((TABLE, prefix.clone())..).next().is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)) {
@@ -255,6 +255,7 @@ pub(super) fn check(
         }
     }
     let mut changes = None;
+    let mut last_funded = None;
     for (&actor, duty) in &account.receipts.duties {
         let Some((block, daa, pair)) = read_turn(route, claim, actor, duty.requested, duty.deadline_exclusive_daa, duty.reply, grant)?
         else {
@@ -262,6 +263,7 @@ pub(super) fn check(
         };
         if let Some((pair, _)) = pair {
             check_history(account, payer, grant, pair, daa, &mut changes)?;
+            last_funded = Some(daa.max(last_funded.unwrap_or(daa)));
         }
         if let Some(at) = point {
             if at.daa < daa || block == at.block && daa != at.daa {
@@ -274,7 +276,32 @@ pub(super) fn check(
             }
         }
     }
-    Ok(())
+    Ok(last_funded)
+}
+
+impl court::MaterialAccount {
+    /// The signed allowance never increases. Only the last funded turn
+    /// needs a prefix sum. A voluntary response from another input still
+    /// spends the signer's allowance, including its separately paid leg.
+    pub fn check_funded_response_allowance_v3(
+        &self,
+        grant: SupplierFunding,
+        daa: u64,
+        mut tied_before: impl FnMut(Hash64) -> io::Result<bool>,
+    ) -> io::Result<()> {
+        let funding = self.responses.ok_or_else(invalid)?;
+        let fee = grant.total_fee().ok_or_else(invalid)?;
+        if funding.remaining >= fee {
+            return Ok(());
+        }
+        let mut available = funding.maximum.checked_sub(fee).ok_or_else(invalid)?;
+        for charge in self.charges.values().filter(|c| c.response && c.payer == funding.payer) {
+            if charge.daa < daa || charge.daa == daa && tied_before(charge.block)? {
+                available = available.checked_sub(charge.amount).ok_or_else(invalid)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]

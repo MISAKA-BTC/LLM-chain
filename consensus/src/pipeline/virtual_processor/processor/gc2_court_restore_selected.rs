@@ -204,6 +204,14 @@ fn check_empty_turn(request: u64, empty: u64, reply: Option<u64>, free: bool) ->
     Ok(())
 }
 
+fn paid_before_empty_turn(turn: (u64, Hash64), block: Hash64, score: impl FnOnce() -> io::Result<u64>) -> io::Result<bool> {
+    let paid = score()?;
+    if paid == turn.0 || block == turn.1 {
+        return Err(invalid("Court response charge conflicts with an empty supplier turn"));
+    }
+    Ok(paid < turn.0)
+}
+
 fn check_material_totals(
     account: &MaterialAccount,
     remaining: Option<[u64; 2]>,
@@ -483,6 +491,7 @@ impl<'a> History<'a> {
         check_material_order(row.original, origin, row.locked, account, |at| self.position(at, row.original.daa, through))?;
         // The native writer records a turn only for a selected coinbase-only
         // block with empty extra data. Never infer a charge from that block.
+        let mut last_funded = None;
         for (&actor, duty) in &account.duties {
             let Some((block, daa)) = state.qf1_material_empty_block(row.claim, actor) else { continue };
             let body = self.vp.restored_body_v1(block)?;
@@ -494,6 +503,22 @@ impl<'a> History<'a> {
                 && kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&body.transactions[0].payload)
                     .is_some_and(|extra| extra.is_empty());
             check_empty_turn(score(duty.requested)?, blue, duty.reply.map(score).transpose()?, free)?;
+            if let Some((observed, _, _)) = state.qf1_material_turn_funding(row.claim, actor) {
+                if observed != block {
+                    return Err(invalid("Court funded turn refers to another observation"));
+                }
+                if last_funded.is_none_or(|(prior, _, _)| blue > prior) {
+                    last_funded = Some((blue, block, daa));
+                }
+            }
+        }
+        if let Some((blue, block, daa)) = last_funded {
+            let grant = state.qf1_supplier_funding(row.claim).ok_or_else(|| invalid("Court funded turn lost its fee grant"))?;
+            account.check_funded_response_allowance_v3(grant, daa, |paid| {
+                paid_before_empty_turn((blue, block), paid, || {
+                    self.vp.headers_store.get_blue_score(paid).map_err(reader_store_io_error)
+                })
+            })?;
         }
         if let Some((decision, _)) = row.adverse {
             // The lot and consumed offence precede the reporter sweep.
@@ -956,6 +981,18 @@ mod tests {
         assert!(check(due, 2, 1, 1).is_err());
         assert!(check(due, 3, 2, 1).is_err());
         assert!(check(due, 3, 1, 0).is_err());
+    }
+
+    #[test]
+    fn same_daa_response_fees_follow_selected_order_around_the_funded_empty_turn() {
+        let h = Hash64::from_u64_word;
+        let cut = (70, h(4));
+        assert!(paid_before_empty_turn(cut, h(8), || Ok(69)).unwrap());
+        assert!(!paid_before_empty_turn(cut, h(2), || Ok(71)).unwrap());
+        assert!(paid_before_empty_turn(cut, h(3), || Ok(70)).is_err());
+        assert!(paid_before_empty_turn(cut, h(4), || Ok(68)).is_err());
+        let missing = paid_before_empty_turn(cut, h(8), || Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]

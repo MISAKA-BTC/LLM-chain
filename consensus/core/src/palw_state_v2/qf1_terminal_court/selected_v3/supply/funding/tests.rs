@@ -108,6 +108,39 @@ fn response_pair_replays_by_input_even_at_equal_clocks_and_third_parties_do_not_
 }
 
 #[test]
+fn funded_turn_reopens_the_signed_allowance_before_a_tied_voluntary_reference_fee() {
+    let (_, _, terms, grant) = frozen();
+    let mut account = Account::default();
+    // The supplier paid the two earlier replies from different inputs.
+    // A request by that payer and a third-party response spend no allowance.
+    for (block, paid, response) in
+        [(30, reply(7, 11, 2), true), (31, reply(40, 50, 2), true), (32, reply(60, 70, 2), false), (33, reply(80, 90, 8), true)]
+    {
+        account.record_fees(Observed { daa: 99, ..at(block) }, paid, response).unwrap();
+    }
+    // The reference alone uses the supplier's allowance. Its paired
+    // response has another payer and is not a rotation of the grant.
+    let mut mixed = reply(100, 110, 8);
+    mixed.1.as_mut().unwrap().2 = h(2);
+    account.record_fees(at(34), mixed, true).unwrap();
+    let info = account.derive(h(2), terms, grant, false).unwrap();
+    assert_eq!((info.current, info.supplier_paid, info.remaining), (inputs(11), 26, 7));
+    account.receipts.responses = Some(info);
+    let check = |before| {
+        let mut tied = Some(before);
+        account.receipts.check_funded_response_allowance_v3(grant, 100, |block| {
+            assert_eq!(block, h(34));
+            tied.take().unwrap()
+        })
+    };
+    check(Ok(false)).unwrap(); // 11 left at the observation, 7 at release
+    assert!(check(Ok(true)).is_err());
+    assert_eq!(check(Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert!(account.receipts.check_funded_response_allowance_v3(grant, 101, |_| panic!("no tie")).is_err());
+    check(Ok(false)).unwrap();
+}
+
+#[test]
 fn voluntary_excess_never_mints_change_and_a_cyclic_or_reverse_chain_is_rejected() {
     let (_, _, terms, grant) = frozen();
     let mut replies = Account::default();
@@ -291,13 +324,13 @@ fn funded_empty_turn_requires_change_descended_from_the_frozen_pair_even_after_r
     let check = |r: &Route, point| observations::check(r, claim, grant, &account, h(2), point);
     let tip = Some(Observed { daa: 120, ..at(95) });
     for point in [None, tip] {
-        check(&r, point).unwrap();
+        assert_eq!(check(&r, point).unwrap(), Some(105));
         for bad in [inputs(50), [inputs(11)[0], inputs(13)[1]], [inputs(13)[1], inputs(13)[0]]] {
             let mut other = r.clone();
             other.aux.insert(input_key(h(72)), borsh::to_vec(&(h(81), bad)).unwrap());
             assert!(check(&other, point).is_err());
         }
-        check(&r, point).unwrap();
+        assert_eq!(check(&r, point).unwrap(), Some(105));
     }
 }
 
@@ -440,9 +473,9 @@ fn supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_
     let check = |r: &Route, at| observations::check(r, claim, grant, &account, h(2), Some(at));
     // An unused assignment or a genuinely unfunded empty observation
     // cannot create a supplier debit or a missing two-input obligation.
-    check(&r, now).unwrap();
+    assert_eq!(check(&r, now).unwrap(), None);
     r.aux.remove(&(TABLE, marker.clone()));
-    check(&r, now).unwrap();
+    assert_eq!(check(&r, now).unwrap(), None);
     r.aux.insert((TABLE, marker.clone()), borsh::to_vec(&(100u64, 106u64)).unwrap());
     assert!(check(&r, now).is_err());
     r.aux.insert((TABLE, marker.clone()), borsh::to_vec(&(100u64, 105u64)).unwrap());
@@ -452,7 +485,7 @@ fn supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_
         edge.entries.push(Entry::KernelRouteRow { table: TABLE, key, old: None, new: Some(bytes) });
     };
     append(&mut r, &mut edge, MATERIAL_EMPTY_BLOCK, borsh::to_vec(&(now.block, now.daa)).unwrap());
-    check(&r, now).unwrap();
+    assert_eq!(check(&r, now).unwrap(), None);
     assert!(funded_turns(&r).unwrap().is_empty());
     assert!(check_edge(&r, &edge).is_err());
     edge.entries.push(due.clone());
@@ -482,7 +515,7 @@ fn supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_
     r.aux.insert(change.clone(), borsh::to_vec(&inputs(50)).unwrap());
     assert!(check_edge(&r, &edge).is_err());
     assert!(check(&r, now).is_err());
-    check(&r, at(80)).unwrap(); // A later handoff is not the observation edge.
+    assert_eq!(check(&r, at(80)).unwrap(), Some(100)); // A later handoff is not the observation edge.
     r.aux.remove(&change);
     r.aux.insert((TABLE, allowance.clone()), borsh::to_vec(&10u64).unwrap());
     assert!(check_edge(&r, &edge).is_err());
@@ -491,14 +524,14 @@ fn supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_
     assert!(check(&r, now).is_err());
     r.aux.insert((TABLE, marker), borsh::to_vec(&(100u64, 105u64)).unwrap());
     check_edge(&r, &edge).unwrap();
-    observations::check(&r, claim, grant, &account, h(2), None).unwrap();
+    assert_eq!(observations::check(&r, claim, grant, &account, h(2), None).unwrap(), Some(100));
     assert!(observations::check(&r, claim, grant, &Account::default(), h(2), None).is_err());
     let funded = (TABLE, scoped(MATERIAL_FUNDED_INPUTS));
     r.aux.insert(funded, borsh::to_vec(&(now.block, inputs(52))).unwrap());
     assert!(check(&r, at(80)).is_err());
     account.record_fees(Observed { daa: 99, ..at(75) }, reply(7, 52, 2), true).unwrap();
     let check = |r: &Route, at| observations::check(r, claim, grant, &account, h(2), Some(at));
-    check(&r, at(80)).unwrap();
+    assert_eq!(check(&r, at(80)).unwrap(), Some(100));
     assert!(observations::check(&r, claim, grant, &account, h(99), None).is_err());
     for invalid in [(h(80), 8u64, 5u64), (now.block, 7, 5), (now.block, 8, 4)] {
         r.aux.insert((TABLE, scoped(MATERIAL_FUNDED_BLOCK)), borsh::to_vec(&invalid).unwrap());

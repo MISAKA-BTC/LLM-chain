@@ -285,7 +285,7 @@ impl Account {
         if !held && self.receipts.pending() {
             return Err(invalid());
         }
-        observations::check(route, row.claim, grant, self, payer, now)?;
+        let last_funded = observations::check(route, row.claim, grant, self, payer, now)?;
         let info = self.derive(payer, terms, grant, held)?;
         let assigned = info.original.into_iter().chain(info.current).map(|p| (p, InputUse::Assigned(row.reservation)));
         let paid = self.inputs.keys().map(|k| (k.0, InputUse::Paid));
@@ -297,6 +297,12 @@ impl Account {
         }
         current(route, row.claim, info)?;
         self.receipts.responses = Some(info);
+        if let Some(daa) = last_funded {
+            // Only strictly earlier DAA scores prove order in an unordered
+            // account. check_pair checks the exact edge, and retained
+            // payment replay resolves ties using the selected headers.
+            self.receipts.check_funded_response_allowance_v3(grant, daa, |_| Ok(false))?;
+        }
         self.receipts.paid()?;
         Ok(())
     }
