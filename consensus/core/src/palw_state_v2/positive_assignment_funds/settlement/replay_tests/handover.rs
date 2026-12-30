@@ -453,7 +453,7 @@ fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
     // R after Open at the same DAA. F follows in another accepting block.
     let registration = AcceptedOrigin { accepted_tx_ordinal: 2, carrier_transaction: NativeHash64([20; 64]), ..a.origin };
     head.origin = at(30, 0, 11);
-    for e in handover(&a, &prior, head, 31) {
+    for e in signed_handover(&a, &prior, head, 31, |join| join.retention_until_daa = 480) {
         let PalwDeltaEntryV2::KernelRouteRow { table, key, new: Some(after), .. } = e else { panic!() };
         rows.insert((table, key), after);
     }
@@ -564,6 +564,9 @@ fn personal_relay_restore_links_the_signed_join_and_exact_partial_successor() {
         open.check_join_predecessor_v2(&a, r, &f, t, r2, 10, &auth, prev)
     };
     check(&role, &next, &custody).unwrap();
+    let mut short = a.clone();
+    short.source_consent.budget.retention_until = 479;
+    assert!(check_bound_join_relay_v2(&short, &f, &auth, &custody, Some(500)).is_err());
     assert!(check(&prior, &next, &custody).is_err());
     for amount in [9, 20, 21] {
         assert!(check(&role, &FundingRelayTermsV2 { expected_amount: amount, ..next }, &custody).is_err());

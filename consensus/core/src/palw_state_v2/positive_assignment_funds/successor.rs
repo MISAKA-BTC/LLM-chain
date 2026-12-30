@@ -576,6 +576,7 @@ pub(crate) fn check_bound_join_relay_v2(
         || binding.original_funding != f.original_outpoint
         || binding.original_contract != f.consent.id()
         || !super::settlement::reservation_at(f.reservation, binding.predecessor.map(|_| binding.origin), custody)
+        || f.consent.retention_until_daa > a.source_consent.budget.retention_until
         || refund_before.is_some_and(|end| end > signed.reserve_until_daa)
         || !relay_covers_refund_v2(custody.retention_until_daa, margin, a.source_consent.budget.retention_until, refund_before)
         || custody.retention_until_daa.checked_sub(margin).is_none_or(|end| end < f.consent.retention_until_daa)
