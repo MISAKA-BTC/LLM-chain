@@ -482,12 +482,16 @@ fn initial_case_relay_binds_the_exact_result_consent_and_case_coin() {
     closed.status = AssignmentStatusV2::Cancelled;
     assert_eq!(check_case_relay_registration_assignment_v2(&terms, &closed, registration), Err(ContractError::Range));
     assert_eq!(check_case_relay_registration_assignment_v2(&terms, &assignment, assignment.origin), Err(ContractError::Range));
+    let sibling = AcceptedOrigin { accepted_blue_score: assignment.origin.accepted_blue_score, ..registration };
+    assert_eq!(check_case_relay_registration_assignment_v2(&terms, &assignment, sibling), Err(ContractError::Range));
     let late_bound = FundingRelayTermsV2 { funding_admission_before_daa: 201, ..terms };
     assert_eq!(check_case_relay_registration_assignment_v2(&late_bound, &assignment, registration), Err(ContractError::Range));
     let check = |terms, result, consent, funding, amount, now| {
         check_initial_case_relay_target_v2(terms, bundle, result, consent, funding, amount, now)
     };
     assert_eq!(check(&terms, result.id(), &consent, funding, 90, 120), Ok(()));
+    // A timely F cannot cure an R that claimed a longer admission window.
+    assert_eq!(check(&late_bound, result.id(), &consent, funding, 90, 120), Err(ContractError::Range));
     let wrong_result = ResultId(Digest([95; 64]));
     let mut wrong_scope = consent.clone();
     wrong_scope.scope = FundingScopeId(Digest([96; 64]));

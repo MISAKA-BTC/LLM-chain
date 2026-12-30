@@ -3,7 +3,7 @@
 //! A block boundary alone cannot recover this particular predecessor.
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
-    case_cursor_value_v2, check_case_relay_continuation_account_v2, check_initial_case_relay_target_v2, check_rotation_carriers_v2,
+    case_cursor_value_v2, check_bound_initial_case_relay_v2, check_case_relay_continuation_account_v2, check_rotation_carriers_v2,
 };
 use crate::palw_state_v2::positive_assignment_funds::settlement::{case_progress, retained_reservation};
 
@@ -21,6 +21,7 @@ pub(in crate::palw_state_v2::positive_assignment_case::source) fn bound(
     case: &CaseRow,
     funds: &FundingRow,
     before: Option<&FundingRow>,
+    refund_before: Option<u64>,
 ) -> Result<bool, PalwStateV2Error> {
     let funding = funds.current_outpoint.ok_or_else(mismatch)?;
     let purpose = RelayFundingPurposeV2::CaseC;
@@ -53,22 +54,19 @@ pub(in crate::palw_state_v2::positive_assignment_case::source) fn bound(
         || binding.origin != funds.last_settlement.map_or(funds.funding_origin, |m| m.origin)
         || !retained_reservation(case.reservation, funds.last_settlement, &c)
         || !prior_case_relay(auth.origin, binding.origin)
+        || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
+            c.retention_until_daa,
+            auth.policy.rollback_margin_daa,
+            a.source_consent.budget.retention_until,
+            refund_before,
+        )
     {
         return Err(mismatch());
     }
     if let Some(old) = before {
         check_case_relay_continuation_account_v2(t, a, old, auth.origin).map_err(|_| mismatch())?;
     } else if funds.last_settlement.is_none() {
-        check_initial_case_relay_target_v2(
-            t,
-            &a.bundle,
-            case.result,
-            &funds.consent,
-            funds.original_outpoint,
-            funds.initial_locked,
-            funds.funding_origin.accepted_daa,
-        )
-        .map_err(|_| mismatch())?;
+        check_bound_initial_case_relay_v2(&auth, a, case.result, funds).map_err(|_| mismatch())?;
     } else {
         if t.expected_amount >= funds.initial_locked || !relay_origin_precedes_v2(funds.funding_origin, auth.origin) {
             return Err(mismatch());
@@ -112,10 +110,10 @@ pub(in crate::palw_state_v2) fn replay(aux: &Aux, key: &[u8], old: &[u8], new: O
     {
         return Err(mismatch());
     }
-    let had_relay = bound(aux, &a, &case, &before, None)?;
+    let had_relay = bound(aux, &a, &case, &before, None, None)?;
     // A cooperative contract cannot be upgraded by installing an R2
     // during replay. A required live R cannot vanish on this same CAS.
-    if after.current_outpoint.is_some() && had_relay != bound(aux, &a, &case, &after, Some(&before))? {
+    if after.current_outpoint.is_some() && had_relay != bound(aux, &a, &case, &after, Some(&before), None)? {
         return Err(mismatch());
     }
     Ok(())

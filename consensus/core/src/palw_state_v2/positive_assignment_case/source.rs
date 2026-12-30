@@ -887,10 +887,9 @@ impl NativeAssignedCourtV2 {
         remaining_heap: u64,
     ) -> Result<Option<PendingCaseRelaySuccessorV2>, PalwStateV2Error> {
         use crate::palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2};
-        let (Some((minimum_service_cutoff, remaining)), Some(point)) = (self.relay_envelope, continuation) else {
+        let Some((minimum_service_cutoff, remaining)) = self.relay_envelope else {
             return Ok(None);
         };
-        let remaining = remaining.checked_sub(1).ok_or_else(|| refuse("Case successor exceeds the original continuation capacity"))?;
         let mut quote = TirNativeRequestsV1::new();
         quote.exact_v1::<NativeRowValue>(3).map_err(PalwStateV2Error::NativeResource)?;
         quote.exact_v1::<FundingRelayRegistrationBodyV2>(1).map_err(PalwStateV2Error::NativeResource)?;
@@ -903,9 +902,12 @@ impl NativeAssignedCourtV2 {
         let predecessor = funding.current_outpoint.ok_or_else(missing)?;
         let assignment = backing.assignment();
         let aux = &state.kernel_route_state_v1().ok_or_else(missing)?.aux;
-        if !payments::cursor::bound(aux, assignment, prior, funding, None).map_err(refuse)? {
+        if !payments::cursor::bound(aux, assignment, prior, funding, None, Some(minimum_service_cutoff)).map_err(refuse)? {
             return Err(refuse("Case payment lost its current bound relay"));
         }
+        // Exhaustion still consumes the selected relay but needs no R2 slot.
+        let Some(point) = continuation else { return Ok(None) };
+        let remaining = remaining.checked_sub(1).ok_or_else(|| refuse("Case successor exceeds the original continuation capacity"))?;
         let rows = PositiveRowsV2::new(state);
         let purpose = RelayFundingPurposeV2::CaseC;
         let Some(NativeRowBody::FundingRelayAuthorization(auth)) =
@@ -958,10 +960,12 @@ impl NativeAssignedCourtV2 {
             || auth.origin.accepted_daa > daa
             || accepted.is_some_and(|at| at.accepted_daa != daa || !prior_case_relay(auth.origin, at))
             || daa >= auth.terms.funding_admission_before_daa
-            || custody
-                .retention_until_daa
-                .checked_sub(auth.policy.rollback_margin_daa)
-                .is_none_or(|cutoff| cutoff < minimum_service_cutoff)
+            || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
+                custody.retention_until_daa,
+                auth.policy.rollback_margin_daa,
+                assignment.source_consent.budget.retention_until,
+                Some(minimum_service_cutoff),
+            )
         {
             return Err(refuse("successor relay differs from the literal Case continuation or custody horizon"));
         }

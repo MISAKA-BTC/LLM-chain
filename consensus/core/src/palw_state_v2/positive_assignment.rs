@@ -2695,6 +2695,9 @@ impl TransitionBuilder<'_> {
                     )
                 },
             )?;
+            if !crate::palw_positive_assignment_funds_v2::relay_origin_precedes_v2(row.origin, checked.custody.material.origin) {
+                return Err(refusal("initial Case relay must follow the selected Assignment"));
+            }
             if checked.service_cutoff < horizon.retention_until_daa {
                 return Err(refusal("initial Case relay does not cover the signed retention horizon"));
             }

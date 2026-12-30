@@ -492,16 +492,7 @@ impl Account<'_> {
                 let u = used?;
                 let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
                 if self.current == self.original {
-                    crate::palw_positive_assignment_funds_v2::check_initial_case_relay_target_v2(
-                        &r.terms,
-                        &a.bundle,
-                        u.result,
-                        &f.consent,
-                        f.original_outpoint,
-                        f.initial_locked,
-                        f.funding_origin.accepted_daa,
-                    )
-                    .ok()?;
+                    crate::palw_positive_assignment_funds_v2::check_bound_initial_case_relay_v2(r, &a, u.result, &f).ok()?;
                 }
                 let NativeRowBody::Case(case) = rows.read(NativeRowKey::Case(u.case)).ok()??.body else { return None };
                 if case.result != u.result
@@ -573,6 +564,7 @@ impl Account<'_> {
     fn selected_relay(
         &self,
         state: &PalwChainStateV2,
+        window: Window,
         spend: Option<(&Transaction, &[UtxoEntry])>,
     ) -> Option<(
         crate::palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2,
@@ -593,6 +585,14 @@ impl Account<'_> {
             return None;
         };
         c.check_pair(&r).ok()?;
+        if !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
+            c.retention_until_daa,
+            r.policy.rollback_margin_daa,
+            window.refund_at,
+            Some(window.refund_before),
+        ) {
+            return None;
+        }
         let binding = c.binding?;
         self.selected_account(&rows, &r, &c)?;
         let t = r.terms;
@@ -641,12 +641,13 @@ impl Account<'_> {
     fn check_current(
         &self,
         state: &PalwChainStateV2,
+        window: Window,
         payment: &Payment,
         tx: &Transaction,
         entries: &[UtxoEntry],
         fee: u64,
     ) -> Option<()> {
-        let (template, signature) = self.selected_relay(state, Some((tx, entries)))?;
+        let (template, signature) = self.selected_relay(state, window, Some((tx, entries)))?;
         template.verify_spend_signature(tx, entries.first()?, &signature).ok()?;
         if tx.inputs.first()?.signature_script != template.unlock_script(&signature).ok()? {
             return None;
@@ -754,6 +755,7 @@ pub(in crate::palw_state_v2) struct AtClose<'a> {
 // Assembled only after the selected original journals have supplied the
 // outcome and account inventory. No input transaction supplies these fields.
 struct Closed<'a> {
+    window: Window,
     prefix: &'a PalwChainStateV2,
     consumed: Option<&'a NativeCommittedAssignedCaseV2>,
     accounts: &'a [Account<'a>],
@@ -1119,7 +1121,7 @@ impl History<'_> {
         let service_end = case_record.as_ref().map(|c| c.services);
         let units = self.services(&rooted, window, funding.as_ref().zip(service_end.map(|s| s.source_units)))?;
         let accounts = self.accounts(&rooted, funding.as_ref(), outcome, &units)?;
-        let closed = Closed { prefix: self.prefix, consumed: self.journal.case(), accounts: &accounts };
+        let closed = Closed { window, prefix: self.prefix, consumed: self.journal.case(), accounts: &accounts };
         let start = 1 + usize::from(case.is_some());
         let joined = accounts.get(start..)?;
         if joined.len() != count as usize {
@@ -1169,7 +1171,7 @@ impl History<'_> {
             closed.prior_payments(&rooted, window, service_end.as_ref(), &selected.kernel_route_state_v1()?.aux, &completed)?;
         let payments = close_accounts(&accounts, &issued, window, case, &joins)?;
         for account in &accounts {
-            let (template, signature) = account.selected_relay(self.prefix, None)?;
+            let (template, signature) = account.selected_relay(self.prefix, window, None)?;
             template.verify(&signature).ok()?;
         }
         let frozen = batch::Frozen { payments, issued, ordinals, worker: provider };
@@ -1286,11 +1288,11 @@ impl Closed<'_> {
                 previous.purpose,
                 false,
             )?;
-            previous.check_current(before, &record.payment, prior.transaction(), prior.entries(), prior.fee())?;
+            previous.check_current(before, self.window, &record.payment, prior.transaction(), prior.entries(), prior.fee())?;
         }
         if let Some(action) = candidate {
             let full = progress.next.as_ref()?;
-            self.accounts[proposed?.0].check_current(state, &full.payment, action.tx, action.entries, action.fee)?;
+            self.accounts[proposed?.0].check_current(state, self.window, &full.payment, action.tx, action.entries, action.fee)?;
         }
         Some(progress)
     }

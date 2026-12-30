@@ -1151,6 +1151,14 @@ pub fn check_join_relay_registration_assignment_v2(
     Ok(())
 }
 
+/// The rollback tail cannot also cover a refund. A structural reader without
+/// the original policy can only enforce a nonempty window after retention.
+/// Actual payment and full replay must supply the original exclusive end.
+pub(crate) fn relay_covers_refund_v2(custody_until: u64, rollback_margin: u64, refund_at: u64, refund_before: Option<u64>) -> bool {
+    let Some(cutoff) = custody_until.checked_sub(rollback_margin) else { return false };
+    cutoff > refund_at && refund_before.is_none_or(|end| end > refund_at && cutoff >= end)
+}
+
 /// Checks the already accepted contract at the Case relay's own prefix.
 pub fn check_case_relay_registration_assignment_v2(
     terms: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
@@ -1163,17 +1171,9 @@ pub fn check_case_relay_registration_assignment_v2(
     };
     terms.validate_shape()?;
     assignment.validate_shape()?;
-    let accepted = assignment.origin;
-    let precedes = if accepted.accepting_block == origin.accepting_block {
-        accepted.accepted_daa == origin.accepted_daa
-            && accepted.accepted_blue_score == origin.accepted_blue_score
-            && (accepted.accepted_tx_ordinal, accepted.event_ordinal) < (origin.accepted_tx_ordinal, origin.event_ordinal)
-    } else {
-        accepted.accepted_daa <= origin.accepted_daa && accepted.accepted_blue_score < origin.accepted_blue_score
-    };
     let bundle = &assignment.bundle;
     let bounds = bundle.future_case;
-    if !precedes
+    if !relay_origin_precedes_v2(assignment.origin, origin)
         || assignment.status != AssignmentStatusV2::Open
         || origin.accepted_daa >= terms.register_before_daa
         || terms.funding_admission_before_daa > bounds.case_admission_before_daa
@@ -1410,6 +1410,7 @@ pub fn check_initial_case_relay_target_v2(
     let bounds = bundle.future_case;
     if now >= terms.funding_admission_before_daa
         || now >= consent.admission_expiry
+        || terms.funding_admission_before_daa > bounds.case_admission_before_daa
         || now >= bounds.case_admission_before_daa
         || now >= bundle.terms.result_before_daa
     {
@@ -1440,6 +1441,30 @@ pub fn check_initial_case_relay_target_v2(
         return Err(ContractError::Budget);
     }
     Ok(())
+}
+
+/// Reopen the initial C registration after Assignment consumption. Its
+/// prefix must still follow Open, but today's status need not be Open.
+pub(crate) fn check_bound_initial_case_relay_v2(
+    auth: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+    assignment: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    result: misaka_palw_positive_contract::identity::ResultId,
+    funds: &misaka_palw_positive_contract::rows::FundingRow,
+) -> Result<(), ContractError> {
+    if !relay_origin_precedes_v2(assignment.origin, auth.origin)
+        || !relay_registered_before_funding_v2(auth.origin, funds.funding_origin)
+    {
+        return Err(ContractError::Range);
+    }
+    check_initial_case_relay_target_v2(
+        &auth.terms,
+        &assignment.bundle,
+        result,
+        &funds.consent,
+        funds.original_outpoint,
+        funds.initial_locked,
+        funds.funding_origin.accepted_daa,
+    )
 }
 
 /// Reads the carrier's own output and the CURRENT composed UTXO entry for that

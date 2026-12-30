@@ -1255,24 +1255,17 @@ fn check_recovered_case_relay_v2(
         || current != pending
         || current_auth != auth
         || auth.payer_key != account.payer_key
-        || !crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2(auth.origin, origin)
-        || pending
-            .retention_until_daa
-            .checked_sub(auth.policy.rollback_margin_daa)
-            .is_none_or(|cutoff| cutoff < minimum_service_cutoff)
+        || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
+            pending.retention_until_daa,
+            auth.policy.rollback_margin_daa,
+            assignment.source_consent.budget.retention_until,
+            Some(minimum_service_cutoff),
+        )
     {
         return Err(refuse("recovered Case relay differs from the original binding or service horizon"));
     }
-    crate::palw_positive_assignment_funds_v2::check_initial_case_relay_target_v2(
-        &auth.terms,
-        &assignment.bundle,
-        bundle.result.result.id(),
-        &account.consent,
-        funding,
-        account.initial_locked,
-        origin.accepted_daa,
-    )
-    .map_err(refuse)?;
+    crate::palw_positive_assignment_funds_v2::check_bound_initial_case_relay_v2(&auth, assignment, bundle.result.result.id(), account)
+        .map_err(refuse)?;
     let body = FundingRelayRegistrationBodyV2 {
         version: CONTRACT_VERSION,
         revision: CONTRACT_REVISION,

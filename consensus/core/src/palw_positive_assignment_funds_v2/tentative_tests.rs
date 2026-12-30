@@ -492,3 +492,17 @@ pub(crate) fn journal_fixture()
     row.validate_shape().unwrap();
     (row, funds, tx, auth)
 }
+
+#[test]
+fn relay_keeps_the_entire_original_refund_window_before_rollback() {
+    let covers = relay_covers_refund_v2;
+    assert!(covers(117, 5, 100, Some(112)));
+    assert!(!covers(116, 5, 100, Some(112)));
+    assert!(!covers(117, 5, 100, Some(100)));
+    assert!(!covers(4, 5, 0, None));
+    assert!(!covers(105, 5, 100, None));
+    // This pair passes the structural floor only. It cannot fund the spend.
+    assert!(covers(106, 5, 100, None));
+    assert!(!covers(106, 5, 100, Some(112)));
+    assert!(!covers(u64::MAX, 1, u64::MAX - 1, None));
+}

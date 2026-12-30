@@ -3,7 +3,7 @@
 //! fee burn, current/rollback custody and account binding history.
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
-    case_relay_rotation_reservation_v2, check_initial_assignment_relay_target_v2, check_initial_case_relay_target_v2,
+    case_relay_rotation_reservation_v2, check_bound_initial_case_relay_v2, check_initial_assignment_relay_target_v2,
     relay_origin_precedes_v2, relay_registered_before_funding_v2,
 };
 use misaka_palw_positive_contract::assignment::{funding_relay::*, funding_relay_rows::*};
@@ -57,7 +57,7 @@ impl Reader<'_> {
             }
             match auth.terms.target {
                 RelayTargetV2::InitialAssignment { .. } => self.validate_initial_assignment_relay_binding(&auth, binding)?,
-                RelayTargetV2::InitialCase { .. } => self.validate_initial_case_relay_binding(&auth, binding)?,
+                RelayTargetV2::InitialCase { .. } => self.validate_initial_case_relay_binding(&auth, row, binding)?,
                 RelayTargetV2::Continuation { .. } if row.purpose == RelayFundingPurposeV2::CaseC => {
                     self.validate_case_relay_rotation(&auth, row, binding)?;
                     add(&mut self.report.retained_case_rotations, 1)?;
@@ -127,6 +127,7 @@ impl Reader<'_> {
     fn validate_initial_case_relay_binding(
         &mut self,
         auth: &FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
         binding: FundingRelayBindingV2,
     ) -> Result<(), PositiveRowErrorV2> {
         let id = auth.terms.assignment;
@@ -141,15 +142,7 @@ impl Reader<'_> {
         let NativeRowBody::Funding(account) = self.required(NativeRowKey::Funding(used.case))? else {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
-        check_initial_case_relay_target_v2(
-            &auth.terms,
-            &assignment.bundle,
-            result.result.id(),
-            &account.consent,
-            account.original_outpoint,
-            account.initial_locked,
-            binding.origin.accepted_daa,
-        )?;
+        check_bound_initial_case_relay_v2(auth, &assignment, result.result.id(), &account)?;
         // Preserve the original source of funds after any cursor changes.
         // AssignmentUse is validated separately against its Case and journal.
         if used.origin != binding.origin
@@ -159,6 +152,12 @@ impl Reader<'_> {
             || account.consent.scope != result.funding_scope
             || binding.original_contract != account.consent.id().0
             || binding.reservation != case.reservation
+            || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
+                custody.retention_until_daa,
+                auth.policy.rollback_margin_daa,
+                assignment.source_consent.budget.retention_until,
+                None,
+            )
         {
             return inconsistent();
         }
@@ -310,6 +309,12 @@ impl Reader<'_> {
             || !relay_origin_precedes_v2(account.funding_origin, auth.origin)
             || (binding.origin != last.origin && !relay_origin_precedes_v2(binding.origin, last.origin))
             || binding.reservation != case_relay_rotation_reservation_v2(binding.origin, case_row.reservation, custody.reservation)
+            || !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
+                custody.retention_until_daa,
+                auth.policy.rollback_margin_daa,
+                assignment.source_consent.budget.retention_until,
+                None,
+            )
             || terms.expected_amount >= account.initial_locked
         {
             return inconsistent();
