@@ -8,6 +8,10 @@
 
 [最優先目標](../../GOALS.md)に従い、同一会期の全46行と追加必須条件の合格・証跡照合を新規Genesisの前提とする。D11では[網ごとの設定差と判定](network-parity.md)を照合する。異なる会期、手動介入、短縮時計、模擬応答による不足の補完は認めない。先行する短窓の起動・復元試験の記録も全46行で閉じる。既存Testnet12の切替、公開操作やMainnet公開を自動承認しない。
 
+## TB1の交代と独立復旧（2026-12-30 設計採択・未発効）
+
+新版の候補では、[RFC-0020の6条件](../rfc/0020-devnet-release-and-migration.md#tb1-succession)をA08〜A13、B06〜B07、D11の副試験として[自動運転と公開判定](../maintenance/t12-tb1-devnet-first.md)に沿って記録する。46行のIDと旧契約の合格条件を保つ。独立復旧後に通常役務で到達したFinalと、復旧権がなく安全停止した例を分ける。
+
 ## 運転手順
 
 1. 全46項目を毎回計画に入れる。起動前に [原則](../PRINCIPLES.md)、[RFC](../rfc/README.md)、[ADR](../adr/README.md)、実装、履歴、未決義務を照合する。会期・ソースcommitと差分・実行物SHA256・OS・features・profile・Genesis・設定・DB世代・ノード・時計倍率を固定し、出力はcheckout外の会期専用ディレクトリに置く。

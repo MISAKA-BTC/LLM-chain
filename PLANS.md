@@ -956,11 +956,17 @@ Codex②の専用ブランチ `codex/t13-complete-gc2`。基点 `79663c7f69`、�
 
 ## 2026-12-30　TB1委員交代の設計採択
 
+T13の基点 `6f285d48b3` に18文書を移植した。従来の事前申請案は別の参照先で保存した。[Testnet12担当への追加Goal](docs/maintenance/t12-tb1-devnet-first.md)を[46行の試験計画](docs/devnet/verification-46.md)に接続した。公開網・実装・実動の変更なし。
+
+T13取込後の文書テスト16件、46行台帳の単体試験7件とRFC・ADR各20本の構成検査に合格した。旧46行の判定文は一致し、現行設計の参照不備は0件。全体の厳格なリンク検査は不合格で、基点と同じ不備一覧だった。
+
+GPT APIによる合成例の review は入力SHA256 `e883c9649a4b8af978561a669773b2ee4db639c74c275a5ca7fa37a16783809f` の照合後に予約込みの利用枠不足で送信前停止。回答・採用なし。今回の照合は手元で実施した。
+
 基準は [main c16560f725](https://github.com/MISAKA-BTC/LLM-chain/commit/c16560f725180271266efb8cb8cb5ac14db5f1f5)。[旧T12で後継鍵が1席のみ受理された記録](https://github.com/MISAKA-BTC/LLM-chain/blob/0752597b9fa5042ee1b696a330cea437931f0cca/docs/maintenance/testnet12-role-36506.md)と、[同じ後継の再提示](docs/rfc/0006-tb1-randomness-and-release.md#expired-handover)を区別し、[4点の判断理由](docs/adr/0006-threshold-randomness-and-custody.md#tb1-succession)と[仕様・実装入口・試験の対応](docs/devnet/palw-testnet-spec-audit.md#tb1-succession)を更新した。
 
 新版では候補・順位の導出、欠員と条件付き認証、独立復旧、資産と履歴の復元の順に通常経路を照合する。署名形式、網別の数値と境界、競合枝の安全性と容量の検証は発効前の残件。今回の範囲は文書のみ。実装・実台帳・実ノードの合格や網の有効化を含まない。
 
-文書検査は `docs/maintenance/` の索引再生成で差分なし、`test_doc_tools.py` 16件成功、`check_design_docs.py` でRFC・ADR各20本、`check_docs.py --strict --check-inventory` で追跡Markdown 611件、検出した参照不備0件。旧T12の事故固有の契約条件は基準版と一致した。外部APIによる独立評価は未実施。
+取込元 `0752597b9f` での文書検査は `docs/maintenance/` の索引再生成で差分なし、`test_doc_tools.py` 16件成功、`check_design_docs.py` でRFC・ADR各20本、`check_docs.py --strict --check-inventory` で追跡Markdown 611件、検出した参照不備0件。旧T12の事故固有の契約条件は基準版と一致した。外部APIによる独立評価は未実施。
 
 ## 12月22日　TB1期限の再発防止（隔離試験と未採択案）
 
