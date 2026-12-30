@@ -59,6 +59,44 @@ class Rules(TestCase):
         with self.assertRaisesRegex(ValueError,'293088.*35504.*257584'):
             preflight.require_supply(self.native)
 
+    def test_no_installed_schedule_cannot_claim_a_specific_failed_transaction(self):
+        self.capacity(None)
+        first = preflight.initial_supply(self.native)['capacity']['firstCapacityShortage']
+        self.assertEqual(first['stage'], 'partition')
+        self.assertIsNone(first['deadline'])
+        self.assertEqual(first['axes']['transient'], dict(required=293088,remaining=35504,deficit=257584))
+
+    def test_first_shortage_uses_both_axes_and_preserves_projected_clocks(self):
+        self.capacity(False)
+        for case in self.plan['candidates']:
+            case['costs']['operator'] = [5]*6
+        self.plan['models'][self.plan['firstModel']]['inputs'].extend(
+            dict(transactionId=h(700),index=i) for i in range(4,8))
+        schedule = self.native['tb1CarriageCapacity']['schedule']
+        for compute, transient, stage, axes in (
+                (33167,35504,'registration',{'compute'}),
+                (33166,35505,'registration',{'transient'}),
+                (33166,35504,'lease',{'compute','transient'})):
+            schedule[:2] = [compute,transient]
+            report = preflight.compare(self.native,self.plan)
+            for case, result in zip(self.plan['candidates'],report['candidates'],strict=True):
+                first = result['firstCapacityShortage']
+                self.assertEqual(first['stage'],stage)
+                self.assertEqual(set(first['axes']),axes)
+                self.assertFalse(result['projected'])
+                expected = (dict(daaExclusive=case['startUntilDaa']) if stage=='registration'
+                            else dict(daaExclusive=case['terms'][0]['serviceUntilDaa'],clockMsInclusive=1200123))
+                self.assertEqual(first['deadline'],expected)
+            self.assertIsNone(report['initialSupply']['capacity']['firstCapacityShortage']['deadline'])
+
+    def test_invalid_schedule_or_synthetic_listing_cost_is_rejected(self):
+        self.capacity(True)
+        view = self.native['tb1CarriageCapacity']
+        for override in [dict(schedule=[100001,35504,1,1,1,1]),dict(schedule=[1,260001,1,1,1,1]),
+                         dict(listingLane=5000001,listingDeficit=1)]:
+            with patch.dict(view,override),self.assertRaises(ValueError):
+                preflight.initial_supply(self.native,self.plan)
+
     def test_listing_only_for_its_adopted_profile_and_never_combined_with_mass(self):
         for selected in (False,True):
             self.capacity(selected)

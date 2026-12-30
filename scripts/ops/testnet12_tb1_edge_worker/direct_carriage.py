@@ -68,6 +68,7 @@ def profile_bounds(native):
         bound = dict(data,formula='lease + planRelease <= SCHEDULE <= stage - join',
                      insideOnlyDeficit=max(0,lower-stage))
         if schedule is not None:
+            require(schedule[index] <= stage, 'SCHEDULE exceeds the native stage')
             bound.update(configured=schedule[index],insideDeficit=max(0,lower-schedule[index]),
                          outsideDeficit=max(0,schedule[index]-upper))
         return bound
@@ -76,16 +77,39 @@ def profile_bounds(native):
     # Listing is conditional on the separately adopted TX version. Do
     # not add stock to mass, or charge a listing lane to a bare Genesis.
     listing = dict(selected=market)
+    required = unsigned(view['listingLane'])
+    require(required == 261_564_576, 'different native listing lane')
     if market is True:
         limit = min(view['retainedStage'],schedule[5]) if schedule is not None else view['retainedStage']
-        required = unsigned(view['listingLane'])
         require(required>0 and unsigned(view['listingDeficit'])==max(0,required-limit),
                 'different W11 listing floor')
         listing.update(required=required,limit=limit,minimumDeficit=view['listingDeficit'])
     else:
         require(view['listingDeficit'] is None, 'unselected market cannot spend a TB1 stock reservation')
-    return dict(available=True,compute=compute,transient=transient,listing=listing,launchAuthorized=False,
-                resume='re-evaluate the native fixed partition and signed duties under an adopted compatible profile')
+    result = dict(available=True,compute=compute,transient=transient,listing=listing,launchAuthorized=False,
+                  resume='re-evaluate the native fixed partition and signed duties under an adopted compatible profile')
+    result['firstCapacityShortage'] = _first_capacity_shortage(result)
+    return result
+
+
+def _first_capacity_shortage(capacity):
+    # Before policy installation there is no concrete JOIN position. Report
+    # the impossible split without assuming that all stage mass is available.
+    axes = ('compute', 'transient')
+    if 'configured' not in capacity['compute']:
+        stages = [('partition', 'scheduleMinimum', 'scheduleMaximum')]
+    else:
+        stages = [('registration', 'join', None), ('lease', 'scheduleMinimum', 'configured')]
+    for stage, need, room in stages:
+        deficits = {}
+        for name in axes:
+            bound = capacity[name]
+            remaining = bound[room] if room else bound['stage'] - bound['configured']
+            if bound[need] > remaining:
+                deficits[name] = dict(required=bound[need], remaining=remaining, deficit=bound[need]-remaining)
+        if deficits:
+            return dict(stage=stage, axes=deficits, deadline=None, resume=capacity['resume'])
+    return None
 
 
 def _latency(rule):

@@ -84,9 +84,15 @@ def require_supply(native, plan=None):
     if 'capacity' in supply:
         capacity = supply['capacity']
         if capacity['available']:
-            t = capacity['transient']
-            missing += (f", transient Mass requires SCHEDULE >= {t['scheduleMinimum']} "
-                        f"and <= {t['scheduleMaximum']} (deficit {t['deficit']})")
+            first = capacity['firstCapacityShortage']
+            if first:
+                missing += f", first capacity shortage at {first['stage']}"
+                for axis, cost in first['axes'].items():
+                    missing += f", {axis} requires {cost['required']} with {cost['remaining']} available"
+            for axis in ('transient','compute'):
+                bound = capacity[axis]
+                missing += (f", {axis} Mass requires SCHEDULE >= {bound['scheduleMinimum']} "
+                            f"and <= {bound['scheduleMaximum']} (deficit {bound['deficit']})")
             if capacity['listing']['selected'] is True:
                 missing += f", listing stock deficit >= {capacity['listing']['minimumDeficit']} bytes"
         else:
@@ -539,6 +545,15 @@ def compare(native, plan, *, fixed=None):
                 if 'carriage' in supply:
                     from . import direct_carriage
                     report['carriage'] = direct_carriage.diagnostic(native,plan,candidate,report)
+                first = supply.get('capacity', {}).get('firstCapacityShortage')
+                if first:
+                    deadline = None
+                    if first['stage'] == 'registration':
+                        deadline = dict(daaExclusive=candidate['startUntilDaa'])
+                    elif first['stage'] == 'lease':
+                        deadline = dict(daaExclusive=candidate['terms'][0]['serviceUntilDaa'],
+                                        clockMsInclusive=report['generations'][0]['leaseDeadlineMs'])
+                    report['firstCapacityShortage'] = dict(first, deadline=deadline)
                 require_supply(native,plan)
         except (ValueError, KeyError, TypeError, IndexError) as exc:
             report['projected'] = False
