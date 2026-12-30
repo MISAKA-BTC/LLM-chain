@@ -624,17 +624,14 @@ impl VirtualStateProcessor {
             case_source_parent: (self.native_redemption_params_v33.isolated_gc2_profile_at(now_daa).is_some_and(|p|p.manifest().version==2)
                 || kaspa_consensus_core::palw_tb1::common_role::funded::active(&self.native_redemption_params_v33, now_daa)
                 || self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| now_daa >= p.activation_daa)
-                || assignment_invalid || !funding.positive_case.is_empty()
-                || !funding.assignment.is_empty() || !funding.assignment_prover.is_empty())
+                || assignment_invalid || !funding.is_empty())
             .then(|| (tip, Arc::clone(&state))),
             escrow: super::super::utxo_validation::PalwEscrowSpendLocksV1 {
                 rows: self.palw_escrow_locked_rows_v1(&state, now_daa),
                 provisional: Default::default(),
                 protected_outpoints: self.palw_protected_escrow_outpoints_v1(&state),
-                assignment: funding.assignment,
+                funding,
                 assignment_invalid,
-                positive_case: funding.positive_case,
-                assignment_prover: funding.assignment_prover,
             },
         });
         *cache = Some((tip, now_daa, gate.clone()));

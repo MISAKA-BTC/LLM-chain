@@ -1038,7 +1038,7 @@ impl History<'_> {
                 || action.rules().original_material() != Some(row.admission_material)
                 || origin.event_ordinal != 0
                 || action.rules().funding_relay_profile() != &self.open.funding_relay
-                || action.transaction().payload != crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2(row.id())
+                || crate::palw_positive_relay_signature_v2::assignment_full_request_v2(action.transaction()) != Some(row.id())
                 || !precedes(self.phase.close.origin, origin)
             {
                 return None;
@@ -1048,7 +1048,7 @@ impl History<'_> {
             let origin = carrier.origin();
             if carrier.selected_parent() != selected.last_point()?.block
                 || origin.event_ordinal != 0
-                || carrier.transaction().payload != crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2(row.id())
+                || crate::palw_positive_relay_signature_v2::assignment_full_request_v2(carrier.transaction()) != Some(row.id())
                 || !precedes(self.phase.close.origin, origin)
             {
                 return None;
@@ -1251,6 +1251,99 @@ fn classify_lock(
         Some(Purpose::ProverJoin)
     } else {
         None
+    }
+}
+
+impl crate::palw_positive_assignment_funds_v2::SelectedFundingV2 {
+    /// Identify the sole selected source of an exact Full carrier. No
+    /// signature work, no credit and no spend authorization at this stage.
+    /// The caller must still open the accepted rules and the closure.
+    pub fn full_relay_source_v2(
+        &self,
+        state: &PalwChainStateV2,
+        tx: &Transaction,
+        entry: &UtxoEntry,
+    ) -> Result<Option<AssignmentId>, &'static str> {
+        use crate::palw_positive_relay_signature_v2::{assignment_full_request_v2, matches_relay_unlock_v2};
+        let Some(id) = assignment_full_request_v2(tx) else { return Ok(None) };
+        let Some(first) = tx.inputs.first() else { return Ok(None) };
+        let point = first.previous_outpoint;
+        if tx.version != 0
+            || tx.lock_time != 0
+            || tx.gas != 0
+            || first.sequence != 0
+            || first.sig_op_count != 1
+            || self.coin_mismatch_v2(point, Some(entry))
+        {
+            return Ok(None);
+        }
+        let Some(purpose) = locked_input(tx, tx.inputs.len(), state, |p| classify_lock(self, p)) else { return Ok(None) };
+        let rows = PositiveRowsV2::new(state);
+        let (original, current, at, key) = match purpose {
+            Purpose::PosterA => {
+                let row = &self.assignment[&point].0;
+                if row.assignment != id {
+                    return Ok(None);
+                }
+                (
+                    row.original_outpoint,
+                    row.current_outpoint,
+                    row.last_settlement.map_or(row.funding_origin, |s| s.origin),
+                    &row.payer_key,
+                )
+            }
+            Purpose::CaseC => {
+                let row = &self.positive_case[&point];
+                let Some(NativeRowBody::AssignmentUse(used)) =
+                    rows.read(NativeRowKey::AssignmentUse(id)).map_err(|_| "selected Case use unavailable")?.map(|r| r.body)
+                else {
+                    return Ok(None);
+                };
+                if used.assignment != id || used.case != row.consent.case || used.origin != row.funding_origin {
+                    return Ok(None);
+                }
+                (
+                    row.original_outpoint,
+                    row.current_outpoint,
+                    row.last_settlement.map_or(row.funding_origin, |s| s.origin),
+                    &row.payer_key,
+                )
+            }
+            Purpose::ProverJoin => {
+                let row = &self.assignment_prover[&point];
+                if row.assignment != id {
+                    return Ok(None);
+                }
+                (
+                    row.original_outpoint,
+                    row.current_outpoint,
+                    row.last_settlement.map_or(row.funding_origin, |s| s.origin),
+                    &row.payer_key,
+                )
+            }
+        };
+        let funding = current.ok_or("selected Full cursor missing")?;
+        let read = |key| rows.read(key).map(|v| v.map(|v| v.body)).map_err(|_| "unreadable selected relay row");
+        let auth = read(NativeRowKey::FundingRelayAuthorization { funding, purpose })?;
+        let custody = read(NativeRowKey::FundingRelayCustody { funding, purpose })?;
+        if auth.is_none() && custody.is_none() {
+            return Ok(None);
+        }
+        let (Some(NativeRowBody::FundingRelayAuthorization(r)), Some(NativeRowBody::FundingRelayCustody(c))) = (auth, custody) else {
+            return Err("incomplete selected relay pair");
+        };
+        c.check_pair(&r).map_err(|_| "mismatched selected relay pair")?;
+        if r.terms.assignment != id
+            || r.terms.funding_outpoint != funding
+            || r.terms.funding_purpose != purpose
+            || r.terms.expected_amount != entry.amount
+            || &r.payer_key != key
+            || c.binding.is_none_or(|b| b.original_funding != original || b.origin != at)
+            || !matches_relay_unlock_v2(&first.signature_script, &c.relay_signature, key)
+        {
+            return Ok(None);
+        }
+        Ok(Some(id))
     }
 }
 

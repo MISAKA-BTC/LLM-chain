@@ -8,7 +8,6 @@ use crate::model::{services::reachability::ReachabilityService, stores::headers:
 use kaspa_consensus_core::{
     BlockHash,
     header::Header,
-    palw_positive_assignment_material_v2::AssignmentAdmissionMaterialViewV2,
     palw_positive_court_v2::coordinator::assignment_body::{
         ASSIGNMENT_BUNDLE_BYTES_V2, AssignedResultPayloadV2, scan_assignment_continuation_id_v2,
     },
@@ -20,7 +19,7 @@ use misaka_palw_positive_contract::{
     assignment::{
         AssignmentAdmissionBundleV2, AssignmentRoleV2,
         funding_relay::{FUNDING_RELAY_MAX_BODY_BYTES_V2, FundingRelayRegistrationBodyV2, RelayFundingPurposeV2 as Purpose},
-        journal::{ASSIGNMENT_JOURNAL_HEADER_BYTES_V2, AssignmentJournalEventKindV2 as Kind, AssignmentJournalRecordViewV2},
+        journal::AssignmentJournalEventKindV2 as Kind,
         role_actions::AssignmentProverJoinV2,
         rows::{AssignmentRoleAuthorizationV2, AssignmentRow, AssignmentStatusV2},
     },
@@ -118,33 +117,14 @@ fn original(
     state: &PalwChainStateV2,
     a: &AssignmentRow,
 ) -> Result<(bool, u64, Option<CaseJournalChainLimitsV2>), RuleError> {
-    let Row::AssignmentJournalFrame(frame) = PositiveRowsV2::new(state)
-        .read(Key::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 })
-        .map_err(|_| unavailable())?
-        .ok_or_else(unavailable)?
-        .body
-    else {
-        return Err(unavailable());
-    };
-    if frame.header.kind != Kind::Open || frame.header.origin != a.origin {
-        return Err(unavailable());
-    }
-    let payload = u64::from(frame.header.payload_bytes);
-    let limit = payload.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64).ok_or_else(unavailable)?;
     processor
-        .palw_state_v2_store
-        .read()
-        .with_positive_assignment_journal_record_v2(frame.header.id(), limit, |raw| {
-            let r = AssignmentJournalRecordViewV2::decode(raw, limit).ok()?;
-            let (view, _) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(a, &frame, &r).ok()?;
-            let m = &view.material;
-            Some((
+        .with_assignment_open_v2(state, a, |m| {
+            (
                 m.funding_relay.requires_relay(),
                 m.custody.replay_work.min(m.assignment_policy.max_replay_work),
                 super::super::positive_assignment_archive::case_journal_limits_v2(m).ok(),
-            ))
+            )
         })
-        .map_err(|_| unavailable())?
         .ok_or_else(unavailable)
 }
 

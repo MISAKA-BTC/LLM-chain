@@ -112,9 +112,7 @@ impl VirtualStateProcessor {
         let locks = PalwEscrowSpendLocksV1 {
             rows: state.map(|s| self.palw_escrow_locked_rows_v1(s, daa)).unwrap_or_default(),
             protected_outpoints: state.map(|s| self.palw_protected_escrow_outpoints_v1(s)).unwrap_or_default(),
-            assignment: funding.assignment,
-            positive_case: funding.positive_case,
-            assignment_prover: funding.assignment_prover,
+            funding,
             provisional: std::mem::take(&mut ctx.palw_escrow_locks.provisional),
             assignment_invalid: ctx.palw_escrow_locks.assignment_invalid,
         };

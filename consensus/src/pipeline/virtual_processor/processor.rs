@@ -4214,8 +4214,8 @@ impl VirtualStateProcessor {
             .map_err(|why| NativeCoverageV1::unsupported::<Self>("Positive carrier phase-two provenance", &format!("{why:?}")))?
             .into_assignment_raw_actions_v2(self, &selected_parent_utxo_view.compose(&ctx.mergeset_diff), state)?;
         for (outpoint, entry) in &ctx.mergeset_diff.remove {
-            let case = ctx.palw_escrow_locks.positive_case.contains_key(outpoint);
-            let poster = ctx.palw_escrow_locks.assignment.get(outpoint);
+            let case = ctx.palw_escrow_locks.funding.positive_case.contains_key(outpoint);
+            let poster = ctx.palw_escrow_locks.funding.assignment.get(outpoint);
             if !case && poster.is_none() {
                 continue;
             }

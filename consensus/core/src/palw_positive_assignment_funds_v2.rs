@@ -434,7 +434,7 @@ type JoinLocks = HashMap<TransactionOutpoint, misaka_palw_positive_contract::ass
 
 /// One selected-parent scan for all three funding purposes. Keep the actual
 /// rows separate. No spending entitlement follows from finding an outpoint.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SelectedFundingV2 {
     pub assignment: AssignmentFundingLocksV2,
     pub positive_case: CaseLocks,
@@ -535,7 +535,37 @@ impl SelectedFundingV2 {
         Ok(row.body)
     }
 
-    fn contains_live(&self, point: &TransactionOutpoint) -> bool {
+    pub fn is_empty(&self) -> bool {
+        self.assignment.is_empty() && self.positive_case.is_empty() && self.assignment_prover.is_empty()
+    }
+
+    /// An unowned fee input is not an Assignment mismatch. Conflicting
+    /// purposes, missing live coins or a stale continuation always are.
+    pub fn coin_mismatch_v2(&self, point: TransactionOutpoint, entry: Option<&UtxoEntry>) -> bool {
+        match (self.assignment.get(&point), self.positive_case.get(&point), self.assignment_prover.get(&point)) {
+            (None, None, None) => false,
+            (Some((row, _)), None, None) => !entry.is_some_and(|e| poster_funding_coin_matches_v2(row, point, e)),
+            (None, Some(row), None) => !entry.is_some_and(|e| case_funding_coin_matches_v2(row, point, e)),
+            (None, None, Some(row)) => {
+                let owner = kaspa_hashes::blake2b_512_address_payload(&row.payer_key).as_bytes();
+                row.current_outpoint.map(native_assignment_outpoint_v2) != Some(point)
+                    || !entry.is_some_and(|coin| {
+                        row.remaining().is_ok_and(|amount| {
+                            conditional::locked_coin(
+                                coin,
+                                point,
+                                row.last_settlement.map_or(row.funding_origin, |s| s.origin),
+                                amount,
+                                &owner,
+                            )
+                        })
+                    })
+            }
+            _ => true,
+        }
+    }
+
+    pub fn contains_live(&self, point: &TransactionOutpoint) -> bool {
         self.assignment.contains_key(point) || self.positive_case.contains_key(point) || self.assignment_prover.contains_key(point)
     }
 

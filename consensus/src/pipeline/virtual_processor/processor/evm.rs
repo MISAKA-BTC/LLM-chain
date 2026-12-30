@@ -952,9 +952,7 @@ impl VirtualStateProcessor {
                 if gate.locked.contains(outpoint)
                     || gate.escrow.rows.contains_key(outpoint)
                     || gate.escrow.protected_outpoints.contains(outpoint)
-                    || gate.escrow.assignment.contains_key(outpoint)
-                    || gate.escrow.positive_case.contains_key(outpoint)
-                    || gate.escrow.assignment_prover.contains_key(outpoint)
+                    || gate.escrow.funding.contains_live(outpoint)
                 {
                     return Ok(None);
                 }

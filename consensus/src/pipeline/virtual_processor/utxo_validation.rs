@@ -485,22 +485,10 @@ pub(crate) struct PalwEscrowSpendLocksV1 {
     /// Rooted protected TFP1 funds await their own terminal/settlement owner.
     /// A legacy payer-return or fee schedule cannot spend these outpoints.
     pub protected_outpoints: std::collections::HashSet<TransactionOutpoint>,
-    /// RFC-0045 purpose-separated rooted locks. Missing native entitlement is
-    /// a denial, never permission to treat this P2PKH as ordinary free value.
-    pub assignment: std::collections::HashMap<
-        TransactionOutpoint,
-        (
-            misaka_palw_positive_contract::assignment::rows::AssignmentFundingRow,
-            Option<kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendAuthorizationV2>,
-        ),
-    >,
-    /// A malformed rooted money projection fails closed in the mempool.
+    /// One selected projection for A, C and every J. A lock never grants
+    /// permission to settle, including when the requested history is absent.
+    pub funding: kaspa_consensus_core::palw_positive_assignment_funds_v2::SelectedFundingV2,
     pub assignment_invalid: bool,
-    /// Fresh Case purpose locks. Only an actual native Case settlement owner
-    /// may qualify these; no such authority is inferred from row DTOs.
-    pub positive_case: std::collections::HashMap<TransactionOutpoint, misaka_palw_positive_contract::rows::FundingRow>,
-    pub assignment_prover:
-        std::collections::HashMap<TransactionOutpoint, misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow>,
 }
 
 impl PalwEscrowSpendLocksV1 {
@@ -508,9 +496,7 @@ impl PalwEscrowSpendLocksV1 {
         self.rows.is_empty()
             && self.provisional.is_empty()
             && self.protected_outpoints.is_empty()
-            && self.assignment.is_empty()
-            && self.positive_case.is_empty()
-            && self.assignment_prover.is_empty()
+            && self.funding.is_empty()
             && !self.assignment_invalid
     }
 
@@ -519,9 +505,7 @@ impl PalwEscrowSpendLocksV1 {
     pub(super) fn touches_lock_v2(&self, tx: &Transaction) -> bool {
         self.assignment_invalid || (!self.is_empty() && tx.inputs.iter().any(|input| {
             let point = &input.previous_outpoint;
-            self.assignment.contains_key(point)
-                || self.positive_case.contains_key(point)
-                || self.assignment_prover.contains_key(point)
+            self.funding.contains_live(point)
                 || self.protected_outpoints.contains(point)
                 || self.provisional.contains(point)
                 || self.rows.contains_key(point)
@@ -530,13 +514,7 @@ impl PalwEscrowSpendLocksV1 {
 
     fn funding_mismatch_v2(&self, tx: &Transaction, entry: Option<&UtxoEntry>) -> Option<TransactionOutpoint> {
         let point = tx.inputs.first()?.previous_outpoint;
-        use kaspa_consensus_core::palw_positive_assignment_funds_v2::{case_funding_coin_matches_v2, poster_funding_coin_matches_v2};
-        match (self.assignment.get(&point), self.positive_case.get(&point)) {
-            (None, None) => None,
-            (Some((row, _)), None) if entry.is_some_and(|e| poster_funding_coin_matches_v2(row, point, e)) => None,
-            (None, Some(row)) if entry.is_some_and(|e| case_funding_coin_matches_v2(row, point, e)) => None,
-            _ => Some(point),
-        }
+        self.funding.coin_mismatch_v2(point, entry).then_some(point)
     }
 
     /// **The one escrow-lock rule** — the block filter (`BondSpendFilter::escrow_refusal`), the mempool
@@ -580,6 +558,14 @@ impl PalwEscrowSpendLocksV1 {
         if self.is_empty() {
             return None;
         }
+        // Empty receipts require a distinct closure. Never use a worker,
+        // ordinary refund or Case authorization as a Full debit proof.
+        if let Some(input) = tx.inputs.first()
+            && self.funding.contains_live(&input.previous_outpoint)
+            && kaspa_consensus_core::palw_positive_relay_signature_v2::assignment_full_request_v2(tx).is_some()
+        {
+            return Some(input.previous_outpoint);
+        }
         let amounts: Vec<u64> = input_amounts.into_iter().collect();
         let mut escrow_burn = 0u64;
         let mut first_rooted = None;
@@ -588,22 +574,22 @@ impl PalwEscrowSpendLocksV1 {
             if self.provisional.contains(&outpoint) || self.protected_outpoints.contains(&outpoint) {
                 return Some(outpoint);
             }
-            let case_locked = self.positive_case.contains_key(&outpoint);
-            if self.assignment_prover.contains_key(&outpoint) || (case_locked && qualified_case != Some(outpoint)) {
+            let case_locked = self.funding.positive_case.contains_key(&outpoint);
+            if self.funding.assignment_prover.contains_key(&outpoint) || (case_locked && qualified_case != Some(outpoint)) {
                 return Some(outpoint);
             }
             // Cross-purpose exclusivity: neither legacy escrow nor A/C may
             // count a second locked input as the first account's fee funding.
             let kinds = usize::from(case_locked)
                 + usize::from(self.rows.contains_key(&outpoint))
-                + usize::from(self.assignment.contains_key(&outpoint));
+                + usize::from(self.funding.assignment.contains_key(&outpoint));
             if kinds != 0 {
                 locked_count += kinds;
                 if locked_count > 1 {
                     return Some(outpoint);
                 }
             }
-            if let Some((row, authorization)) = self.assignment.get(&outpoint) {
+            if let Some((row, authorization)) = self.funding.assignment.get(&outpoint) {
                 if qualified_worker
                     .is_some_and(|plan| plan.burned_now == 0 && plan.matches_populated_spend_v2(row, tx, &amounts, daa_score))
                 {
@@ -1055,7 +1041,7 @@ impl<'a> BondSpendFilter<'a> {
     /// the schedule is typed-missing, so no settlement with a burn qualifies).
     fn escrow_burned(&self, tx: &Transaction, entries: &[UtxoEntry]) -> u64 {
         let Some(locks) = self.escrow else { return 0 };
-        if locks.rows.is_empty() && locks.assignment.is_empty() {
+        if locks.rows.is_empty() && locks.funding.assignment.is_empty() {
             return 0;
         }
         let amounts: Vec<u64> = entries.iter().map(|entry| entry.amount).collect();
@@ -1078,7 +1064,7 @@ impl<'a> BondSpendFilter<'a> {
         let assignment = tx
             .inputs
             .iter()
-            .filter_map(|input| locks.assignment.get(&input.previous_outpoint))
+            .filter_map(|input| locks.funding.assignment.get(&input.previous_outpoint))
             .filter_map(|(row, authorization)| {
                 kaspa_consensus_core::palw_positive_assignment_funds_v2::qualify_assignment_spend_v2(
                     row,
@@ -1400,9 +1386,6 @@ impl VirtualStateProcessor {
         Ok(())
     }
 
-    /// Qualify only a literal op12 whose first input is the rooted Case coin.
-    /// Local archive/capacity faults propagate outside transaction rejection so
-    /// pruning or resource pressure cannot change the accepted UTXO set.
     fn prepare_worker_payment_v2(
         &self,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
@@ -1420,7 +1403,7 @@ impl VirtualStateProcessor {
         };
         use misaka_palw_positive_contract::identity::{CaseId, Digest};
 
-        let Some((funding, _)) = tx.inputs.first().and_then(|input| locks.assignment.get(&input.previous_outpoint)) else {
+        let Some((funding, _)) = tx.inputs.first().and_then(|input| locks.funding.assignment.get(&input.previous_outpoint)) else {
             return Ok(None);
         };
         if locks.assignment_invalid
@@ -1539,7 +1522,7 @@ impl VirtualStateProcessor {
         let Some(state) = state else {
             return Ok((spends, owner));
         };
-        if locks.positive_case.is_empty()
+        if locks.funding.positive_case.is_empty()
             || locks.assignment_invalid
             || !self.palw_state_params_v2.as_ref().is_some_and(|params| params.settlement_once_active_at(daa))
         {
@@ -1553,7 +1536,7 @@ impl VirtualStateProcessor {
             {
                 continue;
             }
-            let Some(funding) = tx.inputs.first().and_then(|input| locks.positive_case.get(&input.previous_outpoint)) else {
+            let Some(funding) = tx.inputs.first().and_then(|input| locks.funding.positive_case.get(&input.previous_outpoint)) else {
                 continue;
             };
             // The fixed op12 Case field follows its version, kind and
@@ -1835,10 +1818,20 @@ impl VirtualStateProcessor {
             let mut worker_map_owner = None;
             let mut worker_spends = std::collections::HashMap::new();
             if let Some(state) = case_source_state
-                && !ctx.palw_escrow_locks.assignment.is_empty()
+                && !ctx.palw_escrow_locks.funding.is_empty()
             {
+                let locks = &ctx.palw_escrow_locks;
                 for tx in txs {
-                    if tx.inputs.first().is_none_or(|input| !ctx.palw_escrow_locks.assignment.contains_key(&input.previous_outpoint)) {
+                    let Some(input) = tx.inputs.first() else { continue };
+                    if kaspa_consensus_core::palw_positive_relay_signature_v2::assignment_full_request_v2(tx).is_some() {
+                        if locks.funding.contains_live(&input.previous_outpoint)
+                            && let Some(entry) = composed_view.get(&input.previous_outpoint)
+                        {
+                            self.inspect_full_payment_v2(state, &locks.funding, tx, &entry)?;
+                        }
+                        continue;
+                    }
+                    if !locks.funding.assignment.contains_key(&input.previous_outpoint) {
                         continue;
                     }
                     let Some(amounts) = tx
@@ -2280,10 +2273,10 @@ impl VirtualStateProcessor {
                             .push(kaspa_consensus_core::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(point));
                     }
                     ctx.palw_assignment_settlements.push(accepted_assignment(plan)?)?;
-                } else if !ctx.palw_escrow_locks.assignment.is_empty() {
+                } else if !ctx.palw_escrow_locks.funding.assignment.is_empty() {
                     let amounts: Vec<u64> = validated_tx.entries.iter().map(|entry| entry.amount).collect();
                     for input in &validated_tx.tx.inputs {
-                        if let Some((row, Some(authorization))) = ctx.palw_escrow_locks.assignment.get(&input.previous_outpoint) {
+                        if let Some((row, Some(authorization))) = ctx.palw_escrow_locks.funding.assignment.get(&input.previous_outpoint) {
                             let plan = kaspa_consensus_core::palw_positive_assignment_funds_v2::qualify_assignment_spend_v2(
                                 row,
                                 authorization,
@@ -5017,15 +5010,21 @@ impl VirtualStateProcessor {
         let mut qualified = None;
         let mut worker = None;
         if let Some(first) = tx.inputs.first()
-            && (locks.assignment.contains_key(&first.previous_outpoint) || locks.positive_case.contains_key(&first.previous_outpoint))
+            && locks.funding.contains_live(&first.previous_outpoint)
         {
+            let source = entries.clone().next();
             if amounts.len() != tx.inputs.len()
                 || !tx.inputs.iter().zip(entries).all(|(input, entry)| utxo_view.get(&input.previous_outpoint).as_ref() == Some(entry))
             {
                 return Err(TxRuleError::SpendsLockedPalwEscrow(first.previous_outpoint));
             }
             if let Some((parent, state)) = case_source_parent {
-                if locks.positive_case.contains_key(&first.previous_outpoint) {
+                if kaspa_consensus_core::palw_positive_relay_signature_v2::assignment_full_request_v2(tx).is_some() {
+                    self.inspect_full_payment_v2(state, &locks.funding, tx, source.ok_or(TxRuleError::SpendsLockedPalwEscrow(first.previous_outpoint))?)
+                        .map_err(TxRuleError::LocalNativeCapacityUnavailable)?;
+                    return Err(TxRuleError::SpendsLockedPalwEscrow(first.previous_outpoint));
+                }
+                if locks.funding.positive_case.contains_key(&first.previous_outpoint) {
                     let (proofs, _lease) = self
                         .prepare_case_source_spends_v2(Some(state), parent, std::slice::from_ref(tx), utxo_view, daa, locks, None)
                         .map_err(TxRuleError::LocalNativeCapacityUnavailable)?;
@@ -6841,10 +6840,8 @@ mod tests {
                 rows: [(escrow_op, row)].into_iter().collect(),
                 provisional: Default::default(),
                 protected_outpoints: Default::default(),
-                assignment: Default::default(),
+                funding: Default::default(),
                 assignment_invalid: false,
-                positive_case: Default::default(),
-                assignment_prover: Default::default(),
             };
             let filter = BondSpendFilter {
                 bond_view: None,
@@ -6878,10 +6875,8 @@ mod tests {
                 rows: Default::default(),
                 provisional: [escrow_op].into_iter().collect(),
                 protected_outpoints: Default::default(),
-                assignment: Default::default(),
+                funding: Default::default(),
                 assignment_invalid: false,
-                positive_case: Default::default(),
-                assignment_prover: Default::default(),
             };
             let filter = BondSpendFilter {
                 bond_view: None,
@@ -6992,10 +6987,8 @@ mod tests {
                 rows: [(a_op, row(1, a_op)), (b_op, row(21, b_op))].into_iter().collect(),
                 provisional: Default::default(),
                 protected_outpoints: Default::default(),
-                assignment: Default::default(),
+                funding: Default::default(),
                 assignment_invalid: false,
-                positive_case: Default::default(),
-                assignment_prover: Default::default(),
             };
             let empty = std::collections::HashSet::new();
             let no_burns = std::collections::HashMap::new();
@@ -7055,10 +7048,8 @@ mod tests {
                 rows: [(escrow_op, row)].into_iter().collect(),
                 provisional: Default::default(),
                 protected_outpoints: Default::default(),
-                assignment: Default::default(),
+                funding: Default::default(),
                 assignment_invalid: false,
-                positive_case: Default::default(),
-                assignment_prover: Default::default(),
             };
             let empty = std::collections::HashSet::new();
             let no_burns = std::collections::HashMap::new();

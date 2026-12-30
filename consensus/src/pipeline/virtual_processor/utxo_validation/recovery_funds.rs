@@ -234,9 +234,7 @@ impl PalwEscrowSpendLocksV1 {
         self.provisional.contains(point)
             || self.protected_outpoints.contains(point)
             || self.rows.contains_key(point)
-            || self.assignment.contains_key(point)
-            || self.assignment_prover.contains_key(point)
-            || self.positive_case.contains_key(point)
+            || self.funding.contains_live(point)
     }
 }
 

@@ -624,6 +624,75 @@ fn exact_case_boundary_v2(record: CaseJournalRecordView<'_>) -> Result<Assignmen
 }
 
 impl VirtualStateProcessor {
+    /// Read the same bounded original for authorization pricing and
+    /// terminal preflight. Does not replay signatures or authorize a debit.
+    pub(super) fn with_assignment_open_v2<T>(
+        &self,
+        state: &PalwChainStateV2,
+        a: &AssignmentRow,
+        read: impl FnOnce(&AssignmentAdmissionMaterialV2) -> T,
+    ) -> Option<T> {
+        let NativeRowBody::AssignmentJournalFrame(frame) =
+            PositiveRowsV2::new(state).read(NativeRowKey::AssignmentJournalFrame { assignment: a.id(), ordinal: 0 }).ok()??.body
+        else {
+            return None;
+        };
+        if frame.header.kind != AssignmentJournalEventKindV2::Open || frame.header.origin != a.origin {
+            return None;
+        }
+        let payload = u64::from(frame.header.payload_bytes);
+        let limit = payload.checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64)?;
+        self.palw_state_v2_store
+            .read()
+            .with_positive_assignment_journal_record_v2(frame.header.id(), limit, |raw| {
+                let r = AssignmentJournalRecordViewV2::decode(raw, limit).ok()?;
+                let (view, _) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(a, &frame, &r).ok()?;
+                Some(read(&view.material))
+            })
+            .ok()?
+    }
+
+    /// Called before the ordinary receipt paths. A missing selected
+    /// original must be reacquired; an ineligible Open cannot acquire
+    /// a terminal reservation from a new tip or a borrowed Case.
+    pub(in crate::pipeline::virtual_processor) fn inspect_full_payment_v2(
+        &self,
+        state: &PalwChainStateV2,
+        funding: &kaspa_consensus_core::palw_positive_assignment_funds_v2::SelectedFundingV2,
+        tx: &kaspa_consensus_core::tx::Transaction,
+        first: &UtxoEntry,
+    ) -> Result<(), NativeCoverageV1> {
+        use kaspa_consensus_core::palw_native_resource_v1::reserve_native_requests_v1;
+        use kaspa_consensus_core::palw_positive_funding_relay_v2::pending_funding_relay_archive_workspace_v2;
+        let unavailable = |why| NativeCoverageV1::unsupported::<Self>("terminal payment selected parent", why);
+        let inputs = (tx.inputs.len() as u64)
+            .checked_mul(4 * (size_of::<TransactionOutpoint>() as u64 + 1))
+            .and_then(|n| n.checked_add(pending_funding_relay_archive_workspace_v2()))
+            .ok_or_else(|| unavailable("Full input workspace overflow"))?;
+        let _owner = reserve_native_requests_v1(inputs)?.ok_or_else(|| unavailable("Full input owner is not armed"))?;
+        // Ok only means that the ordinary lock refusal can stand. There
+        // is no fallback to a receipt-based permission for any purpose.
+        let Some(id) = funding.full_relay_source_v2(state, tx, first).map_err(unavailable)? else { return Ok(()) };
+        let Some(NativeRowBody::Assignment(row)) = PositiveRowsV2::new(state)
+            .read(NativeRowKey::Assignment(id))
+            .map_err(|_| unavailable("unreadable Full Assignment"))?
+            .map(|r| r.body)
+        else {
+            return Err(unavailable("missing Full Assignment"));
+        };
+        let eligible = self
+            .with_assignment_open_v2(state, &row, |m| {
+                m.funding_relay.requires_relay() && !r1_terminal_request_v2(m.version, m.revision, id, &tx.payload[3..])
+            })
+            .ok_or_else(|| unavailable("selected Full Open unavailable"))?;
+        if !eligible {
+            return Ok(());
+        }
+        // Only an authenticated close can construct a Full spend. No
+        // existing r1 Open has a signed inventory or dedicated slot.
+        Err(unavailable("Full requires the selected closure and reserved journal"))
+    }
+
     /// Reconstruct the complete selected-parent Case record chain, including
     /// the native carriage and executed prefix of each original event.
     pub(in crate::pipeline::virtual_processor) fn prepare_committed_case_history_v2(

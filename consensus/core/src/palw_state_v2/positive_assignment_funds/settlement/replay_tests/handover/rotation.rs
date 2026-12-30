@@ -151,3 +151,59 @@ fn poster_successor_binds_both_signatures_and_payer_to_one_payment_only() {
     PosterSuccessorSignaturesV2::default().verify(&replacement, &key, budget).unwrap();
     owner.verify(&body, &key, budget).unwrap();
 }
+
+#[test]
+fn full_preflight_requires_the_selected_join_coin_and_literal_registered_unlock() {
+    use crate::palw_positive_assignment_funds_v2::{SelectedFundingV2, native_assignment_outpoint_v2};
+    use crate::palw_positive_relay_signature_v2::{assignment_full_request_v2, assignment_relay_payload_v2};
+    let PersonalRelay { installed, f, auth, custody, a, .. } = personal_relay_prefix();
+    let locks = SelectedFundingV2::read(&installed).unwrap();
+    let source = native_assignment_outpoint_v2(f.current_outpoint.unwrap());
+    let amount = f.remaining().unwrap();
+    let template = FundingRelaySignatureTemplateV2::new(a.id(), source, amount, auth.payer_key).unwrap();
+    let script = template.unlock_script(&custody.relay_signature).unwrap();
+    let spk = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&auth.terms.refund_payload.0);
+    let entry = UtxoEntry::new(amount, spk.clone(), f.funding_origin.accepted_daa, false);
+    let mut tx = Transaction::new(
+        0,
+        vec![TransactionInput::new(source, script, 0, 1)],
+        vec![TransactionOutput::new(amount, spk)],
+        0,
+        crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        0,
+        assignment_relay_payload_v2(a.id()).to_vec(),
+    );
+    let check = |tx: &Transaction, coin: &UtxoEntry| locks.full_relay_source_v2(&installed, tx, coin).unwrap();
+    assert_eq!(check(&tx, &entry), Some(a.id()));
+    for changed in [
+        UtxoEntry { amount: amount - 1, ..entry.clone() },
+        UtxoEntry { block_daa_score: entry.block_daa_score + 1, ..entry.clone() },
+        UtxoEntry { is_coinbase: true, ..entry.clone() },
+        UtxoEntry { script_public_key: ScriptPublicKey::from_vec(0, vec![]), ..entry.clone() },
+    ] {
+        assert_eq!(check(&tx, &changed), None);
+    }
+    for byte in [0, 3, 3 + misaka_palw_positive_contract::identity::SIGNATURE_BYTES, tx.inputs[0].signature_script.len() - 1] {
+        tx.inputs[0].signature_script[byte] ^= 1;
+        tx.finalize();
+        assert_eq!(check(&tx, &entry), None);
+        tx.inputs[0].signature_script[byte] ^= 1;
+    }
+    for byte in [0, 2, 7, 8, 72, 73, 76] {
+        tx.payload[byte] ^= 1;
+        tx.finalize();
+        assert_eq!(check(&tx, &entry), None);
+        tx.payload[byte] ^= 1;
+    }
+    tx.finalize();
+    assert_eq!(check(&tx, &entry), Some(a.id()));
+    let mut missing = installed.clone();
+    let key = NativeRowKey::FundingRelayCustody { funding: f.original_outpoint, purpose: RelayFundingPurposeV2::ProverJoin };
+    missing.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
+    assert!(locks.full_relay_source_v2(&missing, &tx, &entry).is_err());
+    tx.inputs.push(tx.inputs[0].clone());
+    tx.finalize();
+    assert_eq!(check(&tx, &entry), None);
+    tx.payload.push(0);
+    assert!(assignment_full_request_v2(&tx).is_none());
+}
