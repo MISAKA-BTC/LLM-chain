@@ -30,7 +30,7 @@ const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
 const BOUND_CUSTODY: &[u8] = b"gc2/t13/trust/custody/v2";
 const OBSERVED: &[u8] = b"gc2/t13/trust/utc/v1";
 const HEALTHY: &str = companion::MARKER;
-const HEAD: &[u8] = b"gc2/t13/trust/head/v1";
+pub(crate) const HEAD: &[u8] = b"gc2/t13/trust/head/v1";
 
 fn release(params: &Params) -> io::Result<Option<Release>> {
     kaspa_consensus_core::pq_accounts::trust_anchor::checked_release(params.net, params.genesis.hash)
@@ -646,6 +646,19 @@ pub(crate) fn distribution(params: &Params) -> io::Result<Option<(bool, serde_js
             "recovery":g.review_status(),
         }),
     )))
+}
+
+/// Only admit an isolated, independently pinned local archive to the
+/// factory's physical-owner checks. This does not authorize a writer.
+pub fn require_local_archive(params: &Params) -> io::Result<()> {
+    if !params.is_paid_devnet()
+        || params.isolated_gc2_profile().is_none_or(|p| p.public_activation_id().is_some())
+        || !super::recovery::using_pinned_generation(params)
+        || guard(params)?.is_none()
+    {
+        return Err(unavailable("GC2 local archive requires an isolated independently pinned generation"));
+    }
+    Ok(())
 }
 
 pub(crate) fn candidate(params: &Params) -> io::Result<Option<ManifestV1>> {
