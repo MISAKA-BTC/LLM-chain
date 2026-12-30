@@ -440,6 +440,20 @@ fn charge_archive_work_v2(remaining: &mut u64, amount: u64) -> Result<(), Native
     Ok(())
 }
 
+// Projection, archive replay and the store share the smaller of the
+// caller's request, the enclosing block and this admission's limits.
+fn bound_terminal_request_v2(limits: &mut TerminalLimits, outer: (u64, u64), accepted: (u64, u64)) {
+    limits.heap = limits.heap.min(outer.0).min(accepted.0);
+    limits.work = limits.work.min(outer.1).min(accepted.1);
+}
+
+fn charge_terminal_projection_v2(limits: &mut TerminalLimits, held: u64, scan: u64) -> Result<(), NativeAssignmentArchiveErrorV2> {
+    let heap = limits.heap.checked_sub(held).ok_or(NativeAssignmentArchiveErrorV2::Unavailable("terminal projection heap cap"))?;
+    charge_archive_work_v2(&mut limits.work, scan)?;
+    limits.heap = heap;
+    Ok(())
+}
+
 // Keep the original forward replay charge when reusing the accepting
 // delta from the reverse walk. Its entire decoded allocation remains live.
 fn forward_archive_heap_v2(
@@ -1510,8 +1524,7 @@ impl VirtualStateProcessor {
         use NativeAssignmentArchiveErrorV2 as E;
         let mut history = self.selected_terminal_request_v2(parent, state, source)?;
         let (heap_cap, work_cap) = history.archive_limits_v2(parent, state).ok_or(E::Invalid("full archive selection"))?;
-        limits.heap = limits.heap.min(*remaining_heap).min(heap_cap);
-        limits.work = limits.work.min(*remaining_work).min(work_cap);
+        bound_terminal_request_v2(&mut limits, (*remaining_heap, *remaining_work), (heap_cap, work_cap));
         let store = self.palw_state_v2_store.read();
         let mut failure = None;
         let (held, scan) = history
@@ -1526,16 +1539,16 @@ impl VirtualStateProcessor {
             })
             .map_err(|error| failure.unwrap_or_else(|| projection_fault_v2(error)))?;
         charge_archive_work_v2(remaining_work, scan)?;
-        limits.heap -= held;
-        limits.work -= scan;
+        charge_terminal_projection_v2(&mut limits, held, scan)?;
         let quote = store
             .check_assignment_terminal_v2(&history, limits)
             .map_err(|e| archive_store_fault_v2(e, "stored terminal originals"))?;
         drop(store);
         charge_archive_work_v2(remaining_work, quote.work)?;
-        let mut available = (*remaining_work).min(work_cap - scan - quote.work);
+        let mut available = limits.work;
+        charge_archive_work_v2(&mut available, quote.work)?;
         let before = available;
-        let mut heap = (*remaining_heap).min(heap_cap) - held;
+        let mut heap = limits.heap;
         let start = heap;
         let result = self.load_assignment_full_history_v2(parent, state, &mut history, None, &mut heap, &mut available);
         *remaining_work -= before - available;
@@ -1562,24 +1575,26 @@ impl VirtualStateProcessor {
         use NativeAssignmentArchiveErrorV2 as E;
         let mut history = self.selected_terminal_request_v2(parent, state, source)?;
         let (heap_cap, work_cap) = history.archive_limits_v2(parent, state).ok_or(E::Invalid("full archive selection"))?;
+        bound_terminal_request_v2(&mut limits, (*remaining_heap, *remaining_work), (heap_cap, work_cap));
         let (held, scan) = history
             .project_executed_v2(
                 parent,
                 state,
-                (limits.reserved_bytes, limits.heap.min(*remaining_heap), limits.work.min(*remaining_work)),
+                (limits.reserved_bytes, limits.heap, limits.work),
                 ibd.iter().map(|owner| (owner.carriage, &**owner.delta)),
             )
             .map_err(projection_fault_v2)?;
         charge_archive_work_v2(remaining_work, scan)?;
-        let mut heap = heap_cap.min(*remaining_heap) - held;
+        charge_terminal_projection_v2(&mut limits, held, scan)?;
+        let mut heap = limits.heap;
         let start = heap;
-        let mut work = (work_cap - scan).min(*remaining_work);
+        let mut work = limits.work;
         let before = work;
         let result = self.load_assignment_full_history_v2(parent, state, &mut history, Some(ibd), &mut heap, &mut work);
         *remaining_work -= before - work;
         let pending = result?;
-        limits.heap = (limits.heap - held).min(heap);
-        limits.work = (limits.work - scan).min(work);
+        limits.heap = heap;
+        limits.work = work;
         let mut store = self.palw_state_v2_store.write();
         let (quote, ticket) = store
             .stage_assignment_terminal_v2(batch, parent, state, &history, limits)
@@ -2665,6 +2680,20 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod archive_fault_tests {
     use super::*;
+
+    #[test]
+    fn terminal_projection_and_replay_never_refill_a_smaller_caller_budget() {
+        for (request, outer, accepted) in [(8, 12, 16), (16, 8, 12), (12, 16, 8)] {
+            let mut limits = TerminalLimits { reserved_bytes: 91, heap: request, work: request + 1, batch: 41 };
+            bound_terminal_request_v2(&mut limits, (outer, outer + 1), (accepted, accepted + 1));
+            assert_eq!((limits.heap, limits.work, limits.reserved_bytes, limits.batch), (8, 9, 91, 41));
+            charge_terminal_projection_v2(&mut limits, 6, 5).unwrap();
+            assert!(charge_terminal_projection_v2(&mut limits, 3, 4).is_err());
+            assert!(charge_terminal_projection_v2(&mut limits, 2, 5).is_err());
+            charge_terminal_projection_v2(&mut limits, 2, 4).unwrap();
+            assert_eq!((limits.heap, limits.work), (0, 0));
+        }
+    }
 
     #[test]
     fn registration_reopens_collected_predecessor_rows_only_in_their_own_history() {
