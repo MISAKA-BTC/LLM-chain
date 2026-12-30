@@ -8,7 +8,7 @@ Rust固定版 `43ff14d38a` の対象回帰197件成功、2件未実施。通常w
 
 ### 48844e28a2 からの追加候補
 
-[台帳と起動監督の対応表](docs/maintenance/t12-devnet-succession-progress.md)。選択履歴、登録と3/4認証の保存、担保移管、復元検査、6有償モデルの費目と時間の上限を対象にする。型検査・テストビルド・回帰の順に直列実行する。チェックアウト外の `../evidence/t12-devnet-succession/resume03` と `check03`、`node03` に候補と実測を残す。新版の通常受付はまだ有効化しない。公開4台の同一有償ClaimのFinalは未確認。
+[台帳と起動監督の対応表](docs/maintenance/t12-devnet-succession-progress.md)。選択履歴、登録と3/4認証の保存、担保移管、復元検査、6有償モデルの費目と時間の上限を対象にする。承認範囲の文書差分でcheck03は開始前に停止。`9c268ea5bf` に固定し直し型検査・テストビルド、Rust回帰214件とPython回帰252件が成功。Rustの2件は未実施。チェックアウト外の `../evidence/t12-devnet-succession/` にresume04、check04、node04、python04.logと公開監視の記録を保存。新版の通常受付はまだ有効化しない。公開4台の同一有償ClaimのFinalは未確認。
 
 ## 2026-12-29　T13 統合92　新規Genesis
 
