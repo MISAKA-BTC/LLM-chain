@@ -3023,3 +3023,28 @@ EVM非搭載の有償一巡は未達。kaspad/src/daemon.rsは非搭載時に発
 0ba9836a22からRust 16ファイル +623/−32。LLMarket Rust 1095・Python 116・TOML 8・lock 1・JSON 3、messages.proto、旧復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30の構文を確認。合成入力8件は共通予約額不足で未送信・採用なし。型検査、ビルド、回帰実行は①。公開操作なし。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付、R06系5件は下限以前の実入金・既払額と各提供者の全期間履行・失権・全額精算、R05系2件は実配布原本・審査済み読取器と再計算器・独立承認・原因別解除を残す。R19独立監査・R63資源実測・R66性能検証は①の別判定。EVM非搭載での有償起動は[第249回](#handoff249)の制約を維持。
+
+<a id="handoff251"></a>
+## 第251回　未使用A口の返金案とEVM非搭載の境界
+
+通常市場のM01〜M04・S12・C03・R27は静的確認済み。本人のML-DSA-87先頭入力と既存のnonceで操作し、対象契約の報酬は成熟・責任解除・内部購入後に登録先のwallet_positionへ加算する。旧Bond別残高を維持。利用者のEVM口座・Gas・ブリッジは不要。EVM非搭載の有償一巡は未達。daemon.rsの発効予定拒否とpaid_native_pq.rsの発効下限、consensus/mod.rsの既存所有者保護を維持。[第249回](#handoff249)の起動と市場の回帰を併用する。
+
+- R01系　89b43e36c8・a62eb73b30。SDKとUnix CLIでop243の親とop246の実入力を区別し、本人の別入力指定時に未署名op12と後継R2条件を作成。C口の手数料・釣銭・選択履歴・後継条件の処理を共用し、既存の共通精算検査で本人返金と継続出力を照合。Openの元位置と出力、取消双方の署名又は失効本文、元登録と既存の後継登録の本文を再読する。全交代履歴の認証、登録料の実支出、署名・送信、Full受付を代替しない。
+- R06系　8d13a20175。GC2の保存下限での資料要求・応答・参照料と消費済み入力を照合。下限以前の実入金を推定しない。
+- R05・R17　dc0aa134c0。停止審査中の同世代の配布競合を再開前に記録し、一時的な復旧で消さない。
+
+①の[対象手順と全46項目](t13-recovery-closure-drill.md#funds251)。新規8件、末尾は拡張1件。
+
+- `assignment_coin_observation_distinguishes_absence_from_incomplete_reads`
+- `assignment_coin_compares_exact_original_owner_amount_clock_and_kind`
+- `assignment_coin_requires_exact_tip_and_ordered_complete_virtual_batch`
+- `assignment_draft_requires_an_explicit_fee_coin_amount_and_metadata_cap_together`
+- `poster_draft_keeps_one_close_receipt_and_rebinds_the_successor_to_fee_change`
+- `selected_child_retires_both_material_inputs_but_not_tip_debits_or_change`
+- `material_response_on_the_floor_needs_its_selected_child_and_exact_paid_pair`
+- `stopped_review_keeps_a_transient_distribution_conflict_between_daily_reads`
+- `expired_poster_refund_replays_both_legs_and_the_same_selected_cursor`
+
+b27014aef0以降Rust 20ファイル +1203/−129。構文確認はLLMarket Rust 1097、Python 116、TOML 8、lock 1、JSON 3、messages.proto、旧復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30。APIは予約額不足で合成入力8件を未送信、採用なし。型検査・ビルド・回帰実行・実機判定は①。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。R01系9件は交代署名目録・再提示・閉鎖・Full通常受付、R06系5件は下限前の実入金・既払額と提供者別の全期間履行・失権・全額精算、R05系2件は実配布・審査済み読取器と再計算器・独立承認・原因別解除を残す。R19・R63・R66は①が独立監査・資源・性能を別判定する。
