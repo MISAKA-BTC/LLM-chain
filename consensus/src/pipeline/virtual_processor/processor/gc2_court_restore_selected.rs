@@ -192,11 +192,41 @@ fn retained_publication(
     Ok(retained.then_some((point, blue)))
 }
 
+// The exact floor has a committed clock but no incoming debit. The
+// authenticated docket can skip its Publish records only when no First
+// (and therefore no part, balance or release) has crossed that boundary.
+fn boundary_publications(
+    floor: (Hash64, u64, u64),
+    publication: Position,
+    economic: Option<Position>,
+    first_at_floor: impl FnOnce() -> bool,
+    mut accepted: impl Iterator<Item = Position>,
+) -> io::Result<Option<(CourtPointV3, usize)>> {
+    if publication.block != floor.0 || first_at_floor() {
+        return Ok(None);
+    }
+    if accepted.next() != Some(publication) {
+        return Err(invalid("Court boundary lost its first signed publication"));
+    }
+    let mut count = 1;
+    if let Some(next) = economic.filter(|p| p.block == floor.0) {
+        if next.ms != publication.ms || accepted.next() != Some(next) {
+            return Err(invalid("Court boundary lost its economic publication"));
+        }
+        count += 1;
+    }
+    if accepted.next().is_some_and(|p| p.block == floor.0) {
+        return Ok(None);
+    }
+    Ok(Some((CourtPointV3 { block: floor.0, daa: floor.1, ms: publication.ms }, count)))
+}
+
 struct FilingClock {
     row: SelectedCourtV3,
     // Original for full history, pinned lower bound for a released
     // service-only replay. A lower bound is never a payment receipt.
     history_start: u64,
+    boundary_publications: usize,
     approval: Option<ServiceOrder>,
     certified: Option<ServiceOrder>,
     through: u64,
@@ -688,6 +718,7 @@ impl<'a> History<'a> {
         Ok(FilingClock {
             row,
             history_start: origin,
+            boundary_publications: 0,
             approval: approval.map(ServiceOrder::At),
             certified: certified.map(ServiceOrder::At),
             through,
@@ -859,21 +890,40 @@ impl<'a> History<'a> {
             Ok(blue)
         };
         let publication = book.times.g14.ok_or_else(|| invalid("missing G14 publication"))?.origin;
-        let (start, earliest, approval) = if let Some(start) = retained_supplier_start(row, floor, score)? {
+        let (start, earliest, approval, boundary_publications) = if let Some(start) = retained_supplier_start(row, floor, score)? {
             let blue = self.position(start, row.original.daa, through)?;
-            (start, blue, ServiceOrder::At(blue))
+            (start, blue, ServiceOrder::At(blue), 0)
         } else if let Some(start) = supplier_boundary(row, floor, publication) {
             if !self.anchor_service(floor, start)? {
                 return Ok(());
             }
-            (start, floor.2, ServiceOrder::At(floor.2))
+            (start, floor.2, ServiceOrder::At(floor.2), 0)
+        } else if let Some((start, count)) = boundary_publications(
+            floor,
+            publication,
+            book.times.economic.map(|w| w.origin),
+            || book.entries.values().any(|entry| entry.origin.block == floor.0),
+            records.iter().map(Carrier::position),
+        )? {
+            let (at, _) = row.g14.ok_or_else(|| invalid("Court boundary lacks its G14 approval"))?;
+            if at.ms > start.ms || at.block == start.block && at != start {
+                return Err(invalid("Court boundary publication precedes its G14 approval"));
+            }
+            if book.entries.is_empty() && account.failure.is_none()
+                || [row.missed.map(|p| p.0), row.locked].into_iter().flatten().any(|cut| cut.block == floor.0)
+                || !self.anchor_service(floor, start)?
+            {
+                return Ok(());
+            }
+            let approval = if at == start { ServiceOrder::At(floor.2) } else { ServiceOrder::BeforeFloor };
+            (start, floor.2, approval, count)
         } else {
             let Some((start, blue)) =
                 retained_publication(row, floor, publication, header, || self.published_by_floor(row, book, records, contract))?
             else {
                 return Ok(());
             };
-            (start, blue, ServiceOrder::BeforeFloor)
+            (start, blue, ServiceOrder::BeforeFloor, 0)
         };
         // C1 may precede the first Publish. Only the already checked
         // pre-floor approval branch permits a certificate in that prefix.
@@ -889,13 +939,13 @@ impl<'a> History<'a> {
         } else {
             None
         };
-        // carrier_debits checks the first Publish on the selected path.
-        // If First shares that block, include its incoming debit too.
+        // Only a retained start can have an incoming First debit. The
+        // boundary case above has already excluded every such deposit.
         self.service_cuts(row, contract.limits, through, earliest)?;
         if book.entries.values().any(|entry| entry.origin.block == start.block) {
             self.selected.court_debit_parent_v3(start.block, earliest)?;
         }
-        let clock = FilingClock { row, history_start: floor.2, approval: Some(approval), certified, through };
+        let clock = FilingClock { row, history_start: floor.2, boundary_publications, approval: Some(approval), certified, through };
         self.filings(state, &clock, &account, book, records, contract)
     }
 
@@ -918,7 +968,7 @@ impl<'a> History<'a> {
         check_publication_order(g14, score(start.origin.block)?, certified, economic)
     }
 
-    fn carrier_debits(&mut self, records: &[Carrier], after: u64, from: u64, through: u64) -> io::Result<OrdinaryFees> {
+    fn carrier_debits<'r>(&mut self, records: &'r [Carrier], after: u64, from: u64, through: u64) -> io::Result<OrdinaryMeter<'r>> {
         let mut meter = OrdinaryMeter::new(records)?;
         let mut last = after;
         for group in records.chunk_by(|a, b| a.position().block == b.position().block) {
@@ -928,7 +978,7 @@ impl<'a> History<'a> {
             last = next_group(last, blue)?;
             self.carriers(at.block, group, &mut meter)?;
         }
-        meter.finish()
+        Ok(meter)
     }
 
     fn filings(
@@ -940,7 +990,7 @@ impl<'a> History<'a> {
         records: &[Carrier],
         contract: &Contract,
     ) -> io::Result<()> {
-        let FilingClock { row, history_start, approval, certified, through } = *clock;
+        let FilingClock { row, history_start, boundary_publications, approval, certified, through } = *clock;
         let from = row.original.daa;
         let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
         let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
@@ -955,9 +1005,17 @@ impl<'a> History<'a> {
         for entry in book.entries.values() {
             self.payments.include(score(entry.origin.block)?, entry.origin.block)?;
         }
-        let ordinary = self.carrier_debits(records, history_start, from, through)?;
-        if self.subject.is_some() && self.ordinary.replace(ordinary).is_some() {
-            return Err(invalid("duplicate native Court fee inventory"));
+        if boundary_publications == 0 {
+            let ordinary = self.carrier_debits(records, history_start, from, through)?.finish()?;
+            if self.subject.is_some() && self.ordinary.replace(ordinary).is_some() {
+                return Err(invalid("duplicate native Court fee inventory"));
+            }
+        } else {
+            let retained = records.get(boundary_publications..).ok_or_else(|| invalid("Court boundary exceeds signed book"))?;
+            if !retained.is_empty() {
+                self.carrier_debits(retained, history_start, from, through)?
+                    .finish_after_publications(boundary_publications as u64)?;
+            }
         }
         for release in book.releases.values() {
             let at = release.accepted;
@@ -1105,6 +1163,31 @@ mod tests {
         assert_eq!(supplier_boundary(row, (h(49), 40, 90), publication), None);
         assert_eq!(supplier_boundary(row, (h(50), 39, 90), publication), None);
         assert_eq!(supplier_boundary(SelectedCourtV3 { g14: None, ..row }, floor, publication), None);
+    }
+
+    #[test]
+    fn publication_only_payment_boundary_preserves_every_later_first_and_never_skips_a_deposit() {
+        let h = Hash64::from_u64_word;
+        let floor = (h(40), 35, 90);
+        let g14 = Position { block: floor.0, group: 1, order: 2, ms: 700 };
+        let economic = Position { order: 4, ..g14 };
+        let same = Position { order: 3, ..g14 };
+        let later = Position { block: h(41), ..same };
+        let point = CourtPointV3 { block: floor.0, daa: floor.1, ms: g14.ms };
+        let open = |second, first, records: &[Position]| boundary_publications(floor, g14, second, || first, records.iter().copied());
+        assert_eq!(open(None, false, &[g14, later]).unwrap(), Some((point, 1)));
+        assert_eq!(open(Some(economic), false, &[g14, economic, later]).unwrap(), Some((point, 2)));
+        let after = Position { block: h(42), ..economic };
+        assert_eq!(open(Some(after), false, &[g14, later, after]).unwrap(), Some((point, 1)));
+        // A non-economic First can precede the economic Publish.
+        assert_eq!(open(Some(economic), true, &[g14, same, economic, later]).unwrap(), None);
+        assert_eq!(open(None, true, &[g14, same]).unwrap(), None);
+        assert_eq!(open(None, false, &[g14, same]).unwrap(), None);
+        assert!(open(None, false, &[later]).is_err());
+        assert!(open(Some(economic), false, &[g14, later]).is_err());
+        let changed = Position { ms: 701, ..economic };
+        assert!(open(Some(changed), false, &[g14, changed]).is_err());
+        assert_eq!(boundary_publications(floor, later, None, || panic!("not at the floor"), [later].into_iter()).unwrap(), None);
     }
 
     #[test]

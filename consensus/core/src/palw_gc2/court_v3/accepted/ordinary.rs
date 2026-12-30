@@ -52,11 +52,15 @@ impl OrdinaryBasis {
 
 impl OrdinaryFees {
     pub fn total(&self) -> io::Result<u128> {
+        self.check_amounts(0)
+    }
+
+    fn check_amounts(&self, earlier_publications: u64) -> io::Result<u128> {
         let counts = self.basis.counts;
         if self.basis.id == Hash64::default()
-            || !(1..=2).contains(&counts[0])
+            || !counts[0].checked_add(earlier_publications).is_some_and(|n| (1..=2).contains(&n))
             || counts[1] == 0 && counts[2] != 0
-            || counts.into_iter().try_fold(0u64, u64::checked_add).is_none_or(|n| n > u64::from(u32::MAX))
+            || counts.into_iter().try_fold(earlier_publications, u64::checked_add).is_none_or(|n| n > u64::from(u32::MAX))
         {
             return Err(invalid());
         }
@@ -101,5 +105,39 @@ impl<'a> OrdinaryMeter<'a> {
         }
         self.fees.total()?;
         Ok(self.fees)
+    }
+
+    /// Restore only. A signed Publish prefix at the pinned boundary has
+    /// no incoming UTXO edge. Verify every later fee, but never expose
+    /// the partial amounts as a complete ordinary fee observation.
+    pub fn finish_after_publications(self, count: u64) -> io::Result<()> {
+        if !self.rest.is_empty() || !(1..=2).contains(&count) {
+            return Err(invalid());
+        }
+        self.fees.check_amounts(count).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_filing_fees_cannot_be_reported_as_a_complete_ordinary_total() {
+        let meter = |counts, amounts| OrdinaryMeter {
+            rest: &[],
+            fees: OrdinaryFees { basis: OrdinaryBasis { id: Hash64::from_u64_word(7), counts }, amounts },
+        };
+        let filings = || meter([0, 1, 2], [0, 7, 15]);
+        assert!(filings().finish().is_err());
+        filings().finish_after_publications(1).unwrap();
+        filings().finish_after_publications(2).unwrap();
+        assert!(filings().finish_after_publications(0).is_err());
+        assert!(filings().finish_after_publications(3).is_err());
+        meter([1, 1, 0], [5, 7, 0]).finish_after_publications(1).unwrap();
+        assert!(meter([1, 1, 0], [5, 7, 0]).finish_after_publications(2).is_err());
+        assert!(meter([0, 0, 1], [0, 0, 4]).finish_after_publications(1).is_err());
+        assert!(meter([0, 1, 0], [5, 7, 0]).finish_after_publications(1).is_err());
+        assert!(meter([0, 1, 0], [0, 0, 0]).finish_after_publications(1).is_err());
     }
 }
