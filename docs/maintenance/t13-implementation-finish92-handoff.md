@@ -1428,3 +1428,36 @@ T13新規Genesis。仕様 `6261f0c428`、RFC-0012 §13・0009 §15.5・0010 §11
 `4d0eec99a2` からRust 30ファイル +950/−187、新規回帰10件と既存回帰の追加条件。統合先 LLMarket `6f285d48b3`、Studio `44faee8`、復旧枝と仕様枝との仮マージで競合なし。共有のprocessor.rsとtemplate.rsは前回の仮統合結果に今回分を重ねても同じツリー。構文確認はLLMarket Rust 851、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。[合成API](t13-recovery-closure-api.md)は共通予約上限で未送信、採用なし。
 
 [99行](t13-implementation-finish92.md)は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。①が型検査・ビルド・回帰実行・同一会期の実動とR19独立監査、R63資源実測、R66性能検証を担当。T12移行、公開発効、実資金操作、配備、pushは実施していない。
+
+<a id="handoff177"></a>
+## 第177回　受理した原資の照合とPOSITION付与前の残高検査
+
+T13新規Genesis。仕様枝 `6261f0c428`。第176回 `fd9897268a` の後続。以下は実装と回帰コードの静的照合。①の[全46項目の同一会期](t13-recovery-closure-drill.md#funds177)は未実施。
+
+### M01・M03　同じnative受取先での成熟と売却
+
+- `1f38ea9425`。成熟候補と成熟時の事前検査では宛先の加算上限だけを調べていた。今回、各購入直前のholder合計を渡し、付与時と永久LP再生時にも同じ `miner_balance_after` を使用。正しい差額でも当時の既存残高が市場全体の保有量を超えれば原資控除前に拒否する。後続売却後の現在残高から支払を推定しない。
+- 受理時のv8対象契約は元Job・Finalに固定した登録済みpayout_payloadへ成熟・責任解除・購入成立後に直接加算。既存の `destination` と `wallet_position`、本人のML-DSA-87入力を検査する `accepted_for_market` を継続。旧Bond残高の自動合算、追加署名、移転手数料、追加nonceはない。D07の独立認可と発効条件を維持。
+- ①は `maturity_capacity_rejects_a_destination_above_live_holders_before_debit`、`wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`mdc24_issue_position_and_permanent_lp_share_one_reversible_journal`、`permanent_lp_reopens_original_curve_without_turning_receipt_into_balance`、`order_capacity_rounds_down_only_the_released_wallet_and_caps_a_single_sell` を実行。付与前後、同一宛先の再送と別Bond、署名付き売却、未成熟と予約、撤回・再生を比較する。
+
+### R01・02・20〜25・30　A口とC口の受理順と実入力
+
+- `edcd5219dd 2293e34e4c`。A口とC口の入力額、出力、実手数料、入力原本、搬送取引を既存のAssignmentUtxoDebitV2で照合。Full受理時に選択親、搬送ブロックと受理順を結び、C口も別の書込経路が保存する位置とDAAに照合。候補の位置は未確定。先頭の順序0と区別する。
+- `47d1ca9cbf`。従来はA口が候補を複製して無予約のリストに追加し、C口だけが候補索引と受理リストの容量を予約していた。両口の索引と受理リストを共通化。A口の可変領域は候補保持時から計上し、置換・棄却分を解放。受理分は複製せず移動し、原子的なUTXO差分と照合が済むまで予約を保持。型に基づく予約であり物理実測はR63で別判定。永続形式、経済配分、署名は変更なし。
+- `case_preview_binds_once_to_the_actual_acceptance_position_and_fee`、`case_source_full_carrier_and_populated_boundary_must_match_the_same_payment`、`assignment_utxo_debit_requires_matching_rooted_settlement`、`accepted_assignment_lists_move_payload_and_release_rejected_candidates_on_rewind`。搬送位置、署名済み取引、入力、手数料の差替えを拒否。受理順と予約の返却を確認する。
+- r1で認証されない旧役務・世代、A/Jの追加目録、Cの受付・検査費受取権は推定しない。新版の原本への割当、提供者別の全額精算、実返金、責任解除と最大負荷時の一括処理が残る。
+
+### R07・09・10・13・14・26　GC2不成功時の支払履歴
+
+`1b3db294e8`。未公開では選択した不成功時点と拘束を経てOriginalまで履歴を逆にたどり、申立台帳の不存在を確認。公開後の初回申立なしでは双方の入金履歴を再照合。資料の要求と応答の手数料を選択位置の前後で二度数えない。原本の接頭部が不足する場合は再取得待ち。保管者別の完了・失権原本、既払控除と自動払出しの接続が残る。回帰は `unpublished_failure_requires_the_selected_miss_and_original_before_closing_the_payment_walk`、`published_without_first_reopens_both_empty_deposit_cuts`、`physical_material_pair_is_counted_once_on_its_own_side_of_the_miss`。
+
+### R03・04とR05・17
+
+- `c6849e50a8`。SCHEDULE署名・原資・自動予約・加入の前に観測親のDAAで認可上限を判定。CLIのscheduleQualificationで全役Ready時のVSS前の24検査・173,256バイトと上限131,072バイトを区別。発効表は空。TFO2全4役21と換算上限18、旧CALL内部59と専用枠8、VSSを含む全体上限の整合が残る。`schedule_creation_prices_unanchored_plans_without_applying_a_future_or_missing_release`、`schedule_diagnostic_separates_the_observed_point_from_full_ready_capacity`。
+- `769867bae0`。通常の新しい管理世代に発行元の物理識別情報を保存。初回走査前にも保管先と記録を照合し、中断後は記録済みの未公開後継だけを設置。旧記録の欠落と全喪失、同じデバイス・inodeの再利用は識別できない。全writerの停止と独立承認後の復帰、原因別の解除が残る。公開搬送の権限は追加しない。`local_management_detects_a_copied_issuer_or_marker_before_the_first_scan`、`a_foreign_custody_copy_cannot_be_used_to_write_a_local_incident`、`only_the_recorded_pending_issuer_can_finish_an_ordinary_cold_restart`。
+
+### 統合と未実施項目
+
+Rust 25ファイル +1051/−141、新規回帰11件と既存回帰の拡張。LLMarket `6f285d48b3` の外部手数料一覧との競合1件を `2293e34e4c` で解消。復旧枝 `84193b6da2` と仕様枝を含む仮マージで競合なし。前回の仮統合結果に今回分を重ねても同じツリー。共有のpaid_submission.rs、common_keys.rsも仮統合後に構文確認。Studio `e99ccd4` は変更なし、統合先 `44faee8` と競合なし。構文確認はLLMarket Rust 854、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。[合成API](t13-recovery-closure-api.md)は予算の予約上限で未送信、採用なし。Court担当の利用上限到達後は主担当が修正と静的確認を引き継いだ。
+
+[99行](t13-implementation-finish92.md)は実装確認77、要修正19、検証のみ1、承認・外部入力待ち2。①が型検査・ビルド・回帰実行・通常会期の実動、R19独立監査、R63資源実測、R66性能検証を担当。T12移行、公開発効、実資金操作、配備、pushは実施していない。
