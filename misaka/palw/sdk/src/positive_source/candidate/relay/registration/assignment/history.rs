@@ -207,7 +207,7 @@ async fn selected(
         return Err(invalid());
     }
     before.state.check_assignment_debit_points_v2(&signed, Some(point(&signed, 1))).map_err(|_| invalid())?;
-    sponsor::raw_owners(params, Some(&before), payment.accepted_daa, &entries)?;
+    sponsor::wallet_debit(params, &before, payment.accepted_daa, &signed, &entries)?;
     let continuation = TransactionOutpoint::new(expected, 1);
     let key = NativeRowKey::FundingRelayAuthorization { funding: point(&signed, 1), purpose: RelayFundingPurposeV2::PosterA };
     let Some(NativeRowBody::FundingRelayAuthorization(auth)) =
@@ -246,8 +246,8 @@ async fn selected(
     drop(before);
     {
         let (_, slot) = poster::position(publication, registration)?;
-        let parent = Box::pin(sponsor::parent(client, params, &slot)).await?;
-        sponsor::raw_owners(params, parent.as_deref(), registration.accepted_daa, std::slice::from_ref(&coin))?;
+        let parent = Box::pin(sponsor::required_parent(client, params, &slot)).await?;
+        sponsor::wallet_registration(params, &parent, registration.accepted_daa, &registered, std::slice::from_ref(&coin))?;
     }
 
     // A later settlement can rotate the current cursor again. Reconcile

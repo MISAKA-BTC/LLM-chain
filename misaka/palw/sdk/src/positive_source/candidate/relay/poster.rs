@@ -159,10 +159,20 @@ pub(super) async fn reopen_matching(
     check: impl FnOnce(&Transaction) -> bool,
 ) -> io::Result<()> {
     let (pin, position) = position(publication, at)?;
-    let before = if expected.is_some() { Box::pin(sponsor::parent(client, params, &position)).await? } else { None };
+    // The saved registration uses one ordinary input. The payer return
+    // uses two, including the locked A account; do not relabel input 0.
+    let before = if expected.is_some() { Some(Box::pin(sponsor::required_parent(client, params, &position)).await?) } else { None };
     accepted_with_inputs(client, params, pin, &position, expected.map(|coins| coins.len()), |source, tx, entries| {
-        if expected.is_some() {
-            sponsor::raw_owners(params, before.as_deref(), at.accepted_daa, &entries)?;
+        match expected {
+            Some([_]) => {
+                sponsor::wallet_registration(params, before.as_deref().ok_or_else(missing_history)?, at.accepted_daa, tx, &entries)?
+            }
+            Some(_) => {
+                let parent = before.as_deref().ok_or_else(missing_history)?;
+                parent.state.check_assignment_debit_points_v2(tx, Some(point(tx, 1))).map_err(|_| unavailable())?;
+                sponsor::wallet_debit(params, parent, at.accepted_daa, tx, &entries)?
+            }
+            None => {}
         }
         (source.as_bytes() == at.carrier_block.0
             && expected.is_none_or(|coins| same_inputs(coins, &entries, at.accepted_daa))

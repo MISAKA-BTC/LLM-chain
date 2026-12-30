@@ -1,6 +1,7 @@
 //! The accepted transaction, not a later fee coin discovery, supplies
-//! every input. Replay ordinary scripts against its selected parent. The
-//! intra-block reservation overlay still belongs to the native validator.
+//! every input. Replay ordinary scripts against its selected parent.
+//! Selected locks and same-block funding are rechecked separately.
+pub(super) mod reservations;
 use super::*;
 use kaspa_consensus_core::{
     constants::{SEQUENCE_LOCK_TIME_DISABLED, SEQUENCE_LOCK_TIME_MASK},
@@ -55,22 +56,8 @@ fn active(params: &Params, daa: u64) -> bool {
     params.native_pq_launch().is_some_and(|rules| daa >= rules.activation_daa)
 }
 
-// The accepting header commits the registry before this transaction.
-// Do not substitute a later key generation or require an extra snapshot
-// for older acceptances that did not consult this registry.
-pub(super) async fn parent(
-    client: &(impl RpcApi + ?Sized),
-    params: &Params,
-    slot: &Position,
-) -> io::Result<Option<Box<PalwStateCarriageVerifiedV1>>> {
-    if !active(params, slot.accepted_daa) {
-        return Ok(None);
-    }
-    Box::pin(required_parent(client, params, slot)).await.map(Some)
-}
-
-// C and J rotations also need the two relay pairs at this exact cursor,
-// independent of whether the registered-account profile was active.
+// Reopen the parent for existing obligations even when native PQ was
+// not active. The registry itself remains gated by its original DAA.
 pub(super) async fn required_parent(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
@@ -200,6 +187,9 @@ pub(super) fn verify(
     inputs: Inputs,
 ) -> io::Result<(usize, usize)> {
     windows(tx, &entries, daa, params.coinbase_spend_maturity())?;
+    if tx.payload.starts_with(&[1, 0, 176, 2, 0, 1, 0, 12]) {
+        reservations::debit_services(params, before.ok_or_else(missing_history)?, daa, tx)?;
+    }
     let populated = PopulatedTransaction::new(tx, entries);
     let mass = MassCalculator::new_with_consensus_params(params).calc_contextual_masses(&populated).ok_or_else(held)?;
     if mass.storage_mass != tx.mass() {
@@ -207,6 +197,32 @@ pub(super) fn verify(
     }
     let registered = scripts(&populated, daa, params.is_pq_active(daa), registry(params, before, daa)?, inputs)?;
     Ok((tx.inputs.len() - 1, registered))
+}
+
+pub(super) fn wallet_debit(
+    params: &Params,
+    before: &PalwStateCarriageVerifiedV1,
+    daa: u64,
+    tx: &Transaction,
+    entries: &[UtxoEntry],
+) -> io::Result<()> {
+    reservations::debit_services(params, before, daa, tx)?;
+    raw_owners(params, Some(before), daa, entries)
+}
+
+// Saved wallet registrations commit to the ordinary fee partition.
+// A historical registration with a mandatory burn uses the general path.
+pub(super) fn wallet_registration(
+    params: &Params,
+    before: &PalwStateCarriageVerifiedV1,
+    daa: u64,
+    tx: &Transaction,
+    entries: &[UtxoEntry],
+) -> io::Result<()> {
+    if reservations::registration_burn(params, &before.state, daa, tx)? != 0 {
+        return Err(held());
+    }
+    raw_owners(params, Some(before), daa, entries)
 }
 
 // A historical registration can have multiple sponsors and arbitrary
@@ -257,7 +273,7 @@ pub(super) async fn registered_carrier_with(
         accepted_blue_score: at.accepted_blue_score,
         tx_ordinal: at.accepted_tx_ordinal,
     };
-    let before = Box::pin(parent(client, params, &slot)).await?;
+    let before = Box::pin(required_parent(client, params, &slot)).await?;
     let scope = Some(InputScope::HistoricalCase(auth.physical.max_frame_bytes));
     Box::pin(accepted_with_scope(client, params, pin, &slot, scope, |carrier, tx, entries| {
         if carrier.as_bytes() != at.carrier_block.0 || !funding_relay_carrier_matches_v2(&custody.registration_body(auth), &tx.payload)
@@ -265,8 +281,10 @@ pub(super) async fn registered_carrier_with(
             return Err(held());
         }
         reserve(tx, &entries)?;
-        gross_fee(&entries, &tx.outputs, auth.quote.fee, archived)?;
-        verify(params, before.as_deref(), at.accepted_daa, tx, entries, Inputs::All)?;
+        let gross = gross_fee(&entries, &tx.outputs, auth.quote.fee, archived)?;
+        let burn = reservations::registration_burn(params, &before.state, at.accepted_daa, tx)?;
+        reservations::charge(gross, burn, auth.quote.fee, archived)?;
+        verify(params, Some(&before), at.accepted_daa, tx, entries, Inputs::All)?;
         Ok(())
     }))
     .await?;
@@ -377,8 +395,17 @@ mod tests {
             .calc_contextual_masses(&PopulatedTransaction::new(&tx, entries.clone()))
             .unwrap()
             .storage_mass;
-        let check = |tx: &Transaction| verify(&params, None, 20, tx, entries.clone(), Inputs::All);
+        let parent = PalwStateCarriageVerifiedV1 {
+            state: kaspa_consensus_core::palw_state_v2::PalwChainStateV2::genesis(),
+            carriage: Vec::new(),
+            state_root: Hash64::default(),
+            committed_root: Hash64::default(),
+            parent: Hash64::from_u64_word(7),
+            parent_daa: 19,
+        };
+        let check = |tx: &Transaction| verify(&params, Some(&parent), 20, tx, entries.clone(), Inputs::All);
         tx.set_mass(mass);
+        assert!(source_history_unavailable(&verify(&params, None, 20, &tx, entries.clone(), Inputs::All).unwrap_err()));
         assert_eq!(check(&tx).unwrap(), (2, 0));
         tx.set_mass(mass ^ 1);
         assert!(check(&tx).is_err());

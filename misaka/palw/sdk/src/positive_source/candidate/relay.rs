@@ -61,6 +61,7 @@ pub(super) async fn check_same_block_sponsors(
     points: &[TransactionOutpoint],
 ) -> io::Result<()> {
     let after = Box::pin(registration::after_settlement(client, params, slot.accepting_block, slot.accepted_daa)).await?;
+    sponsor::reservations::services(params, &after.state, slot.accepted_daa, points.iter().copied())?;
     after.state.require_free_assignment_points_v2(points.iter().copied()).map_err(|_| held())
 }
 
@@ -565,12 +566,12 @@ impl PaymentCandidate {
         };
         let pin = (report.query.selected_parent, s.import_epoch, s.generation);
         if let Some((expected, cap)) = saved {
-            let before = Box::pin(sponsor::parent(client, params, &location)).await?;
+            let before = Box::pin(sponsor::required_parent(client, params, &location)).await?;
             accepted_with_inputs(client, params, pin, &location, Some(1), |carrier, tx, entries| {
                 if carrier.as_bytes() != origin.carrier_block.0 || !funding_relay_carrier_matches_v2(&body, &tx.payload) {
                     return Err(held());
                 }
-                sponsor::raw_owners(params, before.as_deref(), at, &entries)?;
+                sponsor::wallet_registration(params, &before, at, tx, &entries)?;
                 execution::check_saved_carrier(expected, tx, fees, cap)?;
                 if registration::case::observed(params, s, auth, self.debit, external_fee.0, tx, &entries)? != fees {
                     return Err(held());

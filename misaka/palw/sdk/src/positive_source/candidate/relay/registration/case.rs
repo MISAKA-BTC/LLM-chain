@@ -198,7 +198,7 @@ pub(in crate::positive_source::candidate::relay) async fn reopen(
             return Err(held());
         }
         let [locked, _] = entries else { return Err(held()) };
-        sponsor::raw_owners(params, Some(&before), settlement.accepted_daa, entries)?;
+        sponsor::wallet_debit(params, &before, settlement.accepted_daa, spend, entries)?;
         pending(params, &before, report, settlement, (spend, locked), terms_id, delivery)?
     };
     Box::pin(posted::confirm(client, params, report, payment_carrier, &pair)).await?;
@@ -213,13 +213,13 @@ pub(in crate::positive_source::candidate::relay) async fn reopen(
     };
     let pin = (report.query.selected_parent, s.import_epoch, s.generation);
     Box::pin(sponsor::registered_carrier(client, params, pin, &pair.prior.0, &pair.prior.1, None)).await?;
-    let before = Box::pin(sponsor::parent(client, params, &position)).await?;
+    let before = Box::pin(sponsor::required_parent(client, params, &position)).await?;
     let (_, _, fees) = accepted_with_inputs(client, params, pin, &position, Some(1), |carrier, tx, entries| {
         let body = custody.registration_body(auth);
         if carrier.as_bytes() != at.carrier_block.0 || !funding_relay_carrier_matches_v2(&body, &tx.payload) {
             return Err(held());
         }
-        sponsor::raw_owners(params, before.as_deref(), at.accepted_daa, &entries)?;
+        sponsor::wallet_registration(params, &before, at.accepted_daa, tx, &entries)?;
         let fees = observed(params, s, auth, debit.previous_outpoint, external.previous_outpoint, tx, &entries)?;
         execution::check_saved_carrier(saved, tx, fees, MAX_SOMPI)?;
         Ok(fees)
