@@ -670,6 +670,44 @@ mod tests {
     use super::*;
     use crate::palw_positive_rows_v2::tests::signed_bundle;
 
+    // Isolate the grouped debit reader. Pair signatures are checked in
+    // the separate registration walk, even for unconsumed candidates.
+    #[test]
+    fn an_exact_paid_output_cannot_be_pending_even_after_another_rotation() {
+        use crate::palw_positive_rows_v2::tests::{d, origin};
+        use RelayFundingPurposeV2::*;
+        let previous = NativeOutpoint { transaction: NativeHash64([12; 64]), index: 0 };
+        let material = AcceptedMaterial { origin: origin(), digest: d(24) };
+        let at = AcceptedOrigin {
+            accepting_block: NativeHash64([15; 64]),
+            carrier_transaction: NativeHash64([16; 64]),
+            accepted_blue_score: origin().accepted_blue_score + 1,
+            event_ordinal: 0,
+            ..origin()
+        };
+        let output = NativeOutpoint { transaction: at.carrier_transaction, index: 1 };
+        for purpose in [PosterA, CaseC, ProverJoin] {
+            let custody = FundingRelayCustodyRowV2 {
+                funding_outpoint: output,
+                purpose,
+                terms: d(54),
+                relay_signature: [1; SIGNATURE_BYTES],
+                material,
+                reservation: material,
+                retention_until_daa: 100,
+                binding: None,
+            };
+            let row = NativeRowValue::new(NativeRowBody::FundingRelayCustody(custody)).unwrap();
+            let key = (KERNEL_AUX_TABLE, row.body.key().encode());
+            let aux = PositiveAuxRowsV2::from([(key, row.encode().unwrap())]);
+            let mut reader = Reader { aux: &aux, report: PositiveRestoreReportV2::default() };
+            let mut check =
+                |point| retained_rotation(&mut reader, AssignmentId(d(33)), point, (previous, origin()), at, 18, (purpose, previous));
+            assert!(!check(NativeOutpoint { index: 2, ..output }).unwrap());
+            assert!(matches!(check(output), Err(PositiveRowErrorV2::InconsistentLinks)));
+        }
+    }
+
     #[test]
     fn retained_case_predecessor_rejects_another_contract_later_origin_or_refilled_coin() {
         let (_, _, _, account, _, _) = signed_bundle();
