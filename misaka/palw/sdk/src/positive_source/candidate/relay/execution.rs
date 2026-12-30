@@ -120,12 +120,22 @@ pub(super) fn check_partial(
     hashes: [Hash64; 2],
     storage: u64,
 ) -> io::Result<()> {
+    check_partial_signers(spend, signed, [key, key], hashes, storage)
+}
+
+fn check_partial_signers(
+    spend: &Transaction,
+    signed: &Transaction,
+    keys: [&[u8; PUBKEY_BYTES]; 2],
+    hashes: [Hash64; 2],
+    storage: u64,
+) -> io::Result<()> {
     // The transaction ID and ALL digests do not pin this mutable field.
     if spend.mass() != storage || signed.mass() != storage || signed.inputs.len() != 2 || !signed.id_is_current() {
         return Err(held());
     }
     let mut unsigned = signed.clone();
-    for (input, digest) in unsigned.inputs.iter_mut().zip(hashes) {
+    for ((input, digest), key) in unsigned.inputs.iter_mut().zip(hashes).zip(keys) {
         registration::check_all_unlock(&input.signature_script, key, digest)?;
         input.signature_script.clear();
     }
@@ -141,6 +151,15 @@ pub async fn check_selected_case_payment(
     saved: &Transaction,
 ) -> io::Result<()> {
     let s = report.status.as_ref().map_err(|_| held())?;
+    let position = payment_position(params, report, s, saved)?;
+    accepted_carrier(client, params, report, s, &position, |_, tx| exact(saved, tx)).await?;
+    if selected_source_accounting(client, report.genesis, report.query).await? != *report {
+        return Err(held());
+    }
+    Ok(())
+}
+
+fn payment_position(params: &Params, report: &Observation, s: &Selected, saved: &Transaction) -> io::Result<Position> {
     let Charge::Paid { settlement, debit, output, .. } = s.charge else { return Err(held()) };
     let first = saved.outputs.first().ok_or_else(held)?;
     if report.genesis != params.genesis.hash
@@ -152,11 +171,58 @@ pub async fn check_selected_case_payment(
     {
         return Err(held());
     }
-    accepted_carrier(client, params, report, s, &Position::source(settlement)?, |_, tx| exact(saved, tx)).await?;
-    if selected_source_accounting(client, report.genesis, report.query).await? != *report {
+    Position::source(settlement)
+}
+
+// Rebuild the scoped op12 from its spent entries, even if the continuation
+// and the change have both moved. Never apply today's relay pricing here.
+fn scoped_fee(params: &Params, accepted_daa: u64, signed: &Transaction, entries: &[UtxoEntry]) -> io::Result<u64> {
+    use kaspa_consensus_core::{
+        constants::MAX_SOMPI,
+        mass::{UtxoCell, calc_storage_mass},
+    };
+    let [locked, coin] = entries else { return Err(held()) };
+    let [debit, external] = signed.inputs.as_slice() else { return Err(held()) };
+    let [worker, next, rest @ ..] = signed.outputs.as_slice() else { return Err(held()) };
+    let (payer, _) = registration::all_unlock(&debit.signature_script)?;
+    let (sponsor, _) = registration::all_unlock(&external.signature_script)?;
+    if locked.is_coinbase
+        || locked.block_daa_score > accepted_daa
+        || locked.amount.checked_add(coin.amount).is_none_or(|sum| sum > MAX_SOMPI)
+        || p2pkh_mldsa87_payload(&locked.script_public_key) != Some(kaspa_hashes::blake2b_512_address_payload(payer))
+        || !selected::fee::ordinary(
+            params,
+            accepted_daa,
+            external.previous_outpoint,
+            coin,
+            kaspa_hashes::blake2b_512_address_payload(sponsor),
+        )
+    {
         return Err(held());
     }
-    Ok(())
+    let fee = match rest {
+        [] => coin.amount,
+        [change] => coin.amount.checked_sub(change.value).ok_or_else(held)?,
+        _ => return Err(held()),
+    };
+    // The first output is independently bound to the selected unit and
+    // worker by payment_position, the payload to the actual first response.
+    let unsigned = unsigned_partial(
+        (debit.previous_outpoint, locked.amount, &locked.script_public_key),
+        (p2pkh_mldsa87_payload(&worker.script_public_key).ok_or_else(held)?, worker.value, next.value),
+        &signed.payload,
+        (external.previous_outpoint, coin, fee),
+    )?;
+    let mass = calc_storage_mass(
+        false,
+        entries.iter().map(UtxoCell::from),
+        unsigned.outputs.iter().map(Into::into),
+        params.storage_mass_parameter,
+    )
+    .ok_or_else(held)?;
+    unsigned.set_mass(mass);
+    check_partial_signers(&unsigned, signed, [payer, sponsor], partial_hashes(&unsigned, locked, coin), mass)?;
+    Ok(fee)
 }
 
 // Compare the historical continuation with its own contract. A later
@@ -198,10 +264,31 @@ pub async fn check_selected_scoped_case_payment(
     registration: &Transaction,
     terms_id: Hash64,
 ) -> io::Result<SourceScopeV2> {
+    check_selected_scoped_case_payment_with_fee(client, params, report, saved, registration, terms_id).await.map(|(scope, _)| scope)
+}
+
+/// Also return the exact op12 fee from the selected spent inputs. This is
+/// separate from the op14 registration fee and any cap on that registration.
+pub async fn check_selected_scoped_case_payment_with_fee(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    report: &Observation,
+    saved: &Transaction,
+    registration: &Transaction,
+    terms_id: Hash64,
+) -> io::Result<(SourceScopeV2, u64)> {
     let s = report.status.as_ref().map_err(|_| held())?;
-    let Charge::Paid { settlement, .. } = s.charge else { return Err(held()) };
+    let settlement = payment_position(params, report, s, saved)?;
     let delivery = selected_delivery(client, params, report).await?;
-    check_selected_case_payment(client, params, report, saved).await?;
+    let pin = (report.query.selected_parent, s.import_epoch, s.generation);
+    let (_, _, fee) = accepted_with_inputs(client, params, pin, &settlement, Some(2), |_, tx, entries| {
+        exact(saved, tx)?;
+        scoped_fee(params, settlement.accepted_daa, tx, &entries)
+    })
+    .await?;
+    if selected_source_accounting(client, report.genesis, report.query).await? != *report {
+        return Err(held());
+    }
     // The paid prefix must already support R2. Never reprice a historical
     // registration at the live clock or retry it under a new consent.
     let fence = params.palw_positive_funding_relay_v2_at(settlement.accepted_daa).ok_or_else(held)?;
@@ -227,7 +314,7 @@ pub async fn check_selected_scoped_case_payment(
     let debit = saved.inputs.first().ok_or_else(held)?;
     let (payer, _) = registration::all_unlock(&debit.signature_script)?;
     check_signatures(&body, payer)?;
-    Ok(delivery.scope)
+    Ok((delivery.scope, fee))
 }
 
 #[cfg(test)]
@@ -351,6 +438,67 @@ mod tests {
             wrong.inputs[i].signature_script[3 + SIGNATURE_BYTES] = 0x82;
             assert!(registration::all_unlock(&wrong.inputs[i].signature_script).is_err());
             assert!(check_partial(&tx, &wrong, key, hashes, storage).is_err());
+        }
+    }
+
+    #[test]
+    fn scoped_case_reopens_spent_debit_and_sponsor_with_exact_fee_or_change() {
+        use kaspa_consensus_core::{config::params::SIMNET_PARAMS, mass::UtxoCell};
+        use kaspa_txscript::{MLDSA87_TX_CONTEXT, script_builder::ScriptBuilder};
+        use libcrux_ml_dsa::ml_dsa_87;
+        let payer = ml_dsa_87::generate_key_pair([43; 32]);
+        let sponsor = ml_dsa_87::generate_key_pair([48; 32]);
+        let owner = |key: &[u8; PUBKEY_BYTES]| p2pkh_mldsa87_spk(&kaspa_hashes::blake2b_512_address_payload(key).as_bytes());
+        let locked = UtxoEntry::new(90_000_000, owner(payer.verification_key.as_ref()), 6, false);
+        let entry = UtxoEntry::new(10_000_000, owner(sponsor.verification_key.as_ref()), 8, false);
+        let point = |n| TransactionOutpoint::new(Hash64::from_u64_word(n), 0);
+        for fee in [entry.amount, 1_000_000] {
+            let mut tx = unsigned_partial(
+                (point(1), locked.amount, &locked.script_public_key),
+                (Hash64::from_u64_word(3), 20_000_000, 70_000_000),
+                &[1, 0, 176, 2, 0, 1, 0, 12],
+                (point(2), &entry, fee),
+            )
+            .unwrap();
+            let cells = [UtxoCell::from(&locked), UtxoCell::from(&entry)];
+            let storage = selected::fee::partial_storage(&SIMNET_PARAMS, &mut tx, cells, fee).unwrap();
+            tx.set_mass(storage);
+            let hashes = partial_hashes(&tx, &locked, &entry);
+            for ((input, hash), pair) in tx.inputs.iter_mut().zip(hashes).zip([&payer, &sponsor]) {
+                let signature = ml_dsa_87::sign(&pair.signing_key, hash.as_byte_slice(), MLDSA87_TX_CONTEXT, [1; 32]).unwrap();
+                let mut data = signature.as_ref().to_vec();
+                data.push(SIG_HASH_ALL.to_u8());
+                input.signature_script =
+                    ScriptBuilder::new().add_data(&data).unwrap().add_data(pair.verification_key.as_slice()).unwrap().drain();
+            }
+            tx.finalize();
+            let entries = [locked.clone(), entry.clone()];
+            let verify = |tx: &Transaction, coins: &[UtxoEntry]| scoped_fee(&SIMNET_PARAMS, 8, tx, coins);
+            assert_eq!(verify(&tx, &entries).unwrap(), fee);
+            assert!(verify(&tx, &entries[..1]).is_err());
+            for i in 0..2 {
+                let mut other = entries.clone();
+                other[i].amount += 1;
+                assert!(verify(&tx, &other).is_err());
+                let mut future = entries.clone();
+                future[i].block_daa_score = 9;
+                assert!(verify(&tx, &future).is_err());
+                let mut wrong = tx.clone();
+                wrong.inputs[i].signature_script[3] ^= 1;
+                wrong.finalize();
+                assert!(verify(&wrong, &entries).is_err());
+            }
+            let mut coinbase = entries.clone();
+            coinbase[0].is_coinbase = true;
+            assert!(verify(&tx, &coinbase).is_err());
+            let wrong = tx.clone();
+            wrong.set_mass(storage + 1);
+            assert!(verify(&wrong, &entries).is_err());
+            if fee != entry.amount {
+                tx.outputs[2].script_public_key = locked.script_public_key.clone();
+                tx.finalize();
+                assert!(verify(&tx, &entries).is_err());
+            }
         }
     }
 

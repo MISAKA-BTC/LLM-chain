@@ -133,6 +133,13 @@ impl Grant {
         }
         Ok(())
     }
+    fn match_scoped_receipt(&self, (scope, fee): (SourceScopeV2, u64)) -> CliResult {
+        // Unlike the op14 cap, the op12 fee fixes the signed change output.
+        if self.external_fee != fee {
+            return Err(error("Case payment differs from the approved external fee"));
+        }
+        self.match_scope(scope)
+    }
     fn window(&self, now: u64) -> CaseRelayWindow {
         CaseRelayWindow {
             registration_daa: now,
@@ -358,10 +365,11 @@ async fn paid_carrier(node: &NodeView, o: &Observation, g: &Grant, dir: &Path) -
     let tx = saved.payment.ok_or_else(held)?;
     if g.scope.is_some() {
         let registration = saved.reg.as_ref().ok_or_else(held)?;
-        let scope = Box::pin(check_selected_scoped_case_payment(&node.client, &node.params, o, &tx, registration, g.terms_id))
-            .await
-            .map_err(error)?;
-        g.match_scope(scope)?;
+        let receipt =
+            Box::pin(check_selected_scoped_case_payment_with_fee(&node.client, &node.params, o, &tx, registration, g.terms_id))
+                .await
+                .map_err(error)?;
+        g.match_scoped_receipt(receipt)?;
     } else {
         check_selected_case_payment(&node.client, &node.params, o, &tx).await.map_err(error)?;
     }

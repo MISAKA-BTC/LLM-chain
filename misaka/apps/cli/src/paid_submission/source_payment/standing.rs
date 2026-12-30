@@ -700,8 +700,10 @@ mod tests {
         assert_eq!(g.operation().unwrap(), legacy);
         let scope = SourceScopeV2 { kind: SourceScopeKindV2::Input, source: h(33) };
         g.scope = Some(scope);
-        g.match_scope(scope).unwrap();
-        assert!(g.match_scope(SourceScopeV2 { source: h(34), ..scope }).is_err());
+        g.match_scoped_receipt((scope, 3)).unwrap();
+        assert!(g.match_scoped_receipt((scope, 2)).is_err());
+        assert!(g.match_scoped_receipt((scope, 4)).is_err());
+        assert!(g.match_scoped_receipt((SourceScopeV2 { source: h(34), ..scope }, 3)).is_err());
         let first = g.operation().unwrap();
         assert_ne!(first, legacy);
         g.request = h(10);
