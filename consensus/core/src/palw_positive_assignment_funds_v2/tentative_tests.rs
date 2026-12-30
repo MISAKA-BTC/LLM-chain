@@ -361,6 +361,28 @@ fn unconsumed_assignment_refund_preserves_service_and_liability_on_the_continuat
 }
 
 #[test]
+fn unused_refund_binds_the_live_service_lock_before_external_change() {
+    let (row, mut tx, entries, auth) = fixture(&[17; PUBKEY_BYTES]);
+    let script = entries[0].script_public_key.clone();
+    tx.outputs = [125, 50, 7].map(|value| TransactionOutput::new(value, script.clone())).to_vec();
+    tx.finalize();
+    let qualify =
+        |tx: &Transaction| qualify_unconsumed_assignment_refund_v2(row.clone(), auth.dues[0].receipt, tx, &[175, 10], 20, 16000, 100);
+    let plan = qualify(&tx).unwrap();
+    assert_eq!((plan.external_fee, plan.returned_now, plan.continued_now), (3, 125, 50));
+    let next = plan.new.current_outpoint.unwrap();
+    assert_eq!(native_assignment_outpoint_v2(next), TransactionOutpoint::new(tx.id(), 1));
+    let live = UtxoEntry::new(50, script.clone(), 20, false);
+    assert!(matches_funding_continuation_v2(&tx.outputs, next.index, plan.continued_now, Some(&live)));
+    assert!(!matches_funding_continuation_v2(&tx.outputs, next.index, plan.continued_now, None));
+    assert!(!matches_funding_continuation_v2(&tx.outputs, 0, 125, Some(&UtxoEntry::new(125, script, 20, false))));
+    tx.outputs.swap(1, 2);
+    tx.finalize();
+    assert!(qualify(&tx).is_err());
+    assert!(!plan.matches_populated_spend_v2(&row, &tx, &[175, 10], 20));
+}
+
+#[test]
 fn partial_preview_cannot_erase_other_legs_or_duplicate_a_refund_under_another_receipt() {
     let (row, mut tx, _, mut auth) = fixture(&[17; PUBKEY_BYTES]);
     let qualify =
@@ -505,8 +527,9 @@ pub(crate) fn journal_fixture()
     journal_fixture_for([17; PUBKEY_BYTES])
 }
 
-pub(crate) fn journal_fixture_for(key: [u8; PUBKEY_BYTES])
--> (misaka_palw_positive_contract::assignment::rows::AssignmentRow, AssignmentFundingRow, Transaction, AssignmentSpendAuthorizationV2)
+pub(crate) fn journal_fixture_for(
+    key: [u8; PUBKEY_BYTES],
+) -> (misaka_palw_positive_contract::assignment::rows::AssignmentRow, AssignmentFundingRow, Transaction, AssignmentSpendAuthorizationV2)
 {
     use assignment_fixture::{bundle, d};
     use misaka_palw_positive_contract::{

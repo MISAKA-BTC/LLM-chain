@@ -1379,6 +1379,25 @@ pub fn check_predecessor_package_v2(
     Ok(())
 }
 
+/// The output after the last payee must still exist at the current
+/// prefix. This comparison alone does not establish an A or C obligation.
+pub fn matches_funding_continuation_v2(
+    outputs: &[crate::tx::TransactionOutput],
+    index: u32,
+    expected: u64,
+    current: Option<&crate::tx::UtxoEntry>,
+) -> bool {
+    index != 0
+        && expected != 0
+        && current.is_some_and(|entry| {
+            !entry.is_coinbase
+                && entry.amount == expected
+                && outputs
+                    .get(index as usize)
+                    .is_some_and(|output| output.value == expected && output.script_public_key == entry.script_public_key)
+        })
+}
+
 pub fn case_cursor_value_v2(funding: &misaka_palw_positive_contract::rows::FundingRow) -> Result<u64, ContractError> {
     [funding.fee.remaining, funding.capital.remaining, funding.surplus.remaining]
         .into_iter()

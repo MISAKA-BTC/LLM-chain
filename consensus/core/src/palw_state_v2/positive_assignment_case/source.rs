@@ -769,7 +769,7 @@ impl AssignedSourceJournalReserveV2 {
 pub(in crate::palw_state_v2) mod payments;
 
 // Preview requires the external archive check before UTXO application.
-// Fold consumes its fresh selected-parent read. Replay instead checks the
+// Fold checks that same read against live rows. Replay instead checks the
 // original accepted prefix and exact after-image, never today's pending R.
 enum SourcePaymentPhaseV2<'a> {
     Preview,
@@ -779,22 +779,7 @@ enum SourcePaymentPhaseV2<'a> {
 
 use crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2 as prior_case_relay;
 
-fn matches_case_continuation_v2(
-    outputs: &[crate::tx::TransactionOutput],
-    index: u32,
-    expected: u64,
-    current: Option<&crate::tx::UtxoEntry>,
-) -> bool {
-    index != 0
-        && expected != 0
-        && current.is_some_and(|entry| {
-            !entry.is_coinbase
-                && entry.amount == expected
-                && outputs
-                    .get(index as usize)
-                    .is_some_and(|output| output.value == expected && output.script_public_key == entry.script_public_key)
-        })
-}
+use crate::palw_positive_assignment_funds_v2::matches_funding_continuation_v2;
 
 struct CaseSourcePaymentV2 {
     projection: Digest,
@@ -989,7 +974,7 @@ impl NativeAssignedCourtV2 {
             SourcePaymentPhaseV2::Replay(origin) => Some(origin),
             SourcePaymentPhaseV2::Fold(action) => {
                 if action.selected_parent() != backing.parent()
-                    || !matches_case_continuation_v2(
+                    || !matches_funding_continuation_v2(
                         &action.transaction().outputs,
                         point.index,
                         continuation_amount,
@@ -1611,15 +1596,15 @@ mod selected_source_tests {
             TransactionOutput::new(7, payer.clone()),
         ];
         let remaining = UtxoEntry::new(7, payer.clone(), 4, false);
-        assert!(matches_case_continuation_v2(&outputs, 2, 7, Some(&remaining)));
-        assert!(!matches_case_continuation_v2(&outputs, 1, 7, Some(&remaining)));
-        assert!(!matches_case_continuation_v2(&outputs[..2], 2, 7, Some(&remaining)));
-        assert!(!matches_case_continuation_v2(&outputs, 2, 7, None));
-        assert!(!matches_case_continuation_v2(&outputs, 2, 8, Some(&remaining)));
+        assert!(matches_funding_continuation_v2(&outputs, 2, 7, Some(&remaining)));
+        assert!(!matches_funding_continuation_v2(&outputs, 1, 7, Some(&remaining)));
+        assert!(!matches_funding_continuation_v2(&outputs[..2], 2, 7, Some(&remaining)));
+        assert!(!matches_funding_continuation_v2(&outputs, 2, 7, None));
+        assert!(!matches_funding_continuation_v2(&outputs, 2, 8, Some(&remaining)));
         for changed in
             [UtxoEntry::new(7, service, 4, false), UtxoEntry::new(7, payer.clone(), 4, true), UtxoEntry::new(6, payer, 4, false)]
         {
-            assert!(!matches_case_continuation_v2(&outputs, 2, 7, Some(&changed)));
+            assert!(!matches_funding_continuation_v2(&outputs, 2, 7, Some(&changed)));
         }
     }
 

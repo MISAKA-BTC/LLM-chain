@@ -167,6 +167,10 @@ fn live_poster_relay(state: &PalwChainStateV2, a: &AssignmentRow, relay: bool) -
     Ok(f.current_outpoint.is_some())
 }
 
+fn relay_checks(bindings: u64) -> Option<u64> {
+    bindings.checked_add(1)?.checked_mul(2)
+}
+
 fn poster_reads(direct: Usage, used: Usage, live: bool, walks: u64) -> Option<Usage> {
     add(direct, used, Scheme::MlDsa87.cost(), if live { walks.checked_mul(2)? } else { 0 })
 }
@@ -205,7 +209,7 @@ impl Quote<'_> {
         archived_inputs(self.processor, self.state, at, work, || self.refuse())
     }
 
-    fn relay(&mut self, purpose: Purpose, funding: NativeOutpoint, reads: u64, bindings: u64) -> Result<(), RuleError> {
+    fn relay(&mut self, purpose: Purpose, funding: NativeOutpoint, bindings: u64) -> Result<(), RuleError> {
         let Row::FundingRelayAuthorization(auth) = self.row(Key::FundingRelayAuthorization { funding, purpose })? else {
             return Err(unavailable());
         };
@@ -217,13 +221,13 @@ impl Quote<'_> {
         if custody.binding.is_some() || self.daa >= custody.retention_until_daa {
             return Err(self.refuse());
         }
-        // Exact op14 retry already paid the two signatures in its literal
-        // body. A consumer separately checks every reopening and binding.
-        self.ml(reads.checked_add(bindings).and_then(|n| n.checked_mul(2)).ok_or_else(|| self.refuse())?)?;
-        self.full(auth.origin, auth.quote.usage.replay_work, reads)
+        // One selected registration read, followed by each independent
+        // prefix binding. Exact op14 retry has its own literal charge.
+        self.ml(relay_checks(bindings).ok_or_else(|| self.refuse())?)?;
+        self.full(auth.origin, auth.quote.usage.replay_work, 1)
     }
 
-    fn roles(&mut self, a: &AssignmentRow, times: u64, check_capital: bool) -> Result<(), RuleError> {
+    fn roles(&mut self, a: &AssignmentRow, check_capital: bool) -> Result<(), RuleError> {
         // Same keyed range as assignment_role_census_v2, including retirees.
         // Stop at the first role that would exceed this transaction's bound.
         let mut prefix =
@@ -236,7 +240,7 @@ impl Quote<'_> {
             if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
                 break;
             }
-            self.ml(times)?;
+            self.ml(1)?;
             if check_capital {
                 let Row::AssignmentRole(role) = NativeRowValue::decode(key, value).map_err(|_| unavailable())?.body else {
                     return Err(unavailable());
@@ -249,9 +253,9 @@ impl Quote<'_> {
                     else {
                         return Err(unavailable());
                     };
-                    self.ml(times)?;
+                    self.ml(1)?;
                     if f.last_settlement.is_some() {
-                        self.ml(times)?;
+                        self.ml(1)?;
                     }
                 }
             }
@@ -305,13 +309,14 @@ impl Quote<'_> {
         };
         // Each accepted control has at least one Full input per walk. Do
         // not let a claimed journal length drive unbounded archive reads.
-        if head.next_ordinal < 2 || head.next_ordinal > TX_MAX.checks / 2 {
+        if head.next_ordinal < 2 || head.next_ordinal > TX_MAX.checks {
             return Err(self.refuse());
         }
-        // UTXO source qualification and the selected fold both reconstruct
-        // the original Open and each subsequent signed control.
-        self.roles(a, 2, relay)?;
-        self.full(a.origin, work, 2)?;
+        // Ordinary inputs and Full capture both pay. Only the immutable
+        // close (Open, roles, controls) is shared with the two folds.
+        self.charge(self.direct, 1)?;
+        self.roles(a, relay)?;
+        self.full(a.origin, work, 1)?;
         for ordinal in 1..head.next_ordinal {
             let Row::AssignmentJournalFrame(frame) =
                 self.row(Key::AssignmentJournalFrame { assignment: id, ordinal }).map_err(|_| unavailable())?
@@ -323,45 +328,19 @@ impl Quote<'_> {
                 return Err(unavailable());
             }
             if expected == Kind::Cancel || (expected == Kind::JoinProver && relay) {
-                self.ml(4)?
+                self.ml(2)?
             }
-            self.full(frame.header.origin, work, 2)?;
+            self.full(frame.header.origin, work, 1)?;
         }
         if relay {
             let Row::AssignmentFunding(f) = self.row(Key::AssignmentFunding(id)).map_err(|_| unavailable())? else {
                 return Err(unavailable());
             };
-            // Both walks verify the current reservation before the
-            // successor below can be read or bound.
-            self.extra = poster_reads(self.direct, self.extra, f.current_outpoint.is_some(), 2).ok_or_else(|| self.refuse())?;
-            let funding = self.output(1)?;
-            let purpose = Purpose::PosterA;
-            // Unused refunds return worker and surplus. Only retained
-            // fees/capital need a successor in prepare_worker_payment_v2.
+            self.extra = poster_reads(self.direct, self.extra, f.current_outpoint.is_some(), 1).ok_or_else(|| self.refuse())?;
+            // Only fees and capital survive a first unused return. If
+            // both are drained, output 1 is change, never a relay probe.
             if f.fee.remaining != 0 || f.capital.remaining != 0 {
-                self.relay(purpose, funding, 2, 1)?;
-            } else if let Carrier::Transaction(tx) = self.carrier
-                && let Some(output) = tx.outputs.get(1)
-            {
-                // With no continued balance this may be change. Account
-                // for an optional matching probe in the native context,
-                // without requiring or binding an unrelated registration.
-                if let Some(row) = PositiveRowsV2::new(self.state)
-                    .read(Key::FundingRelayAuthorization { funding, purpose })
-                    .map_err(|_| unavailable())?
-                {
-                    let Row::FundingRelayAuthorization(auth) = row.body else { return Err(unavailable()) };
-                    if auth.terms.assignment == id
-                        && auth.terms.expected_amount == output.value
-                        && self.daa < auth.terms.funding_admission_before_daa
-                        && matches!(
-                            auth.terms.target,
-                            misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2::Continuation { .. }
-                        )
-                    {
-                        self.relay(purpose, funding, 1, 0)?;
-                    }
-                }
+                self.relay(Purpose::PosterA, self.output(1)?, 2)?;
             }
         }
         Ok(())
@@ -379,7 +358,7 @@ impl Quote<'_> {
                     let b: AssignmentAdmissionBundleV2 =
                         borsh::from_slice(raw.get(5..5 + ASSIGNMENT_BUNDLE_BYTES_V2 as usize).ok_or_else(|| self.refuse())?)
                             .map_err(|_| self.refuse())?;
-                    self.relay(Purpose::PosterA, self.output(b.funding.funding_output_index)?, 1, 2)?;
+                    self.relay(Purpose::PosterA, self.output(b.funding.funding_output_index)?, 2)?;
                 }
                 return Ok(());
             }
@@ -408,16 +387,16 @@ impl Quote<'_> {
                 if relay {
                     let b: AssignedResultPayloadV2 =
                         borsh::from_slice(raw.get(69..).ok_or_else(|| self.refuse())?).map_err(|_| self.refuse())?;
-                    self.relay(Purpose::CaseC, self.output(b.consent.funding_output_index)?, 1, 1)?;
+                    self.relay(Purpose::CaseC, self.output(b.consent.funding_output_index)?, 1)?;
                 }
             }
             10 | 11 | 13 => {
-                self.roles(&a, 1, kind == 13 && relay)?;
+                self.roles(&a, kind == 13 && relay)?;
                 if kind == 13 && relay {
                     let end = raw.len().checked_sub(SIGNATURE_BYTES).ok_or_else(|| self.refuse())?;
                     let j: AssignmentProverJoinV2 =
                         borsh::from_slice(raw.get(5..end).ok_or_else(|| self.refuse())?).map_err(|_| self.refuse())?;
-                    self.relay(Purpose::ProverJoin, self.output(j.funding_output_index)?, 1, 1)?;
+                    self.relay(Purpose::ProverJoin, self.output(j.funding_output_index)?, 1)?;
                 }
             }
             _ => return Err(self.refuse()),
@@ -558,16 +537,31 @@ mod tests {
     }
 
     #[test]
-    fn unused_expiry_reserves_the_actual_successor_and_both_original_walks() {
+    fn unused_expiry_reserves_one_archive_both_current_inputs_and_both_successor_bindings() {
         let ml = Scheme::MlDsa87.cost();
-        // No Cancel, no J, one input per historical transaction.
-        let cooperative = add(ml, Usage::default(), ml, 2 * (3 + 1 + 1)).unwrap();
-        let original = poster_reads(ml, cooperative, true, 2).unwrap();
-        assert_eq!(original, ml.times(14).unwrap());
-        assert!(add(ml, original, ml, 2 * (2 + 1)).is_none()); // two successor reads
-        assert_eq!(poster_reads(ml, cooperative, false, 2), Some(cooperative));
-        assert!(poster_reads(ml, cooperative, true, u64::MAX).is_none());
-        assert!(add(ml, cooperative, ml, 2 * 2).is_some()); // cooperative Cancel
+        // One locked input, one fee input, three original roles, one
+        // Full input in each of Open, Expire and the successor R2.
+        let direct = ml.times(2).unwrap();
+        let cooperative = add(direct, direct, ml, 3 + 1 + 1).unwrap();
+        let old = poster_reads(direct, cooperative, true, 1).unwrap();
+        assert_eq!(direct.add_checked(old).unwrap(), ml.times(11).unwrap());
+        let successor = add(direct, old, ml, relay_checks(2).unwrap()).unwrap();
+        let expiry = add(direct, successor, ml, 1).unwrap();
+        assert_eq!(direct.add_checked(expiry).unwrap(), ml.times(18).unwrap());
+        assert!(add(direct, successor, ml, 2).is_none()); // extra archived input
+        assert!(add(direct, expiry, ml, 2).is_none()); // signed Cancel
+        assert!(add(direct, cooperative, ml, 2).is_some());
+        assert_eq!(poster_reads(direct, cooperative, false, 1), Some(cooperative));
+        assert!(poster_reads(direct, cooperative, true, u64::MAX).is_none());
+    }
+
+    #[test]
+    fn continuation_reads_one_registration_but_never_shares_live_prefix_signatures() {
+        assert_eq!(relay_checks(1), Some(4));
+        assert_eq!(relay_checks(2), Some(6)); // A, rehearsal and application
+        assert_eq!(relay_checks(3), Some(8)); // C, also checks the preview
+        assert_eq!(relay_checks(u64::MAX / 2), None);
+        assert_eq!(relay_checks(u64::MAX), None);
     }
 
     #[test]

@@ -171,23 +171,44 @@ struct PaymentArchives {
     owner: Option<NativeDemandLeaseV1>,
 }
 
+enum PaymentBacking {
+    Unused {
+        parent: BlockHash,
+        root: kaspa_consensus_core::Hash64,
+        assignment: misaka_palw_positive_contract::assignment::AssignmentId,
+        rules: Box<kaspa_consensus_core::palw_state_v2::NativeAssignmentRulesV2>,
+    },
+    Case(Box<kaspa_consensus_core::palw_state_v2::NativeCommittedAssignedCaseV2>),
+}
+
+type PaymentSuccessor = (
+    misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2,
+    u32,
+    kaspa_consensus_core::palw_state_v2::NativePendingRelayReplayV2,
+);
+
 struct PaymentArchive {
     literal: kaspa_consensus_core::TransactionHash,
-    backing: Box<kaspa_consensus_core::palw_state_v2::NativeCommittedAssignedCaseV2>,
+    daa: u64,
+    backing: PaymentBacking,
+    successor: Option<PaymentSuccessor>,
     _owner: NativeDemandLeaseV1,
 }
 
 impl PaymentArchives {
-    fn retain(
+    fn retain<T>(
         &mut self,
         tx: &Transaction,
-        backing: kaspa_consensus_core::palw_state_v2::NativeCommittedAssignedCaseV2,
+        daa: u64,
+        backing: T,
+        wrap: impl FnOnce(Box<T>) -> PaymentBacking,
+        successor: Option<PaymentSuccessor>,
     ) -> Result<(), NativeCoverageV1> {
         let owner = reserve_native_pending_requests_v1(std::mem::size_of_val(&backing) as u64)?
-            .ok_or_else(|| NativeCoverageV1::unsupported::<Self>("Case archive", "missing candidate owner"))?;
-        let backing = Box::new(backing);
+            .ok_or_else(|| NativeCoverageV1::unsupported::<Self>("payment archive", "missing candidate owner"))?;
+        let backing = wrap(Box::new(backing));
         owner.materialized_v1();
-        let archive = PaymentArchive { literal: kaspa_consensus_core::hashing::tx::hash(tx), backing, _owner: owner };
+        let archive = PaymentArchive { literal: kaspa_consensus_core::hashing::tx::hash(tx), daa, backing, successor, _owner: owner };
         let _ = index_payment(&mut self.by_id, &mut self.owner, tx.id(), archive)?;
         Ok(())
     }
@@ -1413,6 +1434,7 @@ impl VirtualStateProcessor {
             return Ok(None);
         }
         let unavailable = |why| NativeCoverageV1::unsupported::<Self>("worker payment selected-parent archive", why);
+        let mut closed = None;
         let mut history = None;
         let (candidate, requires_relay) = if tx.payload[72] == 0 {
             let rules = match self.original_assignment_rules_v2(parent, state, funding.assignment, Some(&tx.payload[3..])) {
@@ -1421,9 +1443,15 @@ impl VirtualStateProcessor {
                 Err(E::Resource(why)) => return Err(why),
                 Err(_) => return Err(unavailable("committed unconsumed Assignment history unavailable")),
             };
-            (qualify_rooted_assignment_candidate_v2(state, tx, amounts, daa, &rules), rules.funding_relay_profile().requires_relay())
+            let result = (
+                qualify_rooted_assignment_candidate_v2(state, tx, amounts, daa, &rules),
+                rules.funding_relay_profile().requires_relay(),
+            );
+            closed = Some(rules);
+            result
         } else {
-            let Some(case) = tx.payload.get(73..137).and_then(|raw| <[u8; 64]>::try_from(raw).ok()).map(|raw| CaseId(Digest(raw))) else {
+            let Some(case) = tx.payload.get(73..137).and_then(|raw| <[u8; 64]>::try_from(raw).ok()).map(|raw| CaseId(Digest(raw)))
+            else {
                 return Ok(None);
             };
             let backing = match self.prepare_committed_case_history_v2(parent, state, (case, None)) {
@@ -1432,37 +1460,53 @@ impl VirtualStateProcessor {
                 Err(E::Resource(why)) => return Err(why),
                 Err(_) => return Err(unavailable("committed worker Case history unavailable")),
             };
-            let blue_score = self.headers_store.get_blue_score(parent).map_err(|_| unavailable("selected-parent header unavailable"))?;
+            let blue_score =
+                self.headers_store.get_blue_score(parent).map_err(|_| unavailable("selected-parent header unavailable"))?;
             // Unaccepted spend preview, using the parent history clock and validation DAA.
             let point = PalwBlockContextV2 { block: parent, daa_score: daa, blue_score, subsidy: 0 };
-            let result = (qualify_worker_payment_candidate_v2(state, &point, &backing, tx, amounts), backing.material().funding_relay.requires_relay());
+            let result = (
+                qualify_worker_payment_candidate_v2(state, &point, &backing, tx, amounts),
+                backing.material().funding_relay.requires_relay(),
+            );
             history = Some(backing);
             result
         };
         match candidate {
             Ok(plan) => {
-                if requires_relay
-                    && let Some(point) = plan.new.current_outpoint
-                {
-                    use misaka_palw_positive_contract::assignment::funding_relay::{RelayFundingPurposeV2, RelayTargetV2};
-                    let proof = self.check_pending_funding_relay_archive_v2(
+                let successor = if requires_relay && let Some(point) = plan.new.current_outpoint {
+                    use kaspa_consensus_core::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2;
+                    use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA;
+                    if point.index != 1 || tx.outputs.get(1).is_none_or(|o| o.value != plan.continued_now) {
+                        return Ok(None);
+                    }
+                    let Some(proof) = self.payment_relay_archive_v2(
                         parent,
                         daa,
                         state,
-                        RelayFundingPurposeV2::PosterA,
-                        point,
-                        |terms| {
-                            terms.assignment == funding.assignment
-                                && terms.expected_amount == plan.continued_now
-                                && matches!(terms.target, RelayTargetV2::Continuation { .. })
-                        },
-                    )?;
-                    if proof.is_none() {
+                        funding.assignment,
+                        tx,
+                        (PosterA, native_assignment_outpoint_v2(point)),
+                    )?
+                    else {
                         return Ok(None);
+                    };
+                    Some((PosterA, point.index, proof))
+                } else {
+                    None
+                };
+                if let Some(archives) = archives {
+                    if let Some(rules) = closed {
+                        archives.retain(
+                            tx,
+                            daa,
+                            rules,
+                            |rules| PaymentBacking::Unused { parent, root: state.state_root(), assignment: funding.assignment, rules },
+                            successor,
+                        )?;
+                    } else {
+                        let backing = history.ok_or_else(|| unavailable("missing qualified payment history"))?;
+                        archives.retain(tx, daa, backing, PaymentBacking::Case, successor)?;
                     }
-                }
-                if let (Some(archives), Some(backing)) = (archives, history) {
-                    archives.retain(tx, backing)?;
                 }
                 Ok(Some(plan))
             }
@@ -1556,14 +1600,20 @@ impl VirtualStateProcessor {
             };
             // Reject the locked-input spend itself before the UTXO diff.
             // A row pair alone cannot establish a selected registration.
-            if backing.material().funding_relay.requires_relay()
+            let successor = if backing.material().funding_relay.requires_relay()
                 && let Some(point) = spend.continuation_v2()
-                && self.case_source_relay_archive_v2(parent, daa, state, backing.assignment().id(), tx, point.index)?.is_none()
             {
-                continue;
-            }
+                use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::CaseC;
+                let Some(proof) = self.payment_relay_archive_v2(parent, daa, state, backing.assignment().id(), tx, (CaseC, point))?
+                else {
+                    continue;
+                };
+                Some((CaseC, point.index, proof))
+            } else {
+                None
+            };
             if let Some(archives) = archives.as_deref_mut() {
-                archives.retain(tx, backing)?;
+                archives.retain(tx, daa, backing, PaymentBacking::Case, successor)?;
             }
             let _ = index_payment(&mut spends, &mut owner, tx.id(), spend)?;
         }
@@ -2117,11 +2167,10 @@ impl VirtualStateProcessor {
                         worker_spends: Some(&worker_spends), case_spends: Some(&case_spends), ..rooted
                     });
                     let archive = archives.by_id.remove(&validated_tx.tx.id());
-                    if (case_spends.contains_key(&validated_tx.tx.id())
-                        || (worker_spends.contains_key(&validated_tx.tx.id()) && validated_tx.tx.payload.get(72) == Some(&1)))
-                        && archive.is_none()
+                    if archive.is_none()
+                        && (case_spends.contains_key(&validated_tx.tx.id()) || worker_spends.contains_key(&validated_tx.tx.id()))
                     {
-                        return Err(NativeCoverageV1::unsupported::<Self>("Case payment", "qualified archive lost before Full capture"));
+                        return Err(NativeCoverageV1::unsupported::<Self>("Assignment payment", "qualified archive lost before Full capture"));
                     }
                     ctx.positive_native_carriers.capture(
                         self,

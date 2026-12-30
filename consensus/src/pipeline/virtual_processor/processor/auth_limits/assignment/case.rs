@@ -24,6 +24,20 @@ pub(super) fn scheduled_probes(release: bool) -> u64 {
     if release { 2 } else { 4 }
 }
 
+// Quote only the locked prefix. When the last payment drains it,
+// ordinary change is unrelated even if a pending row names that index.
+fn payment_needs_relay(locked: u64, outputs: &[kaspa_consensus_core::tx::TransactionOutput], index: u32) -> Option<bool> {
+    if locked == 0 || index == 0 {
+        return None;
+    }
+    let prefix = outputs.get(..index as usize)?;
+    let left = prefix.iter().try_fold(locked, |n, output| n.checked_sub(output.value))?;
+    if left == 0 {
+        return Some(false);
+    }
+    (outputs.get(index as usize)?.value == left).then_some(true)
+}
+
 fn replay_floor(sequence: u64) -> Option<u64> {
     sequence.checked_sub(1)?.checked_add(ORIGINAL + INITIAL_FULL_MIN)
 }
@@ -237,20 +251,19 @@ impl Quote<'_> {
                 return Err(self.refuse());
             }
             if relay {
-                // The optional output can be ordinary change. A uses
-                // index 1, C follows every paid receipt. A real R2 must
-                // still qualify at preview, transport and application.
+                // For op12 A has a single worker payment or refund. C
+                // has one output per receipt. The fold still checks each
+                // actual recipient, protected amount and ordinary fee.
+                use kaspa_consensus_core::palw_positive_assignment_funds_v2::case_cursor_value_v2;
                 let count = u32::from_le_bytes(raw.get(134..138).and_then(|b| b.try_into().ok()).ok_or_else(|| self.refuse())?);
-                let index = if worker { 1 } else { count };
-                let purpose = if worker { Purpose::PosterA } else { Purpose::CaseC };
-                let funding = self.output(index)?;
-                if tx.outputs.get(index as usize).is_some()
-                    && PositiveRowsV2::new(self.state)
-                        .read(Key::FundingRelayAuthorization { funding, purpose })
-                        .map_err(|_| unavailable())?
-                        .is_some()
-                {
-                    self.relay(purpose, funding, 2, if worker { 2 } else { PAYMENT_PASSES })?;
+                let (purpose, index, locked) = if worker {
+                    (Purpose::PosterA, 1, poster.remaining())
+                } else {
+                    (Purpose::CaseC, count, case_cursor_value_v2(&source))
+                };
+                let locked = locked.map_err(|_| unavailable())?;
+                if payment_needs_relay(locked, &tx.outputs, index).ok_or_else(|| self.refuse())? {
+                    self.relay(purpose, self.output(index)?, if worker { CASE_PASSES } else { PAYMENT_PASSES })?;
                 }
             }
             worker
@@ -373,6 +386,21 @@ impl Quote<'_> {
 mod tests {
     use super::*;
     use misaka_palw_positive_contract::identity::Digest;
+
+    #[test]
+    fn only_locked_remainders_require_a_registration_after_the_worker_or_all_receipts() {
+        use kaspa_consensus_core::tx::{ScriptPublicKey, TransactionOutput};
+        let outputs = [3, 7, 5].map(|value| TransactionOutput::new(value, ScriptPublicKey::from_vec(0, vec![1])));
+        assert_eq!(payment_needs_relay(3, &outputs, 1), Some(false));
+        assert_eq!(payment_needs_relay(10, &outputs, 1), Some(true));
+        assert_eq!(payment_needs_relay(10, &outputs, 2), Some(false));
+        assert_eq!(payment_needs_relay(15, &outputs, 2), Some(true));
+        assert_eq!(payment_needs_relay(15, &outputs[..2], 2), None);
+        assert_eq!(payment_needs_relay(14, &outputs, 2), None);
+        assert_eq!(payment_needs_relay(9, &outputs, 2), None);
+        assert_eq!(payment_needs_relay(3, &outputs, 0), None);
+        assert_eq!(payment_needs_relay(3, &outputs, u32::MAX), None);
+    }
 
     #[test]
     fn retained_debit_controls_use_their_actual_full_inputs_on_either_side_of_result() {

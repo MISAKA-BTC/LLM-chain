@@ -1764,16 +1764,12 @@ impl TransitionBuilder<'_> {
         if !action.rules().funding_relay_profile().requires_relay() {
             return Ok(None);
         }
-        let matches_output = action.current_output().is_some_and(|entry| {
-            entry.amount == plan.continued_now
-                && !entry.is_coinbase
-                && action
-                    .transaction()
-                    .outputs
-                    .get(point.index as usize)
-                    .is_some_and(|output| output.script_public_key == entry.script_public_key && output.value == entry.amount)
-        });
-        if !matches_output {
+        if !crate::palw_positive_assignment_funds_v2::matches_funding_continuation_v2(
+            &action.transaction().outputs,
+            point.index,
+            plan.continued_now,
+            action.current_output(),
+        ) {
             return Err(refusal("Assignment continuation is absent from the current composed UTXO"));
         }
         let registration =
