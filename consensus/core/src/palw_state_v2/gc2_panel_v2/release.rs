@@ -72,7 +72,7 @@ pub(in crate::palw_state_v2) fn sweep_one(
             }
             original = Some(id);
             held = b.state.gc2_panel_fault_holds(id)?
-                || b.state.qf1_unresolved_post_final_duty(id)
+                || b.state.qf1_unresolved_post_final_duty_checked(id)?
                 || b.state.winner_material_retained(id, now)?
                 || b.state.qf1_hard_end(id).is_none_or(|end| now < end)
                 || b.state.qf1_retention_end(id).is_none_or(|end| now < end);

@@ -136,6 +136,34 @@ fn orphan_selected_claim_and_damaged_history_are_not_legacy_contracts() {
 }
 
 #[test]
+fn a_release_retries_missing_history_without_recording_a_new_supplier_hold() {
+    use crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as Fault;
+    // The early sweep can see an unmirrored reply. Recheck the same
+    // selection after the duty fold, retaining no local retry flag.
+    assert!(release_hold(Err(invalid())).unwrap());
+    assert!(release_hold(Ok(true)).unwrap());
+    for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::OutOfMemory] {
+        assert!(matches!(release_hold(Err(kind.into())), Err(Error::NativeContextUnavailable(Fault::CapacityUnavailable))));
+    }
+    assert!(matches!(
+        release_hold(Err(io::ErrorKind::NotFound.into())),
+        Err(Error::NativeContextUnavailable(Fault::HistoryUnavailable))
+    ));
+    assert!(!release_hold(Ok(false)).unwrap());
+
+    // A partial response journal must neither fall back to the legacy
+    // height-only release nor pass the completed-snapshot check.
+    let mut state = State::genesis();
+    let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+    let claim = h(9);
+    route.aux.insert((TABLE, key(RESPONSE, claim)), vec![]);
+    state.kernel_route = Some(route);
+    assert!(supplier_lock_open(&state, claim).unwrap());
+    assert!(matches!(check_response_restore(&state), Err(Error::DeltaMismatch(_))));
+    assert!(!supplier_lock_open(&state, h(10)).unwrap());
+}
+
+#[test]
 fn missed_cut_fixes_the_whole_signed_schedule_and_preserves_existing_credit() {
     use court::settlement::{Asset, Plan, Source};
     let one = Source {

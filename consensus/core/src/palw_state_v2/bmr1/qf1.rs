@@ -895,23 +895,24 @@ fn collect_roles(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, claim: H
     Ok(())
 }
 
-fn still_owed(state: &PalwChainStateV2, claim: Hash64, role: u8, c: Contract) -> bool {
+fn still_owed(state: &PalwChainStateV2, claim: Hash64, role: u8, c: Contract) -> Result<bool, PalwStateV2Error> {
     let ms_held=match read::<DutyTermsV1>(state,ms_duty_key(claim,role)) {
         Ok(None)=>false,
         Ok(Some(_))=>state.fast_final_ms_duty_held(claim).ok().flatten().unwrap_or(true),
         Err(_)=>true,
     };
     let supplier_held = role == SUPPLIER
-        && crate::palw_state_v2::qf1_terminal_court::selected_v3::supplier_lock_open(state, claim).unwrap_or(true);
-    ms_held || supplier_held || state.qf1_unresolved_post_final_duty(claim) || review_hold::scheduled_case(state, c.model).is_some()
+        && crate::palw_state_v2::qf1_terminal_court::selected_v3::supplier_lock_open(state, claim)?;
+    Ok(ms_held || supplier_held || state.qf1_unresolved_post_final_duty_checked(claim)?
+        || review_hold::scheduled_case(state, c.model).is_some()
         || (matches!(role, MINER | PANEL) && state.qf1_first_refutation(claim).is_some()
-            && state.qf1_bmr1_recovery(offence_id(claim, role, c)).is_none())
+            && state.qf1_bmr1_recovery(offence_id(claim, role, c)).is_none()))
 }
 
 fn release(b: &mut TransitionBuilder<'_>, claim: Hash64, role: u8, c: Contract) -> Result<(), PalwStateV2Error> {
     let d = duty(role)?;
     if role == SUPPLIER {
-        if crate::palw_state_v2::qf1_terminal_court::selected_v3::supplier_lock_open(&b.state, claim).map_err(|_| INVALID)? {
+        if crate::palw_state_v2::qf1_terminal_court::selected_v3::supplier_lock_open(&b.state, claim)? {
             return Err(INVALID);
         }
         crate::palw_state_v2::qf1_terminal_court::release_supplier_inputs(b, claim)?;
@@ -953,7 +954,7 @@ fn revisit_deferred(b: &mut TransitionBuilder<'_>, now: u64) -> Result<(), PalwS
     let c: Contract = read(&b.state, row(role, claim.as_byte_slice()))?.ok_or(INVALID)?;
     if !b.state.qf1_has_post_final_contract(claim) || now < c.deadline
         || borsh::from_slice::<u64>(raw).map_err(|_| INVALID)? != c.deadline { return Err(INVALID); }
-    if !still_owed(&b.state, claim, role, c) {
+    if !still_owed(&b.state, claim, role, c)? {
         release(b, claim, role, c)?;
         b.write_kernel_row(TABLE, deferred_key(claim,role), None)?;
     }
@@ -984,7 +985,7 @@ pub(in crate::palw_state_v2) fn sweep(b: &mut TransitionBuilder<'_>, now: u64) -
             // A timely notice also carries follow-up filing rights to the signed hard cutoff.
             let followups = b.state.qf1_first_notice(claim).is_some()
                 && b.state.qf1_hard_end(claim).is_some_and(|end| now < end);
-            if followups || still_owed(&b.state, claim, role, c) {
+            if followups || still_owed(&b.state, claim, role, c)? {
                 b.write_kernel_row(TABLE, due, None)?;
                 if now < c.deadline {
                     b.write_kernel_row_encoded_v1(TABLE, &expiry(c.deadline, claim, role), Some(&true))?;

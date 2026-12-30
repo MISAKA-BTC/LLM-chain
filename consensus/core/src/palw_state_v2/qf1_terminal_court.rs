@@ -3683,18 +3683,24 @@ impl PalwChainStateV2 {
     }
 
     pub(super) fn qf1_material_obligation_open(&self, original: Hash64) -> bool {
-        self.kernel_route.as_ref().is_some_and(|route| {
-            checked_first_refutation(route, original).is_err()
-                || CourtStatus::read(route, original).map_or(true, |status| {
-                    if !selected_v3::protected(self,original) {return self.qf1_court_holds_open(original,&status)}
-                    // Keep the original M rows and deadline for replay. Only
-                    // the signed and individually closed supply hold expires.
-                    status.pending!=0 || selected_v3::split_pending(route,original).unwrap_or(true)
-                        || selected_v3::supply::pending(self,original).unwrap_or(true)
-                        || [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End, Qf1TerminalRelation::EarlyEos]
-                            .into_iter().any(|relation|self.qf1_panel_mismatch_pending(original,relation))
-                })
-        })
+        self.qf1_material_obligation_checked(original).unwrap_or(true)
+    }
+
+    // A boolean eligibility query may withhold permission on a failed
+    // lookup. A release writer must retry the same edge, not journal a
+    // deferral or skip a due release based on this node's free memory.
+    fn qf1_material_obligation_checked(&self, original: Hash64) -> Result<bool, PalwStateV2Error> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(false) };
+        let Ok(status) = CourtStatus::read(route, original) else { return Ok(true) };
+        if checked_first_refutation(route, original).is_err() { return Ok(true); }
+        if !selected_v3::protected_route(route, original) {
+            return Ok(self.qf1_court_holds_open(original, &status));
+        }
+        // Keep the original M rows and deadline for replay. Only the
+        // signed and individually closed supply hold expires.
+        Ok(status.pending != 0 || selected_v3::release_pending(self, route, original)?
+            || [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End, Qf1TerminalRelation::EarlyEos]
+                .into_iter().any(|relation| self.qf1_panel_mismatch_pending(original, relation)))
     }
 
     /// Strong, positive release witness for operator-managed local journals.
@@ -3754,7 +3760,7 @@ impl PalwChainStateV2 {
             .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid certified TRACE cache clock"))?
             else { return Ok(None) };
         if terms.certified_block.is_none() || terms.clock_holds
-            || self.qf1_unresolved_post_final_duty(claim) || self.qf1_has_valid_refutation(claim)
+            || self.qf1_unresolved_post_final_duty_checked(claim)? || self.qf1_has_valid_refutation(claim)
             || self.gc2_panel_fault_holds(claim)? || self.claim_lot_pins_material(claim, point.daa_score)?
             || self.pending_trace_disclosure(claim, point.daa_score)? {
             return Ok(None);
@@ -3776,8 +3782,10 @@ impl PalwChainStateV2 {
         }
         let retention = self.gc2_trace_retention(claim, now)
             .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid post-certification TRACE retention contract"))?;
-        if retention.is_some_and(|r| r.clock_holds || self.qf1_unresolved_post_final_duty(claim))
-            || self.gc2_panel_fault_holds(claim)? || self.qf1_material_obligation_open(claim)
+        if retention.is_some_and(|r| r.clock_holds)
+            || (retention.is_some() && self.qf1_unresolved_post_final_duty_checked(claim)?)
+            || self.gc2_panel_fault_holds(claim)?
+            || (retention.is_none() && self.qf1_material_obligation_checked(claim)?)
             || self.claim_lot_pins_material(claim, now)? {
             return Ok(true);
         }
@@ -3812,8 +3820,12 @@ impl PalwChainStateV2 {
     /// Court eligibility for a new economic effect; settled blocks and payments
     /// keep their existing receipts if a later challenge succeeds.
     pub(super) fn qf1_unresolved_post_final_duty(&self, claim: Hash64) -> bool {
-        self.qf1_material_obligation_open(claim) || self.qf1_split_open(claim)
-            || self.qf1_opening_exhaustion(claim).is_some()
+        self.qf1_unresolved_post_final_duty_checked(claim).unwrap_or(true)
+    }
+
+    pub(super) fn qf1_unresolved_post_final_duty_checked(&self, claim: Hash64) -> Result<bool, PalwStateV2Error> {
+        Ok(self.qf1_material_obligation_checked(claim)? || self.qf1_split_open(claim)
+            || self.qf1_opening_exhaustion(claim).is_some())
     }
 
     /// A Final entry is retained even if its Court later refutes the work.

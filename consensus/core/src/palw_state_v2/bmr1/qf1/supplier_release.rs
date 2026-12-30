@@ -75,7 +75,7 @@ pub(in crate::palw_state_v2) fn revisit_supplier_at_lock(
     if now < c.deadline || at != c.deadline || !b.state.qf1_has_post_final_contract(claim) {
         return Err(INVALID);
     }
-    if !still_owed(&b.state, claim, SUPPLIER, c) {
+    if !still_owed(&b.state, claim, SUPPLIER, c)? {
         release(b, claim, SUPPLIER, c)?;
         b.write_kernel_row(TABLE, retry, None)?;
     }

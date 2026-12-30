@@ -42,7 +42,7 @@ fn held(s:&PalwChainStateV2,p:&PendingFunding,now:u64)->Result<bool,PalwStateV2E
     let claim=close.claim;
     let orig=s.gc2_original_source(claim).map_err(map)?.ok_or_else(bad)?;
     if orig.work.registration_slot_key!=p.grant.round.slot || orig.work.protocol_profile!=close.profile{return Err(bad());}
-    Ok(s.court_service_holds_claim_v1(&claim) || s.qf1_unresolved_post_final_duty(claim) || s.winner_material_retained(claim,now)?
+    Ok(s.court_service_holds_claim_v1(&claim) || s.qf1_unresolved_post_final_duty_checked(claim)? || s.winner_material_retained(claim,now)?
         || s.qf1_hard_end(claim).is_none_or(|end|now<end) || s.qf1_retention_end(claim).is_none_or(|end|now<end))
 }
 pub(super) fn release_change(b:&mut TransitionBuilder<'_>,p:&payment::Gc2StagePayment)->Result<bool,PalwStateV2Error>{
