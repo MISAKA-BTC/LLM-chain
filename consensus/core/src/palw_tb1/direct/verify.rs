@@ -172,7 +172,7 @@ pub fn verify(
             exposure_sompi: c.exposure_sompi,
         };
         receipt.authority = receipt.derive_authority();
-        receipt.validate_with_plan(c, params.genesis.hash, &plan)?;
+        receipt.validate(c, params)?;
         return Ok(Verified { parent, action: Action::Start(Box::new(receipt), Box::new(allocation)) });
     }
     let app = decode(&tx.payload)?;
