@@ -128,7 +128,8 @@ impl VirtualStateProcessor {
             let (reviewed, view, cash) = capture(None)?;
             let checked = self
                 .check_selected_payouts_v1(tip, Some(state), &cash, &view)
-                .and_then(|()| self.check_restored_custody_v1(state, &cash, Some(&view)));
+                .and_then(|()| self.check_court_custody_v1(state, &cash, Some(&view)))
+                .and_then(|_| self.check_restored_custody_v1(state, &cash, Some(&view)));
             self.check_palw_historical_state_v1(&native)?;
             self.gc2_clean_generation_v1(profile, version)?;
             capture(Some(reviewed))?;

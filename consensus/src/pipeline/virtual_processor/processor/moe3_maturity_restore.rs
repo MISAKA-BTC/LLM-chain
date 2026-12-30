@@ -144,7 +144,6 @@ impl VirtualStateProcessor {
         self.check_restored_market_v1(&state)?;
         self.restore_minimal_gc2_activation_history_v1(&state)?;
         self.check_selected_rounds_v1(&state)?;
-        let observed = self.check_retained_gc2_court_v1(&state)?;
         self.check_maturity_checkpoint_profile_v1(&state).map_err(bmr1_restore::state_error)?;
         let table = {
             let meta = self.pruning_meta_stores.read();
@@ -153,6 +152,7 @@ impl VirtualStateProcessor {
             }
             meta.utxo_set.clone_with_new_cache(kaspa_database::prelude::CachePolicy::Empty)
         };
+        let observed = self.check_court_custody_v1(&state, &table, None)?;
         self.check_served_payouts_v1(point, &state)?;
         self.check_external_settlement_v1(&state, &table, None)?;
         self.check_restored_custody_v1(&state, &table, None)?;
@@ -230,8 +230,8 @@ impl VirtualStateProcessor {
             }
         }
         self.check_selected_rounds_v1(&state)?;
-        let observed = self.check_retained_gc2_court_v1(&state)?;
         self.check_maturity_checkpoint_profile_v1(&state).map_err(bmr1_restore::state_error)?;
+        let observed = self.check_court_custody_v1(&state, &virtual_read.utxo_set, Some(&virtual_state))?;
         self.check_selected_payouts_v1(sink, Some(&state), &virtual_read.utxo_set, &virtual_state)?;
         if let Some(route) = state.kernel_route_state_v1()
             && crate::model::stores::palw_state_v2::DbPalwStateV2Store::has_snapshot_relays_v2(&route.aux)
@@ -325,7 +325,8 @@ impl VirtualStateProcessor {
                 return Err(PruningImportError::PruningPointImportGenerationMismatch(point, "GC2 import sidecar lacks the same actual accepted UTXO fold".into()));
             }
         }
-        let observed = self.check_selected_rounds_v1(&state).and_then(|()| self.check_retained_gc2_court_v1(&state)).map_err(from_io)?;
+        self.check_selected_rounds_v1(&state).map_err(from_io)?;
+        let observed = self.check_court_custody_v1(&state, view, None).map_err(from_io)?;
         self.check_maturity_checkpoint_profile_v1(&state).map_err(from_state)?;
         self.check_external_settlement_v1(&state, view, None)
             .and_then(|()| self.check_restored_custody_v1(&state, view, None)).map_err(from_io)?;

@@ -18,7 +18,7 @@ mod turns;
 
 // Fixed-size projection of a checked body. Holding this through a walk
 // does not keep the original payload or the input script in memory.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in super::super) struct Leg {
     pub id: Hash64,
     pub ordinal: u32,
@@ -82,41 +82,46 @@ impl Leg {
     }
 }
 
+// Carry only the checked transaction projection and the physical coin's
+// origin into the selected walk. These inputs have not been spent yet.
+pub(in super::super) type TipInputs = [Option<(Leg, u64, bool)>; 2];
+
 fn reopen(
     index: usize,
     tx: &Transaction,
     paid: MaterialPayment,
     daa: u64,
     read: &mut impl FnMut(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
-) -> io::Result<()> {
+) -> io::Result<(Leg, u64, bool)> {
     let leg = Leg::read(index, tx, paid)?;
     let coin = read(&leg.input)?.ok_or_else(|| invalid("selected material fee input is absent"))?;
     leg.check(&coin, daa)?;
+    let input = (leg, coin.block_daa_score, coin.is_coinbase);
     let original = Qf1FilingSource::from_transaction(tx, |_| Some(coin));
     if original.funding != Some((leg.input, leg.payer)) {
         return Err(invalid("selected material fee signature differs"));
     }
-    Ok(())
+    Ok(input)
 }
 
 pub(super) fn check_tip(
     vp: &VirtualStateProcessor,
     state: &PalwChainStateV2,
     mut read: impl FnMut(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
-) -> io::Result<()> {
+) -> io::Result<TipInputs> {
     let tip = state.last_point().ok_or_else(|| invalid("missing material funding view"))?;
     if state.gc2_protocol_manifest()?.is_none() {
-        return Ok(());
+        return Ok([None; 2]);
     }
     // An empty service opportunity can be the last selected block.
     // It need not include, or ever be followed by, a material payment.
     turns::check(vp, state, (tip.block, tip.daa_score), &mut read)?;
-    let Some(main) = state.qf1_material_payment(tip.block) else { return Ok(()) };
+    let Some(main) = state.qf1_material_payment(tip.block) else { return Ok([None; 2]) };
     let body = vp.restored_body_v1(tip.block)?;
     let transactions = &body.transactions;
     let (award, reference) = Moe2AwardSource::from_transactions_with_carrier(transactions.iter()).map_err(|e| invalid(e.reason()))?;
     if state.gc2_selected_court_v3(award.reference.claim)?.is_none() {
-        return Ok(());
+        return Ok([None; 2]);
     }
     let mut candidates = transactions.iter().enumerate().filter(|(_, tx)| {
         tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
@@ -126,16 +131,16 @@ pub(super) fn check_tip(
     if candidates.next().is_some() || body.header.daa_score != tip.daa_score {
         return Err(invalid("ambiguous selected material receipt or clock"));
     }
-    reopen(index, tx, main, tip.daa_score, &mut read)?;
+    let mut inputs = [Some(reopen(index, tx, main, tip.daa_score, &mut read)?), None];
     if let Some(other) = state.qf1_material_reference_payment(tip.block) {
         if other.input == main.input || other.transaction == main.transaction {
             return Err(invalid("material reference shares the main debit"));
         }
         let index =
             transactions.iter().position(|tx| std::ptr::eq(tx, reference)).ok_or_else(|| invalid("material reference absent"))?;
-        reopen(index, reference, other, tip.daa_score, &mut read)?;
+        inputs[1] = Some(reopen(index, reference, other, tip.daa_score, &mut read)?);
     }
-    Ok(())
+    Ok(inputs)
 }
 
 #[cfg(test)]

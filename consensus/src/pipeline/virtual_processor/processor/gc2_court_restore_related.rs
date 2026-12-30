@@ -134,7 +134,7 @@ impl Sources {
                 if !leg.funds(debit) {
                     return Err(invalid("external material change does not fund this Claim"));
                 }
-                turn.change[n] = Change::Required(Some(creation));
+                turn.change[n] = Change::Required(creation);
             }
         }
         Ok(())

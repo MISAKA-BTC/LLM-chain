@@ -1,6 +1,7 @@
 //! Reopen the selected native Court sources while the exact
 //! checkpoint is still owned by the startup/import caller. An archival DB or
 //! local TRACE cache must not mask missing or inconsistent native obligations.
+use super::bmr1_restore::material::TipInputs;
 use super::super::{VirtualStateProcessor, gc2_history_checked_v1::check_history_header_v1};
 use crate::{consensus::reader_store_io_error, model::stores::headers::HeaderStoreReader};
 use kaspa_consensus_core::{
@@ -170,7 +171,7 @@ impl VirtualStateProcessor {
         finish(audit, &state, header.palw_state_root, point.daa_score)
     }
 
-    pub(super) fn check_retained_gc2_court_v1(&self, state: &NativeChainStateV1) -> io::Result<Option<serde_json::Value>> {
+    pub(super) fn check_retained_gc2_court_v1(&self, state: &NativeChainStateV1, inputs: TipInputs) -> io::Result<Option<serde_json::Value>> {
         if state.gc2_protocol_manifest()?.is_none() { return Ok(None); }
         let target = probe::target(self);
         let mut observed = None;
@@ -326,7 +327,7 @@ impl VirtualStateProcessor {
                     }
                     after = Some(next);
                 }
-                if let Some(history) = selected_history { history.finish(state)?; }
+                if let Some(history) = selected_history { history.finish(state, inputs)?; }
                 return Ok(observed);
             };
             if cursor.is_some_and(|previous| previous >= next) {

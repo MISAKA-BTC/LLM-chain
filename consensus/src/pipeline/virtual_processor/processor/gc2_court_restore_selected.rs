@@ -721,6 +721,11 @@ fn check_material_fee<'a>(
     Ok((&main.payload, 1 + usize::from(pair.is_some()), amount))
 }
 
+enum Settlement<'a> {
+    Accepted(Hash64),
+    Pending(&'a super::TipInputs),
+}
+
 impl<'a> History<'a> {
     pub(super) fn new(vp: &'a VirtualStateProcessor, state: &PalwChainStateV2) -> io::Result<Self> {
         let tip = state.last_point().ok_or_else(|| invalid("Court restore missing selected tip"))?;
@@ -742,8 +747,8 @@ impl<'a> History<'a> {
         })
     }
 
-    pub(super) fn finish(self, state: &super::NativeChainStateV1) -> io::Result<()> {
-        self.walk(state, None)?.finish()
+    pub(super) fn finish(self, state: &super::NativeChainStateV1, inputs: super::TipInputs) -> io::Result<()> {
+        self.walk(state, Settlement::Pending(&inputs))?.finish()
     }
 
     pub(super) fn single_claim(vp: &'a VirtualStateProcessor, state: &PalwChainStateV2, claim: Hash64) -> io::Result<Self> {
@@ -761,13 +766,13 @@ impl<'a> History<'a> {
     ) -> io::Result<(OrdinaryFees, Option<MaterialFees>)> {
         let ordinary = self.ordinary.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Court publication for this Claim"))?;
         let materials = self.fee_basis;
-        self.walk(state, Some(carriage))?.finish()?;
+        self.walk(state, Settlement::Accepted(carriage))?.finish()?;
         Ok((ordinary, materials))
     }
 
     pub(super) fn finish_material(self, state: &super::NativeChainStateV1, carriage: Hash64) -> io::Result<MaterialFees> {
         let basis = self.fee_basis.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no material fees for this Claim"))?;
-        self.walk(state, Some(carriage))?.finish()?;
+        self.walk(state, Settlement::Accepted(carriage))?.finish()?;
         Ok(basis)
     }
 
@@ -779,10 +784,10 @@ impl<'a> History<'a> {
         committed_root: Hash64,
         parent_daa: u64,
     ) -> io::Result<kaspa_consensus_core::api::CourtServiceLedgerV3> {
-        self.walk(state, Some(carriage))?.finish_ledger(claim, committed_root, parent_daa)
+        self.walk(state, Settlement::Accepted(carriage))?.finish_ledger(claim, committed_root, parent_daa)
     }
 
-    fn walk(self, state: &super::NativeChainStateV1, carriage: Option<Hash64>) -> io::Result<CourtPaymentAuditV3> {
+    fn walk(self, state: &super::NativeChainStateV1, settlement: Settlement<'_>) -> io::Result<CourtPaymentAuditV3> {
         let mut cash = self.cash;
         let mut payments = self.payments.open(self.vp, state);
         let mut trail = self.materials;
@@ -801,10 +806,9 @@ impl<'a> History<'a> {
                 None => state.visit_gc2_funded_turns_v3(visit),
             }
         })?;
-        if let Some(child) = carriage {
-            trail.edge(self.vp, state, child, self.tip)?;
-        } else {
-            trail.unspent_tip(self.tip)?;
+        match settlement {
+            Settlement::Accepted(child) => trail.edge(self.vp, state, child, self.tip)?,
+            Settlement::Pending(inputs) => trail.unspent_tip(self.tip, inputs)?,
         }
         let result = self.selected.finish_with_edges(self.tip, self.clock, |child, parent| {
             trail.edge(self.vp, state, child, parent)?;

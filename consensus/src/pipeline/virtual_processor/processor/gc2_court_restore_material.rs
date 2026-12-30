@@ -1,7 +1,7 @@
 //! A material fee is carried in the block whose PALW journal records
 //! the duty. Its transaction is spent when that block becomes the
 //! security parent of the next selected block. Keep these clocks apart.
-use super::super::super::bmr1_restore::material::Leg;
+use super::super::super::bmr1_restore::material::{Leg, TipInputs};
 use super::{Hash64, HeaderStoreReader, MaterialCharge, Transaction, VirtualStateProcessor, invalid, io, reader_store_io_error};
 use kaspa_consensus_core::{
     acceptance_data::AcceptanceData,
@@ -25,7 +25,7 @@ pub(super) fn leg(txs: &[Transaction], tx: &Transaction, id: Hash64, charge: &Ma
 #[derive(Clone, Copy)]
 enum Change {
     Unclaimed,
-    Required(Option<u64>),
+    Required(u64),
     Seen,
 }
 
@@ -35,6 +35,16 @@ enum Prior {
     // For a carrier immediately before the checkpoint the two
     // bounds coincide. Neither bound by itself proves a debit.
     Archived { from: u64, through: u64 },
+}
+
+// Both a selected debit and an unspent tip input must agree with
+// the same prior change. An unrelated initial input may be a reward.
+fn prior_matches(prior: Option<Prior>, created: u64, reward: bool) -> bool {
+    match prior {
+        None => true,
+        Some(Prior::Retained(_)) => !reward,
+        Some(Prior::Archived { from, through }) => !reward && (from..=through).contains(&created),
+    }
 }
 
 struct Turn {
@@ -89,7 +99,7 @@ impl Turn {
             if let Some((index, leg)) = self.leg(point.transaction_id) {
                 let stale = match self.change[index] {
                     Change::Unclaimed => false,
-                    Change::Required(creation) => creation.is_some_and(|daa| daa != accepted),
+                    Change::Required(creation) => creation != accepted,
                     Change::Seen => true,
                 };
                 if removed
@@ -106,8 +116,7 @@ impl Turn {
         };
         if !removed
             || self.spent[index].is_some()
-            || self.prior[index].is_some() && coin.is_coinbase
-            || matches!(self.prior[index], Some(Prior::Archived { from, through }) if !(from..=through).contains(&coin.block_daa_score))
+            || !prior_matches(self.prior[index], coin.block_daa_score, coin.is_coinbase)
             || leg.check(&coin, self.daa).is_err()
         {
             return Err(StoreError::DataInconsistency("material charge contradicts physical UTXO debit".into()));
@@ -297,12 +306,17 @@ impl Trail {
     // The walk is newest first. Pass the observed creation DAA back to
     // the producer only after the complete spending edge authenticated.
     fn require_changes(&mut self, turn: Turn) -> io::Result<()> {
+        self.require_origins(&turn, turn.spent)
+    }
+
+    fn require_origins(&mut self, turn: &Turn, creation: [Option<u64>; 2]) -> io::Result<()> {
         for (i, debit) in std::iter::once(turn.main).chain(turn.reference).enumerate() {
+            let created = creation[i].ok_or_else(|| invalid("missing material input origin"))?;
             let Some(Prior::Retained(block)) = turn.prior[i] else {
                 if turn.prior[i].is_none()
                     && let Some(origins) = &mut self.related
                 {
-                    origins.remember(debit, turn.spent[i])?;
+                    origins.remember(debit, Some(created))?;
                 }
                 continue;
             };
@@ -311,19 +325,31 @@ impl Trail {
             if !producer.funds(debit) || !matches!(prior.change[index], Change::Unclaimed) {
                 return Err(invalid("material change reused twice or with a different amount or owner"));
             }
-            prior.change[index] = Change::Required(turn.spent[i]);
+            prior.change[index] = Change::Required(created);
         }
         Ok(())
     }
 
-    // Tip custody verifies the physical unspent input separately. Its
-    // producer still has to create the signed gross in the selected past.
-    pub(super) fn unspent_tip(&mut self, tip: Hash64) -> io::Result<()> {
+    // Join the two checked tip inputs without claiming a debit or
+    // accepting the tip's own change as a spendable output.
+    pub(super) fn unspent_tip(&mut self, tip: Hash64, inputs: &TipInputs) -> io::Result<()> {
         if let Some((turn, _lease)) = self.turns.remove(&tip) {
             if turn.observed_by.iter().any(Option::is_some) {
                 return Err(invalid("supplier observation uses unaccepted tip change"));
             }
-            self.require_changes(turn)?;
+            let mut creation = [None; 2];
+            for (i, expected) in [Some(turn.main), turn.reference].into_iter().enumerate() {
+                match (expected, inputs[i]) {
+                    (None, None) => (),
+                    (Some(leg), Some((actual, daa, reward)))
+                        if actual == leg && daa <= turn.daa && prior_matches(turn.prior[i], daa, reward) =>
+                    {
+                        creation[i] = Some(daa);
+                    }
+                    _ => return Err(invalid("unspent tip input differs from the selected material history")),
+                }
+            }
+            self.require_origins(&turn, creation)?;
         }
         Ok(())
     }
@@ -397,6 +423,10 @@ mod tests {
         );
         Leg::read(n as usize, &tx, MaterialPayment { transaction: tx.id(), input: p, payer, fee: 3 }).unwrap()
     }
+    fn single(leg: Leg, daa: u64) -> TipInputs {
+        [Some((leg, daa, false)), None]
+    }
+
     fn coin(daa: u64) -> UtxoEntry {
         UtxoEntry::new(14, p2pkh_mldsa87_spk(&h(5).as_bytes()), daa, false)
     }
@@ -482,21 +512,58 @@ mod tests {
         assert!(earlier(11).observe(12, false, change, value(11, h(5), 12, false)).is_err());
         let mut reversed = linked(next).unwrap();
         let _ = reversed.turns.remove(&h(7)).unwrap();
-        assert!(reversed.unspent_tip(h(8)).is_err());
+        assert!(reversed.unspent_tip(h(8), &single(next, 12)).is_err());
     }
 
     #[test]
     fn material_tip_reuse_keeps_the_prior_gross_required_without_claiming_a_tip_spend() {
         let change = TransactionOutpoint::new(fixture(4).id, 0);
         let mut trail = linked(paid(1, change, 8, h(5))).unwrap();
-        trail.unspent_tip(h(8)).unwrap();
+        trail.unspent_tip(h(8), &single(paid(1, change, 8, h(5)), 12)).unwrap();
         let (prior, _lease) = trail.turns.remove(&h(7)).unwrap();
-        assert!(matches!(prior.change[1], Change::Required(None)));
+        assert!(matches!(prior.change[1], Change::Required(12)));
         for bad in
             [paid(1, change, 9, h(5)), paid(1, change, 8, h(6)), paid(1, TransactionOutpoint::new(change.transaction_id, 1), 8, h(5))]
         {
-            assert!(linked(bad).and_then(|mut trail| trail.unspent_tip(h(8))).is_err());
+            assert!(linked(bad).and_then(|mut trail| trail.unspent_tip(h(8), &single(bad, 12))).is_err());
         }
+    }
+
+    #[test]
+    fn pending_tip_checks_both_physical_origins_without_making_a_payment() {
+        let (a, b) = (fixture(2), fixture(4));
+        let x = paid(1, TransactionOutpoint::new(a.id, 0), 8, h(5));
+        let y = paid(3, TransactionOutpoint::new(b.id, 0), 8, h(5));
+        let reopen = |inputs| {
+            let mut trail = Trail::default();
+            trail.archived.remember(a, h(6), 8, 45)?;
+            trail.remember(h(7), 11, b, None)?;
+            trail.remember(h(9), 14, x, Some(y))?;
+            trail.connect(10, || Ok(h(6)), |_| Ok(()))?;
+            trail.unspent_tip(h(9), &inputs)?;
+            let (mut prior, _lease) = trail.turns.remove(&h(7)).unwrap();
+            prior.observe(12, true, b.input, coin(10)).unwrap();
+            let change = UtxoEntry::new(11, p2pkh_mldsa87_spk(&h(5).as_bytes()), 12, false);
+            prior.observe(12, false, y.input, change).map_err(|_| invalid("wrong retained tip change"))?;
+            prior.finish()?;
+            trail.finish()
+        };
+        let main = Some((x, 10, false));
+        let reference = Some((y, 12, false));
+        for bad in [
+            [None, reference],
+            [main, None],
+            [reference, main],
+            [Some((x, 9, false)), reference],
+            [Some((x, 11, false)), reference],
+            [Some((x, 10, true)), reference],
+            [main, Some((y, 12, true))],
+            [main, Some((y, 11, false))],
+            [main, Some((y, 13, false))],
+        ] {
+            assert!(reopen(bad).is_err());
+        }
+        reopen([main, reference]).unwrap();
     }
 
     #[test]
@@ -513,7 +580,7 @@ mod tests {
             let sources = trail.related.as_mut().unwrap();
             let mut prior = Turn::new(11, a, Some(b)).unwrap();
             sources.attach(&mut prior).unwrap();
-            assert!(matches!(prior.change, [Change::Unclaimed, Change::Required(Some(12))]));
+            assert!(matches!(prior.change, [Change::Unclaimed, Change::Required(12)]));
             prior.observe(12, true, a.input, coin(10)).unwrap();
             prior.observe(12, true, b.input, coin(10)).unwrap();
             prior
@@ -588,11 +655,15 @@ mod tests {
             let mut trail = Trail::default();
             trail.scope(h(61));
             trail
-                .connect(10, || Ok(h(5)), |visit| {
-                    let pair = [TransactionOutpoint::new(h(80), 7), point];
-                    visit(h(10), 15, h(5), pair, [7, 11])?;
-                    visit(h(8), 12, h(5), pair, [7, 11])
-                })
+                .connect(
+                    10,
+                    || Ok(h(5)),
+                    |visit| {
+                        let pair = [TransactionOutpoint::new(h(80), 7), point];
+                        visit(h(10), 15, h(5), pair, [7, 11])?;
+                        visit(h(8), 12, h(5), pair, [7, 11])
+                    },
+                )
                 .unwrap();
             trail.related.unwrap()
         };
@@ -616,7 +687,7 @@ mod tests {
         let mut original = producer();
         valid.attach(&mut original).unwrap();
         assert_eq!(original.observed_by, [Some(12), None]);
-        assert!(matches!(original.change[0], Change::Required(Some(12))));
+        assert!(matches!(original.change[0], Change::Required(12)));
     }
 
     #[test]
@@ -634,8 +705,8 @@ mod tests {
                 trail.remember(block, 12, leg, None).unwrap();
             }
             trail.connect(10, || Ok(h(5)), |_| Ok(())).unwrap();
-            trail.unspent_tip(h(10)).unwrap();
-            assert!(matches!(trail.turns[&h(20)].0.change[0], Change::Required(None)));
+            trail.unspent_tip(h(10), &single(next, 12)).unwrap();
+            assert!(matches!(trail.turns[&h(20)].0.change[0], Change::Required(12)));
         }
         let mut duplicate = Trail::default();
         duplicate.remember(h(1), 12, producer, None).unwrap();
@@ -646,7 +717,7 @@ mod tests {
         twice.remember(h(2), 12, next, None).unwrap();
         twice.remember(h(3), 12, paid(2, input, 8, h(5)), None).unwrap();
         twice.connect(10, || Ok(h(5)), |_| Ok(())).unwrap();
-        twice.unspent_tip(h(3)).unwrap();
+        twice.unspent_tip(h(3), &single(paid(2, input, 8, h(5)), 12)).unwrap();
         let (mut second, _lease) = twice.turns.remove(&h(2)).unwrap();
         let coin = UtxoEntry::new(11, p2pkh_mldsa87_spk(&h(5).as_bytes()), 12, false);
         second.observe(12, true, input, coin).unwrap();
@@ -661,14 +732,18 @@ mod tests {
         let start = |points, owner, gross| {
             let mut trail = Trail::default();
             trail.remember(h(7), 12, main, Some(reference))?;
-            trail.connect(10, || Ok(h(5)), |observe| {
-                observe(h(9), 16, h(5), pair, [21, 11])?;
-                observe(h(8), 13, owner, points, [21, gross])
-            })?;
+            trail.connect(
+                10,
+                || Ok(h(5)),
+                |observe| {
+                    observe(h(9), 16, h(5), pair, [21, 11])?;
+                    observe(h(8), 13, owner, points, [21, gross])
+                },
+            )?;
             Ok::<_, io::Error>(trail)
         };
         let open = || start(pair, h(5), 11).unwrap();
-        assert!(open().unspent_tip(h(7)).is_err());
+        assert!(open().unspent_tip(h(7), &[Some((main, 11, false)), Some((reference, 11, false))]).is_err());
         assert!(start(pair, h(6), 11).is_err());
         assert!(start(pair, h(5), 12).is_err());
         assert!(start([pair[0], TransactionOutpoint::new(reference.id, 1)], h(5), 11).is_err());
@@ -695,11 +770,18 @@ mod tests {
             trail.archived.remember(a, h(6), 8, 27)?;
             trail.remember(h(7), 12, b, None)?;
             trail.remember(h(10), 16, paid(1, points[0], 8, h(5)), Some(paid(3, points[1], 8, h(5))))?;
-            trail.connect(10, || Ok(h(5)), |observe| {
-                observe(h(8), 13, owner, points, [11, 11])?;
-                observe(h(9), 15, h(5), points, [11, 11])
-            })?;
-            trail.unspent_tip(h(10))?;
+            trail.connect(
+                10,
+                || Ok(h(5)),
+                |observe| {
+                    observe(h(8), 13, owner, points, [11, 11])?;
+                    observe(h(9), 15, h(5), points, [11, 11])
+                },
+            )?;
+            trail.unspent_tip(
+                h(10),
+                &[Some((paid(1, points[0], 8, h(5)), 10, false)), Some((paid(3, points[1], 8, h(5)), 13, false))],
+            )?;
             let (mut producer, _lease) = trail.turns.remove(&h(7)).unwrap();
             producer.observe(13, true, b.input, coin(11)).unwrap();
             producer.observe(13, false, points[1], UtxoEntry::new(11, p2pkh_mldsa87_spk(&h(5).as_bytes()), 13, false)).unwrap();
@@ -779,9 +861,8 @@ mod tests {
             trail.require_changes(turn.finish().unwrap()).unwrap();
             trail.finish().unwrap();
         }
-        let observe = |block, daa| {
-            open().connect(10, || Ok(h(6)), |visit| visit(block, daa, h(5), [fixture(2).input, point], [14, 11]))
-        };
+        let observe =
+            |block, daa| open().connect(10, || Ok(h(6)), |visit| visit(block, daa, h(5), [fixture(2).input, point], [14, 11]));
         assert!(observe(h(7), 9).is_err());
         observe(h(8), 10).unwrap();
         // No pre-checkpoint charge can spend this change, even if
@@ -799,10 +880,10 @@ mod tests {
             t
         };
         let mut tip = trial();
-        tip.unspent_tip(h(7)).unwrap();
+        tip.unspent_tip(h(7), &single(fixture(1), 10)).unwrap();
         tip.finish().unwrap();
         let mut different = trial();
-        different.unspent_tip(h(8)).unwrap();
+        different.unspent_tip(h(8), &[None; 2]).unwrap();
         assert!(different.finish().is_err());
         assert!(trial().finish().is_err());
         assert!(trial().remember(h(7), 10, fixture(2), None).is_err());

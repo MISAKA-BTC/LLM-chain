@@ -84,7 +84,26 @@ fn check_principal(
     Ok(())
 }
 
+fn selected_reader<'a>(
+    store: &'a DbUtxoSetStore, virtual_state: Option<&'a VirtualState>,
+) -> impl Fn(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>> + Copy + 'a {
+    move |point: &TransactionOutpoint| {
+        selected_entry(point, virtual_state.map(|v| &v.utxo_diff), |key| {
+            UtxoSetStoreReader::get(store, key).optional().map_err(reader_store_io_error)
+                .map(|entry| entry.map(|row| row.as_ref().clone()))
+        })
+    }
+}
+
 impl VirtualStateProcessor {
+    pub(super) fn check_court_custody_v1(
+        &self, state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
+        store: &DbUtxoSetStore, virtual_state: Option<&VirtualState>,
+    ) -> io::Result<Option<serde_json::Value>> {
+        let inputs = material::check_tip(self, state, selected_reader(store, virtual_state))?;
+        self.check_retained_gc2_court_v1(state, inputs)
+    }
+
     pub(super) fn check_restored_custody_v1(
         &self, state: &PalwChainStateV2, store: &DbUtxoSetStore, virtual_state: Option<&VirtualState>,
     ) -> io::Result<()> {
@@ -95,13 +114,7 @@ impl VirtualStateProcessor {
             state.check_restored_reporter_payments_v1(params).map_err(state_error)?;
         }
         let tip = state.last_point().ok_or_else(|| invalid("restored custody lacks its native point"))?;
-        let selected = |point: &TransactionOutpoint| {
-            selected_entry(point, virtual_state.map(|v| &v.utxo_diff), |key| {
-                UtxoSetStoreReader::get(store, key).optional().map_err(reader_store_io_error)
-                    .map(|entry| entry.map(|row| row.as_ref().clone()))
-            })
-        };
-        material::check_tip(self, state, selected)?;
+        let selected = selected_reader(store, virtual_state);
         self.check_gc2_retired_court_coins_v3(state, virtual_state.map(|v| &v.utxo_diff), selected)?;
         // Restore the selected point, not a later virtual spend. The same
         // check runs before pruning import, cold reopen and recovery install.
