@@ -943,6 +943,8 @@ pub(super) struct Settlements<'a> {
     snapshots: BTreeMap<Hash64, Snapshot<'a>>,
     prior_roots: BTreeMap<Hash64, Hash64>,
     replayed: Vec<&'a [Edge<'a>]>,
+    legacy_suffix: BTreeSet<Hash64>,
+    reaccepted_v1: BTreeMap<Hash64, v1::LockRow>,
     later: BTreeSet<(Hash64, Hash64)>,
     // A detached reservation is never itself required on the new branch.
     // Keep selected replacements for reservation and signed-point replay.
@@ -958,7 +960,7 @@ impl<'a> Settlements<'a> {
     // Collect every generation before inspecting the first receipt. This
     // keeps the check independent of which archive contained it first.
     pub(super) fn bind(&mut self, reviewed: ReviewedPoints<'a>, prior_root: Hash64) -> io::Result<()> {
-        if !self.receipts.is_empty() || !self.reaccepted.is_empty() {
+        if !self.receipts.is_empty() || !self.reaccepted.is_empty() || !self.reaccepted_v1.is_empty() {
             return Err(invalid("reviewed payment snapshots changed during settlement checks"));
         }
         let predecessor = reviewed.snapshots[0].block;
@@ -1070,6 +1072,7 @@ pub(in crate::model::stores::gc2_bootstrap::trust) struct VerifiedPayments {
     later: BTreeMap<Hash64, (v2::Payment, u64)>,
     reaccepted: BTreeMap<Hash64, v2::LockRow>,
     pending: BTreeSet<Hash64>,
+    legacy_suffix: BTreeSet<Hash64>,
 }
 
 impl Settlements<'_> {
@@ -1106,8 +1109,9 @@ impl Settlements<'_> {
         // exact unpaid row opened at its acceptance, even after settlement.
         let mut reaccepted = std::mem::take(&mut self.reaccepted);
         reaccepted.retain(|id, _| pending.contains(id));
+        let legacy_suffix = std::mem::take(&mut self.legacy_suffix);
         let prior_roots = self.confirm(tip, accepted)?;
-        Ok(VerifiedPayments { prior_roots, intermediate, later, reaccepted, pending })
+        Ok(VerifiedPayments { prior_roots, intermediate, later, reaccepted, pending, legacy_suffix })
     }
 }
 
@@ -1218,9 +1222,24 @@ impl Settlements<'_> {
         mut lock: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
         mut payout: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
     ) -> io::Result<()> {
-        for prior in rows.locks.iter().filter(|row| selected(row.block)) {
-            if lock(prior.request.id()?)?.as_ref() != Some(prior) {
-                return Err(invalid("selected recovery prefix lost a V1 lock"));
+        for prior in rows.locks {
+            if selected(prior.block) {
+                if lock(prior.request.id()?)?.as_ref() != Some(prior) {
+                    return Err(invalid("selected recovery prefix lost a V1 lock"));
+                }
+            } else if !self.legacy_suffix.is_empty() {
+                // Cold replay may already be on the replacement branch.
+                // Look up only the request, never the detached acceptance.
+                let id = prior.request.id()?;
+                let Some(current) = lock(id)? else { continue };
+                if !self.legacy_suffix.contains(&id)
+                    || current.request != prior.request
+                    || current.block == prior.block
+                    || *self.reaccepted_v1.entry(id).or_insert(current) != current
+                {
+                    return Err(invalid("invalid replacement V1 obligation on the selected branch"));
+                }
+                self.later.insert((through, current.block));
             }
         }
         for prior in rows.payouts.iter().filter(|row| row.paid.is_none()) {

@@ -80,6 +80,13 @@ pub(super) fn check_opening(
 // observation at the same block cannot stand in for the accepting lock.
 type Locks<'a> = BTreeMap<Hash64, &'a v1::LockRow>;
 
+pub(super) fn check_lock_at(row: &v1::LockRow, block: Hash64, daa: u64, original: Option<v1::LockRow>) -> io::Result<()> {
+    if row.block != block || row.daa != daa || original.as_ref() != Some(row) {
+        return Err(invalid("reviewed V1 obligation differs from its original acceptance"));
+    }
+    Ok(())
+}
+
 fn check_locks_at(
     locks: &Locks<'_>,
     block: Hash64,
@@ -87,9 +94,7 @@ fn check_locks_at(
     mut read: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
 ) -> io::Result<()> {
     for (&id, &row) in locks {
-        if row.block != block || row.daa != daa || read(id)?.as_ref() != Some(row) {
-            return Err(invalid("reviewed V1 obligation differs from its original acceptance"));
-        }
+        check_lock_at(row, block, daa, read(id)?)?;
     }
     Ok(())
 }
@@ -102,6 +107,19 @@ impl<'a> Settlements<'a> {
         edges: &'a [Edge<'a>],
     ) -> io::Result<()> {
         self.bind(reviewed, prior_root)?;
+        // Only reservations after the corrected anchor can detach. Keep
+        // their request IDs, never their former branch as a live mandate.
+        // Both inventories are in the same verified primary-key order.
+        let [_, anchor, export] = reviewed.snapshots;
+        let mut fixed = anchor.locks.iter().peekable();
+        for lock in export.locks {
+            if fixed.next_if(|prior| *prior == lock).is_none() {
+                self.legacy_suffix.insert(lock.request.id()?);
+            }
+        }
+        if fixed.next().is_some() {
+            return Err(invalid("reviewed export omitted a protected V1 obligation"));
+        }
         self.replayed.try_reserve(1).map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))?;
         self.replayed.push(edges);
         Ok(())
@@ -236,7 +254,7 @@ impl<'a> Settlements<'a> {
         Ok(groups)
     }
 
-    fn retained_locks<'b>(&self, inherited: &'b [Inherited<'b>]) -> io::Result<BTreeMap<Hash64, Locks<'b>>> {
+    fn retained_locks<'b>(&'b self, inherited: &'b [Inherited<'b>]) -> io::Result<BTreeMap<Hash64, Locks<'b>>> {
         let mut wanted = BTreeMap::<Hash64, Locks<'b>>::new();
         for origin in inherited {
             let (rows, selected) = match origin {
@@ -250,7 +268,7 @@ impl<'a> Settlements<'a> {
                 }
             }
         }
-        if wanted.is_empty() {
+        if wanted.is_empty() && self.reaccepted_v1.is_empty() {
             return Ok(wanted);
         }
         // Endpoints have already been opened. Older locks outside the
@@ -269,6 +287,15 @@ impl<'a> Settlements<'a> {
                 groups.insert(edge.block, locks);
             }
         }
+        // A replacement can be on a new branch outside every old
+        // export. Its accepting point is mandatory even in that case.
+        for (&id, row) in &self.reaccepted_v1 {
+            if let Some(point) = self.snapshots.get(&row.block) {
+                check_lock_at(row, point.block, point.daa, Some(*point.lock(id)?))?;
+            } else if *groups.entry(row.block).or_default().entry(id).or_insert(row) != row {
+                return Err(invalid("inconsistent V1 acceptance in retained and replacement history"));
+            }
+        }
         Ok(groups)
     }
 
@@ -282,7 +309,7 @@ impl<'a> Settlements<'a> {
         inherited: &'b [Inherited<'b>],
     ) -> io::Result<BTreeMap<Hash64, (Hash64, u64)>> {
         let mut verified = BTreeMap::new();
-        if self.receipts.is_empty() && self.reaccepted.is_empty() && self.replayed.is_empty() {
+        if self.receipts.is_empty() && self.reaccepted.is_empty() && self.reaccepted_v1.is_empty() && self.replayed.is_empty() {
             return Ok(verified);
         }
         owner.reviewing(Progress::ProtectedPayments);
@@ -373,6 +400,34 @@ mod tests {
         ledger.snapshots.get_mut(&first.block).unwrap().daa = first.daa;
         ledger.snapshots.get_mut(&first.block).unwrap().locks = &[];
         assert!(ledger.retained_locks(&origins).is_err());
+    }
+
+    #[test]
+    fn cold_recovery_opens_a_reaccepted_v1_obligation_on_the_replacement_branch_only() {
+        let h = Hash64::from_u64_word;
+        let original = legacy_fixture(payout_fixture().0);
+        let id = original.request.id().unwrap();
+        let through = h(61);
+        let tip = h(62);
+        let current = v1::LockRow { block: h(63), intent_tx: h(64), ..original };
+        let rows = [original];
+        let origins = [Inherited::Displaced { rows: External { locks: &rows, payouts: &[] }, selected: BTreeSet::new(), through }];
+        let cold = |new| {
+            let mut ledger = Settlements::default();
+            ledger.legacy_suffix.insert(id);
+            origins[0].inspect(|_| Ok(new), |_| panic!(), &mut ledger)?;
+            Ok::<_, io::Error>(ledger)
+        };
+        assert!(cold(None).unwrap().retained_locks(&origins).unwrap().is_empty());
+        assert!(cold(Some(original)).is_err());
+        let ledger = cold(Some(current)).unwrap();
+        let groups = ledger.retained_locks(&origins).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[&current.block][&id], &current);
+        for edge in [(through, current.block), (current.block, tip)] {
+            assert!(cold(Some(current)).unwrap().confirm(tip, |a, b| Ok((a, b) != edge)).is_err());
+        }
+        cold(Some(current)).unwrap().confirm(tip, |_, _| Ok(true)).unwrap();
     }
 
     #[test]

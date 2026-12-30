@@ -30,7 +30,7 @@ impl VerifiedPayments {
             }
             return Ok(None);
         }
-        Ok((!self.pending.is_empty()).then_some((old.ledger_tip, old.parent_palw_commitment)))
+        Ok((!self.pending.is_empty() || !self.legacy_suffix.is_empty()).then_some((old.ledger_tip, old.parent_palw_commitment)))
     }
 }
 
@@ -93,6 +93,43 @@ fn payment_points(
 }
 
 impl VerifiedPayments {
+    // A V1 request can return on a different branch without ever
+    // producing a V2 receipt. Check the committed and candidate views
+    // by request ID and reopen only the newly selected acceptance.
+    fn legacy_points(
+        &self,
+        imported: Hash64,
+        before: Hash64,
+        tip: Hash64,
+        mut previous: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
+        mut current: impl FnMut(Hash64) -> io::Result<Option<v1::LockRow>>,
+        accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+    ) -> io::Result<BTreeMap<Hash64, BTreeMap<Hash64, v1::LockRow>>> {
+        let mut groups = BTreeMap::<_, BTreeMap<_, _>>::new();
+        let mut selected = cached_routes(accepted);
+        for &id in &self.legacy_suffix {
+            let old = previous(id)?;
+            let new = current(id)?;
+            if old == new {
+                continue;
+            }
+            for (row, own, other) in [(old, before, tip), (new, tip, before)] {
+                if let Some(lock) = row
+                    && (lock.request.id()? != id || selected(lock.block, other)? || !selected(lock.block, own)?)
+                {
+                    return Err(super::super::super::unavailable("changed V1 obligation is not exclusive to its selected branch"));
+                }
+            }
+            if let Some(lock) = new {
+                if lock.block == imported || !selected(imported, lock.block)? {
+                    return Err(invalid("V1 reservation is outside the installed branch"));
+                }
+                groups.entry(lock.block).or_default().insert(id, lock);
+            }
+        }
+        Ok(groups)
+    }
+
     pub(in crate::model::stores::gc2_bootstrap::trust) fn check_transition(
         &self,
         processor: &VirtualStateProcessor,
@@ -116,12 +153,30 @@ impl VerifiedPayments {
                 |id| state.external_payout_lock(id),
                 &mut accepted,
             )?;
-            for (at, requests) in payment_points(&changed, imported, tip, accepted)? {
+            let legacy = self.legacy_points(
+                imported,
+                block,
+                tip,
+                |id| prior.state().external_lock(id),
+                |id| state.external_lock(id),
+                &mut accepted,
+            )?;
+            let mut groups = payment_points(&changed, imported, tip, accepted)?;
+            for &at in legacy.keys() {
+                groups.entry(at).or_default();
+            }
+            for (at, requests) in groups {
                 let inspect = |view: &PalwChainStateV2| {
                     let point = view.last_point().ok_or_else(|| invalid("missing selected payout position"))?;
                     protected::check_opening(at, &requests, point.block, view.state_root(), point.daa_score, |id| {
                         view.external_payout_lock(id)
-                    })
+                    })?;
+                    if let Some(locks) = legacy.get(&at) {
+                        for (&id, row) in locks {
+                            protected::check_lock_at(row, point.block, point.daa_score, view.external_lock(id)?)?;
+                        }
+                    }
+                    Ok::<_, io::Error>(())
                 };
                 // These two views are already owned and fenced by this
                 // transition. Other original points must be opened exactly,
@@ -460,6 +515,60 @@ mod tests {
             let expected = [(payment.block, h(73)), (replacement.block, h(72))];
             assert_eq!(visits.as_slice(), &expected[..if old_shared { 1 } else { 2 }]);
         }
+    }
+
+    #[test]
+    fn recovered_v1_writer_reopens_only_the_new_acceptance_after_a_branch_change() {
+        let h = Hash64::from_u64_word;
+        let fixed = legacy_fixture(payout_fixture().0);
+        let lock =
+            v1::LockRow { block: h(30), request: v1::Request { nonce: 2, source: h(31), ..fixed.request }, intent_tx: h(32), ..fixed };
+        let original = [fixed];
+        let mut terminal = [fixed, lock];
+        terminal.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+        let reviewed = ReviewedPoints {
+            roots: ReviewedRoots {
+                anchor: v2::Prefix { block: h(33), root: h(34) },
+                export: v2::Prefix { block: h(35), root: h(36) },
+            },
+            snapshots: [
+                Snapshot { block: h(37), daa: 13, locks: &original, rows: &[] },
+                Snapshot { block: h(33), daa: 13, locks: &original, rows: &[] },
+                Snapshot { block: h(35), daa: 14, locks: &terminal, rows: &[] },
+            ],
+        };
+        let id = lock.request.id().unwrap();
+        let before = h(41);
+        let tip = h(42);
+        let imported = h(43);
+        let mut cold = Settlements::default();
+        cold.bind_replay(reviewed, h(38), &[]).unwrap();
+        let history = cold.reopened(before, BTreeMap::new(), |_, _| panic!()).unwrap();
+        assert_eq!(history.legacy_suffix, BTreeSet::from([id]));
+        assert!(history.pending.is_empty());
+        let (prior, mut next) = adjacent_publications();
+        next.base.ledger_tip = tip;
+        assert!(history.predecessor_for_replay(Some(prior.into()), next).unwrap().is_some());
+        let replacement = v1::LockRow { block: h(44), intent_tx: h(45), ..lock };
+        let check = |old, new, selected: &[(Hash64, Hash64)]| {
+            history.legacy_points(imported, before, tip, |_| Ok(old), |_| Ok(new), |a, b| Ok(selected.contains(&(a, b))))
+        };
+        let fork = [(lock.block, before), (replacement.block, tip), (imported, replacement.block)];
+        let retained = [(lock.block, before), (lock.block, tip), (imported, lock.block)];
+        assert!(check(Some(lock), Some(lock), &[]).unwrap().is_empty());
+        assert!(check(Some(lock), None, &fork).unwrap().is_empty());
+        assert!(check(Some(lock), None, &retained).is_err());
+        assert!(check(None, Some(lock), &retained).is_err());
+        assert!(check(Some(lock), Some(v1::LockRow { intent_tx: h(46), ..lock }), &retained).is_err());
+        assert!(check(Some(lock), Some(replacement), &fork[..2]).is_err());
+        let groups = check(Some(lock), Some(replacement), &fork).unwrap();
+        assert_eq!(groups.len(), 1);
+        let expected = &groups[&replacement.block][&id];
+        let read = |daa, row| protected::check_lock_at(expected, replacement.block, daa, row);
+        read(replacement.daa, Some(replacement)).unwrap();
+        assert!(read(replacement.daa + 1, Some(replacement)).is_err());
+        assert!(read(replacement.daa, Some(lock)).is_err());
+        assert!(read(replacement.daa, None).is_err());
     }
 
     #[test]
