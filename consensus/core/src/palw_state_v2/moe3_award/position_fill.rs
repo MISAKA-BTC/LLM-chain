@@ -837,6 +837,14 @@ mod tests {
         install_market(&mut b, claim, at.block, &mut paid, price(&pending, live)).unwrap();
         b.write_kernel_row_encoded_v1(TABLE, &receipt, Some(&paid)).unwrap();
         permanent::check_replay(&b.state, at, &b.entries).unwrap();
+        // The same two row sets in the wrong order cannot restore the
+        // release. A second complete pair must not reset the source either.
+        let mut early = b.entries.clone();
+        early.rotate_right(1);
+        assert!(permanent::check_replay(&b.state, at, &early).is_err());
+        let mut twice = b.entries.clone();
+        twice.extend_from_slice(&b.entries);
+        assert!(permanent::check_replay(&b.state, at, &twice).is_err());
         let mut bad = b.entries.clone();
         let i = bad.len() - 1;
         let mut other = pending.clone();

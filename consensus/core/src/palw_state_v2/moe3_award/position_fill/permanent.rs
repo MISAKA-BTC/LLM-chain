@@ -250,8 +250,10 @@ pub(crate) fn check_replay(
     point: PalwBlockContextV2,
     entries: &[PalwDeltaEntryV2],
 ) -> Result<(), PalwStateV2Error> {
-    let mut recorded = std::collections::BTreeSet::new();
-    let mut filled = std::collections::BTreeSet::new();
+    // Every writer records LP, pool and beneficiary before completing
+    // the receipt. MDC and service rows can intervene. Keep the consumed
+    // source in this one index so a repeated pair cannot reopen it.
+    let mut credits = std::collections::BTreeMap::new();
     for (i, entry) in entries.iter().enumerate() {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         if k.starts_with(b"MOE3r") && k.len() == 69 {
@@ -282,7 +284,7 @@ pub(crate) fn check_replay(
                     let (actual, selected) = owner(route, award.source).map_err(|_| BAD)?;
                     if actual != claim || award.market_terminal != Some(point.block)
                         || prior.map_or(award.block != point.block, |r| !follows(r, &award))
-                        || !follows(award.clone(), &selected) || !filled.insert(award.source) {
+                        || !follows(award.clone(), &selected) || credits.insert(award.source, true) != Some(false) {
                         return Err(BAD);
                     }
                 } else if destination(route, claim, &award).map_err(|_| BAD)?.is_some() {
@@ -296,13 +298,13 @@ pub(crate) fn check_replay(
         let route = state.kernel_route.as_ref().ok_or(BAD)?;
         let (claim, award) = owner(route, source).map_err(|_| BAD)?;
         let raw = new.as_ref().ok_or(BAD)?;
-        if !recorded.insert(source) || old.is_some() || award.market_terminal != Some(point.block) || route.aux.get(&(TABLE, k.clone())) != Some(raw) {
+        if credits.insert(source, false).is_some() || old.is_some() || award.market_terminal != Some(point.block) || route.aux.get(&(TABLE, k.clone())) != Some(raw) {
             return Err(BAD);
         }
         let fill = reopen(route, claim, &award, raw).map_err(|_| BAD)?;
         check_credit(entries, i, &award, fill.before, fill.after, fill.wallet)?;
     }
-    if filled != recorded {
+    if credits.values().any(|&consumed| !consumed) {
         return Err(BAD);
     }
     Ok(())
