@@ -522,7 +522,7 @@ mod tests {
             );
             let mut spent = supply::Spent::default();
             spent.edge(&account, at, original).unwrap();
-            spent.check_dockets(route)
+            spent.check_edge(route, at)
         };
         route.aux.insert(row.clone(), borsh::to_vec(&borsh::to_vec(&journal).unwrap()).unwrap());
         for at in [original, paid] {

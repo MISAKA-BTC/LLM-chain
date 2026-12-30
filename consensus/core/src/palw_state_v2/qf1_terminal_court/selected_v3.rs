@@ -460,7 +460,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         }
     }
     paid.finish()?;
-    spent.check_dockets(builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?).map_err(origin::failure)
+    spent.check_edge(builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?, now).map_err(origin::failure)
 }
 
 pub(super) fn check_outer_bound(builder: &TransitionBuilder<'_>, point: &Point, claim: Hash64, first: bool) -> Result<(), Error> {

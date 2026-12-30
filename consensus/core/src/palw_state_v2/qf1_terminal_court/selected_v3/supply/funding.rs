@@ -34,16 +34,22 @@ fn separate(route: &Route, usage: InputUse, point: TransactionOutpoint) -> io::R
     Ok(())
 }
 
+fn check_assignment(route: &Route, reservation: Hash64, pair: Pair) -> io::Result<()> {
+    if pair[0] == pair[1] || !route.aux.contains_key(&(TABLE, key(REGISTER, reservation))) {
+        return Err(invalid());
+    }
+    for point in pair {
+        separate(route, InputUse::Assigned(reservation), point)?;
+    }
+    Ok(())
+}
+
 impl State {
     pub(crate) fn gc2_court_response_inputs_v3(&self, reservation: Hash64, pair: Pair) -> io::Result<()> {
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        if pair[0] == pair[1] || !route.aux.contains_key(&(TABLE, key(REGISTER, reservation))) {
-            return Err(invalid());
-        }
-        for point in pair {
-            separate(route, InputUse::Assigned(reservation), point)?;
-        }
-        Ok(())
+        check_assignment(route, reservation, pair)?;
+        // Original preflight sees the parent, before the new pair is held.
+        check_proposed(route, pair[0], Some(pair[1]))
     }
 }
 
@@ -66,7 +72,9 @@ pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn capture(state: 
     if grant.inputs.contains(&terms.bond.0) {
         return Err(invalid());
     }
-    state.gc2_court_response_inputs_v3(row.reservation, grant.inputs)?;
+    // The selected writer and replay check all new pairs and fees together
+    // against the child in Spent::check_edge, once per accepting block.
+    check_assignment(route, row.reservation, grant.inputs)?;
     Ok((row.original.block, key, terms, grant))
 }
 

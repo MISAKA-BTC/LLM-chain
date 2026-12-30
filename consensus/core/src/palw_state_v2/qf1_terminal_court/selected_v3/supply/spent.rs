@@ -86,9 +86,14 @@ impl Spent {
         Ok(())
     }
 
-    pub(in super::super) fn check_dockets(&mut self, route: &Route) -> io::Result<()> {
+    pub(in super::super) fn check_edge(&mut self, route: &Route, now: Observed) -> io::Result<()> {
         self.seal()?;
         if !self.inputs.is_empty() {
+            // The child contains this edge's own receipts. Match older
+            // requests and replies separately: an answer can be new even
+            // when its request (possibly at the same clocks) is not.
+            // This includes charges of claims outside the active calendar.
+            check_debits(route, |at, tx, point| Ok(at != now && self.overlaps(tx, source(point)?, None)))?;
             docket::check_consumed(route, self)?;
         }
         Ok(())
@@ -107,11 +112,13 @@ impl Spent {
         Ok(())
     }
 
-    fn separate(&self, tx: Hash64, ordinary: Hash64, locked: Option<Hash64>) -> io::Result<()> {
-        if !self.sealed
-            || self.ids.binary_search(&tx).is_ok()
+    fn overlaps(&self, tx: Hash64, ordinary: Hash64, locked: Option<Hash64>) -> bool {
+        self.ids.binary_search(&tx).is_ok()
             || [Some(ordinary), locked].into_iter().flatten().any(|id| self.inputs.binary_search(&id).is_ok())
-        {
+    }
+
+    fn separate(&self, tx: Hash64, ordinary: Hash64, locked: Option<Hash64>) -> io::Result<()> {
+        if !self.sealed || self.overlaps(tx, ordinary, locked) {
             return Err(invalid());
         }
         Ok(())
@@ -136,7 +143,7 @@ pub(in super::super) fn check_proposed(
     ordinary: TransactionOutpoint,
     deposit: Option<TransactionOutpoint>,
 ) -> io::Result<()> {
-    check_debits(route, |_, point| Ok(point == ordinary || Some(point) == deposit))
+    check_debits(route, |_, _, point| Ok(point == ordinary || Some(point) == deposit))
 }
 
 // The signed docket retains source hashes, not the original outpoints.
@@ -152,26 +159,26 @@ pub(in super::super) fn check_carried(route: &Route, txs: &BTreeSet<Hash64>, con
         }
         Ok(())
     })?;
-    check_debits(route, |tx, point| Ok(txs.contains(&tx) || consumed.contains(&source(point)?)))
+    check_debits(route, |_, tx, point| Ok(txs.contains(&tx) || consumed.contains(&source(point)?)))
 }
 
 // A future EXEC cannot use a spent material input as an original
 // funding source. Read the same paid turns as First preflight, including
 // retired claims. An assignment alone has not consumed either output.
 pub(in super::super) fn check_fee_sources(route: &Route, conflicts: impl Fn(Hash64) -> bool) -> io::Result<()> {
-    check_debits(route, |_, point| Ok(conflicts(source(point)?)))
+    check_debits(route, |_, _, point| Ok(conflicts(source(point)?)))
 }
 
-fn check_debits(route: &Route, conflicts: impl Fn(Hash64, TransactionOutpoint) -> io::Result<bool>) -> io::Result<()> {
+fn check_debits(route: &Route, conflicts: impl Fn(Observed, Hash64, TransactionOutpoint) -> io::Result<bool>) -> io::Result<()> {
     let prefix = [court::TAG.as_slice(), &[KIND]].concat();
     for ((_, k), raw) in route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)) {
         if !is_row(k) {
             return Err(invalid());
         }
         let duty: Duty = borsh::from_slice(raw)?;
-        for (main, reference) in std::iter::once(duty.paid).chain(duty.reply.map(|(_, fees)| fees)) {
+        for (at, (main, reference)) in std::iter::once((duty.request, duty.paid)).chain(duty.reply) {
             for (tx, point, _, _) in std::iter::once(main).chain(reference) {
-                if conflicts(tx, point)? {
+                if conflicts(at, tx, point)? {
                     return Err(invalid());
                 }
             }
@@ -288,6 +295,101 @@ mod tests {
             quiet.edge(&a.receipts, Observed { block: h(9), ..at(8) }, at(6)).unwrap();
             assert!(quiet.inputs.is_empty() && quiet.ids.is_empty());
         }
+    }
+
+    #[test]
+    fn response_edge_excludes_only_its_own_receipts_and_matches_restore_after_detach() {
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let now = at(7);
+        let earlier = Observed { block: h(6), ..now };
+        let duty = Duty {
+            owner: (h(3), PalwBondKeyV2(input(4)), 1),
+            deadline: 50,
+            request: earlier,
+            paid: (fee(10), Some(fee(11))),
+            reply: Some((now, (fee(12), Some(fee(13))))),
+            inconclusive: None,
+        };
+        let key = (TABLE, index(h(20), h(21)));
+        route.aux.insert(key.clone(), borsh::to_vec(&duty).unwrap());
+        let mut account = Account::default();
+        account.record(h(21), duty).unwrap();
+        let mut edge = Spent::default();
+        edge.edge(&account.receipts, now, at(5)).unwrap();
+        edge.check_edge(&route, now).unwrap();
+        let mut concurrent = Account::default();
+        concurrent.record_fees(now, ((h(79), fee(11).1, h(80), 3), None), false).unwrap();
+        let mut collision = Spent::default();
+        collision.edge(&concurrent.receipts, now, at(4)).unwrap();
+        assert!(collision.check_edge(&route, now).is_err());
+
+        // A different claim cannot reuse a prior transaction or a prior
+        // input. The request and answer can share both clocks.
+        let next = Observed { block: h(8), ..now };
+        for n in 10..=13 {
+            let (tx, point, payer, amount) = fee(n);
+            for duplicate in [(h(77), point, payer, amount), (tx, input(87), payer, amount)] {
+                let mut other = Account::default();
+                other.record_fees(next, (duplicate, None), false).unwrap();
+                let mut restored = Spent::default();
+                restored.append(&other.receipts).unwrap();
+                restored.append(&account.receipts).unwrap();
+                assert!(restored.seal().is_err());
+                let mut edge = Spent::default();
+                edge.edge(&other.receipts, next, at(3)).unwrap();
+                assert!(edge.check_edge(&route, next).is_err());
+                route.aux.insert(key.clone(), borsh::to_vec(&Duty { reply: None, ..duty }).unwrap());
+                assert_eq!(edge.check_edge(&route, next).is_ok(), n >= 12);
+                route.aux.insert(key.clone(), borsh::to_vec(&duty).unwrap());
+                assert!(edge.check_edge(&route, next).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn original_grant_rejects_retired_material_debits_but_accepts_unspent_change() {
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let duty = Duty {
+            owner: (h(3), PalwBondKeyV2(input(4)), 1),
+            deadline: 50,
+            request: at(6),
+            paid: (fee(10), None),
+            reply: Some((at(7), (fee(11), Some(fee(12))))),
+            inconclusive: None,
+        };
+        let reservation = h(30);
+        let retired = (TABLE, index(h(20), h(21)));
+        route.aux.insert((TABLE, key(REGISTER, reservation)), vec![]);
+        route.aux.insert(retired.clone(), borsh::to_vec(&duty).unwrap());
+        let mut state = State::genesis();
+        state.kernel_route = Some(route);
+        let check = |state: &State, pair| {
+            let accepted = state.gc2_court_response_inputs_v3(reservation, pair).is_ok();
+            let account = court::MaterialAccount {
+                responses: Some(court::ResponseFunding {
+                    original: pair,
+                    current: pair,
+                    payer: h(70),
+                    maximum: 10,
+                    remaining: 10,
+                    supplier_paid: 0,
+                    third_party_paid: 0,
+                    held: true,
+                }),
+                ..Default::default()
+            };
+            let mut edge = Spent::default();
+            edge.edge(&account, at(9), at(9)).unwrap();
+            assert_eq!(accepted, edge.check_edge(state.kernel_route.as_ref().unwrap(), at(9)).is_ok());
+            accepted
+        };
+        for n in 10..=12 {
+            assert!(!check(&state, [fee(n).1, input(300)]));
+            assert!(!check(&state, [input(300), fee(n).1]));
+            assert!(check(&state, [input(300), input(n)]));
+        }
+        state.kernel_route.as_mut().unwrap().aux.remove(&retired);
+        assert!(check(&state, [fee(10).1, fee(12).1]));
     }
 
     #[test]

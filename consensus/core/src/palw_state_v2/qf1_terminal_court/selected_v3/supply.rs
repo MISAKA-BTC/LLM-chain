@@ -302,7 +302,7 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
     if !writes.is_empty() {
         return Err(invalid());
     }
-    spent.check_dockets(route)
+    spent.check_edge(route, now)
 }
 
 #[derive(Default)]
