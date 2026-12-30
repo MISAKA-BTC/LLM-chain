@@ -4,7 +4,7 @@
 use super::*;
 use crate::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1};
 use crate::palw_state_v2::qf1_terminal_court::{
-    MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_TURN_DUE, REQUEST_TURN,
+    MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_TURN_DUE, REQUEST_TURN, SUPPLIER_DEFAULT_DUE,
 };
 
 const TAGS: [&[u8; 8]; 3] = [MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_FUNDED_BLOCK];
@@ -30,11 +30,13 @@ fn read_turn(
     let inputs: Option<(Hash64, Pair)> = get(route, scoped(MATERIAL_FUNDED_INPUTS, claim, actor))?;
     let values: Option<(Hash64, u64, u64)> = get(route, scoped(MATERIAL_FUNDED_BLOCK, claim, actor))?;
     let turn: Option<(u64, u64)> = get(route, scoped(REQUEST_TURN, claim, actor))?;
+    let assessment = [SUPPLIER_DEFAULT_DUE.as_slice(), &end.to_be_bytes(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
+    let due: Option<Hash64> = get(route, assessment)?;
     if turn.is_some_and(|(assigned, last)| assigned <= requested.daa || assigned > last || last >= end) {
         return Err(invalid());
     }
     let Some((block, daa)) = empty else {
-        return if inputs.is_none() && values.is_none() { Ok(None) } else { Err(invalid()) };
+        return if inputs.is_none() && values.is_none() && due.is_none() { Ok(None) } else { Err(invalid()) };
     };
     if turn.is_none_or(|(assigned, _)| assigned != daa)
         || block == Hash64::default()
@@ -54,7 +56,61 @@ fn read_turn(
         }
         _ => return Err(invalid()),
     };
+    // The native calendar can omit a shared turn. A present reminder
+    // must point to a funded opportunity under this original deadline.
+    if let Some(id) = due
+        && (id != block || pair.is_none() || daa.checked_add(grant.attribution.inclusion_delay_daa).is_none_or(|n| n >= end))
+    {
+        return Err(invalid());
+    }
     Ok(Some((block, daa, pair)))
+}
+
+struct Assessment {
+    claim: Hash64,
+    actor: Hash64,
+    block: Hash64,
+    daa: u64,
+    end: u64,
+}
+
+// A scheduled DAA assessment is not a finding under the GC2 ms clock.
+// Reopen its own original pair even after a later reply rotated change.
+fn assessment(route: &Route, k: &[u8], raw: &[u8]) -> io::Result<Option<Assessment>> {
+    let k: &[u8; 144] = k.try_into().map_err(|_| invalid())?;
+    let claim = Hash64::from_bytes(k[16..80].try_into().map_err(|_| invalid())?);
+    if !route.aux.contains_key(&(TABLE, key(RESPONSE, claim))) {
+        return Ok(None);
+    }
+    let actor = Hash64::from_bytes(k[80..].try_into().map_err(|_| invalid())?);
+    let end = u64::from_be_bytes(k[8..16].try_into().map_err(|_| invalid())?);
+    let duty: Duty = get(route, index(claim, actor))?.ok_or_else(invalid)?;
+    let (_, _, terms, grant): Frozen = read(route, RESPONSE, claim)?.ok_or_else(invalid)?;
+    let Some((block, daa, Some(_))) = read_turn(route, claim, actor, duty.request, duty.deadline, duty.reply.map(|v| v.0), grant)?
+    else {
+        return Err(invalid());
+    };
+    if duty.deadline != end
+        || (duty.owner.1, duty.owner.2) != (terms.bond, terms.lot)
+        || borsh::from_slice::<Hash64>(raw)? != block
+        || daa.checked_add(grant.attribution.inclusion_delay_daa).is_none_or(|n| n >= end)
+    {
+        return Err(invalid());
+    }
+    Ok(Some(Assessment { claim, actor, block, daa, end }))
+}
+
+pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_assessments(route: &Route) -> io::Result<()> {
+    // The native key starts with the deadline. Scan the index once per
+    // snapshot, not once per claim, to catch a substituted deadline.
+    for ((_, k), raw) in route
+        .aux
+        .range((TABLE, SUPPLIER_DEFAULT_DUE.to_vec())..)
+        .take_while(|((t, k), _)| *t == TABLE && k.starts_with(SUPPLIER_DEFAULT_DUE))
+    {
+        assessment(route, k, raw)?;
+    }
+    Ok(())
 }
 
 impl State {
@@ -180,6 +236,10 @@ pub(super) fn check(
     point: Option<Observed>,
 ) -> io::Result<()> {
     if point.is_none() {
+        let prefix = public_key(SUPPLIER_DEFAULT, claim);
+        if route.aux.range((TABLE, prefix.clone())..).next().is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)) {
+            return Err(invalid());
+        }
         // A cold snapshot has no creation edge. Check the reverse index
         // before accepting any observation without a retained duty.
         for tag in TAGS {
@@ -221,12 +281,47 @@ pub(super) fn check(
 pub(super) struct Edge {
     owner: Option<(Hash64, Hash64)>,
     seen: [bool; 3],
+    scheduled: bool,
 }
 
 impl Edge {
-    pub(super) fn observe(&mut self, route: &Route, k: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> io::Result<()> {
+    pub(super) fn observe(
+        &mut self,
+        route: &Route,
+        point: &Point,
+        k: &[u8],
+        old: Option<&[u8]>,
+        new: Option<&[u8]>,
+    ) -> io::Result<()> {
+        if k.starts_with(SUPPLIER_DEFAULT_DUE) {
+            let Some(Assessment { claim, actor, block, daa, end }) = assessment(route, k, new.or(old).ok_or_else(invalid)?)? else {
+                return Ok(());
+            };
+            if old.is_some() == new.is_some() || route.aux.get(&(TABLE, k.to_vec())).map(Vec::as_slice) != new {
+                return Err(invalid());
+            }
+            if new.is_some() {
+                // Require all three native observation rows on this same
+                // edge. A retry or later handoff cannot schedule the cut.
+                if (block, daa) != (point.block, point.daa_score)
+                    || std::mem::replace(&mut self.scheduled, true)
+                    || self.owner.replace((claim, actor)).is_some_and(|prior| prior != (claim, actor))
+                {
+                    return Err(invalid());
+                }
+            } else if point.daa_score < end || point.block == block {
+                return Err(invalid());
+            }
+            return Ok(());
+        }
         if k.len() != 136 {
             return Ok(());
+        }
+        if k.starts_with(SUPPLIER_DEFAULT) {
+            let claim = Hash64::from_bytes(k[8..72].try_into().map_err(|_| invalid())?);
+            if tracks_supplier(route, claim) {
+                return Err(invalid());
+            }
         }
         let Some(i) = TAGS.iter().position(|tag| k.starts_with(*tag)) else { return Ok(()) };
         let claim = Hash64::from_bytes(k[8..72].try_into().map_err(|_| invalid())?);

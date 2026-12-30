@@ -10,6 +10,7 @@ mod edges;
 mod observations;
 pub(super) use edges::visit_held;
 pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) use edges::{check_edge, check_owner_count};
+pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) use observations::check_assessments;
 
 type Pair = [TransactionOutpoint; 2];
 pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) type Frozen =

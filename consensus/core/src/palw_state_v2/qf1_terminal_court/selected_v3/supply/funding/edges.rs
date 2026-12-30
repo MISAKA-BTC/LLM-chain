@@ -124,7 +124,7 @@ pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_edge(
     for entry in &delta.entries {
         let Entry::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         let (old, new) = (old.as_deref(), new.as_deref());
-        turn.observe(route, k, old, new)?;
+        turn.observe(route, &delta.point, k, old, new)?;
         if k.len() == 129 && k[0] == b'M' {
             // A later direct deposit, an empty turn and a calendar sweep
             // do not rewrite the pending case. Only the original request

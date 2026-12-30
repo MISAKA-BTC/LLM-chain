@@ -302,6 +302,92 @@ fn funded_empty_turn_requires_change_descended_from_the_frozen_pair_even_after_r
 }
 
 #[test]
+fn funded_assessment_keeps_the_original_lot_and_retires_without_default_after_a_reply() {
+    use crate::palw_state_v2::qf1_terminal_court::{
+        MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_TURN_DUE, SUPPLIER_DEFAULT_DUE,
+    };
+    let (claim, actor, now) = (h(80), h(81), at(82));
+    let origin = frozen();
+    let (_, _, terms, grant) = origin;
+    let mut duty = Duty {
+        owner: (h(83), terms.bond, terms.lot),
+        deadline: 106,
+        request: Observed { daa: 95, ..at(84) },
+        paid: reply(35, 37, 9),
+        reply: None,
+        inconclusive: None,
+    };
+    let scoped = |tag: &[u8; 8]| [tag.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
+    let scheduled = |deadline: u64| {
+        [SUPPLIER_DEFAULT_DUE.as_slice(), &deadline.to_be_bytes(), claim.as_byte_slice(), actor.as_byte_slice()].concat()
+    };
+    let mut r = route();
+    for (k, raw) in [
+        (key(RESPONSE, claim), borsh::to_vec(&origin).unwrap()),
+        (index(claim, actor), borsh::to_vec(&duty).unwrap()),
+        (scoped(REQUEST_TURN), borsh::to_vec(&(100u64, 105u64)).unwrap()),
+        (public_key(SUPPLIER_FEE_REMAINING, claim), borsh::to_vec(&11u64).unwrap()),
+    ] {
+        r.aux.insert((TABLE, k), raw);
+    }
+    let mut edge = PalwStateDeltaV2 {
+        point: Point { block: now.block, daa_score: now.daa, blue_score: 234, subsidy: 0 },
+        entries: vec![Entry::KernelRouteRow {
+            table: TABLE,
+            key: [MATERIAL_TURN_DUE.as_slice(), &now.daa.to_be_bytes()].concat(),
+            old: Some(borsh::to_vec(&(claim, actor)).unwrap()),
+            new: None,
+        }],
+    };
+    let raw = borsh::to_vec(&now.block).unwrap();
+    let due = scheduled(duty.deadline);
+    for (key, bytes) in [
+        (scoped(MATERIAL_EMPTY_BLOCK), borsh::to_vec(&(now.block, now.daa)).unwrap()),
+        (scoped(MATERIAL_FUNDED_INPUTS), borsh::to_vec(&(now.block, grant.inputs)).unwrap()),
+        (scoped(MATERIAL_FUNDED_BLOCK), borsh::to_vec(&(now.block, 8u64, 5u64)).unwrap()),
+        (due.clone(), raw.clone()),
+    ] {
+        r.aux.insert((TABLE, key.clone()), bytes.clone());
+        edge.entries.push(Entry::KernelRouteRow { table: TABLE, key, old: None, new: Some(bytes) });
+    }
+    check_edge(&r, &edge).unwrap();
+    check_assessments(&r).unwrap();
+    let mut detached = edge.clone();
+    detached.entries.drain(1..4);
+    assert!(check_edge(&r, &detached).is_err());
+    let mut repeated = edge.clone();
+    repeated.entries.push(edge.entries.last().unwrap().clone());
+    assert!(check_edge(&r, &repeated).is_err());
+    for (k, bytes) in [(scheduled(107), raw.clone()), (due.clone(), borsh::to_vec(&h(89)).unwrap())] {
+        let mut changed = r.clone();
+        changed.aux.insert((TABLE, k), bytes);
+        assert!(check_assessments(&changed).is_err());
+    }
+    // The calendar is retired at the original DAA even if an earlier
+    // reply spent the observed pair. Do not debit its successor again.
+    duty.reply = Some((Observed { daa: 103, ..at(85) }, reply(7, 11, 2)));
+    r.aux.insert((TABLE, index(claim, actor)), borsh::to_vec(&duty).unwrap());
+    r.aux.insert((TABLE, public_key(SUPPLIER_CHANGE, claim)), borsh::to_vec(&inputs(11)).unwrap());
+    check_assessments(&r).unwrap();
+    r.aux.remove(&(TABLE, due.clone()));
+    let mut retire = PalwStateDeltaV2 {
+        point: Point { block: h(86), daa_score: 105, blue_score: 239, subsidy: 0 },
+        entries: vec![Entry::KernelRouteRow { table: TABLE, key: due, old: Some(raw.clone()), new: None }],
+    };
+    assert!(check_edge(&r, &retire).is_err());
+    retire.point.daa_score = 106;
+    check_edge(&r, &retire).unwrap();
+    retire.point.daa_score = 110;
+    check_edge(&r, &retire).unwrap();
+    retire.entries.push(Entry::KernelRouteRow { table: TABLE, key: scoped(SUPPLIER_DEFAULT), old: None, new: Some(raw) });
+    assert!(check_edge(&r, &retire).is_err());
+    duty.owner.2 += 1;
+    r.aux.insert((TABLE, index(claim, actor)), borsh::to_vec(&duty).unwrap());
+    retire.entries.pop();
+    assert!(check_edge(&r, &retire).is_err());
+}
+
+#[test]
 fn supplier_observation_reopens_the_assigned_edge_and_its_own_funded_pair_after_reorg() {
     use crate::palw_state_v2::qf1_terminal_court::{
         MATERIAL_EMPTY_BLOCK, MATERIAL_FUNDED_BLOCK, MATERIAL_FUNDED_INPUTS, MATERIAL_TURN_DUE, REQUEST_TURN,

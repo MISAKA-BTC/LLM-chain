@@ -107,6 +107,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
     }
     if !claims.is_empty() {
         supply::funding::check_owner_count(route, held_pairs)?;
+        supply::funding::check_assessments(route)?;
     }
     capacity::check_live(route)?;
     if !slots.is_empty() || court::registration::has_releases() {
