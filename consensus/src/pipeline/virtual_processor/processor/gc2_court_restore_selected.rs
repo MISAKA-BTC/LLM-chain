@@ -779,7 +779,18 @@ impl<'a> History<'a> {
         let mut trail = self.materials;
         // The same supplier can reuse the change of a different Claim.
         // Join only after all live and released books have registered.
-        trail.connect(self.selected.court_history_floor_v3().1)?;
+        trail.connect(self.selected.court_history_floor_v3().1, |observe| {
+            // A single-Claim query does not open other Claims' journals.
+            if self.subject.is_some() {
+                return Ok(());
+            }
+            state.visit_gc2_funded_turns_v3(|block, daa, payer, points, gross| {
+                if self.vp.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                observe(block, daa, payer, points, gross)
+            })
+        })?;
         if let Some(child) = carriage {
             trail.edge(self.vp, child, self.tip)?;
         } else {

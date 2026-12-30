@@ -53,7 +53,11 @@ impl Leg {
     }
 
     pub(in super::super) fn funds(self, next: Self) -> bool {
-        next.input == TransactionOutpoint::new(self.id, 0) && self.payer == next.payer && self.change == next.amount
+        self.provides(next.input, next.payer, next.amount)
+    }
+
+    pub(in super::super) fn provides(self, point: TransactionOutpoint, payer: Hash64, gross: u64) -> bool {
+        point == TransactionOutpoint::new(self.id, 0) && self.payer == payer && self.change == gross
     }
 
     pub(in super::super) fn created(self, coin: &UtxoEntry, accepted: u64) -> bool {
