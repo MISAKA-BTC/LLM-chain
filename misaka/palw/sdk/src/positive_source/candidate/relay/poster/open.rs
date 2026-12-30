@@ -69,6 +69,13 @@ fn matches_open(payload: &[u8], raw: Option<&[u8]>) -> bool {
     body.starts_with(&[2, 0, 1, 0, 8]) && raw.is_none_or(|expected| body == expected)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Original {
+    pub relay: AssignmentRelayOpenV2,
+    pub check_window_daa: u64,
+    pub refund_window_daa: u64,
+}
+
 // The A reader can retain its legacy carrier/output checks if Open is
 // unavailable. Such an observation has no verified liability horizon.
 pub(super) async fn accepted(
@@ -79,7 +86,7 @@ pub(super) async fn accepted(
     frame: &AssignmentJournalFrameRow,
     raw: Option<&[u8]>,
     additional: impl FnOnce(&Transaction) -> bool,
-) -> io::Result<Option<AssignmentRelayOpenV2>> {
+) -> io::Result<Option<Original>> {
     let decoded = raw
         .map(|bytes| {
             let record = AssignmentJournalRecordViewV2::decode(bytes, bytes.len() as u64).map_err(|_| unavailable())?;
@@ -91,12 +98,14 @@ pub(super) async fn accepted(
                 return Err(unavailable());
             }
             let relay = open.relay_open().ok_or_else(unavailable)?;
-            Ok((relay, open.open.native_body()))
+            let policy = &open.material.assignment_policy;
+            let original = Original { relay, check_window_daa: policy.check_window_daa, refund_window_daa: policy.refund_window_daa };
+            Ok((original, open.open.native_body()))
         })
         .transpose()?;
     reopen(client, params, publication, a.origin, |tx| matches_open(&tx.payload, decoded.map(|(_, body)| body)) && additional(tx))
         .await?;
-    Ok(decoded.map(|(relay, _)| relay))
+    Ok(decoded.map(|(original, _)| original))
 }
 
 #[cfg(test)]

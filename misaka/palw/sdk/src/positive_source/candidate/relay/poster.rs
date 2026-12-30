@@ -268,6 +268,7 @@ pub(super) async fn rebuild(
             .is_some_and(|out| out.value == entries[0].amount && out.script_public_key == entries[0].script_public_key)
     }))
     .await?;
+    let original = original.map(|o| o.relay);
     drop(open_raw);
     reopen(client, params, publication, close.header.origin, |tx| {
         tx.payload.strip_prefix(&[1, 0, 176]).is_some_and(|raw| {

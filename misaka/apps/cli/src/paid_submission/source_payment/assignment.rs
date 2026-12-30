@@ -219,6 +219,10 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                         "originalRefundBoundChecked":payment.original_refund_before_daa.is_some(),
                         "withinOriginalRefundWindow":payment.within_original_refund_window,
                         "withinRelayServiceWindow":payment.within_relay_service_window,
+                        "metadataCheckWindow":payment.metadata_check_window.map(|(start,end)|json!({"fromDaa":start.to_string(),"beforeDaa":end.to_string()})),
+                        "initialRelayChecked":true,"sponsorInputs":payment.sponsor_inputs, "registeredSponsorInputs":payment.registered_sponsor_inputs,
+                        "sponsorScriptsChecked":payment.sponsor_inputs!=0,"sponsorReservationOverlayReplayed":false,
+                        "inputMaturityAndSequenceChecked":true,"storageMassChecked":true,
                         "relaySignatureChecked":true,"eligibilityReplayed":false,"metadataPerformanceReplayed":false
                     })
                 });
