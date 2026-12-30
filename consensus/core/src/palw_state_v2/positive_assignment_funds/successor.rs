@@ -416,6 +416,7 @@ impl OriginalJoin<'_> {
         )?;
         if frame.header.kind != AssignmentJournalEventKindV2::Open
             || frame.header.origin != row.origin
+            || self.check_reserved_suffix(first, row.source_consent.budget.retention_until).is_none()
             || allocation.ordinary_retained_bytes < m.custody.retained_bytes
             || allocation.ordinary_replay_bytes < m.custody.replay_bytes
         {
