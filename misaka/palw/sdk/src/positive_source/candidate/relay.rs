@@ -528,3 +528,5 @@ mod tests {
         assert_eq!(continuation(&with_script, original, first_point, consent, 80).unwrap().0, next);
     }
 }
+
+mod selected;

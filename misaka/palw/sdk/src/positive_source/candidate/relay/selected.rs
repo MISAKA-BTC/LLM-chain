@@ -1,0 +1,441 @@
+//! Reopen selected C coins using the observed acceptance positions. The
+//! caller still owns the external fee coin, permission and submission.
+use super::*;
+use crate::positive_source::selected_relay_inputs;
+use kaspa_consensus_core::{
+    mass::transaction_estimated_serialized_size,
+    palw_native_resource_v1::NativeHeapV1,
+    palw_positive_assignment_funds_v2::assignment_tx_precedes_v2,
+    palw_positive_assignment_resources_v2::{AssignmentWorkQuantitiesV2, AssignmentWorkScheduleV2},
+    palw_positive_court_v2::coordinator::assignment_body::scan_assignment_body_v2,
+    palw_positive_source_read_v2::CaseRelayInputsV2,
+};
+use misaka_palw_positive_contract::rows::AcceptedOrigin;
+
+fn capacity() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, "Case relay archive exceeds the original replay or continuation budget")
+}
+
+/// The client only retains the referenced transactions, not a copy of
+/// every block it walks. The largest temporary decode shares this heap.
+struct Room {
+    heap: u64,
+    scratch: u64,
+    bytes: u64,
+    work: u64,
+    units: u64,
+}
+
+impl Room {
+    fn reserve(&mut self, heap: u64, scratch: u64, bytes: u64, work: u64, units: u64) -> io::Result<()> {
+        let heap = self.heap.checked_sub(heap).ok_or_else(capacity)?;
+        let scratch = self.scratch.max(scratch);
+        if heap < scratch {
+            return Err(capacity());
+        }
+        *self = Self {
+            heap,
+            scratch,
+            bytes: self.bytes.checked_sub(bytes).ok_or_else(capacity)?,
+            work: self.work.checked_sub(work).ok_or_else(capacity)?,
+            units: self.units.checked_sub(units).ok_or_else(capacity)?,
+        };
+        Ok(())
+    }
+
+    fn retain(
+        &mut self,
+        tx: &Transaction,
+        limits: AssignmentBodyLimitsV2,
+        schedule: &AssignmentWorkScheduleV2,
+        deposit: bool,
+    ) -> io::Result<()> {
+        let raw = tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(held)?;
+        let summary = scan_assignment_body_v2(raw, limits).map_err(|_| held())?;
+        let expected = if deposit { 9 } else { 12 };
+        if summary.kind != expected || (!deposit && summary.receipt_entries == 0) {
+            return Err(held());
+        }
+        let bytes = transaction_estimated_serialized_size(tx);
+        let work = schedule
+            .charge(AssignmentWorkQuantitiesV2 {
+                codec_steps: summary.canonical_bytes,
+                hash_bytes: bytes,
+                signatures: summary.signatures,
+                elements: summary.receipt_entries,
+                terms: 0,
+                io_bytes: bytes,
+                controls: 1,
+            })
+            .map_err(|_| capacity())?;
+        let heap = tx.native_heap_v1("selected Case relay carrier").bytes().ok_or_else(capacity)?;
+        self.reserve(heap, summary.heap, bytes, work, summary.receipt_entries)
+    }
+}
+
+fn checked_position(prior: AcceptedOrigin, origin: AcceptedOrigin, now: u64) -> io::Result<Position> {
+    if origin.event_ordinal != 0
+        || origin.accepted_tx_ordinal == 0
+        || origin.accepted_daa > now
+        || !assignment_tx_precedes_v2(prior, origin)
+    {
+        return Err(held());
+    }
+    Ok(Position {
+        accepting_block: Hash64::from_bytes(origin.accepting_block.0),
+        transaction: Hash64::from_bytes(origin.carrier_transaction.0),
+        accepted_daa: origin.accepted_daa,
+        accepted_blue_score: origin.accepted_blue_score,
+        tx_ordinal: origin.accepted_tx_ordinal,
+    })
+}
+
+fn check_deposit(input: &CaseRelayInputsV2, tx: &Transaction, limits: AssignmentBodyLimitsV2) -> io::Result<()> {
+    let f = &input.funding;
+    let body = decode_assignment_body_v2(tx.payload.get(3..).ok_or_else(held)?, limits).map_err(|_| held())?;
+    let PositiveAssignmentNativeOperationV2::AdmitAssignedResult { assignment, payload } = body.operation else {
+        return Err(held());
+    };
+    if assignment != input.assignment.id()
+        || payload.result.id() != input.case.result
+        || payload.result.case_id() != input.case.case
+        || payload.service != input.case.service
+        || payload.consent != f.consent
+        || payload.basis != f.basis
+        || payload.payer_signature != f.payer_signature
+        || point(tx, payload.consent.funding_output_index) != f.original_outpoint
+    {
+        return Err(held());
+    }
+    payload.result.authenticate(&input.assignment.worker_key, &payload.miner_signature).map_err(|_| held())?;
+    payload
+        .consent
+        .authenticate(
+            &payload.result,
+            &payload.service,
+            &payload.basis,
+            f.funding_origin.accepted_daa,
+            &f.payer_key,
+            &payload.payer_signature,
+        )
+        .map_err(|_| held())?;
+    Ok(())
+}
+
+enum Request {
+    Prepare(CaseRelayWindow),
+    Reopen(Option<TransactionOutpoint>),
+}
+
+impl PaymentCandidate {
+    /// Fetch the selected Open, bound rows, original deposit and partial
+    /// spends from the operator's node, then use the ordinary R2 planner.
+    pub async fn prepare_selected_case_relay(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+        window: CaseRelayWindow,
+        external_fee: (TransactionOutpoint, &UtxoEntry, u64),
+    ) -> io::Result<CaseRelayPlan> {
+        self.selected_relay(client, params, report, Request::Prepare(window), external_fee).await
+    }
+
+    /// On restart derive the pending lookup from the original fee input
+    /// and the actual continuing output. Never substitute a new registration.
+    pub async fn reopen_selected_case_relay(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+        external_fee: (TransactionOutpoint, &UtxoEntry, u64),
+    ) -> io::Result<CaseRelayPlan> {
+        self.selected_relay(client, params, report, Request::Reopen(None), external_fee).await
+    }
+
+    async fn selected_relay(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+        request: Request,
+        external_fee: (TransactionOutpoint, &UtxoEntry, u64),
+    ) -> io::Result<CaseRelayPlan> {
+        let s = report.status.as_ref().map_err(|_| held())?;
+        let basis = s.basis.ok_or_else(held)?;
+        if report.genesis != params.genesis.hash
+            || !matches!(s.charge, Charge::Unpaid { .. })
+            || Some(self.debit) != s.current
+            || self.amount != s.accounting()?.unit
+            || self.input_amount != basis.current_locked
+            || self.recipient != s.recipient
+            || self.amount.checked_add(self.continuation) != Some(self.input_amount)
+            || self.amount == 0
+            || self.continuation == 0
+            || external_fee.0 == self.debit
+            || external_fee.2 == 0
+            || external_fee.2 > external_fee.1.amount
+        {
+            return Err(held());
+        }
+        let known = match &request {
+            Request::Prepare(window) => {
+                window.check_fresh(s.close.now_daa)?;
+                None
+            }
+            Request::Reopen(point) => *point,
+        };
+        let input = selected_relay_inputs(client, report, known).await?;
+        let f = &input.funding;
+        if s.assignment.as_bytes() != input.assignment.id().0.0
+            || s.case.as_bytes() != input.case.case.0.0
+            || report.query.result.as_bytes() != input.case.result.0.0
+            || s.current != f.current_outpoint.map(native_assignment_outpoint_v2)
+            || s.original != native_assignment_outpoint_v2(f.original_outpoint)
+            || f.funding_origin.carrier_transaction != f.original_outpoint.transaction
+            || input.spends.last().copied() != f.last_settlement.map(|m| m.origin)
+            || f.last_settlement.is_some_and(|m| m.digest.0 != m.origin.carrier_transaction.0)
+            || input.pending.as_ref().map(|(a, _, _)| native_assignment_outpoint_v2(a.terms.funding_outpoint)) != known
+        {
+            return Err(held());
+        }
+        let bytes = input.open_raw.len() as u64;
+        let record = AssignmentJournalRecordViewV2::decode(&input.open_raw, bytes).map_err(|_| held())?;
+        let frame = record.frame();
+        let (open, _) =
+            AssignmentAdmissionMaterialViewV2::from_selected_open_v2(&input.assignment, &frame, &record).map_err(|_| held())?;
+        let AssignmentFundingRelayProfileV2::RequiresRelayV2 { policy, .. } = &open.material.funding_relay else {
+            return Err(held());
+        };
+        let count = input.spends.len();
+        if bytes > open.material.native_assignment_journal_storage_limit_v2()
+            || count >= policy.max_account_continuations as usize
+            || count as u64 > basis.paid.units
+            || (count == 0) != (basis.paid.units == 0)
+        {
+            return Err(capacity());
+        }
+        let a = &open.material.assignment_policy;
+        let c = &open.material.positive_policy;
+        let physical = &open.material.native_preimages.physical;
+        let limits = AssignmentBodyLimitsV2::from_policy(a).map_err(|_| held())?;
+        let body = self.payload.strip_prefix(&[1, 0, 176]).ok_or_else(held)?;
+        let candidate = scan_assignment_body_v2(body, limits).map_err(|_| held())?;
+        if candidate.kind != 12 || candidate.receipt_entries != 1 {
+            return Err(held());
+        }
+        let schedule = open.material.native_preimages.source_policy.work;
+        let mut room = Room {
+            heap: a.max_heap_bytes.min(c.max_case_heap_bytes).min(physical.max_heap_bytes),
+            scratch: 0,
+            bytes: a.max_replay_bytes.min(physical.max_replay_bytes),
+            work: a.max_replay_work.min(c.max_case_work),
+            units: basis.paid.units,
+        };
+        let positions = input.spends.capacity().checked_mul(size_of::<AcceptedOrigin>()).ok_or_else(capacity)?;
+        let images = (size_of::<CaseRelayInputsV2>() as u64)
+            .checked_add(input.open_raw.capacity() as u64)
+            .and_then(|n| n.checked_add(positions as u64))
+            .ok_or_else(capacity)?;
+        let slots = count.checked_add(1).and_then(|n| n.checked_mul(size_of::<Transaction>())).ok_or_else(capacity)?;
+        // A cold restart needs a second, point-specific projection. Reserve
+        // both images before collecting any transaction for that lookup.
+        let copies = if matches!(&request, Request::Reopen(None)) { 2 } else { 1 };
+        room.reserve(
+            images.checked_mul(copies).and_then(|n| n.checked_add(slots as u64)).ok_or_else(capacity)?,
+            0,
+            bytes.checked_mul(copies).ok_or_else(capacity)?,
+            schedule.source_preparation_read_work_v2(bytes).map_err(|_| capacity())?.checked_mul(copies).ok_or_else(capacity)?,
+            0,
+        )?;
+        drop(open);
+        let mut prior_spends = Vec::new();
+        prior_spends.try_reserve_exact(count).map_err(|_| capacity())?;
+        let mut deposit = None;
+        let mut prior = input.assignment.origin;
+        for (i, origin) in std::iter::once(f.funding_origin).chain(input.spends.iter().copied()).enumerate() {
+            let location = checked_position(prior, origin, s.close.now_daa)?;
+            let (_, _, tx) = accepted_carrier(client, params, report, s, &location, |carrier, tx| {
+                if carrier.as_bytes() != origin.carrier_block.0 {
+                    return Err(held());
+                }
+                room.retain(tx, limits, &schedule, i == 0)?;
+                if i == 0 {
+                    check_deposit(&input, tx, limits)?;
+                }
+                Ok(tx.clone())
+            })
+            .await?;
+            if i == 0 {
+                deposit = Some(tx);
+            } else {
+                prior_spends.push(tx);
+            }
+            prior = origin;
+        }
+        if room.units != 0 {
+            return Err(held());
+        }
+        let deposit = deposit.ok_or_else(held)?;
+        let archive = CaseRelayArchive {
+            assignment: &input.assignment,
+            case: &input.case,
+            funding: f,
+            open_frame: &frame,
+            open_record: &record,
+            bound_authorization: &input.bound.0,
+            bound_custody: &input.bound.1,
+            bound_fees: input.bound.2,
+            deposit: &deposit,
+            prior_spends: &prior_spends,
+        };
+        match request {
+            Request::Prepare(window) => self.prepare_case_relay(client, params, report, &archive, window, external_fee).await,
+            Request::Reopen(_) => {
+                let pending = if let Some(pending) = input.pending {
+                    pending
+                } else {
+                    let current = prior_spends.last().unwrap_or(&deposit);
+                    let spend = self.unsigned(current, external_fee.0, external_fee.1, external_fee.2)?;
+                    let outpoint = TransactionOutpoint::new(spend.id(), 1);
+                    let selected = selected_relay_inputs(client, report, Some(outpoint)).await?;
+                    if input.assignment != selected.assignment
+                        || input.case != selected.case
+                        || input.funding != selected.funding
+                        || input.open_raw != selected.open_raw
+                        || input.spends != selected.spends
+                        || input.bound != selected.bound
+                    {
+                        return Err(held());
+                    }
+                    let pending = selected.pending.ok_or_else(held)?;
+                    if native_assignment_outpoint_v2(pending.0.terms.funding_outpoint) != outpoint {
+                        return Err(held());
+                    }
+                    pending
+                };
+                self.reopen_case_relay(client, params, report, &archive, (&pending.0, &pending.1, pending.2), external_fee).await
+            }
+        }
+    }
+}
+
+impl CaseRelayPlan {
+    /// Recheck the selected, still pending pair without replacing the
+    /// planned transaction or the caller's external fee selection.
+    pub async fn check_selected_registration(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+    ) -> io::Result<()> {
+        let external = self.spend.inputs.get(1).ok_or_else(held)?.previous_outpoint;
+        let point = TransactionOutpoint::new(self.spend.id(), 1);
+        let refreshed = self
+            .candidate
+            .selected_relay(client, params, report, Request::Reopen(Some(point)), (external, &self.fee_entry, self.external_fee))
+            .await?;
+        if refreshed.terms != self.terms
+            || refreshed.key != self.key
+            || refreshed.quote != self.quote
+            || refreshed.spend.id() != self.spend.id()
+        {
+            return Err(held());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::palw_positive_court_v2::coordinator::assignment_body::PositiveAssignmentNativeBodyV2;
+    use misaka_palw_positive_contract::{
+        assignment::AssignmentId,
+        identity::{CaseId, Digest},
+        rows::AcceptedMaterial,
+    };
+
+    fn at(n: u32) -> AcceptedOrigin {
+        AcceptedOrigin {
+            accepting_block: NativeHash64([9; 64]),
+            carrier_block: NativeHash64([10; 64]),
+            carrier_transaction: NativeHash64([n as u8; 64]),
+            accepted_tx_ordinal: n,
+            event_ordinal: 0,
+            accepted_daa: 33,
+            accepted_blue_score: 40,
+        }
+    }
+
+    #[test]
+    fn relay_archive_keeps_only_later_literal_carriers_on_the_same_clock() {
+        let first = at(1);
+        let later = at(2);
+        let valid = checked_position(first, later, 33).unwrap();
+        assert_eq!(valid.accepting_block.as_bytes(), later.accepting_block.0);
+        assert_eq!(valid.transaction.as_bytes(), later.carrier_transaction.0);
+        assert_eq!(valid.tx_ordinal, 2);
+        for invalid in [
+            first,
+            AcceptedOrigin { carrier_transaction: first.carrier_transaction, ..later },
+            AcceptedOrigin { accepted_tx_ordinal: 1, ..later },
+            AcceptedOrigin { event_ordinal: 1, ..later },
+            AcceptedOrigin { accepted_blue_score: 41, ..later },
+            AcceptedOrigin { accepting_block: NativeHash64([22; 64]), ..later },
+        ] {
+            assert!(checked_position(first, invalid, 33).is_err());
+        }
+        assert!(checked_position(first, later, 32).is_err());
+    }
+
+    #[test]
+    fn selected_r2_heap_retains_transactions_and_only_reuses_decode_scratch() {
+        let mut room = Room { heap: 55, scratch: 0, bytes: 60, work: 70, units: 3 };
+        room.reserve(20, 25, 40, 60, 1).unwrap();
+        for (heap, scratch, bytes, work, units) in
+            [(11, 0, 20, 10, 2), (10, 26, 20, 10, 2), (10, 1, 21, 10, 2), (10, 1, 20, 11, 2), (10, 1, 20, 10, 3)]
+        {
+            assert!(room.reserve(heap, scratch, bytes, work, units).is_err());
+        }
+        room.reserve(10, 1, 20, 10, 2).unwrap();
+        assert_eq!((room.heap, room.scratch, room.bytes, room.work, room.units), (25, 25, 0, 0, 0));
+    }
+
+    #[test]
+    fn selected_r2_counts_batched_receipts_separately_from_prior_spends() {
+        let receipt = |origin: AcceptedOrigin| AcceptedMaterial { digest: Digest(origin.carrier_transaction.0), origin };
+        let mut payload = vec![1, 0, 176];
+        let operation = PositiveAssignmentNativeOperationV2::SettleAssignment {
+            assignment: AssignmentId(Digest([4; 64])),
+            case: Some(CaseId(Digest([5; 64]))),
+            receipts: vec![receipt(at(1)), receipt(at(2))],
+        };
+        borsh::to_writer(&mut payload, &PositiveAssignmentNativeBodyV2 { version: 2, revision: 1, operation }).unwrap();
+        let tx = Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
+        let limits = AssignmentBodyLimitsV2 {
+            max_body_bytes: 4096,
+            max_layout_bytes: 4096,
+            max_layout_entries: 1,
+            max_settlement_receipts: 2,
+            max_outer_signatures: 3,
+            max_decode_heap: 8192,
+        };
+        let schedule = AssignmentWorkScheduleV2 {
+            version: 2,
+            revision: 1,
+            per_codec_step: 1,
+            per_hash_byte: 1,
+            per_signature: 1,
+            per_element: 1,
+            per_term: 1,
+            per_io_byte: 1,
+            per_control: 1,
+        };
+        let mut room = Room { heap: 65536, scratch: 0, bytes: 4096, work: 8192, units: 2 };
+        assert!(room.retain(&tx, limits, &schedule, true).is_err());
+        room.retain(&tx, limits, &schedule, false).unwrap();
+        assert_eq!(room.units, 0);
+        assert!(room.retain(&tx, limits, &schedule, false).is_err());
+    }
+}
