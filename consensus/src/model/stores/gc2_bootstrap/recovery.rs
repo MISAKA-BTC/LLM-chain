@@ -363,6 +363,10 @@ pub(super) fn check_review_candidate(
     })
 }
 
+fn installed_settings(params: &Params, expected: &str, schedule: &str) -> bool {
+    params.consensus_params_id().to_string() == expected && params.consensus_schedule_id().to_string() == schedule
+}
+
 pub fn using_pinned_generation(params: &Params) -> bool {
     params.isolated_gc2_profile().and_then(configured).is_some()
 }
@@ -400,11 +404,9 @@ impl Generation {
         separate(&root.canonicalize()?, &self.protected)
     }
 
-    // The private launcher installs the original four-source proof before
-    // installing subsequent policies. Bind the final schedule at DB open.
+    // Check the installed schedule at audit and again when opening the DB.
     pub(crate) fn check_config(&self, params: &Params, profile: Gc2Profile) -> io::Result<()> {
-        if self.manifest.params != params.consensus_params_id().to_string()
-            || self.manifest.schedule != params.consensus_schedule_id().to_string()
+        if !installed_settings(params, &self.manifest.params, &self.manifest.schedule)
             || self.manifest.profile != profile.id()
             || params.isolated_gc2_profile() != Some(profile)
         {
@@ -881,6 +883,19 @@ mod tests {
         tx::{TransactionOutpoint, UtxoEntry},
     };
     use kaspa_muhash::{MuHash, MuHashScheme};
+    #[test]
+    fn installed_inventory_rejects_predecessor_params_and_mixed_schedules() {
+        let old = DEVNET_PARAMS;
+        let mut current = old.clone();
+        current.max_tx_inputs ^= 1;
+        current.utxo_commitment_v2 = Some(ForkActivation::new(17));
+        let expected = current.consensus_params_id().to_string();
+        let schedule = current.consensus_schedule_id().to_string();
+        assert!(installed_settings(&current, &expected, &schedule));
+        assert!(!installed_settings(&old, &expected, &schedule));
+        assert!(!installed_settings(&current, &old.consensus_params_id().to_string(), &schedule));
+        assert!(!installed_settings(&current, &expected, &old.consensus_schedule_id().to_string()));
+    }
     #[test]
     fn portable_v10_keeps_only_full_rows_and_v11_requires_known_layouts() {
         assert!(supports_generation(10, legacy_link_version(), false, false));

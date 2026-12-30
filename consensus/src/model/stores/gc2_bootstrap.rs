@@ -684,20 +684,43 @@ pub fn audit_four_with_inventory(
 
 pub fn audit_with_adoption(
     legacy:&Params,profile:Gc2Profile,sources:&[Source;4],activate:bool,adoption:Option<&Adoption>,
+    verify_journal:impl FnMut(usize,&Path,Hash64)->io::Result<()>,
+    verify_archive:impl FnMut(usize,&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
+    capture_reader:&mut impl CaptureReader,
+    emit:impl FnMut(InventoryEvent)->io::Result<()>,
+)->io::Result<Vec<AuditReport>> {
+    audit_with_installed_profile(legacy,None,profile,sources,activate,adoption,verify_journal,verify_archive,capture_reader,emit)
+}
+
+/// The isolated launcher retains its exact predecessor and installs the
+/// prospective configuration from the same pinned manifest before audit.
+pub fn audit_with_installed_profile(
+    legacy:&Params,installed_params:Option<&Params>,profile:Gc2Profile,sources:&[Source;4],activate:bool,adoption:Option<&Adoption>,
     mut verify_journal:impl FnMut(usize,&Path,Hash64)->io::Result<()>,
     mut verify_archive:impl FnMut(usize,&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
     capture_reader:&mut impl CaptureReader,
     mut emit:impl FnMut(InventoryEvent)->io::Result<()>,
 )->io::Result<Vec<AuditReport>> {
     let recovery = adoption.map(|policy|policy.generation(legacy, profile,sources)).transpose()?.flatten();
-    let anchor = trust::check_input(legacy, adoption.and_then(|a|a.trust.as_ref()), profile, recovery.is_some())?;
+    let (current, installed_profile) = if let Some(params) = installed_params {
+        let installed = params.isolated_gc2_profile().ok_or_else(|| invalid("missing installed isolated profile"))?;
+        if !params.is_paid_devnet() || params.net != legacy.net || params.genesis.hash != legacy.genesis.hash
+            || legacy.isolated_gc2_profile().is_some() || installed.public_activation_id().is_some()
+            || installed.id() != profile.id()
+            || Gc2Profile::adopt(legacy, *installed.manifest()).ok() != Some(profile)
+        {
+            return Err(invalid("GC2 installed configuration does not descend from the audited predecessor"));
+        }
+        (params, installed)
+    } else { (legacy, profile) };
+    if let Some(generation) = recovery.as_ref()
+        && (installed_params.is_some() || profile.public_activation_id().is_some())
+    {
+        generation.check_config(current, installed_profile)?;
+    }
+    let anchor = trust::check_input(current, adoption.and_then(|a|a.trust.as_ref()), installed_profile, recovery.is_some())?;
     let clock = adoption.map(|policy| policy.validate(legacy, profile)).transpose()?;
     if let Some(generation) = recovery.as_ref() {
-        // A public launcher supplies the final profile already. An isolated
-        // launcher installs its independently checked schedule only later.
-        if profile.public_activation_id().is_some() {
-            generation.check_config(legacy,profile)?;
-        }
         emit(InventoryEvent{version:1,database:0,class:"recoveryInventory",subject:Some(generation.block()),
             status:"pendingNativeRestore",source:serde_json::json!({"manifestSha256":generation.pin}),
             observed:serde_json::json!({"logicalBytes":generation.bytes,"pagesVerified":false,"active":false})})?;
