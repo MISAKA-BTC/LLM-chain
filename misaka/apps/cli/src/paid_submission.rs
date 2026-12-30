@@ -241,6 +241,15 @@ async fn fee_input_hold(node: &wallet::NodeView, input: &misaka_cli::paid_hex64:
 async fn fee_inputs_hold(
     node: &wallet::NodeView, fees: &[misaka_cli::paid_hex64::Funding],
 ) -> Result<Option<(kaspa_consensus_core::tx::TransactionOutpoint, &'static str)>, CliError> {
+    fee_inputs_hold_with_start(node,fees,None).await
+}
+
+// Only a direct setup caller can supply the authenticated four-seat
+// registration inventory. Other wallet actions always require selectable.
+async fn fee_inputs_hold_with_start(
+    node: &wallet::NodeView, fees: &[misaka_cli::paid_hex64::Funding],
+    start: Option<&kaspa_consensus_core::palw_tb1::direct::funding::Holds>,
+) -> Result<Option<(kaspa_consensus_core::tx::TransactionOutpoint, &'static str)>, CliError> {
     for (index, first) in fees.iter().enumerate() {
         let script = &first.output.script_public_key;
         if fees[..index].iter().any(|fee| &fee.output.script_public_key == script) { continue; }
@@ -248,7 +257,9 @@ async fn fee_inputs_hold(
         let available = wallet::page_all(node, &address).await?;
         let pending = node.client.get_mempool_entries_by_addresses(vec![address], true, false).await.map_err(error)?;
         for input in fees[index..].iter().filter(|fee| &fee.output.script_public_key == script) {
-            if !available.iter().any(|u| u.selectable() && u.outpoint == input.point && u.amount == input.output.value
+            let owns_start = start.is_some_and(|h| fees.len()==1 && h.pending_payer()==Some(input.point));
+            if !available.iter().any(|u| (if owns_start { u.mature && u.reserved && !u.bonded } else { u.selectable() })
+                && u.outpoint == input.point && u.amount == input.output.value
                 && u.entry.script_public_key == input.output.script_public_key && u.entry.block_daa_score == input.accepting_daa) {
                 return Ok(Some((input.point, "fee input differs from a spendable wallet output")));
             }

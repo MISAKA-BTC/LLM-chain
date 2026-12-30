@@ -5187,10 +5187,13 @@ impl VirtualStateProcessor {
     pub(in crate::pipeline::virtual_processor) fn tb1_fee_grants_at(
         &self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, daa: u64,
     ) -> Result<kaspa_consensus_core::palw_state_v2::Tb1FeeGrants, PalwLocalTransitionFaultV1> {
-        if !kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(&self.native_redemption_params_v33, daa) {
-            return Ok(Default::default());
-        }
-        self.with_carrier_history(state, |history| state.tb1_fee_grants_at_parent(&self.native_redemption_params_v33, history, daa)).map_err(|_| PalwLocalTransitionFaultV1::Context(
+        let params = &self.native_redemption_params_v33;
+        let grants = if kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(params, daa) {
+            self.with_carrier_history(state, |history| state.tb1_fee_grants_at_parent(params, history, daa))
+        } else {
+            Ok(Default::default())
+        };
+        grants.and_then(|g| g.with_initial_start(state, params, daa)).map_err(|_| PalwLocalTransitionFaultV1::Context(
             kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
         ))
     }
@@ -5215,9 +5218,14 @@ impl VirtualStateProcessor {
         out.extend(state.fast_job_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
             kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
         ))?);
-        let reserved = state.tb1_edge_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
+        let mut reserved = state.tb1_edge_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
             kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
         ))?;
+        let initial = kaspa_consensus_core::palw_tb1::direct::funding::read(&self.native_redemption_params_v33,state,now_daa)
+            .map_err(|_| PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+            ))?;
+        reserved.extend_from_slice(initial.points());
         out.extend(reserved.iter().copied());
         out.extend(state.minimal_review_fee_locked_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
             kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,

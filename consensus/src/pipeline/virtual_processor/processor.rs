@@ -6418,6 +6418,17 @@ impl VirtualStateProcessor {
         let Some(outpoint)=first_locked_input(tx,&gate.locked) else{return Ok(())};
         let refused=||TxRuleError::SpendsNonReleasableBond(outpoint);
         if gate.tb1_fees.0 == parent && gate.tb1_fees.1.permits(tx) { return Ok(()); }
+        if self.native_redemption_params_v33.palw_tb1_carriage.is_some_and(|r| r.per_edge())
+            && tx.payload.starts_with(kaspa_consensus_core::palw_tb1::direct::START)
+        {
+            let (_, state) = gate.case_source_parent.as_ref().filter(|(p, _)| *p == parent).ok_or_else(refused)?;
+            let entry = view.get(&outpoint).ok_or_else(refused)?;
+            return self.with_carrier_history(state, |native|
+                kaspa_consensus_core::palw_tb1::direct::funding::relay_start(
+                    &self.native_redemption_params_v33, state, native, tx, &entry, daa,
+                )
+            ).map_err(|_| refused());
+        }
         if tx.payload.starts_with(kaspa_consensus_core::palw_minimal_review_v1::fees::TAG) {
             let (_,state)=gate.case_source_parent.as_ref().filter(|(p,_)|*p==parent).ok_or_else(refused)?;
             let entries=tx.inputs.iter().map(|i|view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>().ok_or_else(refused)?;

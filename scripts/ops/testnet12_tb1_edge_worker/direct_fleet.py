@@ -101,6 +101,40 @@ def selected_fees(nodes, view, seats, rpc):
     return result
 
 
+def pending_direct(nodes,rpc,saved):
+    """An unconfirmed relay holds the debit but cannot prove selection."""
+    from testnet12_selected_carrier import transaction_hash
+    by_input = {canonical(row['input']):i for i,row in saved.items()}
+    require(len(nodes)==8 and len(by_input)==len(saved), 'ambiguous W12 direct relay inventory')
+    seen = set()
+    for node in nodes:
+        pool = rpc(node,'getMempoolEntries',dict(includeOrphanPool=True,filterTransactionPool=False))
+        for entry in pool['mempoolEntries']:
+            tx = entry['transaction']
+            for debit in tx['inputs']:
+                i = by_input.get(canonical(debit['previousOutpoint']))
+                if i is None:
+                    continue
+                require(transaction_hash(tx,identifier=True)==saved[i]['transactionId']
+                        and transaction_hash(tx)==saved[i]['transactionHash'],
+                        'different pending W12 payment or witness')
+                seen.add(i)
+    return seen
+
+
+def selected_direct(nodes,rpc,row,saved):
+    """Join the authenticated status row to the exact fee witness on every peer."""
+    from testnet12_selected_carrier import verify_body
+    block = hash64(row['block'])
+    require(len(nodes)==8 and saved is not None and row['transactionId']==saved['transactionId']
+            and hash64(row['acceptedChild'])!=block, 'W12 selected origin differs')
+    for node in nodes:
+        body = rpc(node,'getBlock',dict(hash=block,includeTransactions=True))['block']
+        require(body['verboseData']['isChainBlock'] is True and
+                verify_body(body,block,saved['transactionId'],saved['transactionHash']),
+                'W12 selected body differs from authorized transaction')
+
+
 def previews(network, native, view, fixed, seats, cli):
     """Bind all four previews before the first signature. Never approve new fees on retry."""
     require(view['registrations'] == [None]*4 and view['start'] is None, 'lost original direct setup')
@@ -148,6 +182,8 @@ class LocalCli:
         proc = subprocess.run(cmd,stdin=subprocess.DEVNULL,capture_output=True,timeout=min(60,remaining))
         self.guard()
         if proc.returncode:
+            if proc.returncode in (30,39) and args[:2]==('mining','submit-paid-hex64'):
+                raise direct_setup.RelayPending('native paid submission not ready or unconfirmed')
             if args[-2:] == ('--action','status') and any(reason in proc.stderr for reason in (
                     b'awaiting the selected child of a pending direct control',
                     b'waiting for immediate selected acceptance of direct TB1 transaction',
@@ -254,6 +290,9 @@ class Fleet:
         path = self.network/f'node-{i+1}/keys/direct-{kind}-transaction.json'
         require(path.is_file(), 'unattributed direct transaction')
         retained(path,canonical(dict(transactionId=hash64(row['transactionId']),grant=grant)))
+        if direct_setup.per_edge(self.native):
+            saved = direct_setup.original(path.parent,self.native,i,kind,grant)
+            selected_direct(self.nodes,self.rpc,row,saved)
 
     def step(self, cli):
         from . import direct_resident
@@ -269,12 +308,16 @@ class Fleet:
         check()
         decision = direct_setup.action(self.native,view)
         if decision['kind'] == 'wait' or view['daa'] < self.fixed['openDaa']:
+            if direct_setup.per_edge(self.native) and any(view['registrations']):
+                self.grants(view,cli,check)
+                check()
             require(view['daa'] < self.fixed['startUntilDaa'], 'expired W10 start window')
             self.last = peers,tip
             return False
         grants = self.grants(view,cli,check)
         check()
-        result = direct_setup.drive(self.network,self.native,self.fixed,view,grants,cli,check)
+        result = direct_setup.drive(self.network,self.native,self.fixed,view,grants,cli,check,
+                                    queued=lambda saved:pending_direct(self.nodes,self.rpc,saved))
         if result['kind'] == 'resident':
             records = [receipt(row) for row in rows]
             same(records)

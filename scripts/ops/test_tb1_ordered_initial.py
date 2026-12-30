@@ -323,3 +323,95 @@ class Inventory(TestCase):
             inventory.stage(*self.args,self.f.source,ordered=True)
         self.assertFalse((self.f.root/inventory.ORDERED_RECORD).exists())
         self.assertFalse(any(inventory.payer_path(self.f.root,i).exists() for i in inventory.PAYERS))
+
+
+class DirectInitialOrder(TestCase):
+    """No RPC or signing. Each fixture uses four independent synthetic packets."""
+    def setUp(self):
+        from test_tb1_direct_fleet import direct_tx,h
+        from testnet12_selected_carrier import transaction_hash
+        from testnet12_tb1_edge_worker import direct_setup
+        self.setup = direct_setup
+        self.h = h
+        self.tx = [direct_tx(i) for i in range(4)]
+        self.ids = [transaction_hash(tx,identifier=True) for tx in self.tx]
+        self.grants = [h(500+i) for i in range(4)]
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.network = Path(self.tmp.name).resolve()
+        for i in range(4):
+            (self.network/f'node-{i+1}/keys').mkdir(mode=0o700,parents=True)
+        self.native = dict(network='devnet-1',genesis=h(100),build=dict(sourceCommit='a'*40),
+            consensusParamsId='b'*64,consensusScheduleId='c'*64,manifestSha256='d'*64,
+            tb1Generation=dict(rules=dict(activation_daa=1)),tb1DirectService=dict(configuration=h(132),assignment=h(133)),
+            tb1CarriageVersion=2,tb1CarriageRulesId=h(135))
+        self.view = dict(self.native,block=h(201),parent=h(200),sourceCommit='a'*40,assignment=h(133),daa=6,
+                         stateRoot=h(202),registrations=[None]*4,start=None,legacyRecoveryUsed=False)
+        self.fixed = dict(startUntilDaa=10,serviceUntilDaa=80,evidenceUntilDaa=160,exposureSompi=55)
+        self.signed,self.sent,self.pending = [],[],set()
+
+    def cli(self,i,*args):
+        v,h = self.view,self.h
+        if args[1]=='submit-paid-hex64':
+            self.assertEqual(self.signed,list(range(4)))
+            self.sent.append(i)
+            return dict(transactionIds=[self.ids[i]])
+        info = dict(signed=False,submitted=False,approval=self.grants[i],action='register',seat=i,
+                    genesis=v['genesis'],configuration=h(132),assignment=v['assignment'],
+                    registrations=[r['id'] if r else h(0) for r in v['registrations']],
+                    pinnedBlock=v['block'],committedParent=v['parent'],candidateDaa=7,startUntilExclusive=10,
+                    serviceUntilExclusive=80,evidenceUntilExclusive=160,exposureSompi=55,
+                    joinInput=self.tx[i]['inputs'][0]['previousOutpoint'])
+        if '--approved' in args:
+            self.signed.append(i)
+            info.update(signed=True,packet=args[-1],transactionId=self.ids[i])
+            Path(args[-1]).write_text(json.dumps(dict(genesis=v['genesis'],pinned_block=v['block'],
+                source_parent=v['parent'],transactions=[self.tx[i]])))
+        return info
+
+    def drive(self,cli=None):
+        return self.setup.drive(self.network,self.native,self.fixed,self.view,self.grants,cli or self.cli,
+                                lambda:None,queued=lambda saved:set(saved)&self.pending)
+
+    def test_four_originals_before_any_send_then_await_the_selected_child(self):
+        result = self.drive()
+        self.assertEqual(result['kind'],'await-selection')
+        self.assertEqual([c['transactionId'] for c in result['candidates']],self.ids)
+        self.drive()
+        self.assertEqual(sorted(self.sent),list(range(4)))
+        self.assertEqual(self.signed,list(range(4)))
+        self.view['block'] = self.h(301)
+        self.view['registrations'][3]=dict(id=self.h(310),seat=3)
+        self.pending.update([0,1,2])
+        self.assertEqual([c['seat'] for c in self.drive()['candidates']],[0,1,2])
+        self.assertEqual(len(self.sent),4)
+        self.assertEqual(len(self.signed),4)
+
+    def test_market_version_keeps_other_relays_when_one_submission_is_interrupted(self):
+        self.native['tb1CarriageVersion']=3
+        def interrupted(i,*args):
+            if args[1]=='submit-paid-hex64' and i==1:
+                raise self.setup.RelayPending('interrupted before receipt')
+            return self.cli(i,*args)
+        self.assertEqual(self.drive(interrupted)['unconfirmed'],[1])
+        self.assertEqual(sorted(self.sent),[0,2,3])
+        self.drive()
+        self.assertEqual(sorted(self.sent),[0,2,3])
+
+    def test_no_replacement_signature_if_original_or_journal_disappears(self):
+        self.drive()
+        self.view['block']=self.h(330)
+        with self.assertRaises((FileNotFoundError,ValueError)):
+            self.drive()
+        self.assertEqual(self.signed,list(range(4)))
+
+    def test_mutated_witness_rejected_before_pending_or_replay(self):
+        self.drive()
+        self.pending.update(range(4))
+        path = self.network/'node-2/keys'/f"direct-register-{self.view['block']}.packet"
+        altered = json.loads(path.read_bytes())
+        altered['transactions'][0]['inputs'][0]['signatureScript']='56'
+        path.write_text(json.dumps(altered))
+        with self.assertRaisesRegex(ValueError,'signed transaction'):
+            self.drive()
+        self.assertEqual(len(self.sent),4)

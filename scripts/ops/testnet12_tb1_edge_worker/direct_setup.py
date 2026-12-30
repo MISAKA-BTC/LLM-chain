@@ -3,7 +3,9 @@
 The planner writes no keys or signed data. The caller must still validate the
 live branch, provide the original spending authority and run the native CLI.
 """
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+import os
 import json
 from pathlib import Path
 
@@ -136,14 +138,120 @@ def check_review(native,fixed,view,review,i,kind):
             and review['exposureSompi'] == fixed['exposureSompi'], 'direct review differs from selected setup')
 
 
-def drive(network, native, fixed, view, grants, cli, guard):
+class RelayPending(RuntimeError):
+    """The node could still admit the exact packet after its reply was lost."""
+
+
+def per_edge(native):
+    return unsigned(native.get('tb1CarriageVersion',1)) in (2,3)
+
+
+def _packet(path):
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 524288,
+            'invalid direct packet path')
+    return json.loads(path.read_bytes(),object_pairs_hook=unique)
+
+
+def original(home, native, seat, kind, grant):
+    """The transaction ID alone omits the fee witness and storage mass."""
+    from testnet12_selected_carrier import transaction_hash
+    private_directory(home)
+    record = home/f'direct-{kind}-original.json'
+    tx_record = home/f'direct-{kind}-transaction.json'
+    if not os.path.lexists(record):
+        require(not os.path.lexists(tx_record), 'missing W12 signed original')
+        return None
+    saved = _packet(record)
+    retained(record,canonical(saved))
+    require(saved['genesis']==native['genesis'] and saved['grant']==grant and saved['seat']==seat
+            and saved['action']==kind and saved['rules']==hash64(native['tb1CarriageRulesId'])
+            and hash64(saved['pinned'])!=hash64(saved['parent']), 'different W12 signed origin')
+    packet = _packet(home/f"direct-{kind}-{saved['pinned']}.packet")
+    tx, = packet['transactions']
+    require(packet['genesis']==saved['genesis'] and packet['pinned_block']==saved['pinned']
+            and packet['source_parent']==saved['parent'] and tx_record.is_file()
+            and transaction_hash(tx,identifier=True)==saved['transactionId']
+            and transaction_hash(tx)==saved['transactionHash']
+            and tx['inputs'][0]['previousOutpoint']==saved['input'], 'changed W12 signed transaction')
+    retained(tx_record,canonical(dict(transactionId=saved['transactionId'],grant=grant)))
+    return saved
+
+
+def _dispatch(row,cli):
+    i,dest,sent_record,pending = row
+    sent = cli(i,'mining','submit-paid-hex64','--packet',str(dest))
+    require(sent['transactionIds'] == [pending['transactionId']],'different direct submission')
+    retained(sent_record,canonical(pending))
+    return pending
+
+
+def _batch(network,native,fixed,view,grants,cli,guard,decision,queued):
+    # The initial consent grant is distinct from who may carry a block.
+    # Stage every independent transaction before the first relay. One
+    # occupied seat or an earlier pending JOIN cannot consume this turn.
+    kind = decision['kind']
+    seats = [i for i,row in enumerate(view['registrations']) if row is None] if kind=='register' else [0]
+    homes = {i:network/f'node-{i+1}'/'keys' for i in seats}
+    saved = {i:r for i,home in homes.items() if (r:=original(home,native,i,kind,grants[i])) is not None}
+    known = queued(saved) if saved else set()
+    guard()
+    staged = []
+    for i in seats:
+        if i in known:
+            continue
+        old = saved.get(i)
+        row = _prepare(network,native,fixed,view,grants,cli,guard,i,kind,old)
+        saved[i] = original(homes[i],native,i,kind,grants[i])
+        staged.append(row)
+    require(len({canonical(row['input']) for row in saved.values()})==
+            len({row['transactionId'] for row in saved.values()})==len(seats),
+            'reused W12 direct registration input or transaction')
+    # Lookup includes orphan and relay pools across the fleet. An unknown
+    # outcome remains held on this tip; across tips the native CLI must
+    # re-review the retained transaction and observe a free input again.
+    known = queued(saved)
+    guard()
+    ready = []
+    for row in staged:
+        i,dest,sent,pending = row
+        attempt = sent.with_suffix('.dispatch')
+        if os.path.lexists(attempt):
+            retained(attempt,canonical(pending))
+            if os.path.lexists(sent):
+                retained(sent,canonical(pending))
+            continue
+        require(not os.path.lexists(sent), 'missing W12 dispatch reservation')
+        if i not in known:
+            ready.append(row)
+    awaiting = []
+    if ready:
+        guard()
+        def send(row):
+            retained(row[2].with_suffix('.dispatch'),canonical(row[3]))
+            return _dispatch(row,cli)
+        # All previews, a complete independent custody check and the common
+        # selected guard precede concurrent, node-local submissions.
+        with ThreadPoolExecutor(max_workers=len(ready)) as pool:
+            calls = [pool.submit(send,row) for row in ready]
+        guard()
+        for (i,*_),call in zip(ready,calls,strict=True):
+            try:
+                call.result()
+            except RelayPending:
+                # The immutable dispatch names the hold. Its peers still own
+                # their valid packets. Only a selected child resolves it.
+                awaiting.append(i)
+    return dict(kind='await-selection',at=view['block'],unconfirmed=awaiting,
+                candidates=[dict(seat=i,transactionId=saved[i]['transactionId']) for i in seats])
+
+
+def drive(network, native, fixed, view, grants, cli, guard, *, queued=None):
     """Invoke the existing isolated node-local CLI with immutable per-seat grants.
 
     Caller supplies a freshly cross-checked selected view, the live session
     guard and the pinned loopback CLI. The CLI checks the native selected
     state before signing, on replay and again before submission.
     """
-    from testnet12_selected_carrier import transaction_hash
     guard()
     decision = action(native,view)
     if decision['kind'] == 'resident':
@@ -152,7 +260,19 @@ def drive(network, native, fixed, view, grants, cli, guard):
     if decision['kind'] == 'wait':
         return decision
     require(len(grants) == 4 and len(set(map(hash64,grants))) == 4, 'missing original seat grants')
-    i,kind = decision['seat'],decision['kind']
+    if per_edge(native):
+        require(callable(queued),'W12 needs live relay observations')
+        return _batch(network,native,fixed,view,grants,cli,guard,decision,queued)
+    row = _prepare(network,native,fixed,view,grants,cli,guard,decision['seat'],decision['kind'],None)
+    if row[2].exists():
+        retained(row[2],canonical(row[3]))
+        return row[3]
+    guard()
+    return _dispatch(row,cli)
+
+
+def _prepare(network,native,fixed,view,grants,cli,guard,i,kind,old):
+    from testnet12_selected_carrier import transaction_hash
     home = network/f'node-{i+1}'/'keys'
     private_directory(home)
     setup = home/'direct-setup.json'
@@ -167,7 +287,17 @@ def drive(network, native, fixed, view, grants, cli, guard):
     guard()
     tx_record = home/f'direct-{kind}-transaction.json'
     sent_record = home/f"direct-{kind}-{view['block']}.sent"
-    if not dest.exists():
+    if not os.path.lexists(dest):
+        if old is not None:
+            # Journal::begin must return Saved on every step. Do not allow a
+            # missing reservation/result to become a fresh signing opportunity.
+            journal = home/f"tb1-direct-{native['genesis']}-{i}"
+            private_directory(journal)
+            names = ['owner','operator','duty','exec','panel','role','payer','registration-carrier']
+            if kind=='start':
+                names.append('start-carrier')
+            for name in ['scope']+[f'{n}.{k}' for n in names for k in ('intent','completed')]:
+                require(_packet(journal/f'{name}.json')['binding']==grants[i], 'lost W12 signing journal')
         signed = cli(i,*args,'--approved',grants[i],'--output-packet',str(dest))
         require(signed['signed'] is True and signed['packet'] == str(dest)
                 and all(signed[k] == v for k,v in review.items() if k != 'signed'),
@@ -175,9 +305,7 @@ def drive(network, native, fixed, view, grants, cli, guard):
     else:
         require(tx_record.is_file(), 'unconfirmed packet journal, preserve the pending native signature')
         signed = None
-    require(dest.is_file() and not dest.is_symlink() and dest.stat().st_size <= 524288,
-            'invalid direct packet path')
-    packet = json.loads(dest.read_bytes(),object_pairs_hook=unique)
+    packet = _packet(dest)
     tx, = packet['transactions']
     txid = transaction_hash(tx,identifier=True)
     tag = b'TB1G1R01' if kind == 'register' else b'TB1G1S01'
@@ -188,13 +316,15 @@ def drive(network, native, fixed, view, grants, cli, guard):
             and len(tx['inputs']) == len(tx['outputs']) == 1
             and tx['inputs'][0]['previousOutpoint'] == review['joinInput' if kind == 'register' else 'startInput'],
             'wrong selected direct carrier')
+    if per_edge(native):
+        signed_hash = transaction_hash(tx)
+        if old is not None:
+            require(old['transactionId']==txid and old['transactionHash']==signed_hash, 'changed W12 replay witness')
+        else:
+            binding = dict(genesis=native['genesis'],rules=hash64(native['tb1CarriageRulesId']),
+                grant=grants[i],seat=i,action=kind,pinned=view['block'],parent=view['parent'],
+                transactionId=txid,transactionHash=signed_hash,input=tx['inputs'][0]['previousOutpoint'])
+            retained(home/f'direct-{kind}-original.json',canonical(binding))
     retained(tx_record,canonical(dict(transactionId=txid,grant=grants[i])))
     pending = dict(kind='await-selection',seat=i,transactionId=txid,at=view['block'])
-    if sent_record.exists():
-        retained(sent_record,canonical(pending))
-        return pending
-    guard()
-    sent = cli(i,'mining','submit-paid-hex64','--packet',str(dest))
-    require(sent['transactionIds'] == [txid],'different direct submission')
-    retained(sent_record,canonical(pending))
-    return pending
+    return i,dest,sent_record,pending

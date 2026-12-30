@@ -29,6 +29,7 @@ use kaspa_consensus_core::{
         direct,
         stage_capacity::Allocation,
     },
+    palw_tb1::carriage_block::budget::initial,
     tx::{Transaction, TransactionOutpoint},
 };
 use kaspa_rpc_core::{RpcTransaction, api::rpc::RpcApi};
@@ -168,6 +169,9 @@ impl<'a> Scope<'a> {
         Allocation::check(params, state, self.assignment, &plan, blue, daa, c.evidence_until_exclusive)
             .map_err(error)?
             .ok_or_else(|| error("direct first service lacks reserved capacity"))?;
+        // W12 reads the actual SCHEDULE and Court usage from the
+        // selected sink below. Fixed partitions are legacy-only.
+        if params.palw_tb1_carriage.is_some_and(|r| r.per_edge()) { return Ok(()); }
         let cost = succession::carrier::demand(params, starting).map_err(error)?;
         let mut room = params.palw_tb1_stage_capacity_policy().ok_or_else(|| error("missing stage policy"))?.partition;
         if let Some(schedule) = params.palw_winner_schedule_policy() {
@@ -310,7 +314,43 @@ async fn stable(node: &NodeView, tip: Hash64, block: Hash64) -> CliResult {
     observe_stability(node, tip, block).await?.require(tip, block)
 }
 
+#[derive(Deserialize,PartialEq)]
+#[serde(rename_all="camelCase")]
+struct PositionRead {
+    version: u16,
+    kind: String,
+    genesis: Hash64,
+    selected_block: Hash64,
+    native_post_state_root: Hash64,
+    import_epoch: String,
+    virtual_generation: String,
+    read_only: bool,
+    found: bool,
+    state: initial::Quote,
+}
+
+async fn position_read(node:&NodeView,tip:Hash64,clock:(u64,u64),starting:bool) -> Result<Option<PositionRead>,CliError> {
+    if !node.params.palw_tb1_carriage.is_some_and(|r|r.per_edge()) { return Ok(None); }
+    let action=if starting {"start"} else {"register"};
+    let response=node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest{
+        view:initial::VIEW.into(),key:format!("{tip}/{action}"),
+    }).await.map_err(error)?;
+    if !response.available || !response.found || response.view_json.len()>16384 {
+        return Err(error("W12 initial capacity unavailable"));
+    }
+    let read:PositionRead=serde_json::from_str(&response.view_json).map_err(error)?;
+    read.state.check(&node.params,tip,clock,starting).map_err(error)?;
+    if read.version!=1 || read.kind!=initial::VIEW || read.genesis!=node.params.genesis.hash
+        || read.selected_block!=tip || read.native_post_state_root!=read.state.root
+        || read.import_epoch.parse::<u64>().is_err() || read.virtual_generation.parse::<u64>().is_err()
+        || !read.found || !read.read_only {
+        return Err(error("mismatched W12 initial capacity owner"));
+    }
+    Ok(Some(read))
+}
+
 struct Reviewed {
+    position: Option<PositionRead>,
     registrations: [Hash64; 4],
     payer: Hash64,
     debit: Fee,
@@ -439,7 +479,18 @@ async fn review(
     if scope.seats.iter().any(|seat| !funded.contains(seat)) || worker_sink(node).await? != tip {
         return Err(error("direct service lacks four funded seats at the reviewed sink"));
     }
-    Ok(Reviewed { registrations, payer, debit, amount: *balances.get(&debit.input).ok_or_else(|| error("direct fee input missing"))? })
+    let position=position_read(node,tip,clock,starting).await?;
+    if let Some(read)=&position {
+        let q=&read.state;
+        // The signed carriage contains the state of the sink's parent.
+        // The candidate is the sink's child, even if DAA did not move.
+        let prior=state.tb1_selected_position(node.params.genesis.hash,q.rules).map_err(error)?;
+        if prior.checked_add(2)!=Some(q.edge) || q.assignment!=scope.assignment || q.registrations!=registrations
+            || q.start_payer!=starting.then_some(debit.input) {
+            return Err(error("initial position, mandate or selected registrations changed"));
+        }
+    }
+    Ok(Reviewed { position, registrations, payer, debit, amount: *balances.get(&debit.input).ok_or_else(|| error("direct fee input missing"))? })
 }
 
 pub(super) async fn review_signed(
@@ -532,7 +583,18 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         input.inspect_payer(&mut unique).map_err(error)?;
     }
     let active = if starting { &start } else { &join };
-    super::check_spendable_fee_input(&node, active).await?;
+    let holds = if starting && node.params.palw_tb1_carriage.is_some_and(|r|r.per_edge()) {
+        let h = direct::funding::read(&node.params,state,head.daa_score).map_err(error)?;
+        if h.pending_payer()!=Some(start.point) { return Err(error("missing selected Start fee hold")); }
+        Some(h)
+    } else { None };
+    let check_active = || async {
+        if let Some((_,why)) = super::fee_inputs_hold_with_start(&node,std::slice::from_ref(active),holds.as_ref()).await? {
+            return Err(error(why));
+        }
+        Ok::<(),CliError>(())
+    };
+    check_active().await?;
     if !starting {
         super::check_spendable_fee_input(&node, &start).await?;
     }
@@ -565,8 +627,8 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     let recheck = || async {
         let current = paid_hex64::candidate_clock(&node.client, &node.params, &head, active).await.map_err(error)?;
         super::check_tb1_fee_clock(tip, head.hash, clock, current)?;
-        if worker_sink(&node).await? != tip {
-            return Err(error("direct TB1 selected tip changed; retain the original signing evidence"));
+        if checked.position != position_read(&node,tip,current,starting).await? || worker_sink(&node).await? != tip {
+            return Err(error("direct TB1 selected tip or reservation changed; retain the original signing evidence"));
         }
         Ok::<(), CliError>(())
     };
@@ -611,7 +673,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     checked.check_payment(exact.unsigned_transaction())?;
     let request = signing_journal::digest(&(grant, signing_journal::digest(&body)?, active.point, active.approved_fee_cap()))?;
     let name = if starting { "start-carrier" } else { "registration-carrier" };
-    super::check_spendable_fee_input(&node, active).await?;
+    check_active().await?;
     recheck().await?;
     let tx = match journal.begin::<RpcTransaction>(name, &request, 512 << 10)? {
         Step::Saved(saved) => Transaction::try_from(saved).map_err(error)?,

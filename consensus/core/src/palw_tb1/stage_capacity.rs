@@ -9,6 +9,7 @@ use crate::{Hash64, config::params::Params, palw_state_v2::PalwChainStateV2};
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::{collections::BTreeMap, io};
 
+mod initial_scope;
 mod start_carrier;
 
 // EXEC, PANEL, ROLE; within each: exchange, complaint, reveal, consistency,
@@ -314,6 +315,10 @@ pub struct Reservation {
     pub accepted_blue: u64,
     pub accepted_daa: u64,
     windows: [[Window; PHASES]; 3],
+    // Derived from W12 Genesis or a selected start, never from the imported
+    // reservation bytes. A bare decode always restores the full envelope.
+    #[borsh(skip)]
+    direct_network: Option<Hash64>,
 }
 
 impl Reservation {
@@ -470,8 +475,21 @@ impl Reservation {
     /// one continuous stock booking even when evidence is subject to a hold.
     fn visit_capacity_windows(&self, mut visit: impl FnMut(RecoveryPurpose, usize, &Window, bool)) -> io::Result<()> {
         let split = self.split_windows()?;
+        if self.direct_network.is_some() && (split.is_some() || self.event_linked()) {
+            return Err(io::Error::other("direct TB1 start cannot amend KEY05 windows"));
+        }
         for (purpose, lanes) in RecoveryPurpose::ORDERED.into_iter().zip(&self.windows) {
             for (phase, lane) in lanes.iter().enumerate() {
+                if self.direct_network.is_some() && purpose != RecoveryPurpose::Role && phase < 8 {
+                    // CommonVssEpoch::permits_scheduled_purpose forbids both
+                    // fixed paid rounds. Their independent resident leases
+                    // pay for their own traffic. Keep every original stock,
+                    // interval and hold (including when rebuilding ACTIVE).
+                    let mut stock = *lane;
+                    stock.resources.0[..5].fill(0);
+                    visit(purpose, phase, &stock, phase < 6);
+                    continue;
+                }
                 if self.event_linked() && !matches!(purpose, RecoveryPurpose::Role) && matches!(phase,6|7) {
                     // The new service is contingent on an actually free
                     // candidate. Its whole future interval owns no marker.
@@ -522,6 +540,7 @@ impl Reservation {
     /// DAA strictly before release. With no positive DAA progress guarantee,
     /// both possible DAA intervals begin at the observed DAA.
     pub(crate) fn last_possible_mining_close(&self, blue: u64, daa: u64, max_step: u64) -> Option<u64> {
+        if self.direct_network.is_some() { return None; }
         self.windows[..2].iter().filter_map(|stages| {
             mining_close_daa_bound(blue, daa, max_step, stages[5].end.checked_sub(1)?, stages[7].start)
         }).max()
@@ -650,7 +669,7 @@ impl Reservation {
                 *row = Window { start, end, resources };
             }
         }
-        Some(Self { policy: policy.id(), assignment, accepted_blue: blue, accepted_daa: daa, windows })
+        Some(Self { policy: policy.id(), assignment, accepted_blue: blue, accepted_daa: daa, windows, direct_network: None })
     }
 }
 
@@ -760,7 +779,7 @@ pub(crate) fn latest_reserved_mining_close(
 ) -> io::Result<Option<u64>> {
     let mut latest = None;
     for id in state.tb1_open_stage_assignments()? {
-        let row = state.tb1_stage_reservation(id)?.ok_or_else(|| io::Error::other("missing TB1 close reservation"))?;
+        let row = Reservation::selected(state, id)?.ok_or_else(|| io::Error::other("missing TB1 close reservation"))?;
         if row.assignment != id { return Err(io::Error::other("TB1 close reservation identity mismatch")); }
         latest = latest.max(row.last_possible_mining_close(blue, daa, step));
     }
@@ -782,7 +801,7 @@ impl SelectedRangeReader {
         if ids.len() > usize::from(u16::MAX) || ids.windows(2).any(|pair| pair[0] >= pair[1]) {return Err(io::Error::other("invalid active TB1 reservation index"));}
         let mut rows = Vec::with_capacity(ids.len());
         for id in ids {
-            let row = state.tb1_stage_reservation(id)?.ok_or_else(|| io::Error::other("missing active TB1 reservation"))?;
+            let row = Reservation::selected(state, id)?.ok_or_else(|| io::Error::other("missing active TB1 reservation"))?;
             if row.assignment != id { return Err(io::Error::other("invalid TB1 reservation identity")); }
             rows.push((row,state.tb1_stage_has_open_case(id)));
         }
@@ -851,7 +870,7 @@ pub(crate) fn selected_position_upper_bounds(
     }
     let mut rows = Vec::with_capacity(ids.len());
     for id in ids {
-        let row = state.tb1_stage_reservation(id)?.ok_or_else(|| io::Error::other("missing active TB1 reservation"))?;
+        let row = Reservation::selected(state, id)?.ok_or_else(|| io::Error::other("missing active TB1 reservation"))?;
         if row.assignment != id { return Err(io::Error::other("invalid TB1 reservation identity")); }
         rows.push((row, state.tb1_stage_has_open_case(id)));
     }
@@ -930,7 +949,7 @@ pub(crate) fn future_mass_peak(
         return Err(io::Error::other("invalid active TB1 reservation index"));
     }
     for id in ids {
-        let row = state.tb1_stage_reservation(id)?.ok_or_else(|| io::Error::other("missing active TB1 reservation"))?;
+        let row = Reservation::selected(state, id)?.ok_or_else(|| io::Error::other("missing active TB1 reservation"))?;
         if row.assignment != id || proposed.is_some_and(|r| r.assignment == id) {
             return Err(io::Error::other("invalid or duplicate TB1 calendar identity"));
         }
@@ -951,7 +970,7 @@ pub(crate) fn existing_duties_fit(state: &PalwChainStateV2, remaining: Resources
         return Err(io::Error::other("invalid active TB1 capacity index"));
     }
     for id in active {
-        let row = state.tb1_stage_reservation(id)?.ok_or_else(|| io::Error::other("missing selected TB1 capacity row"))?;
+        let row = Reservation::selected(state, id)?.ok_or_else(|| io::Error::other("missing selected TB1 capacity row"))?;
         if row.assignment != id { return Err(io::Error::other("selected TB1 capacity identity differs")); }
         calendar.add(&row, point.blue_score, point.daa_score, state.tb1_stage_has_open_case(id))?;
     }
@@ -1080,6 +1099,7 @@ impl Allocation {
         {
             return Ok(Err(CarrierCapacity));
         }
+        reservation.bind_initial_scope(params, state, plan, evidence_end)?;
         let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
         let prior = state.tb1_open_stage_assignments()?;
         if prior.windows(2).any(|w| w[0] >= w[1]) || prior.len() > usize::from(u16::MAX) {
@@ -1092,7 +1112,7 @@ impl Allocation {
         }
         let mut next = Vec::new();
         for &id in &prior {
-            let old = state.tb1_stage_reservation(id)?.ok_or_else(|| io::Error::other("missing indexed TB1 reservation"))?;
+            let old = Reservation::selected(state, id)?.ok_or_else(|| io::Error::other("missing indexed TB1 reservation"))?;
             if old.assignment != id {
                 return Err(io::Error::other("TB1 reservation identity differs"));
             }
@@ -1144,6 +1164,42 @@ mod tests {
             original_window: false,
         };
         Reservation::make(&policy, Hash64::default(), &plan, 9, 10, 30, 1).unwrap()
+    }
+
+    #[test]
+    fn w12_direct_scope_keeps_original_stocks_role_overlap_and_imported_envelope() {
+        let mut row = example();
+        row.policy = ORIGINAL_WINDOW_POLICY.id();
+        for (purpose, phases) in row.windows.iter_mut().zip(ORIGINAL_WINDOW_POLICY.phases) {
+            for (slot, rate) in purpose.iter_mut().zip(phases) {
+                slot.resources = rate;
+            }
+        }
+        let raw = borsh::to_vec(&row).unwrap();
+        assert_eq!(raw.len(), WIRE_BYTES);
+        row.direct_network = Some(Hash64::from_u64_word(9));
+        assert_eq!(borsh::to_vec(&row).unwrap(), raw);
+        let restored: Reservation = borsh::from_slice(&raw).unwrap();
+        assert_eq!(row.id(), restored.id());
+        assert_eq!(row.last_possible_mining_close(9, 10, 1), None);
+        assert_eq!(restored.last_possible_mining_close(9, 10, 1), Some(18));
+        let at = |blue, daa| SelectedPositionBounds { blue_min: blue, blue_max: blue, daa_min: daa, daa_max: daa };
+        let price = |blue, daa, held| range_upper_bound(&[(row.clone(), held)], at(blue, daa)).unwrap().0;
+        // No inferred split between the two ROLE publication phases.
+        assert_eq!(price(18, 20, false), [71_166, 198_984, 4_224, 34_603_008, 131_072, 3_145_728]);
+        assert_eq!(price(18, 25, false), price(18, 20, false));
+        assert_eq!(price(18, 26, false), [0, 0, 0, 0, 0, 3_145_728]);
+        assert_eq!(price(18, 30, false), [0; 6]);
+        assert_eq!(price(18, 30, true), [0, 0, 0, 0, 0, 3_145_728]);
+        // The independent Blue and DAA extrema may coincide. An unrelated
+        // reservation retains its original traffic and stock in full.
+        assert_eq!(price(11, 20, false)[..2], [94_275, 248_580]);
+        let legacy = range_upper_bound(&[(restored.clone(), false)], at(11, 20)).unwrap().0;
+        let together = range_upper_bound(&[(row.clone(), false), (restored, false)], at(11, 20)).unwrap().0;
+        assert_eq!(together, std::array::from_fn(|i| legacy[i] + price(11, 20, false)[i]));
+        row.windows[0][6].start = row.accepted_daa;
+        row.windows[1][6].start = row.accepted_daa;
+        assert!(range_upper_bound(&[(row, false)], at(11, 20)).is_err());
     }
 
     #[test]

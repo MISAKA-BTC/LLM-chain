@@ -174,6 +174,27 @@ impl Tb1FeeGrants {
         }
         Ok(Self(selected, Some(std::sync::Arc::new(Live { keys: Box::new(keys), windows })), None))
     }
+    /// The checked direct receipt contains the exact authenticated Start
+    /// transaction. The block which accepts it still runs UTXO validation.
+    pub fn with_initial_start(
+        mut self,
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        params: &crate::config::params::Params,
+        daa: u64,
+    ) -> io::Result<Self> {
+        let holds = crate::palw_tb1::direct::funding::read(params,state,daa)?;
+        if holds.points().is_empty() { return Ok(self); }
+        self.exclude(&holds.points().iter().copied().collect());
+        if let Some((payer, id)) = holds.selected() {
+            if self.1.is_some() || self.2.is_some() || id == Hash64::default()
+                || crate::palw_tb1::direct::fee_conflict(state, &[payer])?
+            {
+                return Err(invalid());
+            }
+            self.0.insert((payer.transaction_id.as_bytes(),payer.index),id);
+        }
+        Ok(self)
+    }
     pub fn deferred_for_auth() -> Self {
         Self(Grants::new(), None, Some(Default::default()))
     }

@@ -161,3 +161,50 @@ class DirectFleet(TestCase):
         self.assertFalse(obj.step(read))
         self.assertFalse(obj.step(read))
         self.assertEqual(sorted(calls),self.nodes)
+
+
+def direct_tx(i):
+    return dict(version=0,subnetworkId='4b'+'00'*19,lockTime=0,gas=0,mass=0,
+                inputs=[dict(previousOutpoint=dict(transactionId=h(1101),index=i),sequence=0,
+                             signatureScript='55',sigOpCount=1)],
+                outputs=[dict(value=99,scriptPublicKey='000051')],
+                payload=(b'TB1G1R01'+bytes([i])).hex())
+
+
+class PerEdgeRelay(TestCase):
+    def setUp(self):
+        from testnet12_selected_carrier import transaction_hash
+        self.nodes = list(range(8))
+        self.tx = direct_tx(2)
+        self.row = dict(input=self.tx['inputs'][0]['previousOutpoint'],
+                        transactionId=transaction_hash(self.tx,identifier=True),
+                        transactionHash=transaction_hash(self.tx))
+
+    def test_any_pending_copy_prevents_duplicate_dispatch_or_changed_fee_witness(self):
+        def rpc(node,method,args):
+            self.assertEqual(method,'getMempoolEntries')
+            self.assertEqual(args,dict(includeOrphanPool=True,filterTransactionPool=False))
+            return dict(mempoolEntries=[dict(transaction=self.tx,is_orphan=True)] if node==7 else [])
+        self.assertEqual(fleet.pending_direct(self.nodes,rpc,{2:self.row}),{2})
+        self.tx['inputs'][0]['signatureScript']='56'
+        with self.assertRaisesRegex(ValueError,'witness'):
+            fleet.pending_direct(self.nodes,rpc,{2:self.row})
+
+    def test_relay_requires_all_nodes_and_disjoint_inputs(self):
+        for nodes,rows in [(self.nodes[:-1],{2:self.row}),(self.nodes,{2:self.row,3:self.row})]:
+            with self.assertRaisesRegex(ValueError,'relay inventory'):
+                fleet.pending_direct(nodes,None,rows)
+
+    def test_selected_carrier_checks_full_signature_even_when_id_is_the_same(self):
+        ref = dict(block=h(700),acceptedChild=h(701),transactionId=self.row['transactionId'])
+        self.tx['verboseData']=dict(transactionId=self.row['transactionId'],hash=self.row['transactionHash'],
+                                    blockHash=ref['block'])
+        def rpc(node,method,args):
+            self.assertEqual((method,args),('getBlock',dict(hash=ref['block'],includeTransactions=True)))
+            return dict(block=dict(header=dict(hash=ref['block'],hashMerkleRoot=self.row['transactionHash']),
+                                   verboseData=dict(isChainBlock=True),transactions=[self.tx]))
+        fleet.selected_direct(self.nodes,rpc,ref,self.row)
+        with self.assertRaisesRegex(ValueError,'different signed carrier'):
+            fleet.selected_direct(self.nodes,rpc,ref,dict(self.row,transactionHash=h(702)))
+        with self.assertRaisesRegex(ValueError,'selected origin'):
+            fleet.selected_direct(self.nodes,rpc,dict(ref,acceptedChild=ref['block']),self.row)

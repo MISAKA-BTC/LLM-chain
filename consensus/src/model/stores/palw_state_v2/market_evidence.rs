@@ -9,7 +9,10 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{
     palw_native_resource_v1::{actual_hard_database_quota_v1, reserve_native_requests_v1},
     palw_state_v2::moe3_order::{
-        evidence::{Capacity, MAX_ORIGINAL_BYTES, Reference},
+        evidence::{
+            Capacity, MAX_ORIGINAL_BYTES, Reference,
+            batch::{CustodyBatch, MAX_BATCH},
+        },
         provisional::MarketLimitsV1,
     },
 };
@@ -92,6 +95,15 @@ struct Entry {
     grant: Capacity,
     reference: Reference,
 }
+fn reservation_key(grant: &Capacity, replica: Replica) -> StoreResult<Vec<u8>> {
+    key(b'G', &(replica, grant.parent, grant.root, grant.obligation))
+}
+fn manifest_key(grant: &Capacity, replica: Replica, id: Hash64) -> StoreResult<Vec<u8>> {
+    key(b'B', &(reservation_key(grant, replica)?, id))
+}
+fn reference_key(grant: &Capacity, replica: Replica, source: Hash64) -> StoreResult<Vec<u8>> {
+    key(b'R', &(reservation_key(grant, replica)?, source))
+}
 impl Entry {
     fn validate(&self) -> StoreResult<()> {
         if self.replica.generation == Hash64::default()
@@ -106,10 +118,10 @@ impl Entry {
         Ok(())
     }
     fn reservation(&self) -> StoreResult<Vec<u8>> {
-        key(b'G', &(self.replica, self.grant.parent, self.grant.root, self.grant.obligation))
+        reservation_key(&self.grant, self.replica)
     }
     fn reference(&self) -> StoreResult<Vec<u8>> {
-        key(b'R', &(self.reservation()?, self.reference.source))
+        reference_key(&self.grant, self.replica, self.reference.source)
     }
     fn original(&self) -> StoreResult<Vec<u8>> {
         // Across obligations share only after a full byte comparison.
@@ -150,73 +162,212 @@ impl DbPalwStateV2Store {
     }
 
     fn put_original(&self, entry: Entry, raw: &[u8], room: MarketHeadroom) -> StoreResult<()> {
-        entry.validate()?;
-        if raw.len() != entry.reference.length as usize {
-            return Err(bad());
-        }
-        let rk = entry.reference()?;
-        let ok = entry.original()?;
-        let gk = entry.reservation()?;
+        self.put_originals(&[(entry, raw)], room)
+    }
+
+    fn put_originals(&self, items: &[(Entry, &[u8])], room: MarketHeadroom) -> StoreResult<()> {
+        self.put_group(items, room, None)
+    }
+
+    /// The batch is homogeneous in storage owner, generation and grant.
+    /// Keep uncommitted claims in memory, so a failed last record never
+    /// leaves a partially acknowledged set or leaked reservation.
+    fn put_group(&self, items: &[(Entry, &[u8])], room: MarketHeadroom, manifest: Option<&CustodyBatch>) -> StoreResult<()> {
+        let first = items.first().filter(|_| items.len() <= MAX_BATCH).ok_or_else(bad)?.0;
+        first.validate()?;
+        let gk = first.reservation()?;
         let tk = [&BASE[..], b"S"].concat();
-        let old = self.market_item::<Reference>(&rk)?;
-        let bytes = self.db.get_pinned(&ok)?;
-        if bytes.as_ref().is_some_and(|v| v.as_ref() != raw) {
+        let allocation = self.market_item::<Allocation>(&gk)?;
+        let counts = self.market_item::<Totals>(&tk)?;
+        if allocation.is_some_and(|a| {
+            a.grant != first.grant
+                || a.replica != first.replica
+                || a.count == 0
+                || a.count > first.grant.max_records
+                || a.charged > first.grant.max_bytes
+                || counts.is_none_or(|t| t.references < a.count || t.reserved < a.grant.max_bytes || t.slots < a.grant.max_records)
+        }) {
             return Err(bad());
         }
-        let mut allocation = self.market_item::<Allocation>(&gk)?;
-        let mut counts = self.market_item::<Totals>(&tk)?;
-        if allocation.is_some_and(|a| a.grant != entry.grant || a.replica != entry.replica)
-            || counts.is_none() && (allocation.is_some() || bytes.is_some())
-        {
-            return Err(bad());
-        }
-        if let Some(existing) = old {
-            if existing != entry.reference
-                || allocation.is_none_or(|a| a.count == 0)
-                || counts.is_none_or(|n| n.references == 0 || n.originals == 0)
+        let mut t = counts.unwrap_or_default();
+        let mut a = if let Some(a) = allocation {
+            a
+        } else {
+            t.reserved = add(t.reserved, first.grant.max_bytes)?;
+            t.slots = add(t.slots, first.grant.max_records)?;
+            let mut a = Allocation { grant: first.grant, replica: first.replica, count: 0, charged: 0 };
+            a.charged = (encode(&a)?.len() + gk.len() + tk.len() + encode(&t)?.len() + 64) as u64;
+            a
+        };
+        let mut batch = WriteBatch::default();
+        // An already charged object missing after interruption is restored
+        // without counting a second physical body. Under a new reference
+        // to a common original, still charge the logical obligation in full.
+        let mut missing = std::collections::BTreeMap::<Vec<u8>, (&[u8], bool)>::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for &(entry, raw) in items {
+            entry.validate()?;
+            if entry.grant != first.grant
+                || entry.replica != first.replica
+                || raw.len() != entry.reference.length as usize
+                || !seen.insert(entry.reference.source)
             {
                 return Err(bad());
             }
-            if bytes.is_some() {
-                return Ok(());
+            let rk = entry.reference()?;
+            let ok = entry.original()?;
+            let old = self.market_item::<Reference>(&rk)?;
+            let bytes = self.db.get_pinned(&ok)?;
+            if old.is_some_and(|existing| existing != entry.reference || allocation.is_none())
+                || bytes.as_ref().is_some_and(|v| v.as_ref() != raw || counts.is_none())
+            {
+                return Err(bad());
             }
-            // Interrupted local recovery or lost physical body. Refill only
-            // the same verified original. Do not charge the reference twice.
-            let totals = counts.ok_or_else(bad)?;
-            room.admit(totals)?;
-            let mut batch = WriteBatch::default();
-            batch.put(&ok, raw);
-            return self.market_flush(batch, totals.reserved.checked_sub(totals.original_bytes).ok_or_else(bad)?);
+            if bytes.is_none() {
+                let (prior, charged) = missing.entry(ok.clone()).or_insert((raw, false));
+                if *prior != raw {
+                    return Err(bad());
+                }
+                *charged |= old.is_some();
+            }
+            if old.is_some() {
+                if counts.is_none_or(|n| n.references == 0 || n.originals == 0) {
+                    return Err(bad());
+                }
+                continue;
+            }
+            let metadata = encode(&entry.reference)?;
+            a.charged = add(a.charged, (metadata.len() + raw.len() + rk.len() + ok.len() + 64) as u64)?;
+            a.count = add(a.count, 1)?;
+            if a.charged > entry.grant.max_bytes || a.count > entry.grant.max_records {
+                return Err(unavailable("grant exhausted"));
+            }
+            t.references = add(t.references, 1)?;
+            batch.put(rk, metadata);
         }
-        let t = counts.get_or_insert_with(Totals::default);
-        if allocation.is_none() {
-            t.reserved = add(t.reserved, entry.grant.max_bytes)?;
-            t.slots = add(t.slots, entry.grant.max_records)?;
-            let mut record = Allocation { grant: entry.grant, replica: entry.replica, count: 0, charged: 0 };
-            record.charged = (encode(&record)?.len() + gk.len() + tk.len() + encode(t)?.len() + 64) as u64;
-            allocation = Some(record);
+        for (ok, (raw, charged)) in missing {
+            if !charged {
+                t.originals = add(t.originals, 1)?;
+                t.original_bytes = add(t.original_bytes, raw.len() as u64)?;
+            }
+            batch.put(ok, raw);
         }
-        let mut a = allocation.ok_or_else(bad)?;
-        let metadata = encode(&entry.reference)?;
-        // Charge every obligation its uncompressed worst case, even for a
-        // physically shared body. Include row keys, framing and write index.
-        a.charged = add(a.charged, (metadata.len() + raw.len() + rk.len() + ok.len() + 64) as u64)?;
-        a.count = add(a.count, 1)?;
-        if a.charged > entry.grant.max_bytes || a.count > entry.grant.max_records {
-            return Err(unavailable("grant exhausted"));
+        if let Some(terms) = manifest {
+            let refs: Vec<_> = items.iter().map(|(e, _)| e.reference).collect();
+            terms.check_references(&first.grant, &refs).map_err(|_| bad())?;
+            let mk = manifest_key(&first.grant, first.replica, terms.id())?;
+            match self.market_item::<CustodyBatch>(&mk)? {
+                Some(old) if old != *terms || allocation.is_none() => return Err(bad()),
+                Some(_) => {}
+                None => {
+                    let meta = encode(terms)?;
+                    a.charged = add(a.charged, (mk.len() + meta.len() + 32) as u64)?;
+                    if a.charged > first.grant.max_bytes {
+                        return Err(unavailable("batch manifest exceeds grant"));
+                    }
+                    batch.put(mk, meta);
+                }
+            }
         }
-        t.references = add(t.references, 1)?;
-        let mut batch = WriteBatch::default();
-        if bytes.is_none() {
-            t.originals = add(t.originals, 1)?;
-            t.original_bytes = add(t.original_bytes, raw.len() as u64)?;
-            batch.put(&ok, raw);
+        if batch.is_empty() {
+            return Ok(());
         }
-        room.admit(*t)?;
-        batch.put(rk, metadata);
+        room.admit(t)?;
         batch.put(gk, encode(&a)?);
-        batch.put(tk, encode(t)?);
+        batch.put(tk, encode(&t)?);
         self.market_flush(batch, t.reserved.checked_sub(t.original_bytes).ok_or_else(bad)?)
+    }
+
+    /// Materialize and synchronously commit every original before a holder
+    /// can return this signing digest. The compact wire terms are always
+    /// rebuilt against the selected source before and after the commit.
+    pub fn retain_market_batch(
+        &self,
+        state: &PalwChainStateV2,
+        grant: &Capacity,
+        replica: Replica,
+        terms: &CustodyBatch,
+        room: MarketHeadroom,
+    ) -> StoreResult<Hash64> {
+        let _guard = WRITER.lock();
+        let _ticket = reserve_native_requests_v1(WORKSPACE).map_err(|e| unavailable(&e.to_string()))?;
+        let selected = terms.originals(state, grant).map_err(|e| unavailable(&e.to_string()))?;
+        let items: Vec<_> =
+            selected.iter().map(|item| (Entry { replica, grant: *grant, reference: item.reference }, item.raw)).collect();
+        self.put_group(&items, room, Some(terms))?;
+        let durable = self.manifest(grant, replica, terms.id())?;
+        if durable != *terms {
+            return Err(bad());
+        }
+        self.read_batch(state, grant, replica, &durable)?;
+        Ok(terms.id())
+    }
+
+    fn manifest(&self, grant: &Capacity, replica: Replica, id: Hash64) -> StoreResult<CustodyBatch> {
+        let terms = self
+            .market_item::<CustodyBatch>(&manifest_key(grant, replica, id)?)?
+            .ok_or_else(|| unavailable("batch manifest needs replay"))?;
+        if terms.id() != id || terms.grant != grant.id() {
+            return Err(bad());
+        }
+        Ok(terms)
+    }
+
+    /// A crash between durable commit and signing leaves a recoverable
+    /// manifest. Only return it after verifying each stored packet against
+    /// the supplied selected state. An ID alone is never a receipt.
+    pub fn reopen_market_batch(
+        &self,
+        state: &PalwChainStateV2,
+        grant: &Capacity,
+        replica: Replica,
+        id: Hash64,
+    ) -> StoreResult<CustodyBatch> {
+        let _guard = WRITER.lock();
+        let _ticket = reserve_native_requests_v1(WORKSPACE).map_err(|e| unavailable(&e.to_string()))?;
+        let terms = self.manifest(grant, replica, id)?;
+        self.read_batch(state, grant, replica, &terms)?;
+        Ok(terms)
+    }
+
+    /// A batch remains a list of independent references. After a restart
+    /// or service-side GC recover each immutable reference using its original
+    /// key and the selected handoff, without consulting tentative rows.
+    pub fn restore_market_batch(
+        &self,
+        state: &PalwChainStateV2,
+        grant: &Capacity,
+        replica: Replica,
+        terms: &CustodyBatch,
+    ) -> StoreResult<Vec<Reference>> {
+        let _guard = WRITER.lock();
+        let _ticket = reserve_native_requests_v1(WORKSPACE).map_err(|e| unavailable(&e.to_string()))?;
+        self.read_batch(state, grant, replica, terms)
+    }
+
+    fn read_batch(
+        &self,
+        state: &PalwChainStateV2,
+        grant: &Capacity,
+        replica: Replica,
+        terms: &CustodyBatch,
+    ) -> StoreResult<Vec<Reference>> {
+        let mut rows = Vec::with_capacity(MAX_BATCH);
+        for source in terms.sources().map_err(|_| bad())? {
+            let rk = reference_key(grant, replica, Reference::source_id(&source))?;
+            let reference = self.market_item::<Reference>(&rk)?.ok_or_else(|| unavailable("reference needs replay"))?;
+            let entry = Entry { replica, grant: *grant, reference };
+            let bytes = self.reread_original(entry)?;
+            if !reference.matches(&source, &bytes)
+                || Reference::selected(state, grant, &source, &bytes).map_err(|_| unavailable("selected history needs replay"))?
+                    != reference
+            {
+                return Err(bad());
+            }
+            rows.push(reference);
+        }
+        terms.check_references(grant, &rows).map_err(|_| bad())?;
+        Ok(rows)
     }
 
     fn reread_original(&self, entry: Entry) -> StoreResult<Vec<u8>> {
@@ -398,6 +549,116 @@ mod tests {
         reopened.put_original(a, b"bytes", room()).unwrap();
         assert_eq!(reopened.reread_original(b).unwrap(), b"bytes");
         assert_eq!(counts(&reopened), total);
+    }
+
+    #[test]
+    fn batch_is_atomic_on_late_conflict_and_restores_shared_body_once() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let open = || {
+            DbPalwStateV2Store::new(
+                ConnBuilder::default().with_files_limit(10).with_db_path(dir.path().to_owned()).build().unwrap(),
+                CachePolicy::Empty,
+            )
+        };
+        let a = fixture(32);
+        let mut shared = a;
+        shared.reference.source = h(40);
+        let mut other = a;
+        other.reference.source = h(41);
+        other.reference.original = h(42);
+        let db = open();
+        assert!(db.put_originals(&[(a, b"bytes"), (shared, b"other")], room()).is_err());
+        assert!(db.put_originals(&[(a, b"bytes"), (a, b"bytes")], room()).is_err());
+        assert!(db.reread_original(a).is_err());
+        assert!(db.market_item::<Allocation>(&a.reservation().unwrap()).unwrap().is_none());
+        assert!(db.market_item::<Totals>(&[&BASE[..], b"S"].concat()).unwrap().is_none());
+        let rows = [(a, &b"bytes"[..]), (shared, &b"bytes"[..]), (other, &b"other"[..])];
+        db.put_originals(&rows, room()).unwrap();
+        let t = counts(&db);
+        assert_eq!((t.references, t.originals, t.original_bytes, t.reserved), (3, 2, 10, a.grant.max_bytes));
+        drop(db);
+        let db = open();
+        for (entry, bytes) in rows {
+            assert_eq!(db.reread_original(entry).unwrap(), bytes)
+        }
+        db.db.delete(a.original().unwrap()).unwrap();
+        assert!(db.reread_original(shared).is_err());
+        db.put_originals(&rows, room()).unwrap();
+        assert_eq!(db.reread_original(shared).unwrap(), b"bytes");
+        assert_eq!(counts(&db), t);
+        let mut new = other;
+        new.reference.source = h(43);
+        let mut stale = shared;
+        stale.reference.accepted.daa_score += 1;
+        assert!(db.put_originals(&[(new, b"other"), (stale, b"bytes")], room()).is_err());
+        assert!(db.reread_original(new).is_err());
+        assert_eq!(counts(&db), t);
+    }
+    #[test]
+    fn maximum_batch_fits_existing_write_ceiling_and_rejects_overflow() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let db = DbPalwStateV2Store::new(
+            ConnBuilder::default().with_files_limit(10).with_db_path(dir.path().to_owned()).build().unwrap(),
+            CachePolicy::Empty,
+        );
+        let bodies: Vec<_> = (0..MAX_BATCH + 1).map(|i| vec![i as u8; MAX_ORIGINAL_BYTES]).collect();
+        let rows: Vec<_> = bodies
+            .iter()
+            .enumerate()
+            .map(|(i, body)| {
+                let mut entry = fixture(35);
+                entry.reference.length = body.len() as u32;
+                let source =
+                    [&b"FastVss/v1/ready/"[..], entry.reference.round.as_byte_slice(), &[(i / 4) as u8, (i % 4) as u8]].concat();
+                entry.reference.source = Reference::source_id(&source);
+                entry.reference.original = h(60 + i as u8);
+                (entry, body.as_slice())
+            })
+            .collect();
+        assert!(db.put_originals(&rows, room()).is_err());
+        assert!(db.put_originals(&[], room()).is_err());
+        let mut limited = rows[..MAX_BATCH].to_vec();
+        for (entry, _) in &mut limited {
+            entry.grant.max_records = MAX_BATCH as u64 - 1;
+            entry.reference.grant = entry.grant.id();
+        }
+        assert!(db.put_originals(&limited, room()).is_err());
+        assert!(db.reread_original(limited[0].0).is_err());
+        // Assemble the compact Borsh fixture independently of the
+        // production path. No selected admission is provided by a DB row.
+        let first = rows[0].0;
+        let slots: [[u8; 4]; MAX_BATCH] = std::array::from_fn(|i| [3, (i / 4) as u8, (i % 4) as u8, 0]);
+        let references: Vec<_> = rows[..MAX_BATCH].iter().map(|(entry, _)| entry.reference).collect();
+        let root = kaspa_hashes::blake2b_512_keyed(b"MISAKA/TB1/market-custody-reference-list/v1", &encode(&references).unwrap());
+        let frame = encode(&(
+            first.reference.lease,
+            first.grant.model,
+            first.grant.opening,
+            first.grant.lane,
+            first.grant.id(),
+            first.reference.round,
+            MAX_BATCH as u8,
+            slots,
+            root,
+        ))
+        .unwrap();
+        let terms: CustodyBatch = borsh::from_slice(&frame).unwrap();
+        db.put_group(&rows[..MAX_BATCH], room(), Some(&terms)).unwrap();
+        let key = first.reservation().unwrap();
+        let charged = db.market_item::<Allocation>(&key).unwrap().unwrap().charged;
+        drop(db);
+        let db = DbPalwStateV2Store::new(
+            ConnBuilder::default().with_files_limit(10).with_db_path(dir.path().to_owned()).build().unwrap(),
+            CachePolicy::Empty,
+        );
+        assert_eq!(db.manifest(&first.grant, first.replica, terms.id()).unwrap(), terms);
+        assert!(db.reopen_market_batch(&PalwChainStateV2::genesis(), &first.grant, first.replica, terms.id()).is_err());
+        db.put_group(&rows[..MAX_BATCH], room(), Some(&terms)).unwrap();
+        assert_eq!(db.market_item::<Allocation>(&key).unwrap().unwrap().charged, charged);
+        assert_eq!(counts(&db).references, MAX_BATCH as u64);
+        for &(entry, raw) in &rows[..MAX_BATCH] {
+            assert_eq!(db.reread_original(entry).unwrap(), raw)
+        }
     }
 
     #[test]

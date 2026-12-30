@@ -4531,6 +4531,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 | crate::resident_observation::REFUND_VIEW
                 | crate::resident_observation::INCOME_VIEW
                 | kaspa_rpc_core::service_income::VIEW
+                | crate::resident_observation::INITIAL_VIEW
                 | crate::resident_observation::CONTROL_VIEW
                 | crate::resident_observation::LEASE_SOURCE_VIEW
                 | "minimal-resident-state-v1" | "minimal-resident-cycle-v1" | "minimal-resident-claim-v1" | "mad2-model-stop-v1"

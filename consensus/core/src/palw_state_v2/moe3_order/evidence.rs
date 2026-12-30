@@ -2,6 +2,7 @@
 //! tentative writes and caller estimates never authorize a market.
 //! No public transaction type: installers are for a funding-checked native
 //! transition, before opening or attaching the corresponding lease.
+pub mod batch;
 use super::provisional::MarketLimitsV1;
 use crate::{
     Hash64,
@@ -335,7 +336,7 @@ struct Transfer {
     receipt: Hash64,
 }
 wire_struct!(Transfer;Reference,Hash64);
-#[derive(Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 struct Usage {
     records: u64,
     bytes: u64,
@@ -343,6 +344,9 @@ struct Usage {
 wire_struct!(Usage;u64,u64);
 
 impl Reference {
+    pub fn source_id(key: &[u8]) -> Hash64 {
+        packet_id(key)
+    }
     pub fn id(&self) -> Hash64 {
         hash(TRANSFER_CONTEXT, self)
     }
@@ -494,15 +498,7 @@ pub(in crate::palw_state_v2) fn install_transfer(
     if selected_transfer(&b.state, r.lease, key, &raw).map_err(|_| BAD)? {
         return Ok(());
     }
-    let transfer_key = index(b'T', Some(r.lease), r.source);
-    let transfer = Transfer { reference: r, receipt: hash(TRANSFER_CONTEXT, signed) };
-    let usage_key = index(b'U', Some(r.lease), r.grant);
-    let mut used = read(&b.state, &usage_key).map(borsh::from_slice::<Usage>).transpose().map_err(|_| BAD)?.unwrap_or_default();
-    let extent = u64::from(r.length) + (transfer_key.len() + borsh::to_vec(&transfer).map_err(|_| BAD)?.len()) as u64;
-    used.add(&c, extent)?;
-    b.write_kernel_row_encoded_v1(TABLE, &usage_key, Some(&used))?;
-    b.write_kernel_row_encoded_v1(TABLE, &transfer_key, Some(&transfer))?;
-    fast_vss::listing::apply_transfer(b, r.lease, key, &raw)
+    batch::write_verified(b, &c, hash(TRANSFER_CONTEXT, signed), vec![(key.to_vec(), raw, r)])
 }
 
 pub(crate) fn scan<R: io::Read>(k: &[u8], r: &mut NativeWireReaderV1<R>) -> Option<io::Result<NativeWireShapeV1>> {
@@ -676,10 +672,10 @@ pub(crate) fn check_replay(
 mod tests {
     use super::*;
     use libcrux_ml_dsa::ml_dsa_87;
-    fn h(n: u8) -> Hash64 {
+    pub(super) fn h(n: u8) -> Hash64 {
         Hash64::from_bytes([n; 64])
     }
-    fn terms() -> Capacity {
+    pub(super) fn terms() -> Capacity {
         Capacity {
             network: h(1),
             genesis: h(2),

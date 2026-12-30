@@ -351,6 +351,55 @@ fn four_registrations_then_one_direct_start_round_trips_every_delta() {
 }
 
 #[test]
+fn w12_selected_capacity_requires_direct_start_and_all_four_registered_keys() {
+    use super::super::{position, split_duties};
+    use crate::palw_tb1::{
+        split_windows::Service,
+        stage_capacity::{SelectedPositionBounds, SelectedRangeReader},
+    };
+    let f = Fixture::new();
+    let mut state = f.genesis.clone();
+    for row in &f.registrations {
+        let seat = direct(state.last_point().unwrap().block, Action::Seat(Box::new(row.clone())));
+        state = transition(&f.params, &state, point(row.blue), seat).unwrap().0;
+    }
+    let s = &f.start;
+    let mut started = transition(&f.params, &state, point(s.blue), f.start_update()).unwrap().0;
+    let at_start = |ledger: &PalwChainStateV2| {
+        SelectedRangeReader::new(ledger)?.upper_at(SelectedPositionBounds {
+            blue_min: s.blue, blue_max: s.blue, daa_min: s.daa, daa_max: s.daa,
+        })
+    };
+    // The fixture bills one unit per axis, even on stock rows. A legacy
+    // start still holds three exchange slices and three complete stocks.
+    assert_eq!(at_start(&started).unwrap(), [6; 6]);
+    let cursor = borsh::to_vec(&(s.genesis, h(1234), s.parent, s.block, 5u64)).unwrap();
+    started.kernel_route.as_mut().unwrap().aux.insert((TABLE, position::KEY.to_vec()), cursor);
+    assert_eq!(at_start(&started).unwrap(), [4, 4, 4, 4, 4, 6]);
+    assert_eq!(started.tb1_stage_reservation(s.assignment).unwrap().unwrap().id(), s.reservations);
+    for purpose in RecoveryPurpose::ORDERED {
+        assert_eq!(
+            started.tb1_split_permits(s.assignment, purpose, Service::Release, 180).unwrap(),
+            purpose == RecoveryPurpose::Role
+        );
+    }
+    for key in [registration(2), common_keys_row(s.assignment, 0), common_key_point_row(s.assignment, 3)] {
+        let mut corrupted = started.clone();
+        assert!(corrupted.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key)).is_some());
+        assert!(at_start(&corrupted).is_err());
+    }
+    let mut mixed = started.clone();
+    mixed.kernel_route.as_mut().unwrap().aux.insert((TABLE, split_duties::key(s.assignment, 1)), borsh::to_vec(&h(2345)).unwrap());
+    assert!(at_start(&mixed).is_err());
+    let mut wrong = started.clone();
+    wrong.kernel_route.as_mut().unwrap().aux.get_mut(&(TABLE, position::KEY.to_vec())).unwrap()[0] ^= 1;
+    assert!(at_start(&wrong).is_err());
+    started.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, START_KEY.to_vec()));
+    assert_eq!(at_start(&started).unwrap(), [6; 6]);
+    assert!(validate_snapshot(started.kernel_route.as_ref().unwrap()).is_err());
+}
+
+#[test]
 fn partial_duplicate_stale_and_mixed_generation_one_inputs_cannot_start_service() {
     let mut f = Fixture::new();
     let mut state = f.genesis.clone();
@@ -400,4 +449,41 @@ fn partial_duplicate_stale_and_mixed_generation_one_inputs_cannot_start_service(
     row.blue = later.blue_score;
     let seat = direct(child.block, Action::Seat(Box::new(row)));
     assert!(transition(&f.params, &legacy, later, seat).is_err());
+}
+
+#[test]
+fn w12_initial_fees_follow_selected_registrations_and_undo() {
+    use crate::palw_tb1::direct::funding::from_rows;
+    let f = Fixture::new();
+    let mut state = f.genesis.clone();
+    let payer = f.registrations[0].application.mandate.registration.input;
+    for (i, row) in f.registrations.iter().enumerate() {
+        let parent = state.last_point().unwrap().block;
+        let register = |r| transition(&f.params, &state, point(row.blue), direct(parent, Action::Seat(Box::new(r))));
+        if i == 1 {
+            let mut reused = row.clone();
+            reused.application.mandate.registration.input = payer;
+            if let Ok((bad, _)) = register(reused) {
+                assert!(from_rows(&bad, 130, 120).is_err());
+            }
+        }
+        let (next, _) = register(row.clone()).unwrap();
+        let held = from_rows(&next, 130, 120).unwrap();
+        assert_eq!(held.points().len(), i + 1);
+        assert_eq!(held.registrations()[i], row.id());
+        assert_eq!(held.pending_payer(), (i == 3).then_some(payer));
+        assert!(held.selected().is_none());
+        assert!(from_rows(&next, 130, 130).unwrap().points().is_empty());
+        state = next;
+    }
+    let (started, delta) = transition(&f.params, &state, point(f.start.blue), f.start_update()).unwrap();
+    let held = from_rows(&started, 130, 120).unwrap();
+    assert_eq!(held.selected(), Some((payer, f.start.transaction)));
+    assert!(held.pending_payer().is_none());
+    let restored = revert_delta_v2(&started, &delta, &f.params).unwrap();
+    assert_eq!(from_rows(&restored, 130, 120).unwrap().pending_payer(), Some(payer));
+    let mut replayed = apply_delta_v2(&restored, &delta, &f.params).unwrap();
+    assert_eq!(from_rows(&replayed, 130, 120).unwrap().selected(), held.selected());
+    replayed.last_point = Some(point(132));
+    assert!(from_rows(&replayed, 130, 120).unwrap().points().is_empty());
 }

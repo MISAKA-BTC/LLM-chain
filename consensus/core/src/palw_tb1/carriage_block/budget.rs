@@ -15,6 +15,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
 pub mod edge;
+pub mod initial;
 mod meter;
 mod profile;
 pub use profile::profile_bounds;

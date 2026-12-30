@@ -233,12 +233,22 @@ impl PalwChainStateV2 {
         }
         self.tb1_split_permits(assignment, purpose, service, daa)
     }
+    /// Reconstruct the direct-only scope from selected rows, never from
+    /// the current cohort. The direct receipt survives a later handover.
+    pub(crate) fn tb1_initial_capacity_network(&self, row: &stage_capacity::Reservation) -> io::Result<Option<Hash64>> {
+        let Some(route) = self.kernel_route() else { return Ok(None) };
+        let Some(network) = initial_capacity_network(route, row)? else { return Ok(None) };
+        // Includes all four registrations, duty keys and the authority.
+        self.tb1_common_direct_start()?.ok_or_else(invalid)?;
+        Ok(Some(network))
+    }
+
     pub fn tb1_split_permits(&self, assignment: Hash64, purpose: RecoveryPurpose, service: Service, daa: u64) -> io::Result<bool> {
         if let Some(row) = self.tb1_stage_reservation(assignment)? {
             if row.assignment != assignment {
                 return Err(invalid());
             }
-            if row.event_linked() && !matches!(purpose, RecoveryPurpose::Role) {
+            if purpose != RecoveryPurpose::Role && (row.event_linked() || self.tb1_initial_capacity_network(&row)?.is_some()) {
                 return Ok(false);
             }
             return Ok(row.split_windows()?.is_none_or(|s| s.permits(purpose, service, daa)));
@@ -248,12 +258,58 @@ impl PalwChainStateV2 {
         Ok(consents(route, assignment)?.iter().all(Option::is_none))
     }
 }
+// The W12 cursor is committed from the first selected child. W10/W11
+// direct starts have no such cursor and retain their original accounting.
+fn initial_capacity_network(route: &PalwKernelRouteStateV1, row: &stage_capacity::Reservation) -> io::Result<Option<Hash64>> {
+    let Some(raw) = route.aux.get(&(TABLE, super::position::KEY.to_vec())) else { return Ok(None) };
+    let Some(start) = super::direct::selected(route)? else { return Ok(None) };
+    if start.assignment != row.assignment {
+        return Ok(None);
+    }
+    super::position::validate_snapshot(route)?;
+    // The first field of the fixed-width cursor is its Genesis.
+    if !raw.starts_with(start.genesis.as_byte_slice())
+        || start.reservations != row.id()
+        || start.policy != row.policy
+        || (start.blue, start.daa) != (row.accepted_blue, row.accepted_daa)
+        || row.split_windows()?.is_some()
+        || row.event_linked()
+        || consents(route, row.assignment)?.iter().any(Option::is_some)
+    {
+        return Err(invalid());
+    }
+    row.check_plan_intervals(&start.plan, start.evidence_until_exclusive)?;
+    Ok(Some(start.network))
+}
+
 pub(super) fn verify_allocation(state: &PalwChainStateV2, r: &stage_capacity::Reservation) -> io::Result<()> {
     let split = r.split_windows()?;
     let Some(route) = state.kernel_route() else {
-        return if split.is_none() { Ok(()) } else { Err(invalid()) };
+        return if split.is_none() && r.direct_capacity_network().is_none() { Ok(()) } else { Err(invalid()) };
     };
     let ids = consents(route, r.assignment)?;
+    if let Some(network) = r.direct_capacity_network() {
+        // direct::bind installs all four key points before committing
+        // capacity. The START receipt itself is written afterwards.
+        if split.is_some() || r.event_linked() || ids.iter().any(Option::is_some)
+            || !route.aux.contains_key(&(TABLE, super::position::KEY.to_vec()))
+            || state.tb1_common_direct_start()?.is_some()
+        {
+            return Err(invalid());
+        }
+        super::position::validate_snapshot(route)?;
+        for seat in 0..4 {
+            let reg = state.tb1_direct_registration(seat)?.ok_or_else(invalid)?;
+            reg.check_identity(network, r.assignment, usize::from(seat))?;
+            if reg.blue >= r.accepted_blue || reg.daa > r.accepted_daa
+                || state.tb1_common_key_point(r.assignment, seat)? != Some((reg.block, reg.blue))
+                || state.tb1_common_duty_keys(r.assignment, seat)?.as_ref() != Some(&reg.binding)
+            {
+                return Err(invalid());
+            }
+        }
+        return Ok(());
+    }
     if ids.iter().all(Option::is_none) {
         return if split.is_none() { Ok(()) } else { Err(invalid()) };
     }
@@ -441,6 +497,9 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
         let r: stage_capacity::Reservation = borsh::from_slice(raw)?;
         if k[stage_capacity::RECORD.len()..] != *r.assignment.as_byte_slice() {
             return Err(invalid());
+        }
+        if initial_capacity_network(route, &r)?.is_some() {
+            continue;
         }
         let split = r.split_windows()?;
         let ids = consents(route, r.assignment)?;

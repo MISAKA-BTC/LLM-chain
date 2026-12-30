@@ -22,6 +22,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use sha3::{Digest, Sha3_512};
 use std::io;
 
+pub mod funding;
 mod registration;
 pub use registration::{AUTHENTICATED, REGISTRATION_BLUE, REGISTRATION_DAA, REGISTRATION_EDGES};
 

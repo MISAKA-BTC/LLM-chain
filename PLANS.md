@@ -9761,3 +9761,17 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 ### W12 固定版の結果と再開地点
 
 [実装範囲・各軸の不足・回帰・証跡](docs/maintenance/t12-devnet-succession-progress.md#w12-31)。Rust `75d6d40a0a` の型検査・635件・隔離用6本とPython `0a982cefb9` の573件は成功。構造検査4構成の選択位置実績0。次は初期の署名・支払付き一括予約と通常供給の読戻し、開設事前授権と保管受領を接続する。選択済み供給の確認前は会期・Finalの合格に算入しない。
+
+### W12 初代支払と市場保管の接続検査（32）
+
+対象は容量設計 7a6e8c5146 を含む 936082701f の後続。公開設定変更なし。初代の選択済み登録と開始、同一枝の支払・予約、再読出しを次の順に検査する。
+
+| 条件 | 入口と保存 | 復元と判定 |
+|---|---|---|
+| 4席の登録 | direct_fleet / direct_setup から tb1-direct、各席の原署名と送信記録 | 再起動後は全8台の保留取引を確認。同一先端で再送せず、異なる入力・署名・未完了の記録は拒否 |
+| 署名前の残量 | tb1-initial-position-v1、carriage_block/budget/initial、CLI direct | 選択親・状態root・Blue・DAA・登録・受理子・支払を署名前後で照合。見積もりだけでは未予約 |
+| 開始の委任 | direct/funding、virtual_processor と edge_booking/grants | 選択登録から支払を再構築し、登録済み4席と選択された開始に限定。期限・重複・undo/redoの回帰 |
+| 初代の役務 | stage_capacity/initial_scope、split_duties | 開始と登録・選択位置を再読。初代で使わない固定EXEC/PANELの通信のみ除外し、ROLE重複と保存量を維持 |
+| 市場原本 | moe3_order/evidence/batch、market_evidence | 同一割当・最大8件の4署名受領と同期保存を検査。異なる責任・期限、DB再開、部分重複拒否を確認 |
+
+固定版と検査ログは会期外の evidence/t12-devnet-succession 配下の32系列に保存。共通API予算の予約上限により外部送信なし。選択履歴での通常供給、原窓内の一括予約、資金付き市場保管取引を確認するまで、事前検査を通過扱いにしない。実動の全46行と追加6群は同一会期で別途判定する。
