@@ -63,30 +63,42 @@ impl Paid {
         let mut cursor = Cursor { current: account.original, last: None, paid: 0 };
         if let Some(ordinal) = self.first {
             let first = read(ordinal)?;
-            let NativeRowBody::FundingRelayAuthorization(initial) =
-                rows.read(NativeRowKey::FundingRelayAuthorization { funding: account.original, purpose }).ok()??.body
-            else {
-                return None;
-            };
-            let mut active = initial.material;
+            // Closure retains the original J package. Every intermediate
+            // one is borrowed from its actual post-debit image instead.
+            let prefix = spends.prefix;
+            let selected = &prefix.kernel_route_state_v1()?.aux;
+            let mut active = selected;
             let mut spend = |group: &[AssignmentSettlementRow]| {
                 let at = group.first()?.origin;
-                let spends::Event { prior, post, a, carrier, payload } = spends.reopen(group)?;
+                let spends::Event { prior, post, after_aux, a, carrier, payload } = spends.reopen(group)?;
+                let before = &carrier.prefix_state().ok()?.kernel_route_state_v1()?.aux;
+                retained_pair(active, before, cursor.current, true)?;
+                // A retained package cannot disappear and later reappear.
+                let original = cursor.current == account.original;
+                let retained = original
+                    || selected.contains_key(&(
+                        KERNEL_AUX_TABLE,
+                        NativeRowKey::FundingRelayCustody { funding: cursor.current, purpose }.encode(),
+                    ));
+                retained_pair(before, after_aux, cursor.current, retained)?;
+                if !original {
+                    retained_pair(before, selected, cursor.current, false)?;
+                }
                 let NativeRowBody::AssignmentProverFunding(old) = prior.read(key).ok()??.body else { return None };
                 let NativeRowBody::AssignmentProverFunding(after) = post.read(key).ok()??.body else { return None };
                 cursor.matches(&old, account, at)?;
-                if [&old, &after].iter().any(|row| {
-                    f.consent != row.consent
-                        || f.payer_signature != row.payer_signature
-                        || f.payer_key != row.payer_key
-                        || f.funding_origin != row.funding_origin
-                }) {
+                if f.consent != old.consent
+                    || f.payer_signature != old.payer_signature
+                    || f.payer_key != old.payer_key
+                    || f.funding_origin != old.funding_origin
+                {
                     return None;
                 }
                 let case = a.use_row.map(|u| u.case);
                 let next = cursor.debit(&old, payload, group, case, carrier.transaction(), carrier.entries(), carrier.fee())?;
-                next.matches(&after, account, at)?;
-                active = next.check_rotation(&prior, &post, &a.assignment, &old, active, refund_before)?;
+                next.check_rotation(&prior, &post, &a.assignment, &old, refund_before)?;
+                next.reconcile(old, &after)?;
+                active = after_aux;
                 cursor = next;
                 Some(())
             };
@@ -101,12 +113,19 @@ impl Paid {
             } else {
                 spend(&[first])?;
             }
-            if active != auth.material {
-                return None;
-            }
+            retained_pair(active, selected, cursor.current, true)?;
         }
         cursor.matches(&f, account, account.close.origin)
     }
+}
+
+// Keep the entire registration and binding, not only the signed body
+// identifier. A spent historical pair may have been pruned together;
+// neither a substituted lease nor a missing half is acceptable.
+fn retained_pair(origin: &Aux, later: &Aux, funding: NativeOutpoint, live: bool) -> Option<()> {
+    let purpose = Purpose::ProverJoin;
+    let bound = origin.get(&(KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode()))?;
+    settlement::archive::retained_relay(origin, later, funding, purpose, bound, live).ok()
 }
 
 struct Cursor {
@@ -126,9 +145,8 @@ impl Cursor {
         post: &PositiveRowsV2<'_>,
         a: &AssignmentRow,
         old: &AssignmentProverFundingRow,
-        active: AcceptedMaterial,
         refund_before: u64,
-    ) -> Option<AcceptedMaterial> {
+    ) -> Option<()> {
         let purpose = Purpose::ProverJoin;
         let at = self.last?.origin;
         let funding = old.current_outpoint?;
@@ -146,8 +164,7 @@ impl Cursor {
         let pair = |rows: &PositiveRowsV2<'_>, funding| spends::relay(rows, funding, purpose);
         let (previous, hold) = pair(prior, funding)?;
         let (r, mut c) = pair(prior, self.current)?;
-        if previous.material != active
-            || c.binding.is_some()
+        if c.binding.is_some()
             || !relay_registered_before_funding_v2(c.material.origin, at)
             || r.payer_key != old.payer_key
             || r.terms.expected_amount != old.initial_locked.checked_sub(self.paid)?
@@ -178,7 +195,22 @@ impl Cursor {
             ),
         });
         c.check_pair(&r).ok()?;
-        (r == auth && c == bound).then_some(r.material)
+        (r == auth && c == bound).then_some(())
+    }
+
+    // Replay the same protected-leg debit as a full settlement, but
+    // consume only the service due earned before this partial. Compare
+    // the whole row so a coincident refund, burn or lease change cannot
+    // hide behind an unchanged total or an eventual closure balance.
+    fn reconcile(&self, mut old: AssignmentProverFundingRow, after: &AssignmentProverFundingRow) -> Option<()> {
+        use crate::palw_positive_assignment_funds_v2::{AssignmentLegDebitV2, debit_assignment_leg_v2};
+        let paid = self.paid.checked_sub(old.fee.paid).filter(|n| *n != 0)?;
+        old.earned_service_due = old.earned_service_due.checked_sub(paid)?;
+        old.fee =
+            debit_assignment_leg_v2(old.fee, AssignmentLegDebitV2 { paid, ..Default::default() }, old.earned_service_due).ok()?;
+        old.current_outpoint = Some(self.current);
+        old.last_settlement = Some(self.last?);
+        (&old == after).then_some(())
     }
 
     fn matches(&self, f: &AssignmentProverFundingRow, a: &Account<'_>, at: AcceptedOrigin) -> Option<()> {
@@ -288,6 +320,72 @@ mod tests {
         let mut paid = Paid::default();
         paid.add(u64::MAX).unwrap();
         assert!(paid.add(u64::MAX).is_none());
+    }
+
+    #[test]
+    fn personal_rotation_requires_the_exact_live_lease_and_rejects_half_pruned_pairs() {
+        let (_, _, f) = posting::tests::retired_join();
+        let purpose = Purpose::ProverJoin;
+        let funding = f.original_outpoint;
+        let auth = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayAuthorization { funding, purpose }.encode());
+        let custody = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode());
+        let initial = Aux::from([(auth.clone(), vec![7]), (custody.clone(), vec![8])]);
+        retained_pair(&initial, &initial, funding, true).unwrap();
+        for key in [auth, custody] {
+            let mut changed = initial.clone();
+            changed.insert(key.clone(), vec![9]);
+            assert!(retained_pair(&initial, &changed, funding, true).is_none());
+            assert!(retained_pair(&initial, &changed, funding, false).is_none());
+            changed.remove(&key);
+            assert!(retained_pair(&initial, &changed, funding, false).is_none());
+        }
+        assert!(retained_pair(&initial, &Aux::new(), funding, true).is_none());
+        retained_pair(&initial, &Aux::new(), funding, false).unwrap();
+    }
+
+    #[test]
+    fn second_join_payment_uses_only_the_remaining_earned_service_and_keeps_the_original_lease() {
+        let (_, _, f) = posting::tests::retired_join();
+        let debit = |ordinal: u8| {
+            let transaction = NativeHash64([ordinal; 64]);
+            let origin = AcceptedOrigin { carrier_transaction: transaction, accepted_tx_ordinal: ordinal.into(), ..f.funding_origin };
+            Cursor {
+                current: NativeOutpoint { transaction, index: 1 },
+                last: Some(AcceptedMaterial { origin, digest: Digest([ordinal; 64]) }),
+                paid: u64::from(ordinal - 7),
+            }
+        };
+        let advance = |before: &AssignmentProverFundingRow, cursor: &Cursor| {
+            let mut after = before.clone();
+            after.earned_service_due -= 1;
+            after.fee.paid += 1;
+            after.fee.remaining -= 1;
+            after.last_settlement = cursor.last;
+            after.current_outpoint = Some(cursor.current);
+            after
+        };
+        let first = debit(8);
+        let second = debit(9);
+        let once = advance(&f, &first);
+        let twice = advance(&once, &second);
+        first.reconcile(f.clone(), &once).unwrap();
+        second.reconcile(once.clone(), &twice).unwrap();
+        assert!(first.reconcile(once.clone(), &once).is_none());
+        assert!(debit(10).reconcile(twice.clone(), &twice).is_none());
+        let mut shifted = twice.clone();
+        shifted.earned_service_due = 1;
+        assert!(second.reconcile(once.clone(), &shifted).is_none());
+        shifted = twice.clone();
+        shifted.reservation.digest.0[0] ^= 1;
+        assert!(second.reconcile(once.clone(), &shifted).is_none());
+        // Preserve the total while moving one sompi away from capital.
+        shifted = twice;
+        shifted.capital.remaining -= 1;
+        shifted.capital.refunded += 1;
+        shifted.liability_floor -= 1;
+        shifted.fee.remaining += 1;
+        shifted.fee.paid -= 1;
+        assert!(second.reconcile(once, &shifted).is_none());
     }
 
     #[test]

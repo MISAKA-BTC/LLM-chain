@@ -16,6 +16,7 @@ pub(in super::super) struct Spends<'a> {
 pub(super) struct Event<'a> {
     pub prior: PositiveRowsV2<'a>,
     pub post: PositiveRowsV2<'a>,
+    pub after_aux: &'a Aux,
     pub a: PositiveAssignmentRowsV2,
     pub carrier: &'a NativeAcceptedCaseCarriageV2,
     pub payload: AcceptedMaterial,
@@ -52,6 +53,15 @@ impl<'a> Spends<'a> {
             return None;
         }
         boundary.check_populated_data(carrier.transaction(), carrier.entries(), carrier.fee()).ok()?;
+        // A partial payment, just like Full, has exactly one selected
+        // locked input. A second A, C, J, bond or escrow cannot fund fees.
+        let purpose = match first.funding {
+            AssignmentSettlementFundingV2::Poster => Purpose::PosterA,
+            AssignmentSettlementFundingV2::Prover(_) => Purpose::ProverJoin,
+        };
+        if selected_input(before, carrier.transaction(), carrier.entries().len())? != purpose {
+            return None;
+        }
         let prior = PositiveRowsV2::new(before);
         let a = prior.assignment(assignment).ok()?;
         let expected = frame.append_to(Some(&a.journal), a.journal.retention_until_daa).ok()?;
@@ -74,14 +84,10 @@ impl<'a> Spends<'a> {
         {
             return None;
         }
-        check_group(
-            &before.kernel_route_state_v1()?.aux,
-            &after.kernel_route_state_v1()?.aux,
-            &self.prefix.kernel_route_state_v1()?.aux,
-            group,
-        )?;
+        let after_aux = &after.kernel_route_state_v1()?.aux;
+        check_group(&before.kernel_route_state_v1()?.aux, after_aux, &self.prefix.kernel_route_state_v1()?.aux, group)?;
         self.remaining = self.remaining.checked_sub(1)?;
-        Some(Event { prior, post, a, carrier, payload: frame.payload })
+        Some(Event { prior, post, after_aux, a, carrier, payload: frame.payload })
     }
 }
 
@@ -163,6 +169,44 @@ mod tests {
         let marker = assignment_marker(obligation, row.debit, row.amount, row.origin.accepted_daa);
         aux.insert((KERNEL_AUX_TABLE, value.body.key().encode()), value.encode().unwrap());
         aux.insert((PALW_SETTLEMENT_ONCE_TABLE_V1, row.once.digest.0.to_vec()), borsh::to_vec(&marker).unwrap());
+    }
+
+    #[test]
+    fn historical_partial_cannot_use_another_selected_payer_to_cover_the_fee() {
+        use crate::{
+            palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
+            palw_positive_assignment_funds_v2::tentative_tests::journal_fixture,
+        };
+        let (a, role, join) = posting::tests::retired_join();
+        let (_, poster, mut tx, _) = journal_fixture();
+        let j = native_assignment_outpoint_v2(join.original_outpoint);
+        let mut state = PalwChainStateV2::genesis();
+        let mut route = PalwKernelRouteStateV1::new(
+            palw_kernel_route_policy_v1(Hash64::from_u64_word(7), Hash64::from_u64_word(8)),
+            None,
+            misaka_palw_kernel::rows::LedgerScalarsV1::default(),
+        );
+        for body in [
+            NativeRowBody::Assignment(a),
+            NativeRowBody::AssignmentFunding(poster),
+            NativeRowBody::AssignmentRole(role),
+            NativeRowBody::AssignmentProverFunding(join),
+        ] {
+            let value = NativeRowValue::new(body).unwrap();
+            route.aux.insert((KERNEL_AUX_TABLE, value.body.key().encode()), value.encode().unwrap());
+        }
+        state.kernel_route = Some(route);
+        let a = tx.inputs[0].previous_outpoint;
+        assert_eq!(selected_input(&state, &tx, 2), Some(Purpose::PosterA));
+        tx.inputs[0].previous_outpoint = j;
+        tx.finalize();
+        assert_eq!(selected_input(&state, &tx, 2), Some(Purpose::ProverJoin));
+        tx.inputs[1].previous_outpoint = a;
+        tx.finalize();
+        assert!(selected_input(&state, &tx, 2).is_none());
+        tx.inputs.swap(0, 1);
+        tx.finalize();
+        assert!(selected_input(&state, &tx, 2).is_none());
     }
 
     #[test]
