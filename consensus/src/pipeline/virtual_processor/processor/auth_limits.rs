@@ -455,7 +455,7 @@ impl VirtualStateProcessor {
         if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
             return Ok(());
         }
-        self.reserve_assignment_auth_v2(meter, state, tx, daa)?;
+        self.reserve_assignment_auth_v2(meter, state, tx, daa, false)?;
         self.reserve_manifest_auth_v3(meter, state, tx, daa, daa)?;
         self.reserve_registration_gate(meter, tx, daa)?;
         self.reserve_tb1_publication(meter, state, tx, daa)?;
@@ -925,7 +925,7 @@ impl VirtualStateProcessor {
             )?;
             if !coinbase_only {
                 for tx in native.iter().skip(1) {
-                    self.reserve_assignment_auth_v2(meter, state, tx, daa)?;
+                    self.reserve_assignment_auth_v2(meter, state, tx, daa, true)?;
                     self.reserve_manifest_auth_v3(meter, state, tx, header.daa_score, daa)?;
                     self.reserve_registration_gate(meter, tx, daa)?;
                     self.reserve_gc2_dealer_stage(meter, state, tx, header.daa_score, Some(hash))?;

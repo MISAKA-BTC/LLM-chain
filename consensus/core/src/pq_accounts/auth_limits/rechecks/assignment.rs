@@ -131,6 +131,28 @@ impl Block {
         Ok(())
     }
 
+    /// Keep per-transaction headroom while the physical vote prefix
+    /// is still known. A rejected strict trial cannot taint an ordinary
+    /// trial from the same source. No mutable witnesses cross attempts.
+    pub fn note_assignment_strict_v2(&mut self, ordinary: Usage, checks: u64) -> io::Result<()> {
+        let more = super::super::Scheme::MlDsa87.cost().times(checks)?;
+        let total = self.assignment_strict.add_checked(more)?;
+        self.assignment_strict_overflow |= !ordinary.add_checked(more)?.fits(super::super::TX_MAX);
+        self.assignment_strict = total;
+        Ok(())
+    }
+
+    pub(crate) fn reserve_assignment_strict_v2(&mut self) -> io::Result<()> {
+        // The sum can exceed TX_MAX. Every constituent was checked at
+        // its own position above, so only the block ceiling applies here.
+        let next = self.used.add_checked(self.assignment_strict)?;
+        if self.assignment_strict_overflow || !next.fits(super::super::BLOCK_MAX) {
+            return Err(invalid());
+        }
+        self.used = next;
+        Ok(())
+    }
+
     /// Visit in selected order, before authenticating any bundle. The
     /// processor owns the literal archives and prices them with the same
     /// walker as a transaction. A missing record aborts the entire trial.
@@ -167,6 +189,43 @@ impl Block {
 mod tests {
     use super::super::Scheme;
     use super::*;
+
+    #[test]
+    fn strict_case_replay_obeys_each_transaction_then_the_shared_block_limit() {
+        let ml = Scheme::MlDsa87.cost();
+        let mut normal = Block::default();
+        normal.reserve(ml.times(18).unwrap(), Declaration::default()).unwrap().finish().unwrap();
+        normal.note_assignment_strict_v2(ml.times(18).unwrap(), 1).unwrap();
+        normal.begin_assignment_prefix_v2();
+        let mut retry = normal.clone();
+        assert!(retry.reserve_assignment_strict_v2().is_err());
+        assert_eq!(normal.used(), ml.times(18).unwrap());
+        assert_eq!(retry.used(), normal.used());
+
+        let mut combined = Block::default();
+        for _ in 0..4 {
+            combined.reserve(ml.times(13).unwrap(), Declaration::default()).unwrap().finish().unwrap();
+            combined.note_assignment_strict_v2(ml.times(13).unwrap(), 5).unwrap();
+        }
+        let mut tight = combined.clone();
+        let mut exact = super::super::super::BLOCK_MAX;
+        let extra = ml.times(20).unwrap();
+        exact.checks -= extra.checks;
+        exact.units -= extra.units;
+        exact.auth_bytes -= extra.auth_bytes;
+        tight.used = exact;
+        let mut over = tight.clone();
+        over.used.auth_bytes += 1;
+        let before = over.used();
+        assert!(over.reserve_assignment_strict_v2().is_err());
+        assert_eq!(over.used(), before);
+        tight.reserve_assignment_strict_v2().unwrap();
+        assert_eq!(tight.used(), super::super::super::BLOCK_MAX);
+        let mut prefix = super::super::super::ChunkBudget::new(combined.clone());
+        prefix.reserve_assignment_strict_v2().unwrap();
+        assert_eq!(prefix.into_meter().used(), ml.times(72).unwrap());
+        assert_eq!(combined.used(), ml.times(52).unwrap());
+    }
 
     #[test]
     fn selected_draw_and_decision_limits_stop_before_projection() {

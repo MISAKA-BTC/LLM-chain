@@ -55,6 +55,7 @@ impl VirtualStateProcessor {
                         daa,
                         direct: Usage::default(),
                         extra: Usage::default(),
+                        strict_checks: 0,
                         append: None,
                     };
                     q.scheduled(case, result, release, &trial)?;

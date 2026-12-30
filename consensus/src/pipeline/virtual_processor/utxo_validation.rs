@@ -4981,7 +4981,7 @@ impl VirtualStateProcessor {
         {
             meter.reserve_native(tx).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
             let state = case_source_parent.map(|(_, state)| state);
-            self.reserve_assignment_auth_v2(&mut meter, state, tx, pov_daa_score)
+            self.reserve_assignment_auth_v2(&mut meter, state, tx, pov_daa_score, false)
                 .and_then(|()| self.reserve_manifest_auth_v3(&mut meter, state, tx, pov_daa_score, pov_daa_score))
                 .map_err(|why| match why {
                     LocalNativeCapacityUnavailable(detail) => TxRuleError::LocalNativeCapacityUnavailable(detail),

@@ -1557,6 +1557,16 @@ impl VirtualStateProcessor {
             use kaspa_consensus_core::palw_state_v2::{
                 PalwOrderedReplayBudgetV1, PalwOrderedReplayLimitsV1, PalwOrderedReplayRulesV1,
             };
+            // A projection exits before final application. Strict and
+            // protected-only candidates execute one more ordered pass.
+            if !projecting && let Some(meter) = chunk_auth.as_mut()
+                && meter.reserve_assignment_strict_v2().is_err()
+            {
+                return Ok(PalwCandidateResultV3::Refused {
+                    stage: "ordered Assignment replay",
+                    why: "protected Case rechecks exceed AUTH_LIMITS_V1".into(),
+                });
+            }
             let unavailable = |why| NativeCoverageV1::unsupported::<Self>("protected original ordered admission", why);
             let ledger =
                 protected_physical_v3.ok_or_else(|| unavailable("accepted protected original has no physical candidate ledger"))?;

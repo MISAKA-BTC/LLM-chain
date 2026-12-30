@@ -52,29 +52,25 @@ impl Quote<'_> {
         let store = processor.palw_state_v2_store.read();
         visit_reserved(&*store, pin, bind, limits, |at, checks, actor, frame| {
             self.full(at, work, 1)?;
-            let checks = match checks {
-                Some(kind) => event_checks(kind, passes).ok_or_else(unavailable)?,
-                None if !relay => 0,
+            match checks {
+                Some(2 | 3) => self.per_pass(1, passes)?,
+                Some(kind) => self.ml(event_checks(kind, passes).ok_or_else(unavailable)?)?,
+                None if !relay => (),
                 None => {
                     let Row::Funding(f) = self.row(Key::Funding(pin.case)).map_err(|_| unavailable())? else {
                         return Err(unavailable());
                     };
                     // Only the last, exhausting spend has no R2. A later
                     // zero balance cannot remove a prior pair from the quote.
-                    successor_checks(f.current_outpoint.is_none(), f.last_settlement.map(|m| m.origin), at)
-                        .checked_mul(passes)
-                        .ok_or_else(|| self.refuse())?
+                    self.per_pass(successor_checks(f.current_outpoint.is_none(), f.last_settlement.map(|m| m.origin), at), passes)?;
                 }
-            };
-            self.ml(checks)?;
+            }
             let actor = match frame {
                 Some(raw) => Some(self.frame_author(raw).map_err(|_| unavailable())?),
                 None => actor,
             };
             if let Some(actor) = actor {
-                for _ in 0..passes {
-                    self.prover(a, Some(actor), joins, relay, Some(at), frame.is_some())?;
-                }
+                self.prover(a, Some(actor), joins, relay, Some(at), frame.is_some(), passes)?;
             }
             Ok(())
         })

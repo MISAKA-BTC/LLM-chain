@@ -229,6 +229,10 @@ pub struct Block {
     // Physical op7 carriers in this accepting prefix, including merged
     // members. No selected rows or signature verdicts cross a retry.
     assignment_votes: std::collections::BTreeMap<misaka_palw_positive_contract::identity::CaseId, u64>,
+    // Extra mutable Case checks if this ordered candidate needs the
+    // protected-original pass. The ordinary two-pass path pays none.
+    assignment_strict: Usage,
+    assignment_strict_overflow: bool,
     material_source: Option<Usage>,
     review_source: Option<(Usage, rechecks::minimal::Admission)>,
     award_source: Option<Usage>,

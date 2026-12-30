@@ -55,6 +55,7 @@ struct Quote<'a> {
     direct: Usage,
     extra: Usage,
     append: Option<misaka_palw_positive_contract::identity::CaseId>,
+    strict_checks: u64,
 }
 
 fn add(direct: Usage, current: Usage, cost: Usage, times: u64) -> Option<Usage> {
@@ -171,6 +172,16 @@ impl Quote<'_> {
 
     fn ml(&mut self, count: u64) -> Result<(), RuleError> {
         self.charge(Scheme::MlDsa87.cost(), count)
+    }
+
+    fn strict_ml(&mut self, checks: u64) -> Result<(), RuleError> {
+        self.strict_checks = self.strict_checks.checked_add(checks).ok_or_else(|| self.refuse())?;
+        Ok(())
+    }
+
+    fn per_pass(&mut self, checks: u64, passes: u64) -> Result<(), RuleError> {
+        self.ml(checks.checked_mul(passes).ok_or_else(|| self.refuse())?)?;
+        self.strict_ml(checks)
     }
 
     fn row(&self, key: Key) -> Result<Row, RuleError> {
@@ -424,8 +435,16 @@ impl VirtualStateProcessor {
             return Err(unavailable());
         }
         let direct = native_static(tx).map_err(|_| refuse())?;
-        let quote =
-            Quote { processor: self, state, carrier: Carrier::Transaction(tx), daa, direct, extra: Usage::default(), append: None };
+        let quote = Quote {
+            processor: self,
+            state,
+            carrier: Carrier::Transaction(tx),
+            daa,
+            direct,
+            extra: Usage::default(),
+            strict_checks: 0,
+            append: None,
+        };
         let inputs = quote.archived_input_cost(at, policy.maximum_archive_work)?;
         let extra = manifest_extra(direct, preparation, inputs).ok_or_else(refuse)?;
         meter.reserve(extra, Declaration::default()).and_then(|e| e.finish()).map(drop).map_err(|_| refuse())
@@ -439,6 +458,7 @@ impl VirtualStateProcessor {
         state: Option<&PalwChainStateV2>,
         tx: &Transaction,
         daa: u64,
+        delayed: bool,
     ) -> Result<(), RuleError> {
         if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
             return Ok(());
@@ -469,10 +489,16 @@ impl VirtualStateProcessor {
             daa,
             direct,
             extra: Usage::default(),
+            strict_checks: 0,
             append: None,
         };
         quote.price(raw, params.palw_positive_funding_relay_v2_at(daa).is_some(), meter)?;
-        meter.reserve_assignment_extra_v2(quote.extra, quote.append).map_err(|_| refuse())
+        meter.reserve_assignment_extra_v2(quote.extra, quote.append).map_err(|_| refuse())?;
+        if delayed && quote.strict_checks != 0 {
+            let ordinary = direct.add_checked(quote.extra).map_err(|_| refuse())?;
+            meter.note_assignment_strict_v2(ordinary, quote.strict_checks).map_err(|_| refuse())?;
+        }
+        Ok(())
     }
 }
 

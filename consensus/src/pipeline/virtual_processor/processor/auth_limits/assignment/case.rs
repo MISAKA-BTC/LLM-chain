@@ -168,6 +168,9 @@ impl Quote<'_> {
             return Err(self.refuse());
         }
         let t = target(kind, raw.get(5..).ok_or_else(|| self.refuse())?).ok_or_else(|| self.refuse())?;
+        // Current signed Case actions are checked by each ordered fold.
+        // Full tx inputs and the original accepted bundle are not.
+        self.strict_ml(u64::from(matches!(kind, 1..=3 | 7)))?;
         self.replay(t, Some((kind, raw)), meter)
     }
 
@@ -264,6 +267,9 @@ impl Quote<'_> {
                 let locked = locked.map_err(|_| unavailable())?;
                 if payment_needs_relay(locked, &tx.outputs, index).ok_or_else(|| self.refuse())? {
                     self.relay(purpose, self.output(index)?, if worker { super::POSTER_PAYMENT_BINDINGS } else { PAYMENT_PASSES })?;
+                    if !worker {
+                        self.strict_ml(2)?;
+                    }
                 }
             }
             worker
@@ -283,7 +289,7 @@ impl Quote<'_> {
                 if kind == Kind::JoinProver {
                     // check_prover_history_v2 verifies the signed role and,
                     // on a relay Open, initial purpose and the R pair.
-                    self.ml(passes * join_checks(relay))?;
+                    self.per_pass(join_checks(relay), passes)?;
                     joins = joins.checked_add(1).ok_or_else(unavailable)?;
                 }
                 self.full(at, work, 1)
@@ -297,16 +303,14 @@ impl Quote<'_> {
             actor
         };
         if actor.is_some() || joins != 0 {
-            for _ in 0..passes {
-                self.prover(&a, actor, joins, relay, None, kind == Some(2))?;
-            }
+            self.prover(&a, actor, joins, relay, None, kind == Some(2), passes)?;
         }
         if head.sequence > 1 {
             let votes = meter
                 .assignment_vote_checks_v2(self.state, &c, &r, worker, matches!(kind, None | Some(7)))
                 .map_err(|why| if why.kind() == std::io::ErrorKind::InvalidData { self.refuse() } else { unavailable() })?;
             self.append = (kind == Some(7)).then_some(case);
-            self.ml(votes.checked_mul(passes).ok_or_else(|| self.refuse())?)?;
+            self.per_pass(votes, passes)?;
             let pin = kaspa_consensus_core::palw_positive_journal_chain_v2::CaseJournalPinV2 {
                 scope: r.result.scope,
                 case,
@@ -318,6 +322,7 @@ impl Quote<'_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prover(
         &mut self,
         a: &AssignmentRow,
@@ -326,6 +331,7 @@ impl Quote<'_> {
         relay: bool,
         before: Option<AcceptedOrigin>,
         frame: bool,
+        passes: u64,
     ) -> Result<(), RuleError> {
         // Match find_prover_step. A requester may instead be a drawn
         // verifier. Only matching roles authenticate, even if retired.
@@ -353,7 +359,7 @@ impl Quote<'_> {
             // The initial role is compared to the exact verified Open.
             // A joined actor still authenticates at each historical event.
             if matching && role.bond != a.bundle.terms.prover {
-                self.ml(1)?;
+                self.per_pass(1, passes)?;
             }
             if matches!(role.authorization, AssignmentRoleAuthorizationV2::Joined(_)) {
                 joins = joins.checked_sub(1).ok_or_else(unavailable)?;
@@ -367,10 +373,10 @@ impl Quote<'_> {
                     // find_prover_step independently opens the active pair.
                     let rotated = f.last_settlement.is_some();
                     if before.is_none() && rotated {
-                        self.ml(1)?;
+                        self.per_pass(1, passes)?;
                     }
                     if matching && !frame && (!role.retired || before.is_some()) {
-                        self.ml(1 + u64::from(rotated))?;
+                        self.per_pass(1 + u64::from(rotated), passes)?;
                     }
                 }
             }
@@ -400,6 +406,22 @@ mod tests {
         assert_eq!(payment_needs_relay(9, &outputs, 2), None);
         assert_eq!(payment_needs_relay(3, &outputs, 0), None);
         assert_eq!(payment_needs_relay(3, &outputs, u32::MAX), None);
+    }
+
+    #[test]
+    fn strict_history_replays_packets_and_requests_but_keeps_one_witness_and_one_poster_pair() {
+        let ml = Scheme::MlDsa87.cost();
+        for passes in [CASE_PASSES, PAYMENT_PASSES] {
+            let count = |p| [1, 2, 3].into_iter().map(|k| history::event_checks(k, p).unwrap()).sum::<u64>();
+            let mut meter = AuthBlock::default();
+            let previous = ml.times(count(passes) + relay_checks(POSTER_PAYMENT_BINDINGS).unwrap()).unwrap();
+            meter.reserve(previous, Declaration::default()).unwrap().finish().unwrap();
+            meter.note_assignment_strict_v2(previous, count(passes + 1) - count(passes)).unwrap();
+            let mut prefix = kaspa_consensus_core::pq_accounts::auth_limits::ChunkBudget::new(meter.clone());
+            prefix.reserve_assignment_strict_v2().unwrap();
+            assert_eq!(prefix.into_meter().used(), previous.add_checked(ml.times(2).unwrap()).unwrap());
+            assert_eq!(meter.used(), previous);
+        }
     }
 
     #[test]
