@@ -148,9 +148,24 @@ fn live_poster_relay(state: &PalwChainStateV2, a: &AssignmentRow, relay: bool) -
     Ok(f.current_outpoint.is_some())
 }
 
-// Both folds share the raw op12 owner. One pair for its live PosterA
-// successor in addition to the independently verified archived pair.
+// Both folds share one live PosterA job per raw Open or payment.
+// The selected registration archive has its own independent check.
 const POSTER_PAYMENT_BINDINGS: u64 = 1;
+
+// (additional ordinary checks, additional ordered replay checks).
+// native_static already includes the first literal pass. A strict
+// replay executes one more live fold, never another archive capture.
+fn control_rechecks(kind: u8) -> Option<(u64, u64)> {
+    let (literal, inner) = match kind {
+        8 => (3, 3),         // Open roles, then installation
+        9 => (2, 3 + 2 + 2), // original roles, validate_bundle and certification
+        10 | 14 => (2, 0),   // cancellation or fresh relay registration
+        11 => (0, 0),        // expiry still needs the live census
+        13 => (1, 0),        // incoming prover
+        _ => return None,
+    };
+    Some((literal + 2 * inner, literal + inner))
+}
 
 fn relay_checks(bindings: u64) -> Option<u64> {
     bindings.checked_add(1)?.checked_mul(2)
@@ -222,9 +237,18 @@ impl Quote<'_> {
         self.full(auth.origin, auth.quote.usage.replay_work, 1)
     }
 
-    fn roles(&mut self, a: &AssignmentRow, check_capital: bool) -> Result<(), RuleError> {
+    fn control(&mut self, kind: u8) -> Result<(), RuleError> {
+        let (extra, strict) = control_rechecks(kind).ok_or_else(|| self.refuse())?;
+        self.ml(extra)?;
+        self.strict_ml(strict)
+    }
+
+    fn roles(&mut self, a: &AssignmentRow, check_capital: bool, immutable: bool) -> Result<(), RuleError> {
         // Same keyed range as assignment_role_census_v2, including retirees.
         // Stop at the first role that would exceed this transaction's bound.
+        let charge = |quote: &mut Self| {
+            if immutable { quote.ml(1) } else { quote.per_pass(1, 2) }
+        };
         let mut prefix =
             Key::AssignmentRole { assignment: a.id(), role: AssignmentRoleV2::Poster, bond: a.bundle.terms.poster }.encode();
         prefix.truncate(prefix.len().checked_sub(1 + 64 + 4).ok_or_else(unavailable)?);
@@ -235,7 +259,7 @@ impl Quote<'_> {
             if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
                 break;
             }
-            self.ml(1)?;
+            charge(self)?;
             if check_capital {
                 let Row::AssignmentRole(role) = NativeRowValue::decode(key, value).map_err(|_| unavailable())?.body else {
                     return Err(unavailable());
@@ -248,9 +272,9 @@ impl Quote<'_> {
                     else {
                         return Err(unavailable());
                     };
-                    self.ml(1)?;
+                    charge(self)?;
                     if f.last_settlement.is_some() {
-                        self.ml(1)?;
+                        charge(self)?;
                     }
                 }
             }
@@ -271,7 +295,7 @@ impl Quote<'_> {
         let funding = body.terms.funding_outpoint;
         let purpose = body.terms.funding_purpose;
         let auth = match PositiveRowsV2::new(self.state).read(Key::FundingRelayAuthorization { funding, purpose }) {
-            Ok(None) | Err(PositiveRowErrorV2::MissingKernelRoute) => return Ok(()),
+            Ok(None) | Err(PositiveRowErrorV2::MissingKernelRoute) => return self.control(14),
             Ok(Some(row)) => row.body,
             Err(_) => return Err(unavailable()),
         };
@@ -310,7 +334,7 @@ impl Quote<'_> {
         // Ordinary inputs and Full capture both pay. Only the immutable
         // close (Open, roles, controls) is shared with the two folds.
         self.charge(self.direct, 1)?;
-        self.roles(a, relay)?;
+        self.roles(a, relay, true)?;
         self.full(a.origin, work, 1)?;
         for ordinal in 1..head.next_ordinal {
             let Row::AssignmentJournalFrame(frame) =
@@ -348,12 +372,12 @@ impl Quote<'_> {
         match kind {
             1..=7 => return self.case(kind, raw, meter),
             8 => {
-                self.ml(3)?; // admission and installation each check all three
+                self.control(kind)?;
                 if active_relay {
                     let b: AssignmentAdmissionBundleV2 =
                         borsh::from_slice(raw.get(5..5 + ASSIGNMENT_BUNDLE_BYTES_V2 as usize).ok_or_else(|| self.refuse())?)
                             .map_err(|_| self.refuse())?;
-                    self.relay(Purpose::PosterA, self.output(b.funding.funding_output_index)?, 2)?;
+                    self.relay(Purpose::PosterA, self.output(b.funding.funding_output_index)?, POSTER_PAYMENT_BINDINGS)?;
                 }
                 return Ok(());
             }
@@ -373,25 +397,24 @@ impl Quote<'_> {
             return self.close(&a, relay, work);
         }
         self.full(a.origin, work, 1)?;
+        self.control(kind)?;
         match kind {
             9 => {
-                // The Open roles, consume_positive_assignment_v2::validate_bundle
-                // and begin_positive_certification_v2::bundle. The latter
-                // two each re-authenticate miner and payer.
-                self.ml(3 + 2 + 2)?;
                 if relay {
                     let b: AssignedResultPayloadV2 =
                         borsh::from_slice(raw.get(69..).ok_or_else(|| self.refuse())?).map_err(|_| self.refuse())?;
-                    self.relay(Purpose::CaseC, self.output(b.consent.funding_output_index)?, 1)?;
+                    self.relay(Purpose::CaseC, self.output(b.consent.funding_output_index)?, 2)?;
+                    self.strict_ml(2)?;
                 }
             }
             10 | 11 | 13 => {
-                self.roles(&a, kind == 13 && relay)?;
+                self.roles(&a, kind == 13 && relay, false)?;
                 if kind == 13 && relay {
                     let end = raw.len().checked_sub(SIGNATURE_BYTES).ok_or_else(|| self.refuse())?;
                     let j: AssignmentProverJoinV2 =
                         borsh::from_slice(raw.get(5..end).ok_or_else(|| self.refuse())?).map_err(|_| self.refuse())?;
-                    self.relay(Purpose::ProverJoin, self.output(j.funding_output_index)?, 1)?;
+                    self.relay(Purpose::ProverJoin, self.output(j.funding_output_index)?, 2)?;
+                    self.strict_ml(2)?;
                 }
             }
             _ => return Err(self.refuse()),
@@ -567,9 +590,30 @@ mod tests {
     }
 
     #[test]
+    fn control_replay_reserves_each_live_fold_but_one_poster_package() {
+        let ml = Scheme::MlDsa87.cost();
+        let (extra, strict) = control_rechecks(8).unwrap();
+        // One current input plus the three literal signatures. The
+        // registration has one archived input and two signature pairs.
+        let direct = ml.times(4).unwrap();
+        let open = add(direct, Usage::default(), ml, extra + 1 + relay_checks(POSTER_PAYMENT_BINDINGS).unwrap()).unwrap();
+        assert_eq!(direct.add_checked(open).unwrap(), ml.times(18).unwrap());
+        assert_eq!(strict, 6);
+        assert!(add(direct, open, ml, strict).is_none());
+        let (result, ordered) = control_rechecks(9).unwrap();
+        assert_eq!((result, ordered), (16, 9));
+        assert!(add(ml.times(3).unwrap(), Usage::default(), ml, result).is_none());
+        assert_eq!(control_rechecks(10), Some((2, 2)));
+        assert_eq!(control_rechecks(11), Some((0, 0)));
+        assert_eq!(control_rechecks(12), None);
+        assert_eq!(control_rechecks(13), Some((1, 1)));
+        assert_eq!(control_rechecks(14), Some((2, 2)));
+    }
+
+    #[test]
     fn relay_meter_separates_payment_open_and_case_binding_counts() {
         assert_eq!(relay_checks(1), Some(4));
-        assert_eq!(relay_checks(2), Some(6)); // Open, rehearsal and application
+        assert_eq!(relay_checks(2), Some(6)); // C or J, rehearsal and application
         assert_eq!(relay_checks(3), Some(8)); // C, also checks the preview
         assert_eq!(relay_checks(u64::MAX / 2), None);
         assert_eq!(relay_checks(u64::MAX), None);

@@ -151,15 +151,13 @@ pub fn verify_funding_relay_package_signatures_v2(
         .map_err(FundingRelayBodyErrorV2::Contract)
 }
 
-/// The two live A folds of a single op12 own one signature job. Never
+/// All live PosterA checks of one Open or payment share one signature job. Never
 /// populated from replay data, shared across transactions or persisted.
 /// Neither the archived pair nor current custody checks are replaced.
 #[derive(Default)]
-pub(crate) struct PosterSuccessorSignaturesV2(
-    std::sync::OnceLock<Result<misaka_palw_positive_contract::identity::Digest, ContractError>>,
-);
+pub(crate) struct PosterRelaySignaturesV2(std::sync::OnceLock<Result<misaka_palw_positive_contract::identity::Digest, ContractError>>);
 
-impl PosterSuccessorSignaturesV2 {
+impl PosterRelaySignaturesV2 {
     pub(crate) fn verify(
         &self,
         body: &FundingRelayRegistrationBodyV2,

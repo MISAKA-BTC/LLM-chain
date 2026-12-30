@@ -170,7 +170,7 @@ struct PositiveAssignmentRawDataV2 {
     registered_class: Option<AssignmentRegisteredDescriptorV2>,
     relay_carrier_fees: Option<FundingRelayCarrierFeesV2>,
     pending_relay_replay: Option<NativePendingRelayReplayV2>,
-    poster_signatures: crate::palw_positive_funding_relay_v2::PosterSuccessorSignaturesV2,
+    poster_signatures: crate::palw_positive_funding_relay_v2::PosterRelaySignaturesV2,
     // Transient UTXO diff provenance. Never an authorization to settle.
     poster_debit: bool,
     case_relay_contract: Option<(AssignmentId, AssignmentRelayOpenV2)>,
@@ -331,7 +331,7 @@ impl PositiveAssignmentRawActionV2 {
         Ok(self)
     }
 
-    pub(super) fn poster_successor_signatures_v2(&self) -> &crate::palw_positive_funding_relay_v2::PosterSuccessorSignaturesV2 {
+    pub(super) fn poster_relay_signatures_v2(&self) -> &crate::palw_positive_funding_relay_v2::PosterRelaySignaturesV2 {
         &self.0.poster_signatures
     }
 
