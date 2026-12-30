@@ -2777,3 +2777,20 @@ GPT-6.3 Astraの合成入力。implementはxhigh、別会話のreviewはhigh。8
 | 269 SDK review | `50b69b815b0c0a69e5c6e8868be9a87516c6b6dc353cd3e86b627eedf9e2ef54` | 0 | 0（0） | 0 | プレビューのみ |
 
 課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。
+
+## 270　native市場の範囲と初期署名、保管量、復旧時計
+
+GPT-6.3 Astraの合成入力。implementはxhigh、別会話のreviewはhigh。8件のプレビューとSHA256を再照合。残5.092032米ドルが共通予約額5.25米ドルに届かず未送信。回答・採用なし。[実装と回帰](t13-implementation-finish92-handoff.md#handoff270)は手元で作成。独立監査は別判定。
+
+| 担当と工程 | SHA256 | 入力 | 出力（推論） | 推定米ドル | 状態 |
+|---|---|---:|---:|---:|---|
+| 270 主 implement | `b64fcca0d04f77ec4ef12d8863b9f041b41d6e1a88a654dffb458a7dea50a417` | 0 | 0（0） | 0 | プレビューのみ |
+| 270 主 review | `c26e3c4b2e7d3bb8fb50e1f162cf8088999a17f592378dc164e959f36ce52ab2` | 0 | 0（0） | 0 | プレビューのみ |
+| 270 Court implement | `4e97f90c5495096d8465c5d097b2bdde226df9c4dbcc64100d3839fc2ca6ff22` | 0 | 0（0） | 0 | プレビューのみ |
+| 270 Court review | `7fddd0741ecae7f3608d2b898f99c3536953943adc3eaff399cee6190dcc2c22` | 0 | 0（0） | 0 | プレビューのみ |
+| 270 復旧 implement | `41c842d5b41f654ff6c6ec90a29dc56f405aae7848750a592303bce02a96e8a2` | 0 | 0（0） | 0 | プレビューのみ |
+| 270 復旧 review | `f5e6e809cebbf5b11a88591e068487dc7310d9deb2cfedbc6a17d286daee9017` | 0 | 0（0） | 0 | プレビューのみ |
+| 270 SDK implement | `06ef878f7e8a459cb33e49f1c50cc25097a1d890135b13b8ba6c03a43ee85255` | 0 | 0（0） | 0 | プレビューのみ |
+| 270 SDK review | `8b1a5a461d8bf0ce34b3764dc425b9a2afbe0cb146137152308e8d0a87ed10df` | 0 | 0（0） | 0 | プレビューのみ |
+
+課金対象の追加0件。累計357件の入力51175、出力2859340（推論1588496）、推定114.783000米ドル。

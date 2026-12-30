@@ -3312,3 +3312,17 @@ EVMを組み込まない有償ノードは起動未達。paid_native_pq.rs の p
 bbcdbc1998からRust 16ファイル、追加717行・削除90行。回帰8件追加。合意wire・署名形式・DB変更なし。Studio 867deae維持。合成APIは8件のプレビューを照合。残5.092032米ドルが共通予約額5.25米ドルに届かず未送信。採用なし。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名付き交代目録、最終再提示と閉鎖専用予約、Full通常受付が未完。R06系5件は提供者別の全期間履行・失権と全額精算、外部IssuedSuccessの原本・成熟・実burnが残る。R05系2件は配布原本、審査済み読取器と最終計算関数、独立承認、原因別解除が残る。①は型検査・ビルド、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds269)、R19独立監査、R63資源実測、R66性能を担当。
+
+<a id="handoff270"></a>
+## 第270回　EVMなしで完結する範囲と精算原本
+
+RFC-0016 §11.9の市場利用者向け経路はM01〜M04、S12、C03、R27の7行を静的確認済み。moe3_order.rs の accepted_for_market で本人の先頭入力、position_fill.rs の destination と account で元Jobの受取先と wallet_position を照合。新契約は成熟・責任解除・内部購入の成立後に直接加算。市場専用口座、Falcon登録、EVM署名・RPC・Gas、ブリッジ、中間Transferは不要。旧契約、通常手数料、nonceと発効条件を維持する。[第259回の市場回帰](#handoff259)は実行待ち。
+
+ノードのEVM非搭載と有償PQの併用は未達。paid_native_pq.rs の paid_pq_first_daa で所有者占有の照会が必要。daemon.rs は非搭載での発効予定を拒否し、consensus/mod.rs は同構成の有償Falconとnative PQ登録を拒否する。照会不能を未使用扱いにせず、D07と既存の資産・契約・履歴を維持した。
+
+- 73966044c6。選択履歴とスナップショットの復元でCとJの初期ペアを共通の prior_origin で再読。現行ペアの再読を避け、交代後・残高ゼロ後も保持中は元Openの返金終端を要求。①は `pending_case_rotation_requires_the_selected_case_reservation_and_a_positive_debit`、`retained_join_requires_a_complete_live_pair_even_after_retirement_but_not_after_discharge`、`discharged_join_still_checks_the_original_signed_refund_end_until_pair_collection` を確認。
+- 2ef6e10410。J Fullの支払入力検査をSDKで共用し、C・J部分支払とA・C・Jの登録原本を再照合。同一ブロック内の予約・資格ロック、旧登録のburnとtipの内訳、失効済みCの全履歴は未照合。①は `historical_registration_reconciles_all_sponsors_and_change_without_assuming_the_fee_partition`、`historical_all_wallet_inputs_require_the_registry_at_their_own_activation_boundary`、`partial_history_replays_the_debit_script_and_storage_mass_before_advancing` を確認。
+- c6f485dcb5。GC2の有償応答で予約座標と共有保管量を復元。①は `selected_stock_checks_a_direct_record_even_without_a_supplier_journal_write`、`gc2_paid_slot_becomes_stored_bytes_without_crediting_a_late_deposit`、`a_resumed_supply_answer_closes_only_the_original_paid_coordinate` を確認。
+- b9169dc76d。通常世代の初回更新で復旧時刻をローカル継承記録に保存し、後の更新でも元の期限を維持。旧形式の採用UTCは復元不能。①は `ordinary_updates_cannot_extend_or_predate_the_original_correction_window`、`legacy_successors_never_invent_a_recovery_clock_and_timed_records_reject_truncation` を確認。
+
+4aca8a002aからRust 21ファイル +827/−295、回帰8件追加。Studioは867deaeを維持。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・搬送・最終再提示と全口閉鎖、Full通常受付。R06系5件は全期間履行と失権・全額精算、IssuedSuccessの元UTXOと成熟。R05系2件は配布原本、独立承認、審査済み読取器・再計算器と原因別解除が残る。①は型検査・ビルド、[同一会期の全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds270)、R19独立監査、R63資源実測、R66性能を担当。
