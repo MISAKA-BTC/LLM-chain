@@ -2986,3 +2986,18 @@ EVM非搭載ノードによる有償一巡は未達。kaspad/src/daemon.rs は�
 d377fae6a1以降Rust 16ファイル +783/−94。静的確認はLLMarket Rust 1093・Python 116・TOML 8・lock 1・JSON 3、messages.protoと参照先、旧復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30。既存のAGENTS.md差分はそのまま。[合成入力8件](t13-recovery-closure-api.md)は共通予約額不足で未送信。型検査・ビルド・実行は①が担当。公開発効・署名・資金操作・配備・pushは未実施。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代の署名目録、再提示、閉鎖、Full通常受付など、R06系5件は保存下限前の実入金・既払額、保管者別全期間履行と帰責・失権・全額精算、R05系2件は配布原本・審査済み読取器と再計算器・独立承認・原因別解除が残る。EVM非搭載での有償チェーン起動は[第247回](#handoff247)と同じ制約が残る。
+
+<a id="handoff249"></a>
+## 第249回　EVM利用の境界と過去の支払検査
+
+M01〜M04・S12・C03・R27は静的確認。moe3_order.rs の accepted_for_market は本人の先頭入力をML-DSA-87で認証する。新契約は自然受賞、経済成熟、責任解除、内部購入後にposition_fill.rsで登録済みpayout_payloadのwallet_positionへ直接加算する。旧Bond別残高は保全。通常の売買に市場専用口座・Falcon事前登録・EVM口座・Gas・ブリッジ・中間Transferは不要。本人入力・手数料・nonceは必要。
+
+EVM非搭載の有償一巡は未達。kaspad/src/daemon.rsは非搭載時に発効予定を拒否し、consensus/core/src/config/paid_native_pq.rsは有償PQの登録に発効予定を要求する。consensus/src/consensus/mod.rsも非搭載でnative PQ登録・有償Falconを拒否。RFC-0001 §10.3とD07の既存所有者保護を維持。①は `native_only_build_requires_an_unscheduled_evm_lane_in_resolved_parameters`、`paid_pq_trials_require_the_original_occupancy_and_recovery_floors_before_pinning`、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas` を別々に判定する。
+
+- 1439f788be　SDK・CLIが資料別の既払を元の供給、選択済みop12、保存済みop14の署名と継続出力で再照合。op227に過去の登録受付位置がないため登録の選択履歴と費用はnative再生が担う。新規 `scoped_case_receipt_keeps_the_original_debit_and_payer_after_another_continuation`、拡張 `partial_case_debit_and_ordinary_fee_both_require_all_for_the_exact_two_entries`。
+- e37d954fc3　GC2の裁定前のPublish・Nextを含めて入力の消費を復元。新規 `retired_publish_and_next_reopen_each_ordinary_input_once_even_without_a_ruling`、拡張 `a_continuation_cannot_hide_an_unrecorded_second_fee_source`。
+- b3b8c2bc22　旧世代の支払原本で補正点、確認済み地点、保護地点、末端の順序を照合。新規 `archived_payment_heads_must_fit_the_original_edges_even_after_the_export_is_detached`。
+
+047b3f69f8からRust 15ファイル +451/−75。LLMarket Rust 1093・Python 116・TOML 8・lock 1・JSON 3、messages.proto、旧復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30の構文確認済み。合成入力8件は予約額不足で未送信、採用なし。型検査・ビルド・実行、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds249)は①。R19独立監査・R63資源実測・R66性能検証を保留。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付、R06系5件は保存下限前の実入金・既払額、提供者別全期間履行・失権・全額精算、R05系2件は実配布・審査済み読取器と再計算器・独立承認・原因別解除が残る。r1の空要求を新しい全額精算の認可として扱わない。
