@@ -2619,3 +2619,21 @@ kaspadは既定でevmを含み、標準DevnetはDAA 0発効。非搭載版は発
 - 受付票の履歴照合から課金権は発行しない。署名目録の通常搬送、実測量・価格、保持確認期間内の別取引による全資料再提示、専用終端枠、全提供者の履行と失権・返金の確定が残る。証拠不足は保留し、旧r1の操作権限を維持する。
 
 905fdfd67aからRust 17ファイル +907/−113、回帰新規6件。UTXO種別・署名形式・台帳・DB・wireの追加なし。構文確認はLLMarket Rust 1024、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージは競合なし。既存AGENTS.md変更を保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。型検査、ビルド、実行、R19独立監査、R63資源実測、R66性能は①の判定待ち。公開操作、資金操作、配備、pushなし。
+
+<a id="handoff223"></a>
+## 第223回　受付票の上限、供給枠と独立した停止理由
+
+[99行](t13-implementation-finish92.md)の要修正16行に追補。実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。①は[46行の追加手順](t13-recovery-closure-drill.md#funds223)を参照する。
+
+### 通常処理と復元の変更
+
+- d118f78a90。受理資料、DBの同時保存と履歴読取で受付票のbytesをOpen・Joinの正規本文長と照合。実Full履歴の再読時には当初の料金表、本文検査で得た署名数、検査量の下限、A・J別の原資と共通の作業量上限を検査。AはUTXO書込数を含む固定費控除後に、必須再生単価の正の整数倍かつ予約範囲内であることを要求。Jは当該Joinの初期手数料と記録済みの発生額を確認。元のframeとheadの直後にあることを差分再生と保存前で共用。別取引の保持票は独自の受理順で処理し、全票の受理ブロックと両時計を突合する。
+- 新規 `admission_invoice_is_bounded_by_the_original_tariff_body_and_individual_fee_leg`、`same_carrier_receipt_needs_the_open_in_the_same_delta_on_both_walks`、`independent_retention_event_must_have_its_own_block_and_both_clocks`。拡張 `assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_batch`、`join_batch_binds_the_signed_carrier_retirement_and_personal_lock_without_a_debit`。
+- 621a3731b4。GC2のsupply::observeとsupply::replayで当初の受付順、資料の担当と応答期間を突合。新規 `selected_supplier_turn_uses_paid_order_and_original_booking_even_with_an_unscheduled_sibling`、拡張 `a_resumed_supply_answer_closes_only_the_original_paid_coordinate`、`retired_supplier_cannot_disappear_from_the_request_index`。
+- 188b0febfb、689d809170。選択時のGc2FaultReceiptをローカルの停止理由として旧発行元と受理ブロック別に保全。原本の版・必須識別子・判定位置を合意側の読取と同じ検査に通す。再審査で競合解消と障害解除を区別する。新規 `selected_fault_retains_each_original_through_a_conflict_and_a_later_fault_free_view`、`independently_replaced_distribution_does_not_clear_a_selected_fault_after_reorg`。
+
+### 残件と判断根拠
+
+料金上限に収まっても実再生量・保管履行の証拠にはならない。旧r1のsource_catalogはC口の資料に拘束される。A・Jの専用署名目録、初回受付と最終期間の署名済み再提示、全期間の保管・失権、各口の終端精算が未完。prepare_successor、first_archive、stage_assignment_full_ibd_v2の通常呼出元も未接続。未割当のwire番号や署名domainを作らず、旧署名を転用しない。承認済みの独立復帰条件・実際の既払原本も必要。旧停止印から過去の障害内容を推定しない。
+
+4efb5bee60からRust 25ファイル +815/−130、新規回帰6件。新しい金銭台帳、UTXO種別、DB・wire・署名形式の変更なし。ローカル停止証跡に障害原本を追加。構文確認はLLMarket Rust 1027、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージに競合なし。既存のAGENTS.md変更を保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足のためプレビューのみ。型検査・ビルド・回帰実行・実動、R19独立監査、R63資源実測、R66性能、EVM非搭載での一巡は①の判定待ち。公開署名、資金操作、配備、push、公開発効なし。
