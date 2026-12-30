@@ -86,9 +86,13 @@ fn check_tied_requests(row: &Selected, j: &Journal, account: &court::MaterialAcc
     if economic.resolve_end <= g14.resolve_end {
         return Ok(());
     }
+    // A request itself has a notice cutoff, even before a supplier
+    // answers. A later publication cannot admit an expired opening.
     let late = || {
         account.duties.values().filter_map(move |d| {
-            (d.requested.ms == economic.origin.ms && d.reply.is_some_and(|p| p.ms > g14.resolve_end)).then_some(d.requested)
+            (d.requested.ms == economic.origin.ms
+                && (d.requested.ms > g14.notice_end || d.reply.is_some_and(|p| p.ms > g14.resolve_end)))
+            .then_some(d.requested)
         })
     };
     let count = late().count();
@@ -290,6 +294,60 @@ mod tests {
         assert!(check_prior_carriers(&[tied.block], publish, [tied, publish].into_iter()).is_err());
         check_prior_carriers(&[tied.block], publish, [publish, tied].into_iter()).unwrap();
         check_prior_carriers(&[publish.block], publish, [tied, publish].into_iter()).unwrap();
+    }
+
+    #[test]
+    fn unanswered_request_at_c1_cannot_borrow_a_later_publications_notice_window() {
+        use crate::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+        let h = Hash64::from_u64_word;
+        let mut j = journal();
+        let t = &mut j.book.times;
+        let g14 = t.g14.unwrap();
+        let opening = t.economic.unwrap().origin;
+        t.limits.publication_ms = g14.notice_end + 1;
+        t.limits.lock_ms += g14.notice_end;
+        t.limits.protected_until_ms = t.limits.lock_ms;
+        t.limits.lease_until_ms = t.limits.lock_ms;
+        t.limits.retained_until_ms = t.limits.lock_ms;
+        t.limits.reserved_history = t.limits.history_bytes().unwrap();
+        let limits = t.limits;
+        let row = Selected {
+            claim: t.claim,
+            original: Observed { block: t.original, daa: 1, ms: t.limits.exec_ms },
+            work: h(42),
+            reservation: h(43),
+            g14: Some((Observed { block: g14.origin.block, daa: 2, ms: g14.origin.ms }, h(8))),
+            certificate: None,
+            adverse: None,
+            locked: None,
+            missed: None,
+        };
+        for ms in [g14.notice_end, g14.notice_end + 1] {
+            let publication = Position { ms, ..opening };
+            j.economic.as_mut().unwrap().accepted = publication;
+            j.book.times.economic = Some(limits.window(publication).unwrap());
+            j.book.times.clock = ms;
+            let (id, at) = j.book.times.certified.as_mut().unwrap();
+            at.ms = ms;
+            let cert = Observed { block: at.block, daa: 6, ms };
+            let certified = Selected { certificate: Some((cert, *id)), ..row };
+            let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+            route.aux.insert((TABLE, key(DOCKET, row.claim)), borsh::to_vec(&borsh::to_vec(&j).unwrap()).unwrap());
+            let mut account = court::MaterialAccount::default();
+            let duty = court::MaterialDuty {
+                offence: h(51),
+                bond: PalwBondKeyV2(TransactionOutpoint::new(h(52), 0)),
+                lot: 1,
+                requested: cert,
+                deadline_exclusive_daa: 9,
+                reply: None,
+                inconclusive: None,
+            };
+            account.duties.insert(h(50), duty);
+            assert_eq!(check_observations(&route, &certified, limits, &account).is_ok(), ms == g14.notice_end);
+            account.duties.insert(h(50), court::MaterialDuty { requested: Observed { block: opening.block, ..cert }, ..duty });
+            check_observations(&route, &certified, limits, &account).unwrap();
+        }
     }
 
     #[test]

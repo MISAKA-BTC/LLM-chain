@@ -8,7 +8,7 @@ use kaspa_consensus_core::{
     Hash64,
     block::Block,
     palw_gc2::court_v3::{
-        FailureRecord, Limits, MaterialAccount, MaterialCharge, MaterialFees,
+        FailureRecord, Limits, MaterialAccount, MaterialCharge, MaterialFees, Position,
         accepted::{Carrier, OrdinaryFees, OrdinaryMeter},
         registration::Contract,
         upload::{Book, Status},
@@ -132,6 +132,28 @@ fn check_publication_order(g14: u64, published: u64, certified: Option<u64>, eco
         || economic.is_some_and(|at| at < published || certified.is_none_or(|cut| at <= cut))
     {
         return Err(invalid("Court publication crosses its approval or certificate"));
+    }
+    Ok(())
+}
+
+// A paid request need not have a docket carrier. For ties that the
+// compact journal cannot order, recover the same notice cutoff that
+// MaterialOpened saw before the economic publication. Reopen one
+// selected main debit per request, not one header per coordinate.
+fn check_tied_openings(
+    notice_end: u64,
+    publication: Position,
+    blue: u64,
+    account: &MaterialAccount,
+    mut score: impl FnMut(Hash64) -> io::Result<u64>,
+) -> io::Result<()> {
+    if publication.ms <= notice_end {
+        return Ok(());
+    }
+    for fee in account.charges.values() {
+        if !fee.response && !fee.reference && fee.ms == publication.ms && fee.block != publication.block && score(fee.block)? <= blue {
+            return Err(invalid("Court request preceded the publication needed to admit it"));
+        }
     }
     Ok(())
 }
@@ -387,7 +409,7 @@ impl<'a> History<'a> {
         let mut published = false;
         state.visit_gc2_court_funding_v3(row.claim, |book, records, contract| {
             published = true;
-            self.filings(state, &clock, account.failure, book, records, contract)
+            self.filings(state, &clock, &account, book, records, contract)
         })?;
         if !published && let Some(fixed) = account.failure {
             self.unpublished(state, &clock, fixed)?;
@@ -547,7 +569,7 @@ impl<'a> History<'a> {
             account.check_post_custody_turn_v3(state, &row, at, chain, body, packet)
         })?;
         match history {
-            Released::Published(book, records, contract) => self.filings(state, &clock, account.failure, book, records, contract),
+            Released::Published(book, records, contract) => self.filings(state, &clock, &account, book, records, contract),
             Released::Unpublished(_) => {
                 let fixed = account.failure.ok_or_else(|| invalid("released Court lacks its original failure cut"))?;
                 self.unpublished(state, &clock, fixed)
@@ -559,7 +581,7 @@ impl<'a> History<'a> {
         &mut self,
         state: &PalwChainStateV2,
         clock: &FilingClock,
-        failure: Option<FailureRecord>,
+        account: &MaterialAccount,
         book: &Book,
         records: &[Carrier],
         contract: &Contract,
@@ -568,8 +590,16 @@ impl<'a> History<'a> {
         let from = row.original.daa;
         let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
         let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
-        let start = book.times.g14.ok_or_else(|| invalid("Court docket lost its first G14 publication"))?.origin;
-        check_publication_order(g14, score(start.block)?, certified, book.times.economic.map(|w| score(w.origin.block)).transpose()?)?;
+        let start = book.times.g14.ok_or_else(|| invalid("Court docket lost its first G14 publication"))?;
+        let economic = if let Some(window) = book.times.economic {
+            let blue = score(window.origin.block)?;
+            check_tied_openings(start.notice_end, window.origin, blue, account, &score)?;
+            Some(blue)
+        } else {
+            None
+        };
+        check_publication_order(g14, score(start.origin.block)?, certified, economic)?;
+        let failure = account.failure;
         self.cash.include(state, book, records, contract, failure)?;
         // Even if every First came later, the empty inventory at the
         // original miss must be reopened on this same selected path.
@@ -702,6 +732,45 @@ mod tests {
         assert!(!service_from_boundary(row, (h(50), 39, 90), true));
         let missed = SelectedCourtV3 { missed: Some((later, kaspa_consensus_core::palw_gc2::court_v3::Failure::NotCertified)), ..row };
         assert!(!service_from_boundary(missed, floor, false));
+    }
+
+    #[test]
+    fn released_request_without_a_carrier_must_follow_the_publication_that_reopened_notice() {
+        use kaspa_consensus_core::tx::TransactionOutpoint;
+        let h = Hash64::from_u64_word;
+        let publication = Position { block: h(8), ms: 101, group: 0, order: 1 };
+        let request = MaterialCharge {
+            block: h(7),
+            daa: 9,
+            ms: 101,
+            response: false,
+            reference: false,
+            input: TransactionOutpoint::new(h(40), 0),
+            payer: h(41),
+            amount: 5,
+        };
+        let mut account = MaterialAccount::default();
+        account.charges.insert(h(20), request);
+        account.charges.insert(h(21), MaterialCharge { reference: true, input: TransactionOutpoint::new(h(42), 0), ..request });
+        account
+            .charges
+            .insert(h(22), MaterialCharge { response: true, block: h(10), input: TransactionOutpoint::new(h(43), 0), ..request });
+        check_tied_openings(101, publication, 8, &account, |_| panic!("old notice still open")).unwrap();
+        let missing = check_tied_openings(100, publication, 8, &account, |_| Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        for prior in [7, 8] {
+            let bad = check_tied_openings(100, publication, 8, &account, |_| Ok(prior));
+            assert_eq!(bad.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+        let mut reads = 0;
+        check_tied_openings(100, publication, 8, &account, |block| {
+            assert_eq!(block, request.block);
+            reads += 1;
+            Ok(9)
+        })
+        .unwrap();
+        assert_eq!(reads, 1);
+        check_tied_openings(100, Position { block: request.block, ..publication }, 8, &account, |_| panic!("same block")).unwrap();
     }
 
     #[test]
