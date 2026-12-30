@@ -2,7 +2,9 @@
 //! An op227 observation by itself cannot establish custody or role authority.
 mod execution;
 mod poster;
-pub use poster::{AssignmentRefundDraft, AssignmentRefundFees, plan_assignment_refund};
+pub use poster::{
+    AssignmentJoinObservation, AssignmentRefundDraft, AssignmentRefundFees, observed_assignment_join, plan_assignment_refund,
+};
 mod registration;
 pub use execution::{
     CasePaymentFees, check_selected_case_payment, check_selected_scoped_case_payment, check_selected_scoped_case_payment_with_fee,

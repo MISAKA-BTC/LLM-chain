@@ -83,7 +83,7 @@ pub enum AssignmentRefundCoin {
     Unconfirmed,
 }
 
-fn compare(coins: VirtualCoins, expected: UtxoEntry) -> AssignmentRefundCoin {
+pub(super) fn compare(coins: VirtualCoins, expected: UtxoEntry) -> AssignmentRefundCoin {
     match coins {
         VirtualCoins::Read { virtual_daa, entries } => match entries.as_slice() {
             [Some(entry)] if entry == &expected => AssignmentRefundCoin::Matched { entry: expected, virtual_daa },

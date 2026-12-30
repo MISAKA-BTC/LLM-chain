@@ -1,12 +1,12 @@
-//! Read-only pre-Case poster quote. Keep this separate from the C payer
+//! Read-only pre-Case poster quote or joined prover account. Keep this separate from the C payer
 //! workflow so it cannot accept an outbox, signing key or submit flag.
 use super::super::{CliResult, Ctx, Hash64, error, selected_carriage, wallet, worker_sink};
 use kaspa_consensus_core::tx::{Transaction, UtxoEntry};
 use misaka_palw_sdk::{
     positive_source::{
         AssignmentRefundCoin, AssignmentRefundFees, AssignmentRefundReceipt, AssignmentStatusV2, SavedAssignmentRegistration,
-        observed_assignment_refund_quote, plan_assignment_refund, plan_assignment_registration, resume_assignment_refund,
-        selected_assignment_refund_receipt,
+        observed_assignment_join, observed_assignment_refund_quote, plan_assignment_refund, plan_assignment_registration,
+        resume_assignment_refund, selected_assignment_refund_receipt,
     },
     resident_job::{checked_import, live_publication},
 };
@@ -18,6 +18,10 @@ pub(crate) struct Args {
     /// Exact original Assignment ID.
     #[arg(long)]
     assignment: Hash64,
+    /// Inspect a personal J account using its original op13 transaction.
+    /// Reports recorded balances and the live cursor, never payment authority.
+    #[arg(long, conflicts_with_all = ["fee_txid", "paid_txid", "saved_registration"])]
+    join_txid: Option<Hash64>,
     /// Recheck a selected refund after restart, without a live fee coin or signing authority.
     #[arg(long, conflicts_with = "fee_txid")]
     paid_txid: Option<Hash64>,
@@ -162,7 +166,56 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     if cut.import_epoch() != epoch || cut.selected_daa().is_some_and(|daa| daa != header.daa_score) {
         return Err(error("Assignment publication differs from the selected header or import"));
     }
-    let report = if let Some(expected) = args.paid_txid {
+    let report = if let Some(join) = args.join_txid {
+        match Box::pin(observed_assignment_join(client, params, &view, &header, args.assignment, &cut, join)).await {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => json!({
+                "kind":"selectedAssignmentJoin", "readOnly":true, "account":"J", "assignment":args.assignment,
+                "joinTransaction":join, "status":"held", "reason":"selectedJoinHistoryUnconfirmed",
+                "network":params.net.to_string(), "genesis":params.genesis.hash, "selectedBlock":tip,
+                "importEpoch":epoch.map(|e| e.to_string()), "virtualGeneration":cut.virtual_generation().map(|g|g.to_string()),
+                "signingAuthorized":false, "spendingAuthorized":false, "submissionAuthorized":false, "fullSettlementAuthorized":false
+            }),
+            Err(e) => return Err(error(e)),
+            Ok(account) => {
+                let (checked, live) = account.current.as_ref().map_or((false, serde_json::Value::Null), |(_, coin)| observation(coin));
+                let origin = account.joined;
+                let partials = account.partial_payments.as_ref().map(|rows| {
+                    rows.iter()
+                        .map(|line| {
+                            json!({
+                                "transaction":Hash64::from_bytes(line.origin.carrier_transaction.0),
+                                "acceptedDaa":line.origin.accepted_daa.to_string(), "ordinal":line.ordinal.to_string(),
+                                "recipient":Hash64::from_bytes(line.recipient.0), "amountSompi":line.amount.to_string(),
+                                "receipt":Hash64::from_bytes(line.receipt.digest.0)
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                });
+                let point =
+                    |p: kaspa_consensus_core::tx::TransactionOutpoint| json!({"transaction":p.transaction_id, "index":p.index});
+                json!({
+                    "kind":"selectedAssignmentJoin", "readOnly":true, "account":"J", "assignment":args.assignment, "joinTransaction":join, "status":"observed",
+                    "network":params.net.to_string(), "genesis":params.genesis.hash,
+                    "selectedBlock":tip, "selectedDaa":header.daa_score.to_string(),
+                    "stateAt":"selectedParent", "committedBlock":view.parent, "committedDaa":view.parent_daa.to_string(),
+                    "committedRoot":view.committed_root, "stateRoot":view.state_root,
+                    "importEpoch":epoch.map(|e| e.to_string()), "virtualGeneration":cut.virtual_generation().map(|g|g.to_string()),
+                    "proverBond":point(account.bond), "retired":account.retired, "payerPayload":account.owner,
+                    "original":point(account.original), "joinSignatureChecked":true, "orderedCarrierIndex":account.ordered_carrier_index,
+                    "acceptingBlock":Hash64::from_bytes(origin.accepting_block.0),
+                    "carrierBlock":Hash64::from_bytes(origin.carrier_block.0),
+                    "acceptedDaa":origin.accepted_daa.to_string(), "txOrdinal":origin.accepted_tx_ordinal,
+                    "current":account.current.as_ref().map(|(p, _)|point(*p)),
+                    "lastSettlement":account.last.map(|o| Hash64::from_bytes(o.carrier_transaction.0)),
+                    "sompi":{"initial":account.initial.to_string(), "remaining":account.remaining.to_string(),
+                        "servicePaidOnLedger":account.service_paid.to_string(), "earnedServiceDue":account.earned_due.to_string(),
+                        "liabilityFloor":account.liability_floor.to_string()},
+                    "liveUtxoChecked":checked, "liveUtxo":live, "partialServiceOutputs":partials, "fullPaymentLinesVerified":false,
+                    "signingAuthorized":false, "spendingAuthorized":false, "submissionAuthorized":false, "fullSettlementAuthorized":false
+                })
+            }
+        }
+    } else if let Some(expected) = args.paid_txid {
         let receipt = if let Some(saved) = originals.as_ref() {
             Box::pin(AssignmentRefundReceipt::from_saved(
                 client,
@@ -486,4 +539,20 @@ fn assignment_resume_pins_the_separate_op14_input_without_granting_delivery() {
     assert!(Originals::load(&paid_request).is_err());
     std::fs::write(&path, "bad").unwrap();
     assert!(Originals::load(&parse(&packet).unwrap().args).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn assignment_join_observation_cannot_price_sign_or_submit_an_a_return() {
+    use clap::Parser;
+    let a = Hash64::from_u64_word(1).to_string();
+    let join = Hash64::from_u64_word(2).to_string();
+    let args = ["misaka", "palw", "assignment-refund-quote", "--assignment", &a, "--join-txid", &join];
+    assert!(crate::Cli::try_parse_from(args).is_ok());
+    for option in ["--paid-txid", "--join-txid", "--payer-key-file", "--grant"] {
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain([option, &join])).is_err());
+    }
+    let plan = ["--fee-txid", &join, "--fee-index", "0", "--fee-sompi", "3", "--max-metadata-fee-sompi", "5"];
+    assert!(crate::Cli::try_parse_from(args.into_iter().chain(plan)).is_err());
+    assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--submit"])).is_err());
 }

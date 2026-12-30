@@ -2,10 +2,12 @@
 //! observation can price an R2, but never replace the native Open, close,
 //! registration carrier or fee replay. No signatures are produced here.
 pub(super) mod close;
+mod join;
 use super::*;
 use crate::positive_source::assignment::{
     VirtualCoins, committed_assignment_refund_quote, expected_refund_entry, observed_virtual_coins,
 };
+pub use join::{AssignmentJoinObservation, observed_assignment_join};
 use kaspa_consensus_core::{
     constants::MAX_SOMPI,
     mass::UtxoCell,
