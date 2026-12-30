@@ -71,9 +71,31 @@ impl<'a> History<'a> {
     // clock must be checked against the committed state at the boundary.
     pub(super) fn court_payment_floor_v3(&mut self, point: (BlockHash, u64, u64), clock: u64) -> io::Result<()> {
         if point != self.floor.point { return Err(invalid("Court payment endpoint differs from pinned history")); }
+        self.court_floor_endpoint(Some(CutClock::Schedule(clock)))
+    }
+
+    fn court_floor_endpoint(&mut self, clock: Option<CutClock>) -> io::Result<()> {
+        let point = self.floor.point;
         let quota = reserve_native_requests_v1(4 * size_of::<Event>() as u64).map_err(|e| io::Error::new(ErrorKind::WouldBlock, e))?;
         self.events.try_reserve(1).map_err(|e| io::Error::new(ErrorKind::OutOfMemory, e))?;
-        self.events.push((point.2, point.0, Some(CutClock::Schedule(clock)), quota));
+        self.events.push((point.2, point.0, clock, quota));
+        Ok(())
+    }
+
+    // The oldest event stops the walk before its incoming edge. If the
+    // first payment is itself on that event, include its actual parent
+    // as a stopping point. This adds neither an approval nor a clock.
+    pub(super) fn court_debit_parent_v3(&mut self, block: BlockHash, blue: u64) -> io::Result<()> {
+        if blue <= self.floor.point.2 || block == self.floor.point.0 {
+            return Err(invalid("Court payment cannot cross its retained boundary"));
+        }
+        let parent = self.court_parent(block)?;
+        if parent == self.floor.point.0 {
+            return self.court_floor_endpoint(None);
+        }
+        let prior = self.remember(parent, None, None, None)?.ok_or_else(||
+            super::super::palw_historical_state_v1::missing_history_v1("missing Court payment predecessor"))?;
+        if prior >= blue { return Err(invalid("Court payment did not follow its predecessor")); }
         Ok(())
     }
 
@@ -407,6 +429,36 @@ mod tests {
         run(Some(Raw(54))).unwrap();
         assert_eq!(run(Some(Raw(55))).unwrap_err().kind(), ErrorKind::InvalidData);
         assert_eq!(run(None).unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn released_supplier_first_on_approval_rewinds_to_its_parent_without_crossing_the_floor() {
+        let h = BlockHash::from_u64_word;
+        let run = |floor_event: bool, available: bool| {
+            // The approval and deposit are both in block 5. The first
+            // lock and a later coinbase follow, with gaps in Blue scores.
+            let mut events = vec![
+                (5, h(5), Some(CutClock::Schedule(50)), None),
+                (5, h(5), Some(CutClock::Schedule(50)), None),
+                (9, h(9), Some(CutClock::Schedule(80)), None),
+                (9, h(9), Some(CutClock::Crossing(75)), None),
+            ];
+            if floor_event { events.push((2, h(2), None, None)); }
+            let mut debits = Vec::new();
+            walk(events, h(10), 80, |b| {
+                Ok(if b == h(10) { (10, 95) } else if b == h(9) { (9, 80) }
+                    else if b == h(5) { (5, 80) } else { (2, 40) })
+            }, |child| {
+                assert_ne!(child, h(2));
+                if child == h(5) && !available { return Err(pending("missing retained deposit")); }
+                debits.push(child);
+                Ok(if child == h(10) { h(9) } else if child == h(9) { h(5) } else { h(2) })
+            })?;
+            Ok::<_, io::Error>(debits)
+        };
+        assert_eq!(run(false, true).unwrap(), [h(10), h(9)]);
+        assert_eq!(run(true, false).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(run(true, true).unwrap(), [h(10), h(9), h(5)]);
     }
 
     #[test]

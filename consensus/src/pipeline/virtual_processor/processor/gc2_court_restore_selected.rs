@@ -91,9 +91,22 @@ fn service_from_boundary(row: SelectedCourtV3, floor: (Hash64, u64, u64), publis
             .all(|at| at.block != floor.0)
 }
 
+// G14 itself may be the pinned state. Its incoming approval is not
+// available, so no financial carrier may share that endpoint.
+fn supplier_boundary(row: SelectedCourtV3, floor: (Hash64, u64, u64), publication: Position) -> Option<CourtPointV3> {
+    let (start, _) = row.g14?;
+    ((start.block, start.daa) == (floor.0, floor.1)
+        && publication.block != start.block
+        && publication.ms >= start.ms
+        && row.certificate.is_none_or(|(at, _)| at.block != start.block || at == start))
+    .then_some(start)
+}
+
 struct FilingClock {
     row: SelectedCourtV3,
-    origin: u64,
+    // Original for full history, pinned lower bound for a released
+    // service-only replay. A lower bound is never a payment receipt.
+    history_start: u64,
     approval: Option<u64>,
     certified: Option<u64>,
     through: u64,
@@ -470,7 +483,7 @@ impl<'a> History<'a> {
         // Only the incoming Original delta proves that this Claim started
         // without a journal. Rewind even if the payout queue is empty.
         self.cash.include_unpublished(state, clock.row, fixed)?;
-        self.payments.include(clock.origin, clock.row.original.block)
+        self.payments.include(clock.history_start, clock.row.original.block)
     }
 
     // Selected G14 fees and funded reporter awards outlive the payload
@@ -484,7 +497,7 @@ impl<'a> History<'a> {
         account: &MaterialAccount,
         mut inspect: impl FnMut(&MaterialCharge, CourtPointV3, &Block, &[u8]) -> io::Result<usize>,
     ) -> io::Result<()> {
-        let FilingClock { row, origin, through, .. } = *clock;
+        let FilingClock { row, history_start: origin, through, .. } = *clock;
         // Each selected block has exactly one material transaction. Its
         // distinct ID and the canonical ordering within a request make
         // these counts exact without a second unbounded coordinate index.
@@ -566,9 +579,19 @@ impl<'a> History<'a> {
         if approval.is_some_and(|at| at < origin) || certified.is_some_and(|at| approval.is_none_or(|g| at < g)) {
             return Err(invalid("Court approval or certificate precedes its selected prerequisite"));
         }
-        for at in [row.adverse.map(|p| p.0), row.missed.map(|p| p.0), row.locked].into_iter().flatten() {
-            if self.position(at, from, through)? < origin {
-                return Err(invalid("Court decision precedes Original on the selected branch"));
+        if let Some((at, _)) = row.adverse
+            && self.position(at, from, through)? < origin
+        {
+            return Err(invalid("Court decision precedes Original on the selected branch"));
+        }
+        self.service_cuts(row, limits, through, origin)?;
+        Ok(FilingClock { row, history_start: origin, approval, certified, through })
+    }
+
+    fn service_cuts(&mut self, row: SelectedCourtV3, limits: Limits, through: u64, earliest: u64) -> io::Result<()> {
+        for at in [row.missed.map(|p| p.0), row.locked].into_iter().flatten() {
+            if self.position(at, row.original.daa, through)? < earliest {
+                return Err(invalid("Court decision precedes retained service history"));
             }
         }
         // A newly accepted Original is itself the first possible cut.
@@ -582,7 +605,22 @@ impl<'a> History<'a> {
         {
             self.first_at(at, limits.lock_ms)?;
         }
-        Ok(FilingClock { row, origin, approval, certified, through })
+        Ok(())
+    }
+
+    fn anchor_service(&mut self, floor: (Hash64, u64, u64), point: CourtPointV3) -> io::Result<bool> {
+        if (point.block, point.daa) != (floor.0, floor.1) {
+            return Err(invalid("Court payment endpoint differs from the pinned floor"));
+        }
+        let policy = self.vp.exec_schedule_policy_at(floor.1).ok_or_else(|| invalid("missing Court boundary schedule"))?;
+        // A raw V1 timestamp would require a parent below the floor.
+        if !matches!(policy.rate_clock, Clock::SelectedPrefixMonotonicV2 { .. }) {
+            return Ok(false);
+        }
+        if self.payments.anchor(point, floor.2)? {
+            self.selected.court_payment_floor_v3(floor, absolute(policy.rate_clock, point.ms)?)?;
+        }
+        Ok(true)
     }
 
     // A retired material cache is neither a payout nor a requirement to
@@ -614,13 +652,8 @@ impl<'a> History<'a> {
         })? {
             self.position(row.original, row.original.daa, through)?
         } else if service_from_boundary(row, floor, matches!(&history, Released::Published(..))) {
-            let policy = self.vp.exec_schedule_policy_at(floor.1).ok_or_else(|| invalid("missing Court boundary schedule"))?;
-            // A raw V1 timestamp would require a parent below the floor.
-            if !matches!(policy.rate_clock, Clock::SelectedPrefixMonotonicV2 { .. }) {
+            if !self.anchor_service(floor, row.original)? {
                 return self.retained_suppliers(state, row, history, through);
-            }
-            if self.payments.anchor(row.original, floor.2)? {
-                self.selected.court_payment_floor_v3(floor, absolute(policy.rate_clock, row.original.ms)?)?;
             }
             floor.2
         } else {
@@ -642,10 +675,9 @@ impl<'a> History<'a> {
         }
     }
 
-    // The signed lease and every approval were checked at the docket
-    // boundary. Reopen each retained contributing transaction and actual
-    // debit even without a complete payment span. Keep this separate
-    // from payment priors, storage performance and liability findings.
+    // The signed lease and approvals were checked at the docket boundary.
+    // A retained G14 approval covers the entire later service ledger,
+    // even when earlier Original and material history are out of range.
     fn retained_suppliers(
         &mut self,
         state: &PalwChainStateV2,
@@ -675,21 +707,36 @@ impl<'a> History<'a> {
             let turn = (score(block)?, block);
             account.check_funded_response_allowance_v3(grant, daa, |paid| paid_before_empty_turn(turn, paid, || score(paid)))?;
         }
-        let Released::Published(book, records, _) = history else { return Ok(()) };
-        let Some(start) = retained_supplier_start(row, floor, |at| {
+        let Released::Published(book, records, contract) = history else { return Ok(()) };
+        let start = retained_supplier_start(row, floor, |at| {
             let header = self.vp.headers_store.get_header(at.block).map_err(reader_store_io_error)?;
             check_history_header_v1(&header, at.block)?;
             check_event(row.original.daa, through, at.daa, None, header.daa_score, header.blue_score)?;
             Ok(header.blue_score)
-        })?
-        else {
+        })?;
+        let (start, approval) = if let Some(start) = start {
+            (start, self.position(start, row.original.daa, through)?)
+        } else if let Some(start) =
+            supplier_boundary(row, floor, book.times.g14.ok_or_else(|| invalid("missing G14 publication"))?.origin)
+        {
+            if !self.anchor_service(floor, start)? {
+                return Ok(());
+            }
+            (start, floor.2)
+        } else {
             return Ok(());
         };
-        let approval = self.position(start, row.original.daa, through)?;
-        let certified = row.certificate.map(|(p, _)| self.position(p, start.daa, through)).transpose()?;
-        self.check_publications(book, approval, certified, &account)?;
-        self.carrier_debits(records, floor.2, start.daa, through)?;
-        Ok(())
+        let certified =
+            row.certificate.map(|(p, _)| if p == start { Ok(approval) } else { self.position(p, start.daa, through) }).transpose()?;
+        // An older Original does not truncate this book. Every First,
+        // provider reservation, refund and failure cut follows the
+        // retained approval. Rewind the actual queue and coinbases.
+        self.service_cuts(row, contract.limits, through, approval)?;
+        if book.entries.values().any(|entry| entry.origin.block == start.block) {
+            self.selected.court_debit_parent_v3(start.block, approval)?;
+        }
+        let clock = FilingClock { row, history_start: floor.2, approval: Some(approval), certified, through };
+        self.filings(state, &clock, &account, book, records, contract)
     }
 
     fn check_publications(&self, book: &Book, g14: u64, certified: Option<u64>, account: &MaterialAccount) -> io::Result<()> {
@@ -727,7 +774,7 @@ impl<'a> History<'a> {
         records: &[Carrier],
         contract: &Contract,
     ) -> io::Result<()> {
-        let FilingClock { row, origin, approval, certified, through } = *clock;
+        let FilingClock { row, history_start, approval, certified, through } = *clock;
         let from = row.original.daa;
         let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
         let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
@@ -742,7 +789,7 @@ impl<'a> History<'a> {
         for entry in book.entries.values() {
             self.payments.include(score(entry.origin.block)?, entry.origin.block)?;
         }
-        let ordinary = self.carrier_debits(records, origin, from, through)?;
+        let ordinary = self.carrier_debits(records, history_start, from, through)?;
         if self.subject.is_some() && self.ordinary.replace(ordinary).is_some() {
             return Err(invalid("duplicate native Court fee inventory"));
         }
@@ -867,6 +914,31 @@ mod tests {
         assert!(untied(Some((at(50, 41), h(4)))).is_err());
         assert!(untied(Some((at(39, 36), h(4)))).is_err());
         assert!(untied(None).is_err());
+    }
+
+    #[test]
+    fn supplier_approval_can_anchor_later_service_payments_but_not_its_own_incoming_debit() {
+        let h = Hash64::from_u64_word;
+        let floor = (h(50), 40, 90);
+        let start = CourtPointV3 { block: h(50), daa: 40, ms: 900 };
+        let publication = Position { block: h(51), ms: 900, group: 1, order: 2 };
+        let row = SelectedCourtV3 {
+            reservation: h(1),
+            claim: h(2),
+            original: CourtPointV3 { block: h(37), daa: 34, ms: 800 },
+            work: h(3),
+            g14: Some((start, h(4))),
+            certificate: Some((start, h(5))),
+            adverse: None,
+            missed: None,
+            locked: None,
+        };
+        assert_eq!(supplier_boundary(row, floor, publication), Some(start));
+        assert_eq!(supplier_boundary(row, floor, Position { block: start.block, ..publication }), None);
+        assert_eq!(supplier_boundary(row, floor, Position { ms: 899, ..publication }), None);
+        assert_eq!(supplier_boundary(row, (h(49), 40, 90), publication), None);
+        assert_eq!(supplier_boundary(row, (h(50), 39, 90), publication), None);
+        assert_eq!(supplier_boundary(SelectedCourtV3 { g14: None, ..row }, floor, publication), None);
     }
 
     #[test]
