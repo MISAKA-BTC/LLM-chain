@@ -132,13 +132,23 @@ def _edge_bounds(view, native):
                   firstCapacityShortage=None,
                   resume='price selected positions, payments, dependencies, custody and acceptance children')
     axes = ('compute','transient')
-    for axis,name,expected in zip(range(2),axes,((66_834,56_019,38_673),(224_496,181_236,111_852)),strict=True):
+    # A Genesis read cannot establish a split or disjoint clock windows.
+    # Report the overlap independently of the unconditional structural floors.
+    overlap = result['roleOverlapIfUnsplit'] = dict(selected=False,axes={})
+    for axis,name,expected in zip(range(2),axes,((66_834,23_520,56_019,38_673,32_285,38_673,32_493),
+                                               (224_496,51_240,181_236,111_852,86_300,111_852,87_132)),strict=True):
         data = view[name]
-        require(unsigned(data['stage'])==stage[axis] and unsigned(data['start'])>0 and
-                tuple(unsigned(data[k]) for k in ('join','lease','planRelease'))==expected,
+        require(unsigned(data['stage'])==stage[axis] and
+                tuple(unsigned(data[k]) for k in ('join','start','lease','planRelease','serviceShort',
+                                                   'roleRelease','roleCertificate'))==expected,
                 'different W12 funded envelope')
         result[name] = dict(data)
-    for op in ('join','start','lease','planRelease','preparation'):
+        room = stage[axis]-data['roleRelease']-data['roleCertificate']
+        if schedule is not None:
+            room = min(room,schedule[axis])
+        overlap['axes'][name] = dict(remaining=room,required=data['serviceShort'],
+                                     deficit=max(0,data['serviceShort']-room))
+    for op in ('join','start','lease','planRelease','serviceShort','preparation'):
         needs = {}
         if op=='preparation':
             if limit<PAIR_STOCK:
@@ -146,7 +156,7 @@ def _edge_bounds(view, native):
         else:
             for i,axis in enumerate(axes):
                 need = result[axis][op]
-                room = schedule[i] if schedule and op in ('lease','planRelease') else stage[i]
+                room = schedule[i] if schedule and op in ('serviceShort','planRelease') else stage[i]
                 if need>room:
                     needs[axis] = dict(required=need,remaining=room,deficit=need-room)
         if needs:
@@ -163,7 +173,11 @@ def require_lease_resources(native, resources):
     # Inputs, outputs and transaction framing always add bytes beyond the
     # payload and header. No inferred fee, storage mass or available UTXO.
     transport = control_history.PROOF_BYTES + control_history.LEASE_PAYLOAD + 1
-    floors = (cap['compute']['lease'],cap['transient']['lease'],
+    # This check is for the first direct lease only. The Start pays the
+    # admission packet. Later signed cycles must still cover every actual
+    # original, including the complete three-signature stability packet.
+    operation = 'serviceShort' if cap.get('perEdge') else 'lease'
+    floors = (cap['compute'][operation],cap['transient'][operation],
               control_history.minimum_signatures('lease',1),transport+1,transport,
               cap['preparation']['minimum']+1)
     for key, n, floor in zip(('computeMass','transientMass','verification','io','transport','retained'),

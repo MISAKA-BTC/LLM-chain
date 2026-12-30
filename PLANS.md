@@ -9749,3 +9749,11 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 |実動|direct_preflight、8台、共通原本、46行とTB1追加6群|候補固定後に型検査、回帰、バイナリ照合。準備3,000秒・運転43,200秒以内。4台同一ClaimのFinal後に次を受理、報酬・交代・全6モデル・360周期を別判定。未起動は実績に含めない|
 
 証跡は作業ツリー外の `evidence/t12-devnet-succession` に置く。各工程の settings.json に固定SHA・ビルド条件・再開先、cargo.log・resources.jsonl・exit に結果を記録する。
+
+### W12 初回Lease・予約の再検査
+
+20e432b8f7 の型検査・対象回帰（Rust 632、Python 568）・隔離用6本のビルドは成功。構造専用Genesisでは供給の根拠がなく未起動。固定分割の解除後にも、後続の署名枠へ初回LeaseのMassが残っていた。再試験では次を照合する。
+
+- 開始親・開始・受理子と登録時の安定条件を edge_contract/anchor/initial で再取得。選択位置のリセット、別枝、別の開始は拒否する。
+- 初回だけ開始の権限で受ける実費と後続署名枠の下限を fast_cycle、carriage_block/budget と direct_carriage で確認。初回行を台帳差分に保管し、署名・IO・搬送・原本保管を引き続き検査する。
+- ROLE公開・証明書の重なりを別途診断する。選択済みの分離根拠、資金と市場保管の受領がない部分を余力に含めない。全工程の前払い予約・通常供給が確認できるまで未起動とする。

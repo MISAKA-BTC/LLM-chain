@@ -286,7 +286,19 @@ pub(super) fn check(
             if proposed.role_assignment != assignment {
                 return Err(invalid());
             }
-            signed_slice(proposed.resources)?;
+            if fast_cycle::separate_initial_packet(params, state, proposed)? {
+                if !matches!(scope.stage, Stage::FirstLease { .. }) { return Err(invalid()); }
+                let mut room = fast_cycle::initial_lease_room(params, state, history, header.blue_score, daa, assignment)?;
+                // The authorizing Start covers only the one-shot Mass.
+                // Verification, I/O, transport and proof storage must
+                // also fit the original signed service ceilings.
+                for (axis, cap) in room.0[2..].iter_mut().zip(&proposed.resources.0[2..]) {
+                    *axis = (*axis).min(*cap);
+                }
+                signed_slice(room)?;
+            } else {
+                signed_slice(proposed.resources)?;
+            }
             Owner::Schedule
         }
         (Stage::Cycle { lease, sequence }, _) => {

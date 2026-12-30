@@ -184,9 +184,10 @@ fn schedule_available(
 pub(crate) fn pair_stock_floor() -> u64 { super::fast_vss::independent_stock_floor() }
 mod edge_schedule;
 use edge_schedule::plan_pressure;
-pub(crate) use edge_schedule::initial_room;
+pub(crate) use edge_schedule::{initial_room, initial_lease_room};
+pub(crate) use edge_schedule::separate_initial_packet;
 
-fn check_lease_carriage(params: &Params, lease: &CycleLeaseV1) -> io::Result<()> {
+fn check_lease_carriage(params: &Params, lease: &CycleLeaseV1, opening: Option<Resources>) -> io::Result<()> {
     use crate::palw_native_carriage_v22::{NativeCarriageMassParamsV22, NativeCarrierEnvelopeV22};
     let payload = CycleLeaseV1::PAYLOAD_BYTES as u64;
     let native = NativeCarriageMassParamsV22::from_consensus_params(params);
@@ -198,7 +199,29 @@ fn check_lease_carriage(params: &Params, lease: &CycleLeaseV1) -> io::Result<()>
         .map_err(io::Error::other)?;
     // Future offer/VSS rows are charged from exact native writer changes.
     // A predicted number of bytes per cycle is not a funding proof.
-    let axes = lease.resources.0;
+    let signed = lease.resources.0;
+    if let Some(room) = opening {
+        // Only a W12 initial lease may separate the one-time eight
+        // signatures from the subsequent signed service. All non-Mass
+        // floors, actual carrier charges and authorization checks remain.
+        let steady = native.non_contextual_envelope(&NativeCarrierEnvelopeV22 {
+            max_payload_bytes: crate::palw_tb1::fast_cycle_release::SHORT_PACKET_BYTES as u64,
+            ..crate::palw_tb1::winner_capacity::funded_control_envelope()
+        }).map_err(io::Error::other)?;
+        // Full proof, payload and at least one byte of transaction framing.
+        // Exact input count, serialization and state writes are metered again.
+        let transport = payload + crate::palw_tb1::carriage_block::BYTES as u64 + 1;
+        let covers = |a: &[u64; 6]| a[2] >= 13 && a[3] > transport && a[4] >= transport;
+        if !lease.initial_resident() || !params.palw_tb1_carriage.is_some_and(|r| r.per_edge())
+            || signed[0] < steady.compute_mass || signed[1] < steady.transient_mass
+            || signed[0] > native.max_block_mass || signed[1] > native.max_block_mass
+            || !covers(&room.0) || !covers(&signed)
+        {
+            return Err(invalid("incomplete first packet or signed service envelope"));
+        }
+    }
+    let mut axes = signed;
+    if let Some(room) = opening { axes[..2].copy_from_slice(&room.0[..2]); }
     if axes[0] < mass.compute_mass
         || axes[1] < mass.transient_mass
         || axes[0] > native.max_block_mass
@@ -508,7 +531,10 @@ fn project_admission(
             return Err(invalid("cycle source cannot reserve the additional owner-authorized amount"));
         }
     }
-    check_lease_carriage(params, &lease)?;
+    let opening = if separate_initial_packet(params, state, &lease)? {
+        Some(initial_lease_room(params, state, native, scores.0, accepted_daa, lease.role_assignment)?)
+    } else { None };
+    check_lease_carriage(params, &lease, opening)?;
     let plans = if lease.resident() {
         SchedulePlan::read_all_resident(native, &policy, point.block)?
     } else {
@@ -637,6 +663,21 @@ pub(super) fn bind(
         || !builder.state.fast_cycle_resources_fit(lease, verified.available, verified.max_live).map_err(|_| INVALID)?
     {
         return Err(INVALID);
+    }
+    if let Some(rules) = builder.extras.tb1_edge_rules.filter(|r| r.per_edge() && lease.initial_resident()) {
+        if !builder.state.tb1_first_lease_spent().map_err(|_| INVALID)? {
+            let genesis = builder.extras.tb1_edge_genesis.ok_or(INVALID)?;
+            let start = builder.state.tb1_common_direct_start().map_err(|_| INVALID)?.ok_or(INVALID)?;
+            if start.assignment != lease.role_assignment || start.genesis != genesis
+                || start.block == verified.expected_parent || stock::total(&builder.state).map_err(|_| INVALID)? != 0
+                || !builder.state.fast_cycle_leases().map_err(|_| INVALID)?.is_empty() {
+                return Err(INVALID);
+            }
+            let number = builder.state.tb1_selected_position(genesis, rules.id()).map_err(|_| INVALID)?
+                .checked_add(1).ok_or(INVALID)?;
+            let ids = [genesis, rules.id(), start.assignment, start.block, id, point.block];
+            builder.write_kernel_row_encoded_v1(TABLE, super::qf1_terminal_court::position::FIRST, Some(&(ids,number)))?;
+        }
     }
     for &(owner, bond) in &row.seats {
         let backing = builder.state.bond(&bond).ok_or(INVALID)?;

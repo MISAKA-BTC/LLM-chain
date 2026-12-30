@@ -84,6 +84,9 @@ def _capacity_reason(capacity):
             for axis, cost in first['axes'].items():
                 missing += f", {axis} requires {cost['required']} with {cost['remaining']} available"
         if capacity.get('perEdge'):
+            for axis, cost in capacity['roleOverlapIfUnsplit']['axes'].items():
+                if cost['deficit']:
+                    missing += f", unsplit ROLE overlap would lack {cost['deficit']} {axis} Mass"
             return missing + ', W12 requires selected reservations and observed ordinary supply'
         for axis in ('transient','compute'):
             bound = capacity[axis]

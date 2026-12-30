@@ -1852,6 +1852,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         return Vec::<u8>::scan_native_wire_v1(frame);
     }
     if key.strip_prefix(INITIAL_SUCCESSOR_KEYS).is_some_and(|id| id.len() == 64) { return <[Hash64; 4]>::scan_native_wire_v1(frame); }
+    if key == position::FIRST { return <[u8; position::FIRST_SIZE]>::scan_native_wire_v1(frame); }
     if key == position::KEY { return <[u8; position::SIZE]>::scan_native_wire_v1(frame); }
     if key == direct::START_KEY { return <[u8; direct::START_BYTES]>::scan_native_wire_v1(frame); }
     if direct::seat_key(key) { return <[u8; direct::SEAT_BYTES]>::scan_native_wire_v1(frame); }

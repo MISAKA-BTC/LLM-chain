@@ -56,6 +56,15 @@ pub fn profile_bounds(params: &Params) -> io::Result<Value> {
             bounds.as_object_mut().ok_or_else(invalid)?.retain(|key, _|
                 matches!(key.as_str(), "stage" | "join" | "lease" | "planRelease"));
             bounds["start"] = json!(succession::carrier::demand(params, true)?.0[axis]);
+            let role = &policy.phases[crate::palw_tb1::rebootstrap::RecoveryPurpose::Role.ordinal() as usize];
+            bounds["roleRelease"] = json!(role[6].0[axis]);
+            bounds["roleCertificate"] = json!(role[7].0[axis]);
+            let short = NativeCarriageMassParamsV22::from_consensus_params(params)
+                .non_contextual_envelope(&NativeCarrierEnvelopeV22 {
+                    max_payload_bytes: crate::palw_tb1::fast_cycle_release::SHORT_PACKET_BYTES as u64,
+                    ..funded_control_envelope()
+                }).map_err(io::Error::other)?;
+            bounds["serviceShort"] = json!(if axis == 0 { short.compute_mass } else { short.transient_mass });
             Ok(bounds)
         };
         return Ok(json!({

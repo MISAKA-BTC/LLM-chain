@@ -339,6 +339,19 @@ fn carriage(
     })
 }
 
+fn check_cursor_child(parent: u64, child: u64) -> io::Result<()> {
+    if parent.checked_add(1) != Some(child) { return Err(invalid()); }
+    Ok(())
+}
+
+#[test]
+fn w12_accepting_origin_cannot_skip_or_reset_a_selected_edge() {
+    check_cursor_child(71,72).unwrap();
+    for (parent,child) in [(71,71),(71,73),(71,0),(u64::MAX,0)] {
+        assert!(check_cursor_child(parent,child).is_err());
+    }
+}
+
 // For direct G1 the seat openings precede the single start carrier. Its
 // selected child authenticates the post-state, even when G2 is already live.
 // Never interpret a registration, activation Blue or old recovery as that edge.
@@ -347,7 +360,11 @@ fn direct_at(
     assignment: Hash64, source: Hash64, child: Hash64,
 ) -> io::Result<(StartReceipt, Carriage, [Hash64; 4])> {
     let import = view.epoch(native, tip)?;
-    let (start, registrations, root) = at(native, tip, source, |state| {
+    let edge = params.palw_tb1_carriage.filter(|r| r.per_edge());
+    let position = |s: &PalwChainStateV2| {
+        edge.map(|r| s.tb1_selected_position(params.genesis.hash, r.id())).transpose()
+    };
+    let (start, registrations, root, source_edge) = at(native, tip, source, |state| {
         check_initial_only(state, assignment)?;
         let start = state.tb1_common_direct_start()?.ok_or_else(invalid)?;
         let epoch = CommonVssEpoch::from_state(state)?.ok_or_else(invalid)?;
@@ -357,10 +374,13 @@ fn direct_at(
         {
             return Err(invalid());
         }
-        Ok((start, epoch.key_blocks, palw_committed_state_root_v2(state, params)))
+        Ok((start, epoch.key_blocks, palw_committed_state_root_v2(state, params), position(state)?))
     })?;
     let child_clock = at(native, tip, child, |state| {
         let point = state.last_point().ok_or_else(invalid)?;
+        if let Some(source) = source_edge {
+            check_cursor_child(source, position(state)?.ok_or_else(invalid)?)?;
+        }
         Ok((point.blue_score, point.daa_score))
     })?;
     let proof = carriage(native, tip, start.parent, source, (start.blue, start.daa),
@@ -371,6 +391,9 @@ fn direct_at(
     at(native, tip, start.parent, |state| {
         check_initial_only(state, assignment)?;
         let point = state.last_point().ok_or_else(invalid)?;
+        if let Some(source) = source_edge {
+            check_cursor_child(position(state)?.ok_or_else(invalid)?, source)?;
+        }
         if point.blue_score >= start.blue || point.daa_score > start.daa
             || palw_committed_state_root_v2(state, params) != proof.parent_root
             || state.tb1_common_initial_recovery()?.is_some() || state.tb1_common_direct_start()?.is_some()
@@ -397,7 +420,17 @@ fn direct_at(
         Ok(())
     })?;
     for block in registrations {
-        if !native.palw_tb1_batch_parent_stable(tip, start.parent, block, RecoveryPurpose::Role)? {
+        // The W12 seat was authorized by the authenticated registration
+        // cut, not the old recovery anchor. Reproduce exactly that check
+        // at the immutable start parent, even after the next handover.
+        let covered = if edge.is_some() {
+            let config = crate::palw_tb1::direct::Config::selected(params)?;
+            if !native.palw_gc2_checked_ancestor_v1(start.parent, tip)? { return Err(invalid()); }
+            config.registration_cut(native, start.parent, block)?.1
+        } else {
+            native.palw_tb1_batch_parent_stable(tip, start.parent, block, RecoveryPurpose::Role)?
+        };
+        if !covered {
             return Err(invalid());
         }
     }

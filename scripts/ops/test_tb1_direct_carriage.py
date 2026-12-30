@@ -55,7 +55,9 @@ class Rules(TestCase):
         self.r['rulesId'] = view['rulesId'] = self.native['tb1CarriageRulesId'] = c.rules_id(self.r,1000)
         for axis in ('compute','transient'):
             view[axis] = {k:view[axis][k] for k in ('stage','join','lease','planRelease')}
-            view[axis]['start'] = view[axis]['join']
+            view[axis]['start'],view[axis]['serviceShort'] = (23520,32285) if axis=='compute' else (51240,86300)
+            view[axis]['roleRelease'] = view[axis]['planRelease']
+            view[axis]['roleCertificate'] = 32493 if axis=='compute' else 87132
         view.pop('listingDeficit')
         return view
 
@@ -70,11 +72,34 @@ class Rules(TestCase):
         with self.assertRaises(ValueError):
             c.profile_bounds(self.native)
 
+    def test_w12_reports_overlap_without_assuming_selected_split(self):
+        view = self.edge_capacity(None)
+        report = c.profile_bounds(self.native)
+        overlap = report['roleOverlapIfUnsplit']
+        self.assertFalse(overlap['selected'])
+        self.assertEqual(overlap['axes']['compute'],dict(required=32285,remaining=28834,deficit=3451))
+        self.assertEqual(overlap['axes']['transient'],dict(required=86300,remaining=61016,deficit=25284))
+        self.assertIn('unsplit ROLE overlap would lack 25284',preflight._capacity_reason(report))
+        view['transient']['roleCertificate'] -= 1
+        with self.assertRaisesRegex(ValueError,'funded envelope'):
+            c.profile_bounds(self.native)
+
     def test_w12_keeps_selected_schedule_and_market_checks(self):
         view = self.edge_capacity(True)
         report = c.profile_bounds(self.native)
-        self.assertEqual(report['firstCapacityShortage']['stage'],'lease')
-        self.assertEqual(report['firstCapacityShortage']['axes']['transient']['deficit'],61236)
+        self.assertIsNone(report['firstCapacityShortage'])
+        view['schedule'][1] = 111851
+        blocked = c.profile_bounds(self.native)['firstCapacityShortage']
+        self.assertEqual(blocked['stage'],'planRelease')
+        self.assertEqual(blocked['axes']['transient']['deficit'],1)
+        view['schedule'][1] = 120000
+        resources = [32285,86300,13,70000,70000,2000000]
+        c.require_lease_resources(self.native, resources)
+        for axis in (0,1,2):
+            short = resources.copy()
+            short[axis] -= 1
+            with self.assertRaises(ValueError):
+                c.require_lease_resources(self.native, short)
         self.assertFalse(report['listing']['custodyConfirmed'])
         self.assertFalse(report['launchAuthorized'])
         self.native['directSupply']['market1'] = view['market1'] = False

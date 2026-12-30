@@ -79,6 +79,13 @@ pub(crate) fn initial_room(
     blue: u64,
     daa: u64,
 ) -> io::Result<Resources> {
+    if state.tb1_common_direct_start()?.is_some() || !state.tb1_open_stage_assignments()?.is_empty() {
+        return Err(invalid("initial position has already been consumed"));
+    }
+    control_room(params, state, native, blue, daa)
+}
+
+fn control_room(params: &Params, state: &PalwChainStateV2, native: &dyn ConsensusApi, blue: u64, daa: u64) -> io::Result<Resources> {
     let unavailable = || invalid("unavailable W12 initial position");
     let point = state.last_point().ok_or_else(unavailable)?;
     let policy = params.palw_winner_schedule_policy().ok_or_else(unavailable)?;
@@ -87,9 +94,7 @@ pub(crate) fn initial_room(
         || daa < point.daa_score
         || daa < policy.activation_daa
         || !params.resident_service_v3_active_at(daa)
-        || state.tb1_common_direct_start()?.is_some()
         || !state.fast_cycle_leases()?.is_empty()
-        || !state.tb1_open_stage_assignments()?.is_empty()
         || stock::total(state)? != 0
     {
         return Err(unavailable());
@@ -112,6 +117,55 @@ pub(crate) fn initial_room(
     params.palw_tb1_stage_capacity_policy().ok_or_else(unavailable)?.partition.subtract(used).ok_or_else(unavailable)
 }
 
+/// The first, as-yet unaccepted lease cannot be its own funding or
+/// capacity source. The selected Start owns this one packet. Concurrent
+/// or later leases retain their signed reservations without discount.
+pub(crate) fn initial_lease_room(
+    params: &Params,
+    state: &PalwChainStateV2,
+    native: &dyn ConsensusApi,
+    blue: u64,
+    daa: u64,
+    assignment: Hash64,
+) -> io::Result<Resources> {
+    use crate::palw_tb1::stage_capacity::{SelectedPositionBounds, SelectedRangeReader};
+    let missing = || invalid("no free W12 initial lease position under selected Start");
+    let point = state.last_point().ok_or_else(missing)?;
+    let start = state.tb1_common_direct_start()?.ok_or_else(missing)?;
+    let rules = params.palw_tb1_carriage.ok_or_else(missing)?;
+    let position = state.tb1_selected_position(params.genesis.hash, rules.id())?.checked_add(1).ok_or_else(missing)?;
+    if start.assignment != assignment
+        || start.genesis != params.genesis.hash
+        || state.tb1_open_stage_assignments()?.as_slice() != [assignment]
+        || state.tb1_stage_reservation(assignment)?.ok_or_else(missing)?.id() != start.reservations
+        || start.block == point.block
+        || !native.palw_gc2_checked_ancestor_v1(start.block, point.block)?
+        || daa >= start.service_until_exclusive
+        || position < 3
+    {
+        return Err(missing());
+    }
+    let all = control_room(params, state, native, blue, daa)?;
+    let held = Resources(SelectedRangeReader::new(state)?.upper_at(SelectedPositionBounds {
+        blue_min: blue,
+        blue_max: blue,
+        daa_min: daa,
+        daa_max: daa,
+    })?);
+    if held.0[0] != 0 || held.0[1] != 0 {
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "existing TB1 marker precedes lease"));
+    }
+    all.subtract(held).ok_or_else(missing)
+}
+
+pub(crate) fn separate_initial_packet(params: &Params, state: &PalwChainStateV2, lease: &CycleLeaseV1) -> io::Result<bool> {
+    Ok(params.palw_tb1_carriage.is_some_and(|r| r.per_edge())
+        && lease.initial_resident()
+        && !state.tb1_first_lease_spent()?
+        && state.fast_cycle_leases()?.is_empty()
+        && stock::total(state)? == 0)
+}
+
 #[test]
 fn selected_blue_releases_turns_but_never_stock() {
     let mut a = [Resources([0; 6]); 9];
@@ -124,4 +178,52 @@ fn selected_blue_releases_turns_but_never_stock() {
     assert_eq!(pressure([first, first].into_iter(), 9, 9).unwrap().0, [80, 90, 4, 2, 2, 34]);
     assert_eq!(pressure([first, next].into_iter(), 12, u64::MAX).unwrap().0, [0, 0, 0, 0, 0, 34]);
     assert!(pressure([([u64::MAX; 7], &a)].into_iter(), 1, 1).is_err());
+}
+
+#[test]
+fn w12_first_packet_does_not_reserve_admission_mass_on_later_edges() {
+    let mut params = crate::config::params::DEVNET_PARAMS;
+    let (_, _, verified, _) = super::tests::fixture();
+    let mut lease = verified.receipt.lease;
+    lease.version = CycleLeaseV1::RESIDENT;
+    lease.role_epoch = 1;
+    lease.resources = Resources([32_285, 86_300, 13, 70_000, 70_000, 2_000_000]);
+    let packet = Resources([56_019, 181_236, 13, 70_000, 70_000, 100_000]);
+    assert!(check_lease_carriage(&params, &lease, Some(packet)).is_err());
+    params.palw_tb1_carriage = Some(crate::palw_tb1::carriage::Rules {
+        version: 2,
+        origin_ms: 10_000,
+        interval_ms: 1_000,
+        slot_limit: 48_000,
+        order: [2, 0, 1, 3],
+        max_faults: 1,
+        quorum: 3,
+        max_skew_ms: 10,
+        signature_ms: 35,
+        propagation_ms: 50,
+        verification_ms: 20,
+    });
+    assert!(check_lease_carriage(&params, &lease, None).is_err());
+    check_lease_carriage(&params, &lease, Some(packet)).unwrap();
+    for i in [0, 1, 2] {
+        let mut short = packet;
+        short.0[i] -= 1;
+        assert!(check_lease_carriage(&params, &lease, Some(short)).is_err());
+    }
+    for i in [0, 1, 2] {
+        let mut short = lease;
+        short.resources.0[i] -= 1;
+        assert!(check_lease_carriage(&params, &short, Some(packet)).is_err());
+    }
+    let transport = CycleLeaseV1::PAYLOAD_BYTES as u64 + crate::palw_tb1::carriage_block::BYTES as u64 + 1;
+    for (axis, size) in [(3, transport), (4, transport - 1)] {
+        let mut short = lease;
+        short.resources.0[axis] = size;
+        assert!(check_lease_carriage(&params, &short, Some(packet)).is_err());
+        let mut room = packet;
+        room.0[axis] = size;
+        assert!(check_lease_carriage(&params, &lease, Some(room)).is_err());
+    }
+    lease.role_epoch = 2;
+    assert!(check_lease_carriage(&params, &lease, Some(packet)).is_err());
 }
