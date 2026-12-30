@@ -103,6 +103,12 @@ impl Book {
     pub(super) fn check_prefix_of_update(&self, before: &Self) -> io::Result<()> {
         before.check_snapshot()?;
         self.check_snapshot()?;
+        self.check_retained_prefix(before)
+    }
+
+    /// Compare two already selected books without replaying every historical
+    /// upload. The caller still checks the new parts and their debits.
+    pub(crate) fn check_retained_prefix(&self, before: &Self) -> io::Result<()> {
         if self.scope != before.scope
             || self.times.claim != before.times.claim
             || self.times.original != before.times.original

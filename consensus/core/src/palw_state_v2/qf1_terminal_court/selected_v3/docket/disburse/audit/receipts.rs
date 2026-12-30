@@ -66,8 +66,6 @@ impl Receipts {
             || release.accepted.block == entry.origin.block
             || release.accepted.ms > entry.origin.ms
             || release.source == s.source
-            || after.releases.get(&old.case) != Some(release)
-            || parent.entries.get(&old.case) != after.entries.get(&old.case)
             || self.deposits.get(&release.source) != Some(&parent.service_ids(old.case)?)
             || balances.get(&release.source).is_none_or(|b| b.refund.is_none() || b.storage != release.fees.storage)
         {
@@ -77,15 +75,24 @@ impl Receipts {
     }
 
     pub(super) fn rewind(&mut self, block: Hash64, before: Option<&Book>, after: &Book, balances: &Accounts) -> io::Result<()> {
-        if before.is_some_and(|b| b.scope != after.scope || b.times.claim != after.times.claim)
-            || after.entries.len() != balances.len()
-        {
+        if let Some(parent) = before {
+            // A continuation can change the held balance without opening
+            // or closing a deposit. Retain the signed split, the ordinary
+            // input and every earlier part, including retired generations.
+            after.check_retained_prefix(parent)?;
+        }
+        if after.entries.len() != balances.len() {
             return Err(invalid());
         }
         for (&case, e) in &after.entries {
-            let first = before.is_none_or(|b| !b.entries.contains_key(&case));
+            let previous = before.and_then(|b| b.entries.get(&case));
+            let first = previous.is_none();
+            let added = e.parts.get(previous.map_or(0, |p| p.parts.len())..).ok_or_else(invalid)?;
             let release = after.releases.get(&case).filter(|_| before.is_none_or(|b| !b.releases.contains_key(&case)));
-            if !first && release.is_none() {
+            if e.supply_fault.is_some() || added.iter().any(|p| p.accepted.block != block) {
+                return Err(invalid());
+            }
+            if !first && added.is_empty() && release.is_none() {
                 continue;
             }
             if first {
@@ -96,7 +103,7 @@ impl Receipts {
             let records = after.service_records(case)?;
             let actual = records.ids();
             let balance = balances.get(&source).ok_or_else(invalid)?;
-            if pending.deposit != actual.deposit
+            if *pending != actual
                 || first && e.origin.block != block
                 || release.is_some_and(|r| r.accepted.block != block)
                 || *balance != ServiceBalance::derive(after, case)?
@@ -113,11 +120,7 @@ impl Receipts {
                     .checked_add(split.unused_judgment)
                     .and_then(|n| n.checked_add(split.unused_storage))
                     .ok_or_else(invalid)?;
-                if pending.terminal.is_none()
-                    || actual.terminal != pending.terminal
-                    || balance.refund != Some((e.start.refund, refund))
-                    || balance.retained()? != split.storage
-                {
+                if balance.refund != Some((e.start.refund, refund)) || balance.retained()? != split.storage {
                     return Err(invalid());
                 }
                 for (&provider, &amount) in &balance.storage {
@@ -301,6 +304,25 @@ mod tests {
         assert!(selected.check_price(&grant, &start).is_err());
     }
 
+    fn continuation(first: &Carrier, part: &Part) -> Carrier {
+        let h = Hash64::from_u64_word;
+        let mut next = first.clone();
+        next.at = part.accepted;
+        next.actor = part.payer;
+        next.receiver = part.fee_recipient;
+        next.ordinary = h(118);
+        next.tx = h(119);
+        next.locked = None;
+        next.record = Record::Next {
+            case: part.case,
+            generation: part.generation,
+            index: part.index,
+            origin: part.origin,
+            data: part.data.clone(),
+        };
+        next
+    }
+
     #[test]
     fn missing_next_holds_the_delivery_and_lock_refund_until_the_exact_carrier_reopens() {
         let h = Hash64::from_u64_word;
@@ -308,15 +330,7 @@ mod tests {
         let id = part.case;
         let source = book.entries[&id].start.source;
         let before = money::derive(&book).unwrap();
-        let mut next = records[2].clone();
-        next.at = part.accepted;
-        next.actor = part.payer;
-        next.receiver = part.fee_recipient;
-        next.ordinary = h(118);
-        next.tx = h(119);
-        next.locked = None;
-        next.record =
-            Record::Next { case: id, generation: part.generation, index: part.index, origin: part.origin, data: part.data.clone() };
+        let next = continuation(&records[2], &part);
         let last = Observed { block: part.accepted.block, daa: 3, ms: part.accepted.ms };
         let lock = Observed { block: h(120), daa: 4, ms: book.times.limits.lock_ms };
         book.append(part).unwrap();
@@ -586,6 +600,72 @@ mod tests {
         let opening = Point { block: start, daa_score: 2, blue_score: 2, subsidy: 0 };
         audit.rewind(&opening, &[credit(to, 5), update(None, initial)], None).unwrap();
         assert_eq!(audit.finish_claim(claim).unwrap(), (1, 5, 15));
+    }
+
+    #[test]
+    fn continuation_reopens_the_same_provider_terms_before_rewinding_the_delivery_credit() {
+        let h = Hash64::from_u64_word;
+        let (first, part, records) = reserved_filing();
+        let case = part.case;
+        let claim = first.times.claim;
+        let source = first.entries[&case].start.source;
+        let opening = journal(&first, &money::derive(&first).unwrap(), &records);
+        let mut ready = opening.clone();
+        ready.accepted.push(continuation(&records[2], &part));
+        ready.book.append(part.clone()).unwrap();
+        ready.finish(Observed { block: part.accepted.block, daa: 3, ms: part.accepted.ms }).unwrap();
+        let mut closed = ready.clone();
+        let lock = Observed { block: h(120), daa: 4, ms: first.times.limits.lock_ms };
+        closed.finish(lock).unwrap();
+        let (payer, refund) = closed.balances[&source].refund.unwrap();
+        assert_eq!(refund, 10);
+        assert_eq!(closed.balances[&source].retained().unwrap(), 5);
+        let frame = |j: &Journal| borsh::to_vec(&borsh::to_vec(j).unwrap()).unwrap();
+        let edge = |old: Option<&Journal>, new: &Journal| Entry::KernelRouteRow {
+            table: TABLE,
+            key: key(DOCKET, claim),
+            old: old.map(frame),
+            new: Some(frame(new)),
+        };
+        let point = |block, n| Point { block, daa_score: n, blue_score: n, subsidy: 0 };
+        let credit = |payload, old, amount| {
+            let row = |amount| crate::palw_state_v2::PalwPayoutV2 { payload, amount };
+            Entry::Payout { key: palw_panel_payout_key_v1(&payload), old: (old > 0).then(|| row(old)), new: Some(row(amount)) }
+        };
+        let setup = || {
+            let mut audit = CourtPaymentAuditV3::default();
+            audit.register(claim, &closed.balances, |_| Ok(10)).unwrap();
+            audit.legs.get_or_insert_with(legs::Audit::default).include(&closed.book, false, &mut audit.receipts).unwrap();
+            audit.receipts.bind_storage(&closed.book, &closed.accepted, &closed.balances, &audit.sources).unwrap();
+            let release = edge(Some(&ready), &closed);
+            audit.rewind(&point(lock.block, 4), &[credit(payer, 0, refund), release], None).unwrap();
+            audit
+        };
+        let next = |audit: &mut CourtPaymentAuditV3, parent: &Journal, child: &Journal| {
+            audit.rewind(&point(part.accepted.block, 3), &[credit(part.fee_recipient, 5, 10), edge(Some(parent), child)], None)
+        };
+        let mut changed = opening.clone();
+        let terms = &mut changed.book.entries.get_mut(&case).unwrap().start.quote.providers;
+        terms[0].bytes -= 1;
+        terms[1].bytes += 1;
+        assert_eq!(money::derive(&changed.book).unwrap(), opening.balances);
+        assert!(next(&mut setup(), &changed, &ready).is_err());
+        // Even mutually consistent endpoints cannot reopen a different
+        // funding pair from the First already bound by the terminal book.
+        let mut other_parent = opening.clone();
+        let mut other_child = ready.clone();
+        for j in [&mut other_parent, &mut other_child] {
+            j.book.entries.get_mut(&case).unwrap().ordinary_source = h(123);
+        }
+        other_child.book.check_retained_prefix(&other_parent.book).unwrap();
+        assert!(next(&mut setup(), &other_parent, &other_child).is_err());
+        let mut detached = ready.clone();
+        detached.book.entries.get_mut(&case).unwrap().parts[1].accepted.block = h(121);
+        assert!(next(&mut setup(), &opening, &detached).is_err());
+        let mut audit = setup();
+        next(&mut audit, &opening, &ready).unwrap();
+        audit.rewind(&point(part.origin.block, 2), &[credit(part.fee_recipient, 0, 5), edge(None, &opening)], None).unwrap();
+        assert_eq!(audit.finish_claim(claim).unwrap(), (1, 0, 20));
     }
 
     #[test]
