@@ -2936,3 +2936,15 @@ e623360c2e以降のRust差分は19ファイル +1410/−32、回帰8件追加。
 2c374558a8以降のRustは23ファイル +1616/−84。新しい通貨台帳・DB・署名形式は追加なし。LLMarket Rust 1090、Python 116、TOML 8、lock 1、JSON 3、messages.proto、復旧枝Rust 26、Studio 867deae Rust 30、TS/TSX 30を静的確認。既存AGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は共通予約不足で未送信。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付・常駐役務での承認供給、R06系5件は外部原資とlot、提供者別全期間の保管原本・失権・全額精算、R05系2件は独立原本配布・審査済み読取と再計算・独立承認と原因別解除が残る。①が型検査・ビルド・[対象回帰、全46行とTB1追加6群](t13-recovery-closure-drill.md#funds245)、R19・R63・R66を判定。公開発効・署名実行・資金操作・配備・pushなし。
+
+<a id="handoff246"></a>
+## 第246回　C口の複数単位精算、別Claimの原資保護と旧版通知の再取得
+
+- adbb8436c6。承認済み支払IDから選択済み登録を直接指定し、再開時に必要な履歴の予約を2回分から1回分に削減。IDが未知の場合の2回分は維持。保存した同意、登録入力、署名済み原本と登録総額上限を照合。対象は `case_resume_links_the_exact_consent_registration_and_two_payment_inputs`、`pinned_case_resume_uses_one_projection_where_a_cold_search_needs_two`、`exact_case_resume_checks_the_recorded_gross_including_the_metadata_debit`。
+- 32a78d337c。隔離有償CLIの source-payment --series が承認済みの複数単位を通常の未払探索から選ぶ。共有予約簿と既存の署名journalを再使用し、同じ選択親の全既払原本を再確認して次の入力を決定。選択済み支払の再読で重複していた会計取得をSDKの再確認に集約。外部釣銭とCの継続額を区別。対象は `case_series_caps_cover_every_unit_and_the_gross_registration_fee_once`、`case_series_recomputes_every_continuation_without_counting_external_change`、`case_series_rejects_overlapping_requests_and_any_shared_external_coin`、`case_series_prefix_requires_distinct_first_units_on_one_virtual_generation_and_import`、`case_series_reopens_the_frozen_window_and_refuses_an_outbox_rollback` と既存の `case_delivery_needs_both_submit_and_payer_but_reconciliation_needs_neither`。
+- b928a52d58。通常選択と再生の全Claim更新後、別Claimの応答枠に残る入力での支払を全復元と同様に排除。対象は `a_material_debit_cannot_leave_an_older_foreign_response_pair_funded_on_the_same_edge`。
+- 6da7bbb87e。中断した通知を観測時のDAAに対応する旧上限で読み、元の契約と照合する。受信設定を一意に決められず元の観測枝も未保存の場合は、元の永続記録と独立承認の双方が同じ原本に一致するまで保留。対象は `interrupted_notice_selects_historical_limits_only_for_a_local_or_doubly_pinned_branch`。
+
+bdd4eb61ac以降はRust 11ファイル +1240/−101。ローカル承認の入力を追加。台帳、合意wire、署名形式とDBは維持。LLMarket Rust 1091、Python 116、TOML 8、lock 1、JSON 3、messages.proto、復旧枝Rust 26、Studio 867deae Rust 30、TS/TSX 30を静的確認。既存AGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は予算予約不足で未送信。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付と常駐役務への承認供給が残る。現行r1には新版の目録・終了専用枠がなく、未割当のwire・domainを新設しない。R06系5件は外部原資とlot、保管者別全期間の原本・失権・全額精算、R05系2件は独立配布原本・審査済みの読取器と再計算器・独立承認と原因別解除が残る。EVM非搭載時のPQ登録・Falcon起動条件は維持。①が型検査・ビルド・[対象回帰、全46行とTB1追加6群](t13-recovery-closure-drill.md#funds246)、R19・R63・R66を判定。署名・資金操作・公開発効・配備・pushは未実施。
