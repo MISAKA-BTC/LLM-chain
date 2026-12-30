@@ -2,7 +2,7 @@
 //! Read this delta in its forward orientation after redo and before undo.
 //! Neither a failed publication nor expiry of the Court calendar releases
 //! a supplier's pair: only release of its own native lot pointer can do so.
-use super::super::super::super::SUPPLIER_INPUT_OWNER;
+use super::super::super::super::{OPENING_COUNT, SUPPLIER_INPUT_OWNER};
 use super::*;
 use crate::palw_state_v2::bmr1::Duty as Role;
 
@@ -125,7 +125,19 @@ pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_edge(
         let Entry::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         let (old, new) = (old.as_deref(), new.as_deref());
         turn.observe(route, &delta.point, k, old, new)?;
-        if k.len() == 129 && k[0] == b'M' {
+        if k.len() == 72 && k.starts_with(OPENING_COUNT) {
+            // Indexed initial deposits have no supplier duty. Releasing
+            // bulk evidence must never erase their cumulative locator,
+            // even after the last calendar leaves the active set.
+            let claim = Hash64::from_bytes(k[8..].try_into().map_err(|_| invalid())?);
+            if tracked(route, claim) {
+                let before = old.map(borsh::from_slice::<u64>).transpose()?.unwrap_or(0);
+                let after = borsh::from_slice::<u64>(new.ok_or_else(invalid)?)?;
+                if after == 0 || after < before || route.aux.get(&(TABLE, k.clone())).map(Vec::as_slice) != new {
+                    return Err(invalid());
+                }
+            }
+        } else if k.len() == 129 && k[0] == b'M' {
             // A later direct deposit, an empty turn and a calendar sweep
             // do not rewrite the pending case. Only the original request
             // or its actual reply can have written this coordinate.
@@ -232,6 +244,33 @@ mod tests {
 
     fn keys(pair: &[Vec<u8>; 2]) -> BTreeSet<&[u8]> {
         pair.iter().map(Vec::as_slice).collect()
+    }
+
+    #[test]
+    fn archived_direct_fee_locator_survives_release_and_replacement() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        let h = Hash64::from_u64_word;
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let claim = h(3);
+        let count = public_key(OPENING_COUNT, claim);
+        let edge = |old: u64, new: Option<u64>| PalwStateDeltaV2 {
+            point: Point { block: h(5), daa_score: 9, blue_score: 11, subsidy: 0 },
+            entries: vec![Entry::KernelRouteRow {
+                table: TABLE,
+                key: count.clone(),
+                old: Some(borsh::to_vec(&old).unwrap()),
+                new: new.map(|n| borsh::to_vec(&n).unwrap()),
+            }],
+        };
+        route.aux.insert((TABLE, key(RESPONSE, h(4))), vec![]);
+        check_edge(&route, &edge(2, None)).unwrap();
+        route.aux.insert((TABLE, key(RESPONSE, claim)), vec![]);
+        assert!(check_edge(&route, &edge(2, None)).is_err());
+        route.aux.insert((TABLE, count.clone()), borsh::to_vec(&2u64).unwrap());
+        check_edge(&route, &edge(1, Some(2))).unwrap();
+        check_edge(&route, &edge(2, Some(2))).unwrap();
+        assert!(check_edge(&route, &edge(3, Some(2))).is_err());
+        assert!(check_edge(&route, &edge(1, Some(3))).is_err());
     }
 
     #[test]

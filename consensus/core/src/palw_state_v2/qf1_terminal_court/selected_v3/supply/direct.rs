@@ -3,7 +3,7 @@
 //! the earlier request instead and cannot be located from that case.
 use super::*;
 use crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
-use crate::palw_state_v2::qf1_terminal_court::{CLOCKS, key as native_key, local_evidence_contract};
+use crate::palw_state_v2::qf1_terminal_court::{CLOCKS, OPENING_COUNT, key as native_key, local_evidence_contract};
 use crate::palw_tb1::panel_material::PublicOpening;
 use crate::palw_tb1::winner_clock::Deadlines;
 
@@ -13,9 +13,16 @@ pub(super) fn visit(
     mut inspect: impl FnMut(&PanelMaterialCase, PublicOpening, MaterialPayment, Option<MaterialPayment>) -> io::Result<()>,
 ) -> io::Result<()> {
     let prefix = native_key(b'M', claim.as_byte_slice());
-    let mut remaining = local_evidence_contract(route, claim)
+    let bound = local_evidence_contract(route, claim)
         .filter(|(p, _)| p.valid())
         .map_or(0, |(p, _)| u64::from(p.concurrent_cases) * u64::from(p.openings_per_case));
+    // This is the cumulative coordinate index used by the native writer
+    // and by shared_openings::validate_snapshot, not the released byte count.
+    let mut remaining = match get::<u64>(route, public_key(OPENING_COUNT, claim))? {
+        Some(count) if count > 0 && count <= bound => count,
+        Some(_) => return Err(invalid()),
+        None => 0,
+    };
     for ((_, k), raw) in route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)) {
         if k.len() != 129 || raw.len() == 80 {
             continue;
@@ -52,6 +59,9 @@ pub(super) fn visit(
             }
         }
         inspect(&case, position, main, extra)?;
+    }
+    if remaining != 0 {
+        return Err(invalid());
     }
     Ok(())
 }

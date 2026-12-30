@@ -1,6 +1,6 @@
 //! G14 native fee debits and still-assigned inputs. A released but unused assignment is
 //! not a debit, and an unrelated quote is not an entitlement to a coin.
-use super::super::super::supplier_input_key;
+use super::super::super::{OPENING_COUNT, supplier_input_key};
 use super::*;
 use court::accepted::{Carrier, source};
 
@@ -21,25 +21,45 @@ fn held_elsewhere(route: &Route, claim: Hash64, point: TransactionOutpoint) -> i
     Ok(owner.is_some_and(|id| id != claim && route.aux.contains_key(&(TABLE, key(RESPONSE, id)))))
 }
 
+// A direct deposit identifies its accepting block, but has no
+// supplier observation. Never use the case deadline as a spend clock.
+#[derive(Clone, Copy)]
+enum PaidAt {
+    Turn(Observed),
+    Direct(Hash64),
+}
+
 impl Spent {
+    pub(super) fn append_snapshot(&mut self, route: &Route, claim: Hash64, account: &court::MaterialAccount) -> io::Result<()> {
+        let start = self.inputs.len();
+        direct::visit(route, claim, |_, _, main, extra| self.deposit(route, claim, (debit(main)?, extra.map(debit).transpose()?)))?;
+        self.append_from(account, start)
+    }
+
     pub(in super::super) fn append(&mut self, account: &court::MaterialAccount) -> io::Result<()> {
+        self.append_from(account, self.inputs.len())
+    }
+
+    fn append_from(&mut self, account: &court::MaterialAccount, start: usize) -> io::Result<()> {
         if self.sealed {
             return Err(invalid());
         }
-        let held = account.responses.filter(|r| r.held);
         self.inputs.try_reserve(account.charges.len().checked_add(2).ok_or_else(invalid)?).map_err(|_| io::ErrorKind::OutOfMemory)?;
         self.ids.try_reserve(account.charges.len()).map_err(|_| io::ErrorKind::OutOfMemory)?;
-        if let Some(owner) = held {
-            for point in owner.current {
-                self.inputs.push(source(point)?);
-            }
-        }
         for (&tx, payment) in &account.charges {
             self.ids.push(tx);
-            // A voluntary single-leg spend can leave both native assignment
-            // keys intact. Count that coin once within its own claim only.
-            if held.is_none_or(|owner| !owner.current.contains(&payment.input)) {
-                self.inputs.push(source(payment.input)?);
+            self.inputs.push(source(payment.input)?);
+        }
+        if let Some(owner) = account.responses.filter(|r| r.held) {
+            // A voluntary spend may leave both assignment keys intact.
+            // Fold only a hold over its own claim's actual debit. Two
+            // payments or a different claim must still collide at seal.
+            let end = self.inputs.len();
+            for point in owner.current {
+                let id = source(point)?;
+                if !self.inputs[start..end].contains(&id) {
+                    self.inputs.push(id);
+                }
             }
         }
         Ok(())
@@ -114,7 +134,11 @@ impl Spent {
             // when its request (possibly at the same clocks) is not.
             // This includes charges of claims outside the active calendar.
             check_debits(route, |claim, at, tx, point| {
-                if at != now {
+                let current = match at {
+                    PaidAt::Turn(observed) => observed == now,
+                    PaidAt::Direct(block) => block == now.block,
+                };
+                if !current {
                     return Ok(self.overlaps(tx, source(point)?, None));
                 }
                 // append() includes older held pairs on restore. edge()
@@ -203,12 +227,22 @@ pub(in super::super) fn check_fee_sources(route: &Route, conflicts: impl Fn(Hash
 // Even at equal DAA the tip's own inputs still belong to the pre-spend
 // view. The same request may be named by several coordinates, so this
 // predicate only checks custody and never accumulates paid amounts.
-fn check_retired(route: &Route, tip: (Hash64, u64), check: impl Fn(TransactionOutpoint) -> io::Result<()>) -> io::Result<()> {
+pub(super) fn check_retired(
+    route: &Route,
+    tip: (Hash64, u64),
+    check: impl Fn(TransactionOutpoint) -> io::Result<()>,
+) -> io::Result<()> {
     check_debits(route, |_, at, _, point| {
-        if at.daa > tip.1 || at.block == tip.0 && at.daa != tip.1 {
-            return Err(invalid());
-        }
-        if at.block != tip.0 {
+        let block = match at {
+            PaidAt::Turn(observed) => {
+                if observed.daa > tip.1 || observed.block == tip.0 && observed.daa != tip.1 {
+                    return Err(invalid());
+                }
+                observed.block
+            }
+            PaidAt::Direct(block) => block,
+        };
+        if block != tip.0 {
             check(point)?;
         }
         Ok(false)
@@ -216,7 +250,7 @@ fn check_retired(route: &Route, tip: (Hash64, u64), check: impl Fn(TransactionOu
 }
 
 impl State {
-    /// Check only the actual request, reply and reference inputs.
+    /// Check actual request, reply and initial direct inputs, including reference fees.
     /// A reserved response pair or unspent change is not a payment.
     pub fn check_gc2_retired_material_inputs_v3(&self, check: impl Fn(TransactionOutpoint) -> io::Result<()>) -> io::Result<()> {
         let Some(route) = &self.kernel_route else { return Ok(()) };
@@ -225,10 +259,30 @@ impl State {
     }
 }
 
-fn check_debits(
-    route: &Route,
-    conflicts: impl Fn(Hash64, Observed, Hash64, TransactionOutpoint) -> io::Result<bool>,
-) -> io::Result<()> {
+fn check_debits(route: &Route, conflicts: impl Fn(Hash64, PaidAt, Hash64, TransactionOutpoint) -> io::Result<bool>) -> io::Result<()> {
+    // Initial direct deposits do not create a supplier duty. Read the
+    // selected claim's bounded native case range, even after evidence
+    // release. Replacements still name the old request and are checked
+    // separately against the original selected delta.
+    // Skip claims with no coordinates and leave other profiles alone.
+    if rows(route, CLAIM).next().is_some() {
+        let first = (TABLE, OPENING_COUNT.to_vec());
+        for ((_, k), _) in route.aux.range(first..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(OPENING_COUNT)) {
+            let Ok(id) = k[OPENING_COUNT.len()..].try_into() else { continue };
+            let claim = Hash64::from_bytes(id);
+            if !route.aux.contains_key(&(TABLE, key(CLAIM, claim))) {
+                continue;
+            }
+            direct::visit(route, claim, |case, _, main, extra| {
+                for leg in std::iter::once(main).chain(extra) {
+                    if conflicts(claim, PaidAt::Direct(case.request), leg.transaction, leg.input)? {
+                        return Err(invalid());
+                    }
+                }
+                Ok(())
+            })?;
+        }
+    }
     let prefix = [court::TAG.as_slice(), &[KIND]].concat();
     for ((_, k), raw) in route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)) {
         if !is_row(k) {
@@ -241,7 +295,7 @@ fn check_debits(
         let duty: Duty = borsh::from_slice(raw)?;
         for (at, (main, reference)) in std::iter::once((duty.request, duty.paid)).chain(duty.reply) {
             for (tx, point, _, _) in std::iter::once(main).chain(reference) {
-                if conflicts(claim, at, tx, point)? {
+                if conflicts(claim, PaidAt::Turn(at), tx, point)? {
                     return Err(invalid());
                 }
             }

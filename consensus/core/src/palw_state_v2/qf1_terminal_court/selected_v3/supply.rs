@@ -238,7 +238,7 @@ pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limit
         account.record(actor, duty)?;
     }
     account.finish(route, row, None)?;
-    spent.append(&account.receipts)?;
+    spent.append_snapshot(route, row.claim, &account.receipts)?;
     liability::current(route, row, limits, None, &mut account.receipts)?;
     Ok((account.receipts.duties.len(), account.receipts.responses.ok_or_else(invalid)?.held))
 }
@@ -247,7 +247,7 @@ pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limit
 // outstanding reservation without changing the supplier journal at all.
 // Deletions alone may be the legitimate bulk release after retention.
 pub(super) fn check_material_changes(route: &Route, entries: &[Entry], now: Observed, spent: &mut Spent) -> io::Result<()> {
-    use super::super::{OPENING_BYTES, OPENING_PART, shared_openings, shared_parameters};
+    use super::super::{OPENING_BYTES, OPENING_COUNT, OPENING_PART, shared_openings, shared_parameters};
     let tags = [OPENING_BYTES, OPENING_PART, shared_openings::RECORD, shared_openings::NODE, shared_parameters::LINK];
     let mut checked = BTreeSet::new();
     let mut deposited = false;
@@ -298,6 +298,9 @@ pub(super) fn check_material_changes(route: &Route, entries: &[Entry], now: Obse
         // One direct payload per block, even if a paid request covered
         // several coordinates. Reopen the physical bytes as evidence only.
         if deposited {
+            return Err(invalid());
+        }
+        if duty.is_none() && !route.aux.contains_key(&(TABLE, public_key(OPENING_COUNT, claim))) {
             return Err(invalid());
         }
         let fees = payments::deposit(route, entries, i, claim, actor, duty, now)?;
@@ -554,19 +557,81 @@ mod tests {
 
     #[test]
     fn a_late_direct_deposit_reopens_the_original_slot_and_spend_without_supplier_credit() {
-        check_direct_deposit(true);
+        check_direct_deposit(true, |_, _, _, _| unreachable!());
     }
 
     #[test]
     fn unassigned_direct_opening_binds_both_debits_before_the_closed_case_without_supplier_credit() {
-        check_direct_deposit(false);
+        check_direct_deposit(false, |_, _, _, _| {});
     }
 
-    fn check_direct_deposit(late: bool) {
+    #[test]
+    fn released_direct_fees_stay_spent_for_first_exec_and_response_grants_until_detach() {
+        use court::accepted::source;
+        check_direct_deposit(false, |route, claim, actor, tip| {
+            let next = Observed { block: h(81), ..tip };
+            let free = charge(90).1;
+            spent::check_retired(route, (tip.block, tip.daa), |_| unreachable!()).unwrap();
+            check_proposed(route, free, None).unwrap();
+            for (tx, point, _, _) in [charge(76), charge(77)] {
+                let id = source(point).unwrap();
+                let sibling = TransactionOutpoint::new(point.transaction_id, 1);
+                check_proposed(route, free, Some(sibling)).unwrap();
+                assert!(check_proposed(route, point, None).is_err());
+                assert!(check_proposed(route, free, Some(point)).is_err());
+                assert!(check_fee_sources(route, |source| source == id).is_err());
+                assert!(check_carried(route, &BTreeSet::from([tx]), &BTreeSet::new()).is_err());
+                assert!(check_carried(route, &BTreeSet::new(), &BTreeSet::from([id])).is_err());
+                let retired = spent::check_retired(route, (next.block, next.daa), |input| {
+                    if input == point { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(()) }
+                });
+                assert_eq!(retired.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                let pair = [point, free];
+                let other = court::MaterialAccount {
+                    responses: Some(court::ResponseFunding {
+                        original: pair,
+                        current: pair,
+                        payer: h(22),
+                        maximum: 80,
+                        remaining: 80,
+                        supplier_paid: 0,
+                        third_party_paid: 0,
+                        held: true,
+                    }),
+                    ..Default::default()
+                };
+                let mut edge = Spent::default();
+                edge.edge(&other, next, next).unwrap();
+                assert!(edge.check_edge(route, next).is_err());
+                let mut snapshot = Spent::default();
+                snapshot.append_snapshot(route, claim, &Default::default()).unwrap();
+                snapshot.append(&other).unwrap();
+                assert!(snapshot.seal().is_err());
+                // An older, still-indexed leg of this very claim is one
+                // reservation over the paid coin, not a second charge.
+                let mut own = Spent::default();
+                own.append_snapshot(route, claim, &other).unwrap();
+                own.seal().unwrap();
+                // A fee receipt alone does not select the direct case.
+                let case = (TABLE, material_key(claim, actor));
+                let raw = route.aux.remove(&case).unwrap();
+                assert!(check_proposed(route, free, None).is_err());
+                let count = (TABLE, public_key(super::super::super::OPENING_COUNT, claim));
+                let value = route.aux.remove(&count).unwrap();
+                check_proposed(route, point, None).unwrap();
+                edge.check_edge(route, next).unwrap();
+                route.aux.insert(count, value);
+                route.aux.insert(case, raw);
+                assert!(edge.check_edge(route, next).is_err());
+            }
+        });
+    }
+
+    fn check_direct_deposit(late: bool, released_case: impl FnOnce(&mut Route, Hash64, Hash64, Observed)) {
         use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
         use crate::palw_qf1::{TreeKind, hex64_terminal::hash};
         use crate::palw_state_v2::qf1_terminal_court::{
-            CLOCKS, LOCAL_EVIDENCE_CONTRACT, OPENING_BYTES, WINNER_TRACE_DESCRIPTOR, shared_openings,
+            CLOCKS, LOCAL_EVIDENCE_CONTRACT, OPENING_BYTES, OPENING_COUNT, WINNER_TRACE_DESCRIPTOR, shared_openings,
         };
         use crate::palw_tb1::{panel_material::PublicOpening, winner_capacity::LocalEvidencePolicy, winner_clock::Deadlines};
 
@@ -613,6 +678,7 @@ mod tests {
             (key(CLAIM, claim), Vec::new()),
             (public_key(CLOCKS, claim), borsh::to_vec(&clock).unwrap()),
             (public_key(OPENING_BYTES, claim), borsh::to_vec(&3u64).unwrap()),
+            (public_key(OPENING_COUNT, claim), borsh::to_vec(&1u64).unwrap()),
             (public_key(LOCAL_EVIDENCE_CONTRACT, claim), borsh::to_vec(&(policy, h(11))).unwrap()),
             (public_key(WINNER_TRACE_DESCRIPTOR, claim), borsh::to_vec(&descriptor).unwrap()),
             (index(claim, actor), borsh::to_vec(&d).unwrap()),
@@ -658,6 +724,7 @@ mod tests {
             })
             .unwrap();
             assert_eq!(visited, 1);
+            released_case(&mut route, claim, actor, now);
             let prior = (TABLE, [REQUEST_AT.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat());
             route.aux.insert(prior.clone(), borsh::to_vec(&(now.block, now.daa)).unwrap());
             direct::visit(&route, claim, |_, _, _, _| panic!("ordinary request is not an initial direct deposit")).unwrap();
@@ -700,6 +767,8 @@ mod tests {
             assert!(!route.aux.contains_key(&(TABLE, index(claim, actor))));
             return;
         }
+        let prior = (TABLE, [REQUEST_AT.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat());
+        route.aux.insert(prior, borsh::to_vec(&(d.request.block, d.request.daa)).unwrap());
         check(&route, &rows, now).unwrap();
         // The case still names the earlier request and its distinct
         // payment. Reopen the replacement only on the actual deposit edge.
