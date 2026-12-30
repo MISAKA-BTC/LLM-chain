@@ -12,6 +12,7 @@ struct Prior {
     custody: Custody,
     funds: FundingRow,
     receipt: posted::Original,
+    prior: Box<(Authorization, Custody)>,
 }
 // Do not price an old carrier at the current mempool minimum. Reconstruct
 // its exact fee partition and compare it to the retained charge material.
@@ -101,7 +102,7 @@ fn predecessor(
     funds: &FundingRow,
     next: &FundingRelayTermsV2,
     amount: u64,
-) -> io::Result<()> {
+) -> io::Result<Box<(Authorization, Custody)>> {
     let rows = PositiveRowsV2::new(&before.state);
     let read = |key| rows.read(key).map_err(|_| held())?.map(|row| row.body).ok_or_else(held);
     let funding = funds.current_outpoint.ok_or_else(held)?;
@@ -117,7 +118,8 @@ fn predecessor(
         return Err(held());
     }
     check_predecessor_package_v2(next, &auth, &custody, &funds.payer_key, created, amount).map_err(|_| held())?;
-    poster::selected_pair(params, &auth, &custody, &funds.payer_key, before.parent_daa)
+    poster::selected_pair(params, &auth, &custody, &funds.payer_key, before.parent_daa)?;
+    Ok(Box::new((auth, custody)))
 }
 
 // The registration must be in an earlier accepting block. Its pending
@@ -171,10 +173,10 @@ fn pending(
     }
     check_registered_at(at.accepted_daa, settlement.accepted_daa, t.register_before_daa, t.funding_admission_before_daa)?;
     check_case_relay_continuation_account_v2(&t, &a.assignment, &current, at).map_err(|_| held())?;
-    predecessor(params, before, &current, &t, locked.amount)?;
+    let prior = predecessor(params, before, &current, &t, locked.amount)?;
     poster::selected_pair(params, &auth, &custody, payer, before.parent_daa)?;
     let receipt = posted::original(&before.state, report, delivery, &a.assignment)?;
-    Ok(Box::new(Prior { auth, custody, funds: current, receipt }))
+    Ok(Box::new(Prior { auth, custody, funds: current, receipt, prior }))
 }
 
 pub(in crate::positive_source::candidate::relay) async fn reopen(
@@ -183,7 +185,7 @@ pub(in crate::positive_source::candidate::relay) async fn reopen(
     report: &Observation,
     (delivery, payment_carrier): (&Delivery, Hash64),
     settlement: &Position,
-    (spend, locked): (&Transaction, &UtxoEntry),
+    (spend, entries): (&Transaction, &[UtxoEntry]),
     saved: &Transaction,
     terms_id: Hash64,
 ) -> io::Result<(FundingRelayTermsV2, Fees, bool)> {
@@ -194,6 +196,8 @@ pub(in crate::positive_source::candidate::relay) async fn reopen(
         if header.daa_score != settlement.accepted_daa || header.blue_score != settlement.accepted_blue_score {
             return Err(held());
         }
+        let [locked, _] = entries else { return Err(held()) };
+        sponsor::raw_owners(params, Some(&before), settlement.accepted_daa, entries)?;
         pending(params, &before, report, settlement, (spend, locked), terms_id, delivery)?
     };
     Box::pin(posted::confirm(client, params, report, payment_carrier, &pair)).await?;
@@ -207,11 +211,14 @@ pub(in crate::positive_source::candidate::relay) async fn reopen(
         tx_ordinal: at.accepted_tx_ordinal,
     };
     let pin = (report.query.selected_parent, s.import_epoch, s.generation);
+    Box::pin(sponsor::registered_carrier(client, params, pin, &pair.prior.0, &pair.prior.1, None)).await?;
+    let before = Box::pin(sponsor::parent(client, params, &position)).await?;
     let (_, _, fees) = accepted_with_inputs(client, params, pin, &position, Some(1), |carrier, tx, entries| {
         let body = custody.registration_body(auth);
         if carrier.as_bytes() != at.carrier_block.0 || !funding_relay_carrier_matches_v2(&body, &tx.payload) {
             return Err(held());
         }
+        sponsor::raw_owners(params, before.as_deref(), at.accepted_daa, &entries)?;
         let fees = observed(params, s, auth, debit.previous_outpoint, external.previous_outpoint, tx, &entries)?;
         execution::check_saved_carrier(saved, tx, fees, MAX_SOMPI)?;
         Ok(fees)

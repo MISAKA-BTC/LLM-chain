@@ -159,7 +159,11 @@ pub(super) async fn reopen_matching(
     check: impl FnOnce(&Transaction) -> bool,
 ) -> io::Result<()> {
     let (pin, position) = position(publication, at)?;
+    let before = if expected.is_some() { Box::pin(sponsor::parent(client, params, &position)).await? } else { None };
     accepted_with_inputs(client, params, pin, &position, expected.map(|coins| coins.len()), |source, tx, entries| {
+        if expected.is_some() {
+            sponsor::raw_owners(params, before.as_deref(), at.accepted_daa, &entries)?;
+        }
         (source.as_bytes() == at.carrier_block.0
             && expected.is_none_or(|coins| same_inputs(coins, &entries, at.accepted_daa))
             && check(tx))
@@ -282,10 +286,8 @@ pub(super) async fn rebuild(
         })
     })
     .await?;
-    reopen(client, params, publication, old.origin, |tx| {
-        funding_relay_carrier_matches_v2(&prior.registration_body(&old), &tx.payload)
-    })
-    .await?;
+    let (pin, _) = position(publication, old.origin)?;
+    Box::pin(sponsor::registered_carrier(client, params, pin, &old, &prior, None)).await?;
     let reserve = a.bundle.terms.reserve_until_daa;
     let (successor, metadata, registration, margin) = match (
         read(NativeRowKey::FundingRelayAuthorization { funding: next, purpose })?,
@@ -331,11 +333,14 @@ pub(super) async fn rebuild(
             }
             let matches_body = |tx: &Transaction| funding_relay_carrier_matches_v2(&custody.registration_body(&auth), &tx.payload);
             match source {
-                RegistrationSource::Lookup(saved) => {
-                    reopen_matching(client, params, publication, auth.origin, saved.map(|s| std::slice::from_ref(s.entry)), |tx| {
-                        matches_body(tx) && saved.is_none_or(|s| s.check(params, &auth, &custody, tx, q.debit, fees.point).is_ok())
+                RegistrationSource::Lookup(Some(saved)) => {
+                    reopen_matching(client, params, publication, auth.origin, Some(std::slice::from_ref(saved.entry)), |tx| {
+                        matches_body(tx) && saved.check(params, &auth, &custody, tx, q.debit, fees.point).is_ok()
                     })
                     .await?;
+                }
+                RegistrationSource::Lookup(None) => {
+                    Box::pin(sponsor::registered_carrier(client, params, pin, &auth, &custody, None)).await?;
                 }
                 RegistrationSource::Historical { origin, registration, .. } => {
                     if origin != auth.origin || !matches_body(registration) {

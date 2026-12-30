@@ -1,15 +1,15 @@
 //! Reconcile a historical op12 with all its accepted first responses.
-//! The original validator owns script authority and lock eligibility.
+//! Replay every input script. Native validation owns the reservation overlay.
 //! Here, price only literal openings and keep ordinary change outside C.
 use super::*;
 mod duties;
 use kaspa_consensus_core::{
     constants::MAX_SOMPI,
-    dns_finality::coinbase_spend_settled,
     palw_positive_assignment_resources_v2::{AssignmentCaseFeeScheduleV2, AssignmentSourcePolicyV2},
     palw_positive_court_v2::coordinator::native_body::{
         MAX_BODY_BYTES_V2, MAX_EXACT_RELATIONS_V2, MAX_OPAQUE_BYTES_V2, MAX_SIGNATURES_V2, NativeBodyLimitsV2, scan_native_body_v2,
     },
+    palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
 };
 use misaka_palw_positive_contract::rows::AcceptedMaterial;
 
@@ -43,13 +43,6 @@ fn check_spend(
         || tx.outputs.iter().any(|o| o.value == 0)
         || tx.outputs[..payees].iter().any(|o| p2pkh_mldsa87_payload(&o.script_public_key) != Some(recipient))
     {
-        return Err(held());
-    }
-    let mut points = Vec::new();
-    points.try_reserve_exact(tx.inputs.len()).map_err(|_| capacity())?;
-    points.extend(tx.inputs.iter().map(|i| i.previous_outpoint));
-    points.sort_unstable_by_key(|p| (p.transaction_id.as_bytes(), p.index));
-    if points.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(held());
     }
     let external = ordinary.iter().try_fold(0u64, |n, coin| n.checked_add(coin.amount)).ok_or_else(held)?;
@@ -126,6 +119,7 @@ impl History {
         room: &mut Room,
         tx: &Transaction,
         entries: Vec<UtxoEntry>,
+        before: Option<&PalwStateCarriageVerifiedV1>,
         (created, paid): (AcceptedOrigin, AcceptedOrigin),
         receipts: &[AcceptedMaterial],
     ) -> io::Result<()> {
@@ -138,15 +132,24 @@ impl History {
             .and_then(|n| n.checked_add(std::mem::size_of_val(receipts) as u64))
             .ok_or_else(capacity)?;
         let work = self.policy.work.source_preparation_read_work_v2(bytes).map_err(|_| capacity())?;
-        room.reserve(0, heap, bytes, work, 0)?;
-        if entries.iter().any(|e| {
-            e.block_daa_score > paid.accepted_daa
-                || e.is_coinbase
-                    && !coinbase_spend_settled(e.block_daa_score, paid.accepted_daa, params.coinbase_spend_maturity(), None)
-        }) {
-            return Err(held());
-        }
+        let signatures =
+            tx.inputs.iter().try_fold(0u64, |n, input| n.checked_add(u64::from(input.sig_op_count.max(1)))).ok_or_else(capacity)?;
+        let checks = self
+            .policy
+            .work
+            .charge(AssignmentWorkQuantitiesV2 {
+                codec_steps: 0,
+                hash_bytes: 0,
+                signatures,
+                elements: 0,
+                terms: 0,
+                io_bytes: 0,
+                controls: 0,
+            })
+            .map_err(|_| capacity())?;
+        room.reserve(0, heap, bytes, work.checked_add(checks).ok_or_else(capacity)?, 0)?;
         let (next, _) = check_spend(tx, &entries, self.cursor, created, self.recipient, receipts.len())?;
+        sponsor::verify(params, before, paid.accepted_daa, tx, entries, sponsor::Inputs::All)?;
         self.cursor = next;
         Ok(())
     }
@@ -284,8 +287,9 @@ mod tests {
         tx.outputs[3].value = 18;
         assert!(check_spend(&tx, &spent, previous, created, h(4), 2).is_err());
         tx.outputs[3].value = 11;
+        sponsor::windows(&tx, &spent, 9, 0).unwrap();
         tx.inputs[2] = input(2);
-        assert!(check_spend(&tx, &spent, previous, created, h(4), 2).is_err());
+        assert!(sponsor::windows(&tx, &spent, 9, 0).is_err());
     }
 
     #[test]

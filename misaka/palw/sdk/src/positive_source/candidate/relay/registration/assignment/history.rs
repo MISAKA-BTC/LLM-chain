@@ -202,6 +202,7 @@ async fn selected(
     {
         return Err(invalid());
     }
+    sponsor::raw_owners(params, Some(&before), payment.accepted_daa, &entries)?;
     let continuation = TransactionOutpoint::new(expected, 1);
     let key = NativeRowKey::FundingRelayAuthorization { funding: point(&signed, 1), purpose: RelayFundingPurposeV2::PosterA };
     let Some(NativeRowBody::FundingRelayAuthorization(auth)) =
@@ -238,6 +239,11 @@ async fn selected(
     let spend = restored_spend(&before, draft, payer, fees, saved)?;
     let predecessor_root = before.committed_root;
     drop(before);
+    {
+        let (_, slot) = poster::position(publication, registration)?;
+        let parent = Box::pin(sponsor::parent(client, params, &slot)).await?;
+        sponsor::raw_owners(params, parent.as_deref(), registration.accepted_daa, std::slice::from_ref(&coin))?;
+    }
 
     // A later settlement can rotate the current cursor again. Reconcile
     // the original two tranches at the first committed post-state only.

@@ -2,7 +2,6 @@
 //! entitlement from a disappeared coin, a nominal quote, or a later tip.
 mod lines;
 mod relay_history;
-mod sponsor;
 use super::*;
 use kaspa_consensus_core::{
     palw_positive_assignment_funds_v2::assignment_tx_precedes_v2,
@@ -262,7 +261,8 @@ pub(super) async fn check(
             }
             template.verify_spend_signature(tx, first, &c.relay_signature).map_err(|_| missing())?;
             let fee = payments(tx, &entries, owner, worker, &lines.services, returned)?;
-            let (count, registered) = sponsor::verify(params, &before, at.accepted_daa, tx, entries)?;
+            let (count, registered) =
+                sponsor::verify(params, Some(&before), at.accepted_daa, tx, entries, sponsor::Inputs::BoundRelay)?;
             Ok((fee, count, registered))
         }))
         .await?;

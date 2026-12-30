@@ -409,6 +409,7 @@ impl PaymentCandidate {
         for (i, origin) in std::iter::once(f.funding_origin).chain(input.spends.iter().copied()).enumerate() {
             let location = checked_position(prior, origin, s.close.now_daa)?;
             let scope = (i != 0).then_some(InputScope::HistoricalCase(limits.max_body_bytes));
+            let before = if i == 0 { None } else { Box::pin(sponsor::parent(client, params, &location)).await? };
             let (_, _, (tx, receipts)) = accepted_with_scope(client, params, pin, &location, scope, |carrier, tx, entries| {
                 if carrier.as_bytes() != origin.carrier_block.0 {
                     return Err(held());
@@ -432,10 +433,11 @@ impl PaymentCandidate {
                         return Err(held());
                     }
                 }
-                history.spend(params, &mut room, tx, entries, (prior, origin), &receipts)?;
+                history.spend(params, &mut room, tx, entries, before.as_deref(), (prior, origin), &receipts)?;
                 Ok((tx.clone(), receipts))
             })
             .await?;
+            drop(before);
             if i == 0 {
                 deposit = Some(tx);
                 if count != 0 {

@@ -323,11 +323,11 @@ pub async fn check_selected_scoped_case_payment_with_fees(
     drop(cited);
     let delivery = selected_delivery(client, params, report).await?;
     let pin = (report.query.selected_parent, s.import_epoch, s.generation);
-    let (payment_carrier, _, (fee, debit_entry)) =
+    let (payment_carrier, _, (fee, spent_entries)) =
         accepted_with_inputs(client, params, pin, &settlement, Some(2), |_, tx, entries| {
             exact(saved, tx)?;
             let fee = scoped_fee(params, settlement.accepted_daa, tx, &entries)?;
-            Ok((fee, entries.into_iter().next().ok_or_else(held)?))
+            Ok((fee, entries))
         })
         .await?;
     let (terms, registration_fees, registration_by_payer) = Box::pin(registration::case::reopen(
@@ -336,7 +336,7 @@ pub async fn check_selected_scoped_case_payment_with_fees(
         report,
         (&delivery, payment_carrier),
         &settlement,
-        (saved, &debit_entry),
+        (saved, &spent_entries),
         registration,
         terms_id,
     ))

@@ -7,6 +7,7 @@ pub use poster::{
     plan_assignment_refund,
 };
 mod registration;
+mod sponsor;
 pub use execution::{
     CasePaymentFees, check_selected_case_payment, check_selected_scoped_case_payment, check_selected_scoped_case_payment_with_fee,
     check_selected_scoped_case_payment_with_fees,
@@ -390,6 +391,8 @@ impl PaymentCandidate {
             return Err(held());
         }
         check_signatures(&custody.registration_body(previous), &f.payer_key)?;
+        let pin = (report.query.selected_parent, s.import_epoch, s.generation);
+        Box::pin(sponsor::registered_carrier(client, params, pin, previous, custody, Some(archive.bound_fees))).await?;
         let limits = AssignmentBodyLimitsV2::from_policy(&open.material.assignment_policy).map_err(|_| held())?;
         let current = archive.current(s, limits, policy.max_account_continuations)?;
         let spend = self.unsigned(current, external_fee.0, external_fee.1, external_fee.2)?;
@@ -546,19 +549,23 @@ impl PaymentCandidate {
             tx_ordinal: origin.accepted_tx_ordinal,
         };
         let pin = (report.query.selected_parent, s.import_epoch, s.generation);
-        accepted_with_inputs(client, params, pin, &location, saved.map(|_| 1), |carrier, tx, entries| {
-            if carrier.as_bytes() != origin.carrier_block.0 || !funding_relay_carrier_matches_v2(&body, &tx.payload) {
-                return Err(held());
-            }
-            if let Some((expected, cap)) = saved {
+        if let Some((expected, cap)) = saved {
+            let before = Box::pin(sponsor::parent(client, params, &location)).await?;
+            accepted_with_inputs(client, params, pin, &location, Some(1), |carrier, tx, entries| {
+                if carrier.as_bytes() != origin.carrier_block.0 || !funding_relay_carrier_matches_v2(&body, &tx.payload) {
+                    return Err(held());
+                }
+                sponsor::raw_owners(params, before.as_deref(), at, &entries)?;
                 execution::check_saved_carrier(expected, tx, fees, cap)?;
                 if registration::case::observed(params, s, auth, self.debit, external_fee.0, tx, &entries)? != fees {
                     return Err(held());
                 }
-            }
-            Ok(())
-        })
-        .await?;
+                Ok(())
+            })
+            .await?;
+        } else {
+            Box::pin(sponsor::registered_carrier(client, params, pin, auth, custody, Some(fees))).await?;
+        }
         // Rebuild against the current Open and prior debit chain. The
         // registration clock can differ from the quote's initial estimate.
         let window = CaseRelayWindow {

@@ -144,6 +144,7 @@ pub(super) async fn check(
         }
         let (pin, slot) = position(publication, at).map_err(|_| missing())?;
         let scope = Some(InputScope::HistoricalCase(u64::from(frame.header.payload_bytes)));
+        let before = Box::pin(sponsor::parent(client, params, &slot)).await?;
         let (_, _, next) = Box::pin(accepted_with_scope(client, params, pin, &slot, scope, |source, tx, entries| {
             let raw = tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(missing)?;
             if source.as_bytes() != at.carrier_block.0 || !close::inner_extent(&frame, raw) {
@@ -156,7 +157,9 @@ pub(super) async fn check(
                 group.iter().copied().map(Some),
             )
             .map_err(|_| missing())?;
-            cursor.advance(group, tx, &entries, owner)
+            let next = cursor.advance(group, tx, &entries, owner)?;
+            sponsor::verify(params, before.as_deref(), at.accepted_daa, tx, entries, sponsor::Inputs::All)?;
+            Ok(next)
         }))
         .await
         .map_err(|_| missing())?;

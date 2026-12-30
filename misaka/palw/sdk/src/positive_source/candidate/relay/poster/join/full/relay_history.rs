@@ -66,10 +66,8 @@ pub(super) async fn read(
     }
     selected_pair(params, &auth, &c, &old.payer_key, before.parent_daa)?;
     check_bound_join_relay_v2(a, old, &auth, &c, end).map_err(|_| missing())?;
-    Box::pin(reopen(client, params, publication, auth.origin, |tx| {
-        funding_relay_carrier_matches_v2(&c.registration_body(&auth), &tx.payload)
-    }))
-    .await?;
+    let (pin, _) = position(publication, auth.origin)?;
+    Box::pin(sponsor::registered_carrier(client, params, pin, &auth, &c, None)).await?;
     Ok((auth, c))
 }
 
