@@ -73,6 +73,34 @@ fn measure_assignment_journal_v2(
     Ok(extent)
 }
 
+/// Walk the complete r1 pre-return prefix. This is a structural read of
+/// a restored state: bound it by the available keys and wire widths. The
+/// writer additionally needs the signed policy, control bodies and roles.
+pub(crate) fn unused_close_frame_v2(
+    head: &AssignmentJournalHeadRow,
+    origin: AcceptedOrigin,
+    keys: usize,
+    mut read: impl FnMut(u64) -> Result<AssignmentJournalFrameRow, PositiveRowErrorV2>,
+) -> Result<AssignmentJournalFrameRow, PositiveRowErrorV2> {
+    use misaka_palw_positive_contract::assignment::journal::AssignmentJournalEventKindV2 as Kind;
+    let wrong = PositiveRowErrorV2::InconsistentLinks;
+    let end = head.next_ordinal.checked_sub(1).filter(|&n| n > 0).ok_or(wrong)?;
+    let limit = u64::try_from(keys).map_err(|_| wrong)?.min(u64::from(u32::MAX));
+    let max_record = u64::from(u32::MAX) + ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
+    let mut close = None;
+    measure_assignment_journal_v2(head, origin, limit, max_record, u64::MAX, |ordinal| {
+        let frame = read(ordinal)?;
+        match frame.header.kind {
+            Kind::Open if ordinal == 0 => {}
+            Kind::JoinProver if ordinal < end => {}
+            Kind::Cancel | Kind::Expire if ordinal == end => close = Some(frame),
+            _ => return Err(wrong),
+        }
+        Ok(frame)
+    })?;
+    close.ok_or(wrong)
+}
+
 /// Check a projected list against the accepted journal. A joined account
 /// supplies its funding origin, never a local index or a replacement clock.
 /// An unavailable item is distinct from the end of the list.
@@ -324,6 +352,35 @@ mod assignment_journal_extent_tests {
         assert!(check(&[1, 2], [true, true, false]).is_err());
         assert_eq!(check(&[1, 0], [true, false, false]).unwrap(), events[1]);
         assert_eq!(check(&[0], [false, false, false]).unwrap(), events[0]);
+    }
+
+    #[test]
+    fn unused_quote_cannot_skip_an_earlier_join_or_payment_before_the_close() {
+        use AssignmentJournalEventKindV2 as E;
+        let open = frame(0, Digest([0; 64]), E::Open, 10);
+        for kind in [E::Cancel, E::Expire] {
+            for earlier in [E::JoinProver, E::Settlement, E::BindResult, E::Cancel] {
+                let first = frame(1, open.header.id(), earlier, 10);
+                let last = frame(2, first.header.id(), E::JoinProver, 10);
+                let close = frame(3, last.header.id(), kind, 10);
+                let frames = [open, first, last, close];
+                let mut head = None;
+                for f in frames {
+                    head = Some(f.append_to(head.as_ref(), 100).unwrap());
+                }
+                let check = |missing, keys| {
+                    unused_close_frame_v2(&head.unwrap(), open.header.origin, keys, |i| {
+                        if Some(i) == missing {
+                            return Err(PositiveRowErrorV2::MissingRequiredRow);
+                        }
+                        Ok(frames[i as usize])
+                    })
+                };
+                assert_eq!(check(None, 4).ok(), (earlier == E::JoinProver).then_some(close));
+                assert!(check(Some(1), 4).is_err());
+                assert!(check(None, 3).is_err());
+            }
+        }
     }
 
     #[test]

@@ -193,36 +193,28 @@ pub fn unused_assignment_refund_quote_v2(
     id: AssignmentId,
     now: u64,
 ) -> Result<UnusedAssignmentRefundQuoteV2, PalwStateV2Error> {
-    use crate::palw_positive_assignment_funds_v2::{assignment_tx_precedes_v2, native_assignment_outpoint_v2};
+    use crate::{
+        palw_positive_assignment_funds_v2::native_assignment_outpoint_v2,
+        palw_positive_rows_v2::{PositiveRowErrorV2, assignment::unused_close_frame_v2},
+    };
     let rows = PositiveRowsV2::new(state);
     let rooted = rows.assignment(id).map_err(refusal)?;
     let (a, f, head) = (&rooted.assignment, &rooted.funding, rooted.journal);
-    let read = |ordinal| {
+    let keys = state.kernel_route_state_v1().ok_or_else(missing_assignment_history)?.aux.len();
+    let frame = unused_close_frame_v2(&head, a.origin, keys, |ordinal| {
         let key = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal };
-        let Some(NativeRowBody::AssignmentJournalFrame(frame)) = rows.read(key).map_err(refusal)?.map(|v| v.body) else {
-            return Err(missing_assignment_history());
-        };
-        frame.validate_shape().map_err(refusal)?;
-        Ok(frame)
-    };
-    let prior = head.next_ordinal.checked_sub(2).ok_or_else(missing_assignment_history)?;
-    let previous = read(prior)?;
-    let frame = read(head.next_ordinal - 1)?;
+        let value = rows.read(key)?.ok_or(PositiveRowErrorV2::MissingRequiredRow)?;
+        match value.body {
+            NativeRowBody::AssignmentJournalFrame(frame) => Ok(frame),
+            _ => Err(PositiveRowErrorV2::WrongRowKind),
+        }
+    })
+    .map_err(refusal)?;
     let receipt = frame.payload;
     let before_daa = head.retention_until_daa;
-    let prior_ok = if prior == 0 {
-        previous.header.kind == AssignmentJournalEventKindV2::Open && previous.header.origin == a.origin
-    } else {
-        previous.header.kind == AssignmentJournalEventKindV2::JoinProver
-    };
-    if !prior_ok
-        || rooted.use_row.is_some()
+    if rooted.use_row.is_some()
         || head.assignment != id
-        || head.last_frame != frame.header.id()
-        || frame.header.previous != previous.header.id()
         || a.last_event != head.origin
-        || head.origin != receipt.origin
-        || !assignment_tx_precedes_v2(previous.header.origin, receipt.origin)
         || close_status(frame.header.kind, receipt.origin.accepted_daa, a.bundle.terms.result_before_daa)? != a.status
     {
         return Err(refusal("missing selected unused return boundary"));
