@@ -34,36 +34,12 @@ fn metadata(
         .map_err(|_| corrupt("invalid native metadata receipt boundary"))
 }
 
-fn admission_parent(child: &AssignmentJournalHeaderV2, prior: &AssignmentJournalHeaderV2) -> StoreResult<()> {
-    if !matches!(prior.kind, AssignmentJournalEventKindV2::Open | AssignmentJournalEventKindV2::JoinProver)
-        || !child.is_receipt_of(prior.origin)
-    {
-        return Err(corrupt("metadata admission differs from original Open or Join"));
-    }
-    Ok(())
-}
-
-// Admission has a new executed prefix but exactly the same transaction
-// inputs. Check both retained envelopes before publishing or visiting DATA.
 fn admission_inputs(
     header: &AssignmentJournalHeaderV2,
     boundary: &AssignmentControlBoundaryV2,
     previous: &AssignmentJournalRecordViewV2<'_>,
 ) -> StoreResult<()> {
-    admission_parent(header, &previous.header())?;
-    let (prior, _) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(previous, previous.payload().len() as u64)
-        .map_err(|_| corrupt("missing literal admission boundary"))?;
-    if prior.assignment != boundary.assignment
-        || prior.selected_parent != boundary.selected_parent
-        || prior.input_count != boundary.input_count
-        || prior.populated_inputs != boundary.populated_inputs
-        || prior.fee != boundary.fee
-        || prior.before_delta_end >= boundary.before_delta_end
-        || prior.pre_event_root == boundary.pre_event_root
-    {
-        return Err(corrupt("admission receipt changed inputs or reused the opening prefix"));
-    }
-    Ok(())
+    boundary.check_admission_inputs_v2(header, previous).map_err(|_| corrupt("inconsistent metadata admission parent or inputs"))
 }
 
 fn key(id: Digest) -> [u8; 66] {
@@ -299,8 +275,10 @@ impl DbPalwStateV2Store {
             {
                 return Err(corrupt("duplicate immutable frame"));
             }
-            let mut metadata_prior = None;
-            let mut metadata_head = None;
+            if let Some((boundary, r)) = receipt {
+                boundary.check_metadata_writes_v2(&frame, &r, &delta.entries)
+                    .map_err(|_| corrupt("metadata differs from executed Assignment/frame/head"))?;
+            }
             // Keep borrowed images in the existing bounded walk. A receipt
             // may not replace both sides of a CAS after an in-batch Open or
             // Join, even if its own worker and head are self-consistent.
@@ -352,9 +330,6 @@ impl DbPalwStateV2Store {
                         return Err(corrupt("head differs from frame"));
                     }
                     if let Some(prior) = prior {
-                        if receipt.is_some() {
-                            metadata_head = Some(prior.origin);
-                        }
                         if let Some((boundary, _)) = admission {
                             // Opening the account and recording its admission
                             // are one transaction. Orphan DB bytes cannot
@@ -401,47 +376,18 @@ impl DbPalwStateV2Store {
                     }
                     let NativeRowBody::Assignment(a) = decode(key, bytes)? else { return Err(corrupt("assignment kind")) };
                     if a.last_event == header.origin {
-                        if let Some((boundary, r)) = receipt {
-                            let start = usize::try_from(boundary.before_delta_end).map_err(|_| corrupt("metadata prefix overflow"))?;
-                            if index < start || matched_frame || matched_head {
-                                return Err(corrupt("metadata mutation outside its executed interval"));
-                            }
-                            if admission.is_some() {
-                                if prior_assignment.is_none() {
-                                    return Err(corrupt("missing in-batch admission Assignment"));
-                                }
-                                let Some(PalwDeltaEntryV2::KernelRouteRow { table, key, new: Some(raw), .. }) =
-                                    start.checked_sub(1).and_then(|n| delta.entries.get(n))
-                                else {
-                                    return Err(corrupt("missing head before admission receipt"));
-                                };
-                                if *table != KERNEL_AUX_TABLE
-                                    || !matches!(decode(key, raw)?, NativeRowBody::AssignmentJournalHead(h)
-                                        if h.assignment == header.assignment && h.last_frame == header.previous)
-                                {
-                                    return Err(corrupt("admission receipt prefix does not end at its parent head"));
-                                }
-                            }
-                            let previous = old.as_deref().ok_or_else(|| corrupt("metadata lacks prior Assignment"))?;
-                            let NativeRowBody::Assignment(mut before) = decode(key, previous)? else {
-                                return Err(corrupt("metadata predecessor kind"));
-                            };
-                            metadata_prior = Some(before.last_event);
-                            before.last_event = header.origin;
-                            if matched_assignment
-                                || before != a
-                                || r.provider != misaka_palw_positive_contract::identity::principal(&a.worker_key)
+                        if let Some((boundary, _)) = receipt {
+                            if usize::try_from(boundary.before_delta_end).ok() != Some(index)
+                                || matched_assignment || matched_frame || matched_head
+                                || (admission.is_some() && prior_assignment.is_none())
                             {
-                                return Err(corrupt("metadata changed original Assignment or worker"));
+                                return Err(corrupt("missing or discontinuous metadata predecessor"));
                             }
                         }
                         matched_assignment = true;
                     }
                     prior_assignment = Some(bytes.as_slice());
                 }
-            }
-            if receipt.is_some() && (metadata_prior.is_none() || metadata_prior != metadata_head) {
-                return Err(corrupt("metadata predecessor differs from journal head"));
             }
             if !matched_frame || !matched_head || !matched_assignment {
                 return Err(corrupt("raw frame missing atomic frame/head/assignment transition"));
@@ -584,7 +530,7 @@ impl DbPalwStateV2Store {
             return Err(capacity("frame index capacity exceeds reservation"));
         }
         let mut expected = head.last_frame;
-        let mut admission = None;
+        let mut pending_receipt = None;
         let mut raw_bytes = 0;
         for ordinal in (0..head.next_ordinal).rev() {
             let (previous, origin, kind) =
@@ -596,8 +542,13 @@ impl DbPalwStateV2Store {
                     if h.id() != expected || h.assignment != assignment || h.ordinal != ordinal {
                         return Err(corrupt("persisted frame chain identity"));
                     }
-                    if let Some((child, boundary)) = admission.take() {
-                        admission_inputs(&child, &boundary, &view)?;
+                    if let Some((child, boundary, purpose)) = pending_receipt.take() {
+                        if !AssignmentControlBoundaryV2::metadata_position_v2(purpose, &child, h.origin) {
+                            return Err(corrupt("metadata purpose differs from selected predecessor"));
+                        }
+                        if purpose == AssignmentMetadataPurposeV2::Admission {
+                            admission_inputs(&child, &boundary, &view)?;
+                        }
                     }
                     if let Some((boundary, receipt)) = metadata(&view)? {
                         if worker.is_none() {
@@ -607,9 +558,7 @@ impl DbPalwStateV2Store {
                         if Some(receipt.provider) != worker {
                             return Err(corrupt("persisted metadata provider differs from original worker"));
                         }
-                        if receipt.purpose == AssignmentMetadataPurposeV2::Admission {
-                            admission = Some((h, boundary));
-                        }
+                        pending_receipt = Some((h, boundary, receipt.purpose));
                     }
                     Ok((h.previous, h.origin, h.kind))
                 })??;

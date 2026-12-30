@@ -110,7 +110,7 @@ impl VirtualStateProcessor {
                 usage = add(Usage::default(), usage, input, 1).ok_or_else(limit)?;
                 Ok(())
             };
-            case::controls(state, id, r.origin, history.next_ordinal, limit, |_, at| full(at))?;
+            case::controls(state, id, a.origin, r.origin, history.next_ordinal, limit, |_, at| full(at))?;
             if events > 1 {
                 let pin = kaspa_consensus_core::palw_positive_journal_chain_v2::CaseJournalPinV2 {
                     scope: r.result.scope,

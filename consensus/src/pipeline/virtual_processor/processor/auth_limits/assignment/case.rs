@@ -72,6 +72,7 @@ fn rotation_checks(original: NativeOutpoint, current: NativeOutpoint, predecesso
 pub(super) fn controls(
     state: &PalwChainStateV2,
     id: AssignmentId,
+    open: AcceptedOrigin,
     result: AcceptedOrigin,
     next: u64,
     limit: impl Fn() -> RuleError,
@@ -89,16 +90,18 @@ pub(super) fn controls(
         }
         Ok((frame.header.kind, frame.header.origin))
     });
-    visit_controls(frames, result, limit, visit)
+    visit_controls(frames, open, result, limit, visit)
 }
 
 fn visit_controls(
     frames: impl Iterator<Item = Result<(Kind, AcceptedOrigin), RuleError>>,
+    open: AcceptedOrigin,
     result: AcceptedOrigin,
     limit: impl Fn() -> RuleError,
     mut visit: impl FnMut(Kind, AcceptedOrigin) -> Result<(), RuleError>,
 ) -> Result<(), RuleError> {
     let mut bound = false;
+    let mut prior = (Kind::Open, open);
     for entry in frames {
         let (kind, origin) = entry?;
         match kind {
@@ -109,11 +112,21 @@ fn visit_controls(
                 bound = true;
             }
             Kind::JoinProver | Kind::Settlement => visit(kind, origin)?,
-            // Keep the same unassigned carriage boundary as
-            // load_positive_assignment_carriage_v2.
-            Kind::MetadataReceipt => return Err(unavailable()),
+            // Quote the second Full read at the actual transaction.
+            // The archive checks the literal purpose and the child's own
+            // prefix. Do not count a second prover or a new role signature.
+            Kind::MetadataReceipt => {
+                if !matches!(prior.0, Kind::Open | Kind::JoinProver)
+                    || prior.1.event_ordinal != 0 || origin.event_ordinal == 0
+                    || (AcceptedOrigin { event_ordinal: 0, ..origin }) != prior.1
+                {
+                    return Err(unavailable());
+                }
+                visit(kind, prior.1)?;
+            }
             _ => return Err(limit()),
         }
+        prior = (kind, origin);
     }
     if !bound {
         return Err(unavailable());
@@ -290,6 +303,7 @@ impl Quote<'_> {
         controls(
             state,
             id,
+            a.origin,
             r.origin,
             history.next_ordinal,
             || carrier.refuse(),
@@ -463,6 +477,28 @@ mod tests {
     }
 
     #[test]
+    fn admission_prices_the_original_full_inputs_without_registering_a_second_prover() {
+        let at = |n: u8, event_ordinal| AcceptedOrigin {
+            accepting_block: NativeHash64([1; 64]), carrier_block: NativeHash64([2; 64]),
+            carrier_transaction: NativeHash64([n; 64]), accepted_tx_ordinal: u32::from(n),
+            event_ordinal, accepted_daa: 8, accepted_blue_score: 7,
+        };
+        let frames = [(Kind::MetadataReceipt, at(1, 1)), (Kind::JoinProver, at(2, 0)),
+            (Kind::MetadataReceipt, at(2, 1)), (Kind::BindResult, at(3, 0))];
+        let mut seen = Vec::new();
+        visit_controls(frames.into_iter().map(Ok), at(1, 0), at(3, 0), unavailable, |kind, origin| {
+            seen.push((kind, origin));
+            Ok(())
+        }).unwrap();
+        assert_eq!(seen, [(Kind::MetadataReceipt, at(1, 0)), (Kind::JoinProver, at(2, 0)), (Kind::MetadataReceipt, at(2, 0))]);
+        for wrong in [at(2, 0), at(1, 1), at(3, 1), AcceptedOrigin { accepted_daa: 9, ..at(2, 1) }] {
+            let mut invalid = frames;
+            invalid[2].1 = wrong;
+            assert!(visit_controls(invalid.into_iter().map(Ok), at(1, 0), at(3, 0), unavailable, |_, _| Ok(())).is_err());
+        }
+    }
+
+    #[test]
     fn retained_debit_controls_use_their_actual_full_inputs_on_either_side_of_result() {
         let at = |n: u8| AcceptedOrigin {
             accepting_block: NativeHash64([1; 64]),
@@ -477,7 +513,7 @@ mod tests {
         let frames = [(Kind::JoinProver, at(1)), (Kind::Settlement, at(2)), (Kind::BindResult, at(3)), (Kind::Settlement, at(4))];
         let mut seen = Vec::new();
         let mut usage = initial_usage(ml, false, ml, ml).unwrap();
-        visit_controls(frames.into_iter().map(Ok), at(3), unavailable, |kind, origin| {
+        visit_controls(frames.into_iter().map(Ok), at(0), at(3), unavailable, |kind, origin| {
             seen.push((kind, origin));
             if kind == Kind::JoinProver {
                 usage = add(ml, usage, ml, CASE_PASSES * join_checks(false)).ok_or_else(unavailable)?;
@@ -490,7 +526,7 @@ mod tests {
         assert_eq!(seen, [frames[0], frames[1], frames[3]]);
         assert_eq!(usage.add_checked(ml).unwrap(), ml.times(18).unwrap());
         assert!(
-            visit_controls(frames.into_iter().map(Ok), at(3), unavailable, |_, _| {
+            visit_controls(frames.into_iter().map(Ok), at(0), at(3), unavailable, |_, _| {
                 add(ml, usage, ml, 1).map(drop).ok_or_else(unavailable)
             })
             .is_err()
@@ -504,12 +540,12 @@ mod tests {
         for wrong in [Kind::Settlement, Kind::MetadataReceipt, Kind::Cancel, Kind::Expire, Kind::Open] {
             let mut invalid = frames;
             invalid[2].0 = wrong;
-            assert!(visit_controls(invalid.into_iter().map(Ok), at(3), unavailable, |_, _| Ok(())).is_err());
+            assert!(visit_controls(invalid.into_iter().map(Ok), at(0), at(3), unavailable, |_, _| Ok(())).is_err());
         }
         for extra in [Ok((Kind::BindResult, at(3))), Ok((Kind::MetadataReceipt, at(5))), Err(unavailable())] {
-            assert!(visit_controls(frames.into_iter().map(Ok).chain([extra]), at(3), unavailable, |_, _| Ok(())).is_err());
+            assert!(visit_controls(frames.into_iter().map(Ok).chain([extra]), at(0), at(3), unavailable, |_, _| Ok(())).is_err());
         }
-        assert!(visit_controls(frames.into_iter().map(Ok), at(4), unavailable, |_, _| Ok(())).is_err());
+        assert!(visit_controls(frames.into_iter().map(Ok), at(0), at(4), unavailable, |_, _| Ok(())).is_err());
     }
 
     #[test]

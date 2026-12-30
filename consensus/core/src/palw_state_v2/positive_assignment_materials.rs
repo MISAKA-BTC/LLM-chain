@@ -13,6 +13,8 @@ use misaka_palw_positive_contract::{
     rows::{NativeRowBody, NativeRowValue},
 };
 
+pub(super) mod metadata;
+
 // Join locks capital, Cancel and Expire establish refund rights. Bind their exact
 // writes to the batch too, without consuming a UTXO spend plan.
 fn financial_control(kind: AssignmentJournalEventKindV2) -> bool {
@@ -278,9 +280,27 @@ impl PositiveAssignmentMaterialOutcomeV2 {
     pub(super) fn validate_v2(&self, entries: &[PalwDeltaEntryV2]) -> Result<(), PalwStateV2Error> {
         let failure = |why| PalwStateV2Error::DeltaMismatch(why);
         let mut previous = 0;
-        for record in &self.records {
+        for (index, record) in self.records.iter().enumerate() {
             let view = AssignmentJournalRecordViewV2::decode(&record.raw, record.max_record_bytes)
                 .map_err(|_| failure("accepted Assignment material bytes changed"))?;
+            if record.header.kind == AssignmentJournalEventKindV2::MetadataReceipt {
+                let invalid = || failure("metadata receipt differs from accepted interval");
+                let (boundary, receipt) = AssignmentControlBoundaryV2::metadata_from_record_data_v2(&view, view.payload().len() as u64)
+                    .map_err(|_| invalid())?;
+                let start = usize::try_from(boundary.before_delta_end).map_err(|_| invalid())?;
+                if record.header != view.header() || start < previous || record.projection.is_some()
+                    || boundary.check_metadata_writes_v2(&view.frame(), &receipt, entries)? != record.delta_end
+                {
+                    return Err(invalid());
+                }
+                if receipt.purpose == AssignmentMetadataPurposeV2::Admission {
+                    let parent = self.records[..index].last().filter(|p| p.delta_end == start).ok_or_else(invalid)?;
+                    let raw = AssignmentJournalRecordViewV2::decode(&parent.raw, parent.max_record_bytes).map_err(|_| invalid())?;
+                    boundary.check_admission_inputs_v2(&record.header, &raw)?;
+                }
+                previous = record.delta_end;
+                continue;
+            }
             let (_, event) = record.control_entries(&view, entries, previous)?;
             previous = record.delta_end;
             let mut assignment = false;

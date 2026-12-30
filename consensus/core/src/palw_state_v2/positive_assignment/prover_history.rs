@@ -192,6 +192,25 @@ impl NativeAssignmentRulesV2 {
             if tx.payload.get(7) != Some(&13) {
                 continue;
             }
+            // A secondary admission event retains the same signed Join
+            // transaction. Only its original operation changes the roster.
+            if c.origin().event_ordinal != 0 {
+                use misaka_palw_positive_contract::assignment::journal::AssignmentJournalRecordViewV2;
+                let prior = index.checked_sub(1).and_then(|i| controls.get(i)).ok_or_else(missing_assignment_history)?;
+                charge(remaining, 0, 1, record.raw().len() as u64)?;
+                let view = AssignmentJournalRecordViewV2::decode(record.raw(), record.raw().len() as u64).map_err(refusal)?;
+                let h = view.header();
+                let key = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal: index as u64 + 1 };
+                let (_, receipt) = AssignmentControlBoundaryV2::metadata_from_record_data_v2(&view, policy.max_frame_bytes).map_err(refusal)?;
+                if receipt.purpose != misaka_palw_positive_contract::assignment::journal::AssignmentMetadataPurposeV2::Admission
+                    || h.origin != c.origin() || !h.is_receipt_of(prior.carriage().origin())
+                    || prior.carriage().origin().event_ordinal != 0
+                    || rows.read(key).map_err(refusal)?.map(|v| v.body) != Some(NativeRowBody::AssignmentJournalFrame(view.frame()))
+                {
+                    return Err(refusal("secondary prover event differs from selected admission"));
+                }
+                continue;
+            }
             count = count.checked_add(1).ok_or_else(capacity)?;
             let at = c.origin();
             if count > policy.max_prover_joins as usize

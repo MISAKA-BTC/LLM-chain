@@ -7,6 +7,7 @@ mod handover;
 pub(in crate::palw_state_v2) use handover::check_join_material;
 mod open;
 pub(super) mod personal;
+mod poster;
 pub(in crate::palw_state_v2) mod receipts;
 #[cfg(test)]
 mod replay_tests;
@@ -228,7 +229,11 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
     if matches!(row.funding, AssignmentSettlementFundingV2::Prover(_)) && row.leg == AssignmentSettlementLegV2::ServiceFee {
         crate::palw_positive_rows_v2::restore::check_replayed_join_service_v2(aux, &row).map_err(|_| mismatch())?;
     }
-    check_selected_payment_tail(aux, &row)
+    check_selected_payment_tail(aux, &row)?;
+    if row.funding == AssignmentSettlementFundingV2::Poster && row.leg == AssignmentSettlementLegV2::ServiceFee {
+        poster::check_prefix(aux, &row, None)?;
+    }
+    Ok(())
 }
 
 // At the r1 Settlement frame, the writer has already moved the funding
@@ -248,7 +253,7 @@ pub(super) fn check_selected_frame(
             }
             return check_preceding_frame(aux, frame);
         }
-        Kind::JoinProver => return check_preceding_frame(aux, frame),
+        Kind::JoinProver | Kind::MetadataReceipt => return check_preceding_frame(aux, frame),
         Kind::Settlement => {}
         _ => return Ok(()),
     }
@@ -1055,6 +1060,13 @@ fn visit_entries(
                     return Err(mismatch());
                 }
                 let prior = check_frame_head(&frame, entries.get(i + 1).ok_or_else(mismatch)?)?;
+                if frame.header.kind == AssignmentJournalEventKindV2::MetadataReceipt {
+                    let change = i.checked_sub(1).and_then(|index| entries.get(index)).ok_or_else(mismatch)?;
+                    crate::palw_state_v2::positive_assignment_materials::metadata::check_metadata_change(
+                        &frame, prior.ok_or_else(mismatch)?, change,
+                    )?;
+                    continue;
+                }
                 let (previous, interval) = match frame.header.kind {
                     AssignmentJournalEventKindV2::Cancel | AssignmentJournalEventKindV2::Expire => {
                         observe(frame.header.origin)?;

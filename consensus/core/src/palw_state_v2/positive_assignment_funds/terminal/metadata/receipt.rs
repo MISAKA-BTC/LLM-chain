@@ -150,9 +150,7 @@ fn writer_frame(
         max_payload,
     )
     .ok()?;
-    if !crate::palw_positive_assignment_funds_v2::assignment_control_follows_v2(head.origin, &frame)
-        || (receipt.purpose == AssignmentMetadataPurposeV2::Admission && !frame.header.is_receipt_of(head.origin))
-    {
+    if !AssignmentControlBoundaryV2::metadata_position_v2(receipt.purpose, &frame.header, head.origin) {
         return None;
     }
     frame.append_to(Some(head), head.retention_until_daa).ok()?;
@@ -350,6 +348,8 @@ mod tests {
         };
         let exact = envelope.len() as u64;
         assert_eq!(writer_frame(&boundary, &parent, &receipt, exact), Some(frame));
+        let same_carrier = AssignmentJournalHeadRow { origin: AcceptedOrigin { event_ordinal: 0, ..origin }, ..parent };
+        assert!(writer_frame(&boundary, &same_carrier, &receipt, exact).is_none());
         assert!(writer_frame(&boundary, &parent, &receipt, exact - 1).is_none());
         let replaced = AssignmentJournalHeadRow { last_frame: Digest([13; 64]), ..parent };
         assert_ne!(writer_frame(&boundary, &replaced, &receipt, exact), Some(frame));

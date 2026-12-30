@@ -193,6 +193,7 @@ fn fixture() -> (AssignmentJournalFrameRow, Vec<u8>, PalwStateDeltaV2) {
 #[test]
 fn retained_admission_must_reopen_the_identical_open_or_join_carrier() {
     use AssignmentJournalEventKindV2 as Kind;
+    let admission_parent = AssignmentControlBoundaryV2::check_admission_parent_v2;
     let (frame, _, _) = fixture();
     let mut parent = frame.header;
     let event = AcceptedOrigin { event_ordinal: 1, ..parent.origin };
@@ -248,6 +249,10 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
         NewWorker,
         BothWorkers,
         BothHeads,
+        SwappedFrameAndHead,
+        GapBeforeParentHead,
+        GapBeforeFrame,
+        GapBeforeHead,
     }
     let attempt = |store: &mut DbPalwStateV2Store, provider, change: Change, reverse: bool, image: AssignmentControlBoundaryV2| {
         let boundary = image.canonical_bytes().unwrap();
@@ -300,6 +305,19 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
                 NativeRowBody::AssignmentJournalHead(frame.append_to(Some(&parent), parent.retention_until_daa).unwrap()),
             ),
         ]);
+        match change {
+            Change::SwappedFrameAndHead => delta.entries.swap(4, 5),
+            Change::GapBeforeParentHead | Change::GapBeforeFrame | Change::GapBeforeHead => {
+                let index = if matches!(change, Change::GapBeforeParentHead) { 2 }
+                    else if matches!(change, Change::GapBeforeFrame) { 4 } else { 5 };
+                let mut unrelated = delta.entries[0].clone();
+                if let PalwDeltaEntryV2::KernelRouteRow { table, .. } = &mut unrelated {
+                    *table = KERNEL_AUX_TABLE.wrapping_add(1);
+                }
+                delta.entries.insert(index, unrelated);
+            }
+            _ => {}
+        }
         let mut records = [first.as_slice(), raw.as_slice()];
         if reverse {
             records.reverse();
@@ -322,7 +340,11 @@ fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_
     for change in [Change::NewWorker, Change::BothWorkers] {
         assert!(!attempt(&mut store, principal(&replaced), change, false, boundary));
     }
-    assert!(!attempt(&mut store, worker, Change::BothHeads, false, boundary));
+    for change in [Change::BothHeads, Change::SwappedFrameAndHead, Change::GapBeforeFrame, Change::GapBeforeHead] {
+        assert!(!attempt(&mut store, worker, change, false, boundary));
+    }
+    let shifted = AssignmentControlBoundaryV2 { before_delta_end: 4, ..boundary };
+    assert!(!attempt(&mut store, worker, Change::GapBeforeParentHead, false, shifted));
     for changed in [
         AssignmentControlBoundaryV2 { populated_inputs: d(99), ..boundary },
         AssignmentControlBoundaryV2 { input_count: 2, ..boundary },

@@ -52,7 +52,10 @@ use misaka_palw_positive_contract::{
         funding_relay::{FundingRelayTermsV2, RelayTargetV2},
         funding_relay_policy::FundingRelayPhysicalProfileV2,
         funding_relay_rows::{FundingRelayAuthorizationRowV2, FundingRelayCustodyRowV2},
-        journal::{ASSIGNMENT_JOURNAL_HEADER_BYTES_V2, AssignmentJournalEventKindV2, AssignmentJournalRecordViewV2},
+        journal::{
+            ASSIGNMENT_JOURNAL_HEADER_BYTES_V2, AssignmentJournalEventKindV2, AssignmentJournalRecordViewV2,
+            AssignmentMetadataPurposeV2, AssignmentMetadataReceiptV2,
+        },
         rows::{AssignmentFundingRow, AssignmentJournalFrameRow, AssignmentNonceRow, AssignmentRow},
     },
     identity::{CaseId, Digest, ResultId},
@@ -141,6 +144,8 @@ enum NativeArchiveBoundaryV2<'a> {
         &'a AssignmentAdmissionMaterialV2,
         Option<AssignmentRelayOpenV2>,
     ),
+    // Only an already reconstructed Open/Join can own this secondary event.
+    Admission(AssignmentControlBoundaryV2, AssignmentJournalFrameRow, AssignmentMetadataReceiptV2, &'a NativeAcceptedCaseCarriageV2),
     Case(AssignmentCaseBoundaryV2, CaseJournalRecordView<'a>),
     // A sealed request may retain the very same delta used by this loader.
     // No journal opcode or empty receipt dispatches to this branch.
@@ -150,7 +155,7 @@ enum NativeArchiveBoundaryV2<'a> {
 impl NativeArchiveBoundaryV2<'_> {
     fn fields(&self) -> (AcceptedOrigin, [u8; 64], [u8; 64], u64, u64) {
         match self {
-            Self::Assignment(b, ..) | Self::Full(b, ..) => {
+            Self::Assignment(b, ..) | Self::Admission(b, ..) | Self::Full(b, ..) => {
                 (b.origin, b.selected_parent.0, b.pre_event_root.0, b.before_delta_end, b.fee)
             }
             Self::Case(b, _) => (b.origin, b.selected_parent.0, b.pre_event_root.0, b.before_delta_end, b.fee),
@@ -159,7 +164,7 @@ impl NativeArchiveBoundaryV2<'_> {
     }
     fn check_populated_data(&self, tx: &kaspa_consensus_core::tx::Transaction, entries: &[UtxoEntry], fee: u64) -> bool {
         match self {
-            Self::Assignment(b, ..) | Self::Full(b, ..) => b.check_populated_data(tx, entries, fee).is_ok(),
+            Self::Assignment(b, ..) | Self::Admission(b, ..) | Self::Full(b, ..) => b.check_populated_data(tx, entries, fee).is_ok(),
             Self::Case(b, _) => b.check_populated_data(tx, entries, fee).is_ok(),
             Self::Tfp1Original(b) => b.check_populated_data(tx, entries, fee).is_ok(),
         }
@@ -879,14 +884,38 @@ impl VirtualStateProcessor {
                 .map(|n| controls[n].carriage().prefix_state())
                 .transpose()
                 .map_err(|_| E::Unavailable("original Result payout prefix"))?;
-            let accepted = self.load_positive_assignment_carriage_v2(
-                (parent, state),
-                (record, &open.material, open.relay_open),
-                payload,
-                result_prefix,
-                *remaining_heap,
-                *remaining_work,
-            )?;
+            let accepted = if frame.header.kind == AssignmentJournalEventKindV2::MetadataReceipt {
+                let (boundary, receipt) = AssignmentControlBoundaryV2::metadata_from_record_data_v2(&record, payload)
+                    .map_err(|_| E::Invalid("retained metadata receipt framing"))?;
+                if receipt.purpose != AssignmentMetadataPurposeV2::Admission {
+                    return Err(E::Unavailable("signed fixed catalogue and final presentation required"));
+                }
+                let (bytes, original) = controls.last().map_or((open.raw.as_slice(), &open.carriage), |r| (r.raw(), r.carriage()));
+                let work = (bytes.len() as u64).checked_mul(2).ok_or(E::Invalid("admission input work overflow"))?;
+                charge_archive_work_v2(remaining_work, work)?;
+                let previous = AssignmentJournalRecordViewV2::decode(bytes, maximum_record)
+                    .map_err(|_| E::Invalid("missing original admission carrier"))?;
+                boundary.check_admission_inputs_v2(&frame.header, &previous)
+                    .map_err(|_| E::Invalid("admission differs from preceding Open or Join"))?;
+                if previous.header().origin != original.origin() || original.origin().event_ordinal != 0 {
+                    return Err(E::Invalid("admission predecessor is not the original native operation"));
+                }
+                // Reconstruct the new prefix with its own leases and Full
+                // check. Never clone the original lease or reuse its root.
+                self.load_positive_accepted_carriage_v2(
+                    parent, state, NativeArchiveBoundaryV2::Admission(boundary, frame, receipt, original),
+                    *remaining_heap, *remaining_work,
+                )?
+            } else {
+                self.load_positive_assignment_carriage_v2(
+                    (parent, state),
+                    (record, &open.material, open.relay_open),
+                    payload,
+                    result_prefix,
+                    *remaining_heap,
+                    *remaining_work,
+                )?
+            };
             if frame.header.kind == AssignmentJournalEventKindV2::BindResult && result_at.replace(controls.len()).is_some() {
                 return Err(E::Invalid("multiple Result bindings in one Assignment history"));
             }
@@ -1421,9 +1450,6 @@ impl VirtualStateProcessor {
         maximum_work: u64,
     ) -> Result<NativeArchiveCarriageV2, NativeAssignmentArchiveErrorV2> {
         use NativeAssignmentArchiveErrorV2 as E;
-        if record.header().kind == AssignmentJournalEventKindV2::MetadataReceipt {
-            return Err(E::Unavailable("actual metadata receipt carriage owner is not connected"));
-        }
         let (boundary, native_body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(&record, maximum_payload)
             .map_err(|_| E::Invalid("invalid original Assignment control carriage framing"))?;
         let accepted = self.load_positive_accepted_carriage_v2(
@@ -1868,7 +1894,13 @@ impl VirtualStateProcessor {
         if actual_header.daa_score != origin.accepted_daa
             || actual_header.blue_score != origin.accepted_blue_score
             || selected_parent.as_bytes() != expected_parent
-            || origin.event_ordinal != 0
+            || match &boundary {
+                NativeArchiveBoundaryV2::Admission(_, frame, receipt, original) => {
+                    receipt.purpose != AssignmentMetadataPurposeV2::Admission
+                        || frame.header.origin != origin || !frame.header.is_receipt_of(original.origin())
+                }
+                _ => origin.event_ordinal != 0,
+            }
         {
             return Err(E::Invalid("original header/parent/clock differs"));
         }
@@ -2042,6 +2074,16 @@ impl VirtualStateProcessor {
                 charge_debit(4)?;
                 b.check_archived_case_debit_v2((&prefix, current_state), &delta, *record, tx, &populated.entries)
                     .map_err(|e| debit_fault_v2(e, "retained Case debit differs from original Full carrier"))?;
+            }
+            NativeArchiveBoundaryV2::Admission(b, frame, receipt, original) => {
+                charge_debit(4)?;
+                if original.transaction() != tx || original.entries() != populated.entries.as_slice()
+                    || original.fee() != actual_fee || original.selected_parent() != selected_parent
+                {
+                    return Err(E::Invalid("admission differs from the original signed transaction or inputs"));
+                }
+                b.check_archived_admission_v2(&prefix, frame, receipt, &delta)
+                    .map_err(|e| debit_fault_v2(e, "admission differs from actual writer prefix or delta"))?;
             }
             NativeArchiveBoundaryV2::Full(_, _, _, passes) => charge_debit(*passes)?,
             _ => {}
