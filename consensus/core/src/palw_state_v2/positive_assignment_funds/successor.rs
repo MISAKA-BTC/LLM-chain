@@ -704,7 +704,16 @@ impl PalwStateCarriageV2 {
         auth: &FundingRelayAuthorizationRowV2,
         custody: &FundingRelayCustodyRowV2,
     ) -> Option<(AcceptedOrigin, u64, u64)> {
-        let aux = &self.kernel_route.as_ref()?.aux;
+        Self::drained_join_in_aux_v2(&self.kernel_route.as_ref()?.aux, auth, custody)
+    }
+
+    /// Reopen the same retained receipts at cold restore without cloning
+    /// a full carriage. No release or signature authority is returned.
+    pub fn drained_join_in_aux_v2(
+        aux: &crate::palw_positive_rows_v2::restore::PositiveAuxRowsV2,
+        auth: &FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
+    ) -> Option<(AcceptedOrigin, u64, u64)> {
         let read = |key: NativeRowKey| {
             let key = (KERNEL_AUX_TABLE, key.encode());
             Some(NativeRowValue::decode(&key.1, aux.get(&key)?).ok()?.body)

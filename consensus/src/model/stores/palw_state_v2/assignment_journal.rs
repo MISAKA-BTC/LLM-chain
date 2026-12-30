@@ -34,6 +34,23 @@ fn metadata(
         .map_err(|_| corrupt("invalid native metadata receipt boundary"))
 }
 
+// A selected header hash also commits to the bytes of the control.
+// Reopen their subject independently before exposing any forward event.
+// Open itself is checked against the accepted material by the cold owner.
+fn retained_control(view: &AssignmentJournalRecordViewV2<'_>) -> StoreResult<()> {
+    use kaspa_consensus_core::palw_positive_court_v2::coordinator::assignment_body::scan_assignment_continuation_id_v2;
+    let h = view.header();
+    if matches!(h.kind, AssignmentJournalEventKindV2::Open | AssignmentJournalEventKindV2::MetadataReceipt) {
+        return Ok(());
+    }
+    let (_, body) = AssignmentControlBoundaryV2::native_body_from_record_data_v2(view, u64::from(h.payload_bytes))
+        .map_err(|_| corrupt("assignment control envelope or operation differs"))?;
+    if scan_assignment_continuation_id_v2(body).ok() != Some(h.assignment) {
+        return Err(corrupt("assignment control names another source"));
+    }
+    Ok(())
+}
+
 fn admission_inputs(
     header: &AssignmentJournalHeaderV2,
     boundary: &AssignmentControlBoundaryV2,
@@ -474,6 +491,19 @@ impl DbPalwStateV2Store {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         assignment: misaka_palw_positive_contract::assignment::AssignmentId,
         limits: AssignmentJournalReadLimitsV2,
+        visit: impl FnMut(AssignmentJournalHeaderV2, &[u8]) -> StoreResult<()>,
+    ) -> StoreResult<AssignmentJournalReadReportV2> {
+        self.visit_selected_assignment_journal_v2(state, assignment, limits, None, visit)
+    }
+
+    /// The cold reader already pinned and decoded ordinal zero to obtain its
+    /// own limits. Reuse that read on the backwalk, then reread it in order.
+    pub(crate) fn visit_selected_assignment_journal_v2(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        assignment: misaka_palw_positive_contract::assignment::AssignmentId,
+        limits: AssignmentJournalReadLimitsV2,
+        open: Option<&AssignmentJournalRecordViewV2<'_>>,
         mut visit: impl FnMut(AssignmentJournalHeaderV2, &[u8]) -> StoreResult<()>,
     ) -> StoreResult<AssignmentJournalReadReportV2> {
         if [limits.max_frames, limits.max_record_bytes, limits.max_total_raw_bytes, limits.max_work, limits.max_heap_bytes]
@@ -485,11 +515,9 @@ impl DbPalwStateV2Store {
         let fixed_workspace =
             (8 * size_of::<NativeRowValue>() + 2 * size_of::<NativeRowKey>() + MAX_NATIVE_ROW_BYTES + MAX_NATIVE_KEY_BYTES) as u64;
         bound(fixed_workspace, limits.max_heap_bytes)?;
-        let _lease = if native_writer_is_strict_v1() {
-            reserve_native_requests_v1(limits.max_heap_bytes).map_err(|e| capacity(&e.to_string()))?
-        } else {
-            None
-        };
+        let mut lease = kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1(fixed_workspace)
+            .map_err(|e| capacity(&e.to_string()))?
+            .ok_or_else(|| capacity("assignment read workspace unavailable"))?;
         let rows = kaspa_consensus_core::palw_positive_rows_v2::PositiveRowsV2::new(state).assignment(assignment).map_err(
             |error| match error {
                 kaspa_consensus_core::palw_positive_rows_v2::PositiveRowErrorV2::MissingKernelRoute
@@ -523,47 +551,59 @@ impl DbPalwStateV2Store {
         let mut hash_work = bound(mul(raw_bound, 2)?, limits.max_work)?;
         let mut worker = None;
         let index = mul(head.next_ordinal, size_of::<Digest>() as u64)?;
-        bound(add(add(index, extent.largest_record_bytes)?, fixed_workspace)?, limits.max_heap_bytes)?;
+        // The caller retains and deducts any separately pinned Open.
+        let dynamic = add(index, extent.largest_record_bytes)?;
+        bound(add(dynamic, fixed_workspace)?, limits.max_heap_bytes)?;
+        lease.grow_pending_memory_v1(dynamic).map_err(|e| capacity(&e.to_string()))?;
         let count = usize::try_from(head.next_ordinal).map_err(|_| capacity("frame count address space"))?;
         let mut ids = Vec::new();
         ids.try_reserve_exact(count).map_err(|_| capacity("bounded frame index"))?;
         if ids.capacity() > count {
             return Err(capacity("frame index capacity exceeds reservation"));
         }
+        lease.materialized_v1();
         let mut expected = head.last_frame;
         let mut pending_receipt: Option<(_, _, AssignmentMetadataReceiptV2)> = None;
         let mut raw_bytes = 0;
         for ordinal in (0..head.next_ordinal).rev() {
-            let (previous, origin, kind) =
+            let mut check = |view: &AssignmentJournalRecordViewV2<'_>| {
+                let bytes = add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64, view.payload().len() as u64)?;
+                raw_bytes = add(raw_bytes, bound(bytes, extent.largest_record_bytes)?)?;
+                let h = view.header();
+                if h.id() != expected || h.assignment != assignment || h.ordinal != ordinal {
+                    return Err(corrupt("persisted frame chain identity"));
+                }
+                retained_control(view)?;
+                if let Some((child, boundary, child_receipt)) = pending_receipt.take() {
+                    let purpose = child_receipt.purpose;
+                    if !AssignmentControlBoundaryV2::metadata_position_v2(purpose, &child, h.origin) {
+                        return Err(corrupt("metadata purpose differs from selected predecessor"));
+                    }
+                    if purpose == AssignmentMetadataPurposeV2::Admission {
+                        admission_inputs(&child, &boundary, &child_receipt, view)?;
+                    }
+                }
+                if let Some((boundary, receipt)) = metadata(view)? {
+                    if worker.is_none() {
+                        hash_work = bound(add(hash_work, rows.assignment.worker_key.len() as u64)?, limits.max_work)?;
+                        worker = Some(misaka_palw_positive_contract::identity::principal(&rows.assignment.worker_key));
+                    }
+                    if Some(receipt.provider) != worker {
+                        return Err(corrupt("persisted metadata provider differs from original worker"));
+                    }
+                    pending_receipt = Some((h, boundary, receipt));
+                }
+                Ok((h.previous, h.origin, h.kind))
+            };
+            let (previous, origin, kind) = if let Some(first) = open.filter(|_| ordinal == 0) {
+                check(first)?
+            } else {
                 self.with_positive_assignment_journal_record_v2(expected, extent.largest_record_bytes, |raw| {
-                    raw_bytes = add(raw_bytes, raw.len() as u64)?;
                     let view = AssignmentJournalRecordViewV2::decode(raw, extent.largest_record_bytes)
                         .map_err(|_| corrupt("persisted frame identity/codec"))?;
-                    let h = view.header();
-                    if h.id() != expected || h.assignment != assignment || h.ordinal != ordinal {
-                        return Err(corrupt("persisted frame chain identity"));
-                    }
-                    if let Some((child, boundary, child_receipt)) = pending_receipt.take() {
-                        let purpose = child_receipt.purpose;
-                        if !AssignmentControlBoundaryV2::metadata_position_v2(purpose, &child, h.origin) {
-                            return Err(corrupt("metadata purpose differs from selected predecessor"));
-                        }
-                        if purpose == AssignmentMetadataPurposeV2::Admission {
-                            admission_inputs(&child, &boundary, &child_receipt, &view)?;
-                        }
-                    }
-                    if let Some((boundary, receipt)) = metadata(&view)? {
-                        if worker.is_none() {
-                            hash_work = bound(add(hash_work, rows.assignment.worker_key.len() as u64)?, limits.max_work)?;
-                            worker = Some(misaka_palw_positive_contract::identity::principal(&rows.assignment.worker_key));
-                        }
-                        if Some(receipt.provider) != worker {
-                            return Err(corrupt("persisted metadata provider differs from original worker"));
-                        }
-                        pending_receipt = Some((h, boundary, receipt));
-                    }
-                    Ok((h.previous, h.origin, h.kind))
-                })??;
+                    check(&view)
+                })??
+            };
             if ordinal + 1 == head.next_ordinal && origin != head.origin {
                 return Err(corrupt("current head origin differs"));
             }

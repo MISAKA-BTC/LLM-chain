@@ -12,10 +12,7 @@ use kaspa_consensus_core::{
     palw_state_v2::PalwStateCarriageV2,
 };
 use misaka_palw_positive_contract::{
-    assignment::{
-        funding_relay::{FUNDING_RELAY_OPERATION_V2, RelayFundingPurposeV2},
-        funding_relay_rows::FundingRelayCustodyRowV2,
-    },
+    assignment::{funding_relay::RelayFundingPurposeV2, funding_relay_rows::FundingRelayCustodyRowV2},
     native::NativeRowKey,
     rows::{NativeHash64, NativeOutpoint},
 };
@@ -41,7 +38,7 @@ fn covered(checkpoint: u64, retention: u64, rollback: u64, drained: Option<u64>)
 }
 
 fn released(
-    state: &PalwStateCarriageV2,
+    aux: &PositiveAuxRowsV2,
     auth: &FundingRelayAuthorizationRowV2,
     custody: &FundingRelayCustodyRowV2,
     checkpoint: u64,
@@ -59,7 +56,6 @@ fn released(
     }
     // A moved cursor is not drained. Keep every predecessor until the final
     // debit itself is beyond the retained rollback horizon.
-    let aux = &state.kernel_route.as_ref().ok_or_else(|| capacity("missing relay retirement snapshot"))?.aux;
     let id = auth.terms.assignment;
     let settlement = match custody.purpose {
         RelayFundingPurposeV2::PosterA => {
@@ -93,7 +89,9 @@ fn released(
             row.last_settlement
         }
         RelayFundingPurposeV2::ProverJoin => {
-            let Some((last, retention, margin)) = state.drained_join_relay_v2(auth, custody) else { return Ok(false) };
+            let Some((last, retention, margin)) = PalwStateCarriageV2::drained_join_in_aux_v2(aux, auth, custody) else {
+                return Ok(false);
+            };
             return Ok(covered(checkpoint, retention, margin, Some(last.accepted_daa)));
         }
     };
@@ -111,6 +109,29 @@ impl Page {
 }
 
 impl DbPalwStateV2Store {
+    /// Unlike the live payment reader, a recovery read can encounter a
+    /// legitimately collected duplicate. The fee record is never collected.
+    /// Recompute eligibility using the actual retention checkpoint and all
+    /// selected payments. A missing payload alone proves nothing.
+    pub(crate) fn check_restored_relay_material_v2(
+        &self,
+        aux: &PositiveAuxRowsV2,
+        auth: &FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
+        checkpoint: impl FnOnce() -> StoreResult<u64>,
+    ) -> StoreResult<()> {
+        custody.check_pair(auth).map_err(|_| invalid("retained relay pair differs"))?;
+        if let Some(raw) = self.db.get_pinned(key(auth.material.digest))? {
+            if !funding_relay_carrier_matches_v2(&custody.registration_body(auth), raw.as_ref()) {
+                return Err(invalid("retained relay payload differs from both signed rows"));
+            }
+        } else if !released(aux, auth, custody, checkpoint()?)? {
+            return Err(capacity("required relay carrier not yet available"));
+        }
+        self.read_funding_relay_charge_v2(auth)?.ok_or_else(|| capacity("required relay fee not yet available"))?;
+        Ok(())
+    }
+
     /// Called outside the publication lock on a verified pruning snapshot.
     /// Scan only row 19, with independent point reads into the very same root.
     pub(crate) fn plan_relay_retirement_v2(
@@ -155,18 +176,11 @@ impl DbPalwStateV2Store {
             else {
                 return Err(invalid("wrong retirement custody kind"));
             };
-            if !released(state, &auth, &custody, checkpoint)? {
+            if !released(aux, &auth, &custody, checkpoint)? {
                 continue;
             }
             let Some(raw) = self.db.get_pinned(key(auth.material.digest))? else { continue };
-            let body = FundingRelayRegistrationBodyV2 {
-                version: misaka_palw_positive_contract::CONTRACT_VERSION,
-                revision: misaka_palw_positive_contract::CONTRACT_REVISION,
-                operation: FUNDING_RELAY_OPERATION_V2,
-                terms: auth.terms,
-                purpose_signature: auth.purpose_signature,
-                relay_signature: custody.relay_signature,
-            };
+            let body = custody.registration_body(&auth);
             if !funding_relay_carrier_matches_v2(&body, raw.as_ref()) {
                 return Err(invalid("retirement carrier differs from the signed rows"));
             }

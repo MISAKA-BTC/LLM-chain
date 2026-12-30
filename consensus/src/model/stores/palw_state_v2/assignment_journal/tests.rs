@@ -216,6 +216,42 @@ fn retained_admission_must_reopen_the_identical_open_or_join_carrier() {
 }
 
 #[test]
+fn retained_journal_matches_each_literal_control_to_its_original_subject_and_operation() {
+    use AssignmentJournalEventKindV2::*;
+    use misaka_palw_positive_contract::assignment::control_material::encode_assignment_control_v2;
+    let a = assignment();
+    let b = AssignmentControlBoundaryV2 {
+        version: 2,
+        revision: 1,
+        assignment: a.id(),
+        origin: origin(12),
+        selected_parent: NativeHash64([88; 64]),
+        pre_event_root: d(51),
+        before_delta_end: 3,
+        populated_inputs: d(52),
+        input_count: 1,
+        fee: 1,
+    };
+    // Only the subject parser is exercised here, never native admission.
+    let read = |kind, op, subject: AssignmentId| {
+        let mut inner = vec![2, 0, 1, 0, op];
+        if op == 13 {
+            inner.extend_from_slice(&[2, 0, 1, 0]);
+        }
+        inner.extend_from_slice(&subject.0.0);
+        let payload = encode_assignment_control_v2(&b.canonical_bytes().unwrap(), &inner, 4096).unwrap();
+        let frame = assignment_frame_v2(a.id(), 1, d(17), kind, b.origin, &payload, 4096).unwrap();
+        let raw = encode_assignment_journal_record_v2(frame.header, &payload, 4096).unwrap();
+        retained_control(&AssignmentJournalRecordViewV2::decode(&raw, 4096).unwrap())
+    };
+    for (kind, op) in [(BindResult, 9), (Cancel, 10), (Expire, 11), (Settlement, 12), (JoinProver, 13)] {
+        read(kind, op, a.id()).unwrap();
+        assert!(read(kind, op, AssignmentId(d(91))).is_err());
+        assert!(read(kind, if op == 9 { 10 } else { 9 }, a.id()).is_err());
+    }
+}
+
+#[test]
 fn assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_batch() {
     use misaka_palw_positive_contract::assignment::control_material::{
         ASSIGNMENT_METADATA_CONTROL_BYTES_V2, encode_assignment_control_v2, encode_assignment_metadata_control_v2,

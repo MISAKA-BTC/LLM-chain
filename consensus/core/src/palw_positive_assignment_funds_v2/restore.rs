@@ -148,13 +148,27 @@ fn invalid(why: &'static str) -> io::Error {
 impl SelectedFundingV2 {
     pub fn check_restored_utxos_v2(
         state: &PalwChainStateV2,
+        selected: impl FnMut(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
+    ) -> io::Result<()> {
+        Self::check_restored_custody_v2(state, selected, |_| Ok(()))
+    }
+
+    /// Cold native owners must reopen retained originals even for a spent A,
+    /// an unbound R or an expired contract still present on the selected branch.
+    /// Visit once per owner in the existing bounded auxiliary-table walk.
+    pub fn check_restored_custody_v2(
+        state: &PalwChainStateV2,
         mut selected: impl FnMut(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
+        mut material: impl FnMut(&NativeRowBody) -> io::Result<()>,
     ) -> io::Result<()> {
         let (mut funding_owner, mut rotation_owner) = (None, None);
         let mut seen = HashMap::new();
         let mut rotations = Rotations::new();
         for row in Self::rows(state, Through::All) {
             let row = row.map_err(|_| invalid("invalid selected Assignment account or role"))?;
+            if matches!(&row, NativeRowBody::Assignment(_) | NativeRowBody::FundingRelayCustody(_)) {
+                material(&row)?;
+            }
             if let NativeRowBody::FundingRelayCustody(custody) = &row {
                 Rotation::record(&mut rotations, &mut rotation_owner, state, custody)?;
             }

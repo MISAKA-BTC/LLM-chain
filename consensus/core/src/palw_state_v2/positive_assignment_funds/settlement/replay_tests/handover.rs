@@ -191,6 +191,41 @@ fn edit(rows: &mut PositiveAuxRowsV2, key: NativeRowKey, change: impl FnOnce(&mu
 }
 
 #[test]
+fn restored_live_coin_waits_for_its_selected_open_and_retries_without_moving_the_lock() {
+    use crate::palw_positive_assignment_funds_v2::{SelectedFundingV2, native_assignment_outpoint_v2};
+    use std::io;
+    let (rows, a, ..) = open();
+    let mut state = parent(rows);
+    state.last_point = Some(point(a.origin));
+    let lock = PositiveRowsV2::new(&state).assignment(a.id()).unwrap().funding;
+    let original = native_assignment_outpoint_v2(lock.original_outpoint);
+    let coin = crate::tx::UtxoEntry::new(
+        lock.initial_locked,
+        crate::mldsa87_primitives::p2pkh_mldsa87_spk(&lock.authorization.refund_payload.0),
+        a.origin.accepted_daa,
+        false,
+    );
+    let reopen = |missing| {
+        let mut visits = 0;
+        let result = SelectedFundingV2::check_restored_custody_v2(
+            &state,
+            |p| Ok((*p == original).then(|| coin.clone())),
+            |row| {
+                let Body::Assignment(retained) = row else { panic!() };
+                assert_eq!(retained, &a);
+                visits += 1;
+                if missing { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(()) }
+            },
+        );
+        assert_eq!(visits, 1);
+        result
+    };
+    assert_eq!(reopen(true).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    reopen(false).unwrap();
+    assert_eq!(PositiveRowsV2::new(&state).assignment(a.id()).unwrap().funding, lock);
+}
+
+#[test]
 fn restore_and_selected_locks_reject_lower_floors_without_a_corresponding_debit() {
     use crate::palw_positive_assignment_funds_v2::SelectedFundingV2;
     let (mut rows, a, prior, head) = open();

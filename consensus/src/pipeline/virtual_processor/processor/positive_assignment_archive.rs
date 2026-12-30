@@ -2,6 +2,7 @@
 //! supplies DATA identifiers; original acceptance/header/delta/UTXO stores must
 //! independently resolve them. Missing/pruned originals never become empty
 //! history or the current P state.
+mod restored;
 use super::*;
 use crate::model::stores::palw_state_v2::{
     DbPalwStateV2Store, NativeStoreWriteTicketV1, assignment_journal::terminal::Limits as TerminalLimits,

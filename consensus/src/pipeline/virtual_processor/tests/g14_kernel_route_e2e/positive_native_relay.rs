@@ -181,6 +181,11 @@ fn reopen_relay_net(
     let fees = store.check_funding_relay_archive_v2(auth, |raw| raw == payload).unwrap();
     assert_eq!(fees.gross_fee(), GROSS_FEE);
     assert_eq!(fees.relay_charge(), auth.quote.fee);
+    store
+        .check_restored_relay_material_v2(&state.kernel_route_state_v1().unwrap().aux, auth, custody, || {
+            panic!("present carrier needs no GC exception")
+        })
+        .unwrap();
     // Planning alone cannot release bytes. Reproduce both inclusive edges
     // on the actual reopened, paid preimage without moving the node's cut.
     let snapshot = state.try_carriage_v1().unwrap();
@@ -376,7 +381,7 @@ fn run_relay() -> TestFuture<()> {
         }
         assert_eq!(follower.chain.sink(), tip);
         assert_eq!(root_at(&follower.chain, tip), root_at(&net.chain, tip));
-        let (auth, _) = rooted.expect("the original registration was accepted");
+        let (auth, custody) = rooted.expect("the original registration was accepted");
         let follower_fees =
             follower.chain.vp().palw_state_v2_store.read().check_funding_relay_archive_v2(&auth, |raw| raw == payload).unwrap();
         assert_eq!(follower_fees.relay_charge(), auth.quote.fee);
@@ -390,6 +395,22 @@ fn run_relay() -> TestFuture<()> {
             underpaid_change,
         )
         .await;
+        // End of this isolated fixture. Collect only the duplicate, then
+        // verify that its charge and signed pair survive at the exact cut.
+        {
+            let vp = net.chain.vp();
+            let store = vp.palw_state_v2_store.write();
+            let (_, state) = store.load_tip_retained_v1(&net.bundle.state).unwrap().unwrap();
+            let snapshot = state.try_carriage_v1().unwrap();
+            let at = custody.retention_until_daa;
+            let page = store.plan_relay_retirement_v2(&snapshot, at + 1, None).unwrap().unwrap();
+            assert_eq!(store.retire_relay_page_v2(&page).unwrap(), 1);
+            let replay =
+                |cut| store.check_restored_relay_material_v2(&state.kernel_route_state_v1().unwrap().aux, &auth, &custody, || Ok(cut));
+            assert!(matches!(replay(at), Err(kaspa_database::prelude::StoreError::LocalResourceUnavailable(_))));
+            replay(at + 1).unwrap();
+            assert!(store.check_funding_relay_archive_v2(&auth, |_| true).is_err());
+        }
         drop(net);
         assert!(previous.upgrade().is_none(), "the last relay connection is also closed");
     })
