@@ -28,7 +28,6 @@ pub(super) fn check_join_carriage(
 ) -> Result<(), PalwStateV2Error> {
     use super::super::positive_assignment_funds::successor::{join_capital_links, join_refund_before};
     use crate::palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2};
-    use misaka_palw_positive_contract::{CONTRACT_REVISION, CONTRACT_VERSION, assignment::funding_relay::FUNDING_RELAY_OPERATION_V2};
     let require_relay = rules.funding_relay_profile().requires_relay();
     let before = PositiveRowsV2::new(prefix);
     let key = NativeRowKey::AssignmentProverFunding { assignment: a.id(), prover: role.bond };
@@ -75,14 +74,7 @@ pub(super) fn check_join_carriage(
     if bound.binding.take().is_none() || bound != pending {
         return Err(refusal("join lost its pending personal relay or reused an occupied binding"));
     }
-    let body = FundingRelayRegistrationBodyV2 {
-        version: CONTRACT_VERSION,
-        revision: CONTRACT_REVISION,
-        operation: FUNDING_RELAY_OPERATION_V2,
-        terms: auth.terms,
-        purpose_signature: auth.purpose_signature,
-        relay_signature: pending.relay_signature,
-    };
+    let body = pending.registration_body(&auth);
     verify_funding_relay_package_signatures_v2(&body, &role.key, auth.quote.usage.heap_bytes.min(available)).map_err(|err| match err {
         FundingRelayBodyErrorV2::Contract(_) => missing_assignment_history(),
         FundingRelayBodyErrorV2::Native(why) => PalwStateV2Error::NativeResource(why),

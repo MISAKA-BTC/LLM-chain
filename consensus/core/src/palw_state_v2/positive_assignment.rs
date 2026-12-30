@@ -1711,9 +1711,6 @@ impl TransitionBuilder<'_> {
             palw_native_resource_v1::{NativeCoverageV1, TirNativeRequestsV1, reserve_native_pending_requests_v1},
             palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2},
         };
-        use misaka_palw_positive_contract::{
-            CONTRACT_REVISION, CONTRACT_VERSION, assignment::funding_relay::FUNDING_RELAY_OPERATION_V2,
-        };
         let replay = action.pending_relay_replay_v2().ok_or_else(|| refusal("missing matching relay in the selected parent"))?;
         if replay.selected_parent != action.selected_parent() {
             return Err(missing_assignment_history());
@@ -1754,14 +1751,7 @@ impl TransitionBuilder<'_> {
             return Err(refusal("initial funding relay is bound, expired, or has a different payer"));
         }
         check_terms(&auth.terms).map_err(refusal)?;
-        let body = FundingRelayRegistrationBodyV2 {
-            version: CONTRACT_VERSION,
-            revision: CONTRACT_REVISION,
-            operation: FUNDING_RELAY_OPERATION_V2,
-            terms: auth.terms,
-            purpose_signature: auth.purpose_signature,
-            relay_signature: custody.relay_signature,
-        };
+        let body = custody.registration_body(&auth);
         lease.materialized_v1();
         let signature_workspace = auth.quote.usage.heap_bytes.checked_sub(workspace).ok_or_else(missing_assignment_history)?;
         let verification = if matches!(

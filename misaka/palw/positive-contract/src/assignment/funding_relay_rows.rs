@@ -249,6 +249,19 @@ impl FundingRelayCustodyRowV2 {
         Ok(self.binding.is_none() && daa < self.retention_until_daa)
     }
 
+    /// Reassemble the two halves of the retained r1 carrier. Callers still
+    /// check the pair and authenticate the original registration separately.
+    pub fn registration_body(&self, auth: &FundingRelayAuthorizationRowV2) -> FundingRelayRegistrationBodyV2 {
+        FundingRelayRegistrationBodyV2 {
+            version: 2,
+            revision: 1,
+            operation: FUNDING_RELAY_OPERATION_V2,
+            terms: auth.terms,
+            purpose_signature: auth.purpose_signature,
+            relay_signature: self.relay_signature,
+        }
+    }
+
     /// Crosslinks and exact literal material only. In particular this does not
     /// authenticate a stored AcceptedOrigin, native custody or a future output.
     pub fn check_pair(&self, auth: &FundingRelayAuthorizationRowV2) -> Result<(), ContractError> {
@@ -263,14 +276,7 @@ impl FundingRelayCustodyRowV2 {
         {
             return Err(ContractError::Identity);
         }
-        let literal = FundingRelayRegistrationBodyV2 {
-            version: 2,
-            revision: 1,
-            operation: FUNDING_RELAY_OPERATION_V2,
-            terms: auth.terms,
-            purpose_signature: auth.purpose_signature,
-            relay_signature: self.relay_signature,
-        };
+        let literal = self.registration_body(auth);
         if literal.material_id() != self.material.digest {
             return Err(ContractError::Identity);
         }

@@ -17,7 +17,7 @@ use crate::{
 };
 use misaka_palw_positive_contract::{
     assignment::{
-        funding_relay::{FUNDING_RELAY_OPERATION_V2, FundingRelayRegistrationBodyV2, RelayFundingPurposeV2, RelayTargetV2},
+        funding_relay::{FundingRelayRegistrationBodyV2, RelayFundingPurposeV2, RelayTargetV2},
         funding_relay_rows::{FundingRelayBindingV2, FundingRelayCustodyRowV2},
     },
     funding::{SourceFeeDeltaIntent, funding_scope},
@@ -1009,14 +1009,7 @@ impl NativeAssignedCourtV2 {
         {
             return Err(refuse("successor relay differs from the literal Case continuation or custody horizon"));
         }
-        let body = FundingRelayRegistrationBodyV2 {
-            version: misaka_palw_positive_contract::CONTRACT_VERSION,
-            revision: misaka_palw_positive_contract::CONTRACT_REVISION,
-            operation: FUNDING_RELAY_OPERATION_V2,
-            terms: auth.terms,
-            purpose_signature: auth.purpose_signature,
-            relay_signature: custody.relay_signature,
-        };
+        let body = custody.registration_body(&auth);
         let schedule = &backing.material().native_preimages.source_policy.work;
         let row_work = schedule.court_body_work(scratch).map_err(refuse)?;
         let signature_work = schedule.court_operation_work(2, 2, 0, 0).map_err(refuse)?;

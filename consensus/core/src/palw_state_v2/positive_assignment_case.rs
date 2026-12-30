@@ -1373,8 +1373,7 @@ fn check_recovered_relay_v2(
 ) -> Result<u64, PalwStateV2Error> {
     use crate::palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2};
     use misaka_palw_positive_contract::{
-        CONTRACT_REVISION, CONTRACT_VERSION,
-        assignment::funding_relay::{FUNDING_RELAY_OPERATION_V2, FundingRelayRegistrationBodyV2},
+        assignment::funding_relay::FundingRelayRegistrationBodyV2,
         rows::{MAX_NATIVE_KEY_BYTES, NativeRowValue},
     };
     let unavailable = || {
@@ -1422,14 +1421,7 @@ fn check_recovered_relay_v2(
     if current.binding.take().is_none() || current != pending || current_auth != auth {
         return Err(refuse("recovered funding relay differs from the literal pending pair"));
     }
-    let body = FundingRelayRegistrationBodyV2 {
-        version: CONTRACT_VERSION,
-        revision: CONTRACT_REVISION,
-        operation: FUNDING_RELAY_OPERATION_V2,
-        terms: auth.terms,
-        purpose_signature: auth.purpose_signature,
-        relay_signature: pending.relay_signature,
-    };
+    let body = pending.registration_body(&auth);
     lease.materialized_v1();
     let work = schedule
         .court_body_work(scratch)
