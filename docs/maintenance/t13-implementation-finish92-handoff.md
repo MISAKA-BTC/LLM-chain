@@ -2536,3 +2536,21 @@ M01〜04・S12・C03・R27は静的確認。moe3_orderのaccepted_for_marketが�
 `7d233694de` で統合枝 `348a9547dc` を取り込んだ。cycle.rsとpublication/initial.rsの競合は旧初代復旧に対応する統合版の準備下限・直接起動検査を採用して解消。`65b951554a` で専用枝の旧Job照合を直接起動にも接続。初代の開始取引・元のROLE・4席の順序と鍵・当初の期限・networkを受付時点で確認する。交代後に旧任期の新規Jobを認めない。拡張 `four_registrations_then_one_direct_start_round_trips_every_delta`、互換 `retained_initial_job_keeps_its_recovery_keys_and_service_window_after_handover`。自然当選、同任期の連続Final、実際の委員会交代は別途実証が必要。
 
 統合枝由来を除くRust変更は19ファイル +697/−206、新規回帰4件。追加台帳、DB・wire・署名形式の変更なし。統合後の累積構文検査はLLMarket Rust 1,016、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studioは `867deae`、統合先 `44faee8`。AGENTS.mdの未コミット内容を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予算の予約額に満たずプレビューのみ。型検査、ビルド、回帰実行、実動とR19独立監査、R63資源実測、R66性能は①。公開発効・資金操作・配備・pushなし。
+
+<a id="handoff218"></a>
+## 第218回　EVM未発効時の同期・Native Account復元
+
+[全46項目とTB1追加6群の①向け手順](t13-recovery-closure-drill.md#funds218)。99行は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。M01〜04・S12・C03・R27は静的確認。非搭載版での通し運転と復元一致は未実証。
+
+- `a0e74bed35` でIBDのsync_pruning_point_evm_stateと完了印、直接importで対象と発効点を同じ条件で照合。発効前の対象一致・両欄空の場合だけ要求とheadsロックを省く。発効以降は未取得をPruningSidecarUnavailableとし、サイズ、root、headの検査と完了までのロックを維持。`native_pruning_skips_only_the_matching_inactive_empty_evm_header`、`rfc12_import_retry_after_a_processor_restart_is_idempotent`。
+- `7f248657a6` でcheck_restored_market_v1はT13-MARKET-1の選択契約があればFalcon非設定時もselected_holdings_v1で旧資産の裏付け、未成熟報酬の移動・burn、払出し重複を再検査。旧受付の扱いは維持。`native_restore_reopens_unmoved_rewards_even_when_the_book_balances`、`reporter_award_survives_queue_transition_on_exactly_one_side`。
+- 既存accepted_for_marketの先頭入力ML-DSA-87、resolve_at_fillの登録受取先とwallet_positionを再利用。通常売買にEVM、Gas、ブリッジ、Falcon登録は不要。`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart`、`native_last_round_partial_fifo_restart_and_boundary_reorg`、`two_sales_of_one_owner_share_one_rounded_payment_after_the_bid_refund`。
+- kaspad既定はevmを含む。標準DevnetはDAA 0発効。非搭載版は解決後の発効予定なしを要求する。`native_only_build_requires_an_unscheduled_evm_lane_in_resolved_parameters`。T13の新規Genesisと初回Falcon設定は未承認。隔離のNativePqV1には発効下限があるため、EVM発効値だけを変更して代用しない。D07・旧資産・署名規則を維持。
+
+### 原資・履歴
+
+- R01系9行 `c326d62f1b`。A・JのMetadataReceiptを再生する際に内部のwork値渡しを廃し、必須の検査件数をOpenのsource_policy.workで計算。署名数・資料長と照合し、実作業量を同じ再生上限から順に控除する。料金は元の料金表で別計算。`admission_is_priced_before_any_confirmation_and_cannot_spend_the_retention_budget`、`retention_reopens_exact_typed_receipt_and_pays_only_unsettled_units`。新契約の署名済みOpen／Join・再提示・役務交代の専用搬送、writerでの計測原本生成と全額精算は未完。旧operationへの転用なし。
+- R06系5行 `bd392b1abb`。selected_v3/supply/fundingで元の2入力から同時支払後の釣銭まで照合し、別資金分を除外。作業領域不足は再試行。`funded_empty_turn_requires_change_descended_from_the_frozen_pair_even_after_release`。提供者別の全期間履行・失権の確定まで保管料を留保。
+- R05・R17 `807c4d5662`。writer_vetoからVerifiedPaymentsの既払区間と候補を照合。`recovered_writer_cannot_backdate_a_new_payment_into_the_committed_unpaid_prefix`、`recovered_writer_checks_both_sides_of_a_replacement_even_with_equal_daa`。独立承認後の全writer復帰は未完。隔離専用範囲を維持。
+
+LLMarket `df4ab6d5c2` からRust 12ファイル +406/−88、新規回帰5件。署名形式、DB、UTXO種別とwireの変更なし。累積構文確認はLLMarket Rust 1019、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio `867deae` 据置。型検査・ビルド・回帰実行は①。R19・R63・R66の独立監査・実測は別判定。GPT APIの合成8件は予算予約不足で未送信、採用なし。
