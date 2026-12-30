@@ -5,12 +5,44 @@ use super::*;
 use crate::palw_positive_assignment_material_v2::AssignmentAdmissionMaterialV2;
 use crate::palw_positive_court_v2::coordinator::assignment_body::AssignmentBodyLimitsV2;
 
+// The mandatory first write is already in the base. An old J receipt
+// omits the split between replay bytes and additional UTXO writes.
+// Reject impossible totals without assuming either maximum was billed.
+// This only tests existence and never reconstructs a payable quantity.
+fn possible_join_charge(variable: u64, replay: u64, write: u64, max_replay: u64, max_writes: u64) -> Option<()> {
+    // Leave room for at least one replay byte. The highest feasible
+    // write count minimizes replay. Never walk a caller-sized interval.
+    let upper = max_writes.checked_sub(1)?.min(variable.checked_sub(replay)?.checked_div(write)?);
+    if replay == 0 || max_replay == 0 {
+        return None;
+    }
+    // Solve write * extra == variable (mod replay) by Euclid. All
+    // solutions differ by replay/gcd. Work depends only on word width.
+    let (mut a, mut b) = (replay, write);
+    let (mut x, mut y) = (0i128, 1i128);
+    while b != 0 {
+        let next = x.checked_sub(i128::from(a / b).checked_mul(y)?)?;
+        (a, b) = (b, a % b);
+        (x, y) = (y, next);
+    }
+    if variable % a != 0 {
+        return None;
+    }
+    let step = replay / a;
+    let coefficient = u128::try_from(x.rem_euclid(i128::from(step))).ok()?;
+    let first = u64::try_from(coefficient.checked_mul(u128::from(variable / a))? % u128::from(step)).ok()?;
+    let extra = upper.checked_sub(upper.checked_sub(first)? % step)?;
+    let left = variable.checked_sub(extra.checked_mul(write)?)?;
+    (left % replay == 0 && (1..=max_replay).contains(&(left / replay))).then_some(())
+}
+
 fn check_charge(
     receipt: &AssignmentMetadataReceiptV2,
     prices: &AssignmentFeeScheduleV2,
     schedule: &AssignmentWorkScheduleV2,
     signatures: u64,
     poster: Option<&AssignmentPhysicalUsageV2>,
+    (max_replay, max_writes): (u64, u64),
     (fee, accrued): (u64, u64),
 ) -> Option<()> {
     prices.validate().ok()?;
@@ -30,17 +62,19 @@ fn check_charge(
     let writes = poster.map_or(1, |u| u.utxo_writes);
     let (base, _) = prices.price(signatures, receipt.bytes, 0, writes, 0, 0)?;
     let variable = receipt.fee.checked_sub(base)?;
-    if writes == 0 || variable < prices.per_replay_byte {
+    if writes == 0 || writes > max_writes || variable < prices.per_replay_byte {
         return None;
     }
     if let Some(usage) = poster {
         if usage.admission_bytes != receipt.bytes
             || usage.signatures != signatures
             || variable % prices.per_replay_byte != 0
-            || variable / prices.per_replay_byte > usage.replay_bytes
+            || variable / prices.per_replay_byte > usage.replay_bytes.min(max_replay)
         {
             return None;
         }
+    } else {
+        possible_join_charge(variable, prices.per_replay_byte, prices.per_utxo_write, max_replay, max_writes)?;
     }
     Some(())
 }
@@ -73,6 +107,7 @@ impl AssignmentAdmissionMaterialV2 {
             &original.source_policy.work,
             summary.signatures,
             personal.is_none().then_some(&self.money.usage),
+            (original.physical.max_replay_bytes, original.physical.max_utxo_writes),
             personal.unwrap_or((self.money.fee, 0)),
         )
     }
@@ -117,7 +152,7 @@ mod tests {
             work: 8,
             schedule: prices.id(),
         };
-        let valid = |r, p, cap| check_charge(&r, &prices, &super::super::tests::RATES, 3, p, cap).is_some();
+        let valid = |r, p, cap| check_charge(&r, &prices, &super::super::tests::RATES, 3, p, (3, 2), cap).is_some();
         // Fixed 19, plus two actual replay bytes at 5 each. The
         // third reserved byte is not presumed to have been consumed.
         assert!(valid(invoice, Some(&usage), (34, 0)));
@@ -136,8 +171,40 @@ mod tests {
         assert!(!valid(invoice, None, (28, 0)));
         assert!(!valid(invoice, None, (34, 28)));
         assert!(valid(invoice, None, (34, 29)));
+        // J admits one or two writes. The same fee leg and even an
+        // identical accrual do not make an impossible split valid.
+        for fee in [24, 29, 30, 34, 35, 40] {
+            assert!(valid(AssignmentMetadataReceiptV2 { fee, ..invoice }, None, (80, fee)));
+        }
+        for fee in [25, 31, 36, 39, 41] {
+            assert!(!valid(AssignmentMetadataReceiptV2 { fee, ..invoice }, None, (80, fee)));
+        }
         let excessive = AssignmentFeeScheduleV2 { per_signature: u64::MAX - 1, ..prices };
         let r = AssignmentMetadataReceiptV2 { schedule: excessive.id(), ..invoice };
-        assert!(check_charge(&r, &excessive, &super::super::tests::RATES, 3, Some(&usage), (34, 0)).is_none());
+        assert!(check_charge(&r, &excessive, &super::super::tests::RATES, 3, Some(&usage), (3, 2), (34, 0)).is_none());
+    }
+
+    #[test]
+    fn join_admission_respects_both_physical_caps_without_iterating_them() {
+        // Compare the arithmetic to every permitted split of small
+        // invoices, including shared factors and equal unit prices.
+        for replay in 1..=6 {
+            for write in 1..=6 {
+                for bytes in 1..=4 {
+                    for writes in 1..=4 {
+                        for variable in 0..=44 {
+                            let feasible = (1..=bytes).any(|n| (0..writes).any(|m| n * replay + m * write == variable));
+                            assert_eq!(possible_join_charge(variable, replay, write, bytes, writes).is_some(), feasible);
+                        }
+                    }
+                }
+            }
+        }
+        let high = u64::MAX - 1;
+        assert!(possible_join_charge(high, 1, 1, 1, high).is_some());
+        assert!(possible_join_charge(high, high, high - 1, high, high).is_some());
+        assert!(possible_join_charge(high, high - 1, high, high, high).is_none());
+        assert!(possible_join_charge(100, 10, 5, 0, 2).is_none());
+        assert!(possible_join_charge(100, 10, 5, 10, 0).is_none());
     }
 }
