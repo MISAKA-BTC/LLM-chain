@@ -546,14 +546,15 @@ mod tests {
         let held = permit(&signer).unwrap().unwrap();
         let marker = File::open(active.join(MARKER)).unwrap();
         assert!(marker.try_lock().is_err());
-        drop(held);
-        drop(permit(&payment).unwrap().unwrap());
+        drop(held.transfer(Some(&signer), &[release]).unwrap());
+        let outstanding = permit(&payment).unwrap().unwrap();
         // Replace an earlier record by the same bytes. A restarted helper
         // must also fail: the daemon did not lease its new observation.
         let source = &records[0].record;
         fs::rename(source, root.join("saved")).unwrap();
         fs::write(source, b"record").unwrap();
         assert!(watch.confirm().is_err());
+        assert!(outstanding.transfer(Some(&payment), &[release]).is_err());
         assert!(permit(&signer).is_err());
         assert!(permit(&payment).is_err());
         assert_ne!(watch.path(), observe(&records).path());

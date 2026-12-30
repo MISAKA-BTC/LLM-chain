@@ -27,10 +27,18 @@ pub struct SigningPermit {
 }
 
 impl SigningPermit {
-    /// Transfer the already checked companion lease into a bounded send.
-    /// A synchronous node guard cannot be converted or carried across await.
+    /// Recheck at handoff while retaining the original lock. A synchronous
+    /// node guard cannot be converted or carried across await.
     pub fn into_companion_file(self) -> io::Result<std::fs::File> {
-        self._companion.ok_or_else(|| invalid("a node issuer cannot act as a companion"))
+        self.transfer(ISSUER.get(), RELEASES)
+    }
+
+    fn transfer(self, issuer: Option<&Issuer>, releases: &[Release]) -> io::Result<std::fs::File> {
+        let held = self._companion.ok_or_else(|| invalid("a node issuer cannot act as a companion"))?;
+        let Some(Issuer::Companion(reader)) = issuer else {
+            return Err(invalid("missing installed companion for handoff"));
+        };
+        reader.transfer(held, releases)
     }
 }
 
