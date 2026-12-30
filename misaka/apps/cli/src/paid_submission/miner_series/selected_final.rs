@@ -49,7 +49,10 @@ impl Previous {
         let Some(decision) = state.common_admission_decision(accepted) else { return false };
         let model = decision.proposal.model;
         let cut = params.palw_current_protocol_cut();
-        let Some(policy) = params.bond_budget() else { return false };
+        let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+            return false;
+        };
+        let Some(policy) = bundle.state.bond_budget() else { return false };
         let Some(allocation) = policy.allocation_at(daa) else { return false };
         let Some(budget) = state.bond_budget() else { return false };
         decision.yes && state.effective_admission_receipt_at_cut(model, daa, cut) == Some((accepted, decision))

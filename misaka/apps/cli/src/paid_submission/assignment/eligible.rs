@@ -58,7 +58,7 @@ pub(super) fn current(
     let Some(epoch) = budget.header.allocation else { return Ok(None) };
     let Some(row) = budget.models.get(&model) else { return Ok(None) };
     if !decision.yes || row.epoch != epoch.index || PalwBondBudgetStateV1::is_allocation_aux_row_v1(row)
-        || row.capital == 0 || row.weight == Default::default() || budget.model_available(&model) == 0
+        || row.capital == 0 || row.weight == 0u64 || budget.model_available(&model) == 0
     {
         return Ok(None);
     }
