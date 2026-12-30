@@ -3,23 +3,35 @@
 use super::*;
 use crate::pipeline::virtual_processor::VirtualStateProcessor;
 
-fn predecessor(previous: Option<Gc2VirtualPublication>, next: Gc2VirtualSidecarV2) -> io::Result<Option<(Hash64, Hash64)>> {
-    let Some(Gc2VirtualPublication::Confirmed(prior)) = previous else {
-        return Err(super::super::super::unavailable("missing committed predecessor of recovered writer"));
-    };
-    let (old, new) = (prior.base, next.base);
-    if old.generation.checked_add(1) != Some(new.generation)
-        || (old.network, old.genesis, old.protocol_profile) != (new.network, new.genesis, new.protocol_profile)
-    {
-        return Err(invalid("payout continuity crossed publication generations or profiles"));
-    }
-    if old.ledger_tip == new.ledger_tip {
-        if old.parent_palw_commitment != new.parent_palw_commitment {
-            return Err(invalid("same payment tip has a different PALW commitment"));
+impl VerifiedPayments {
+    // All recovered writers must continue the durable publication. An
+    // empty pending inventory only saves the historical state lookup.
+    fn predecessor_for_replay(
+        &self,
+        previous: Option<Gc2VirtualPublication>,
+        next: Gc2VirtualSidecarV2,
+    ) -> io::Result<Option<(Hash64, Hash64)>> {
+        let Some(Gc2VirtualPublication::Confirmed(prior)) = previous else {
+            return Err(super::super::super::unavailable("missing committed predecessor of recovered writer"));
+        };
+        let (old, new) = (prior.base, next.base);
+        if old.generation.checked_add(1) != Some(new.generation)
+            || (old.network, old.genesis, old.protocol_profile) != (new.network, new.genesis, new.protocol_profile)
+        {
+            return Err(invalid("payout continuity crossed publication generations or profiles"));
         }
-        return Ok(None);
+        if old.ledger_tip == new.ledger_tip {
+            // Certificate and virtual metadata can advance without changing
+            // the selected block. Its three execution roots cannot change.
+            if (old.parent_palw_commitment, old.parent_utxo_commitment, old.parent_evm_commitment)
+                != (new.parent_palw_commitment, new.parent_utxo_commitment, new.parent_evm_commitment)
+            {
+                return Err(invalid("same payment tip has different execution commitments"));
+            }
+            return Ok(None);
+        }
+        Ok((!self.pending.is_empty()).then_some((old.ledger_tip, old.parent_palw_commitment)))
     }
-    Ok(Some((old.ledger_tip, old.parent_palw_commitment)))
 }
 
 // A branch can accept a replacement and settle it in one writer
@@ -90,10 +102,7 @@ impl VerifiedPayments {
         state: &PalwChainStateV2,
         mut accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
     ) -> io::Result<()> {
-        if self.pending.is_empty() {
-            return Ok(());
-        }
-        let Some((block, root)) = predecessor(previous(), next)? else { return Ok(()) };
+        let Some((block, root)) = self.predecessor_for_replay(previous(), next)? else { return Ok(()) };
         let prior = processor.palw_historical_state_checked_v1(block)?;
         if prior.block() != block || prior.committed_root() != root {
             return Err(invalid("prior payout state differs from committed writer publication"));
@@ -198,8 +207,7 @@ mod tests {
     use super::*;
     use crate::model::stores::gc2_ledger::Gc2VirtualSidecarV1;
 
-    #[test]
-    fn writer_continuity_uses_only_the_immediate_committed_confirmation() {
+    fn adjacent_publications() -> (Gc2VirtualSidecarV2, Gc2VirtualSidecarV2) {
         let h = Hash64::from_u64_word;
         let base = Gc2VirtualSidecarV1 {
             version: 1,
@@ -218,16 +226,27 @@ mod tests {
         };
         let prior = Gc2VirtualSidecarV2 { base, confirmed_head: h(12) };
         let current = Gc2VirtualSidecarV2 { base: Gc2VirtualSidecarV1 { generation: 6, ..base }, ..prior };
-        let check = |base| predecessor(Some(prior.into()), Gc2VirtualSidecarV2 { base, ..current });
+        (prior, current)
+    }
+
+    #[test]
+    fn writer_continuity_uses_only_the_immediate_committed_confirmation() {
+        let h = Hash64::from_u64_word;
+        let (prior, current) = adjacent_publications();
+        let base = prior.base;
+        let history = recovered(&payout_fixture().0);
+        let check = |base| history.predecessor_for_replay(Some(prior.into()), Gc2VirtualSidecarV2 { base, ..current });
         assert_eq!(check(current.base).unwrap(), None);
         assert_eq!(
             check(Gc2VirtualSidecarV1 { ledger_tip: h(14), parent_palw_commitment: h(15), ..current.base }).unwrap(),
             Some((h(4), h(6)))
         );
-        assert!(predecessor(None, current).is_err());
-        assert!(predecessor(Some(base.into()), current).is_err());
+        assert!(history.predecessor_for_replay(None, current).is_err());
+        assert!(history.predecessor_for_replay(Some(base.into()), current).is_err());
         for changed in [
             Gc2VirtualSidecarV1 { parent_palw_commitment: h(15), ..current.base },
+            Gc2VirtualSidecarV1 { parent_utxo_commitment: h(16), ..current.base },
+            Gc2VirtualSidecarV1 { parent_evm_commitment: h(17), ..current.base },
             Gc2VirtualSidecarV1 { generation: 7, ..current.base },
             Gc2VirtualSidecarV1 { network: h(18), ..current.base },
             Gc2VirtualSidecarV1 { protocol_profile: h(19), ..current.base },
@@ -245,6 +264,27 @@ mod tests {
         cold.snapshots.insert(point.block, point);
         cold.snapshots.insert(h(22), Snapshot { block: h(22), ..point });
         cold.reopened(h(23), BTreeMap::new(), |_, _| panic!()).unwrap()
+    }
+
+    #[test]
+    fn fully_settled_recovery_still_needs_the_committed_writer_but_no_historical_lock_read() {
+        let h = Hash64::from_u64_word;
+        let (lock, payment) = payout_fixture();
+        let history = recovered(&v2::LockRow { paid: Some(payment), ..lock });
+        assert!(history.pending.is_empty());
+        let (prior, current) = adjacent_publications();
+        let check = |base| history.predecessor_for_replay(Some(prior.into()), Gc2VirtualSidecarV2 { base, ..current });
+        let missing = history.predecessor_for_replay(None, current).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::WouldBlock);
+        assert!(history.predecessor_for_replay(Some(prior.base.into()), current).is_err());
+        assert!(check(Gc2VirtualSidecarV1 { generation: 7, ..current.base }).is_err());
+        assert!(check(Gc2VirtualSidecarV1 { parent_utxo_commitment: h(30), ..current.base }).is_err());
+        assert!(check(Gc2VirtualSidecarV1 { parent_evm_commitment: Hash64::default(), ..current.base }).is_err());
+        let advanced = Gc2VirtualSidecarV1 { certified_index: h(31), virtual_binding: h(32), ..current.base };
+        assert_eq!(check(advanced).unwrap(), None);
+        let moved = Gc2VirtualSidecarV1 { ledger_tip: h(33), parent_utxo_commitment: h(34), ..advanced };
+        assert_eq!(check(moved).unwrap(), None);
+        assert!(check(Gc2VirtualSidecarV1 { network: h(35), ..moved }).is_err());
     }
 
     #[test]
