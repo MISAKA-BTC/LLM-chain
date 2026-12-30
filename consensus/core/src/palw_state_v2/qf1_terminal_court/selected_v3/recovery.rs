@@ -9,6 +9,7 @@ use court::settlement::{Asset, Collection, Receipt};
 
 pub(super) mod debits;
 pub(super) mod distribution;
+pub(super) mod release;
 
 fn project(
     offence: Hash64,
@@ -102,7 +103,19 @@ fn position_balance(
 }
 
 pub(super) fn read_selected(route: &Route, row: &Selected, state: Option<&State>) -> io::Result<Vec<Collection>> {
-    let Some((decision, ruling)) = row.adverse else { return Ok(Vec::new()) };
+    selected_debits(route, row, state, None).map(|(all, _)| all)
+}
+
+// Preserve append_court_debits' panel and local position order. Only the
+// suffix belongs to P2. A QF1 recovery (including a transferred G14 duty)
+// can never reduce the amount to release from a Gate C position.
+pub(super) fn selected_debits(
+    route: &Route,
+    row: &Selected,
+    state: Option<&State>,
+    mut sweep: Option<&[Entry]>,
+) -> io::Result<(Vec<Collection>, usize)> {
+    let Some((decision, ruling)) = row.adverse else { return Ok((Vec::new(), 0)) };
     let claim = row.claim;
     let (_, payer) = ruling.filing.funding.ok_or_else(invalid)?;
     let filing = qf1::filing_from_route(route, claim)?;
@@ -116,6 +129,7 @@ pub(super) fn read_selected(route: &Route, row: &Selected, state: Option<&State>
         return Err(invalid());
     }
     let mut native = qf1::first_court_debits(route, claim, row.original.block, decision.daa)?;
+    let p2_start = native.len();
     // Only a pre-existing C1 carries P2 signer liabilities. There is no
     // synthetic group of signers for an earlier, successful refutation.
     let archive = panel::has_recovery_archive(route, claim)?;
@@ -125,6 +139,9 @@ pub(super) fn read_selected(route: &Route, row: &Selected, state: Option<&State>
     if archive {
         let released = route.aux.contains_key(&(TABLE, key(ARCHIVE, row.reservation)));
         panel::append_court_debits(route, claim, &mut native, |slot, model, operator, debit| {
+            if let Some(rows) = sweep.as_mut() {
+                release::signed_pointer(rows, slot, debit)?;
+            }
             position_balance(route, released, slot, model, operator, debit)
         })?;
     }
@@ -141,7 +158,7 @@ pub(super) fn read_selected(route: &Route, row: &Selected, state: Option<&State>
         }
         out.push(item);
     }
-    Ok(out)
+    Ok((out, p2_start))
 }
 
 impl State {

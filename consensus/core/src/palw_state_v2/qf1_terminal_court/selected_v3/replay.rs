@@ -317,23 +317,25 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 let scope = panel::scope(pool.protocol_profile, pool.registration, pool.exec_slot)?;
                 let deleted = super::super::public_key(panel::POOL, scope);
                 let before = borsh::to_vec(&pool)?;
-                // Release need not rewrite CLAIM. Inspect the actual
-                // child after redo and before undo, not the parent pool.
+                let tail = &delta.entries[index + 1..];
+                let end = tail
+                    .iter()
+                    .position(|e| {
+                        matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,old:Some(prior),new:None}
+                        if k==&deleted && prior==&before)
+                    })
+                    .ok_or_else(invalid)?;
+                if at != previous || !contract.limits.past_reservations(at.ms, &contract.reservations) || pool.reservation != id {
+                    return Err(invalid());
+                }
+                // Release need not rewrite CLAIM. Reopen the child and
+                // the actual intermediate writes after redo and before undo.
                 if let Some(row) = check_archived_claim(route, id, contract.limits, previous)?
                     && row.certificate.is_some()
                     && row.adverse.is_some()
                 {
-                    recovery::read_selected(route, &row, Some(state))?;
-                }
-                if at != previous
-                    || !contract.limits.past_reservations(at.ms, &contract.reservations)
-                    || pool.reservation != id
-                    || !delta.entries[index + 1..].iter().any(|e| {
-                        matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,old:Some(prior),new:None}
-                        if k==&deleted && prior==&before)
-                    })
-                {
-                    return Err(invalid());
+                    let (all, p2) = recovery::selected_debits(route, &row, Some(state), Some(&tail[..end]))?;
+                    recovery::release::check(&tail[..end], &row, scope, pool.member_count, &all[p2..])?;
                 }
             }
             SOURCE => {
