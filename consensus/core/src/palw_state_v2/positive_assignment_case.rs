@@ -2706,7 +2706,7 @@ fn replay_assigned_court_and_sources_v2(
     let totals =
         machine.check_selected_source_receipts_v2(state, backing.assignment(), rooted, &material.native_preimages.case_fees)?;
     // BindResult alone also requires the original admission reserve.
-    machine.check_service_reserve(backing.assignment(), material)?;
+    machine.check_selected_service_reserve(backing.assignment(), material, rooted, &totals)?;
     check_replayed_worker_receipt_v2(state, backing, rooted, machine.accepted_finish)?;
     Ok((machine, totals))
 }

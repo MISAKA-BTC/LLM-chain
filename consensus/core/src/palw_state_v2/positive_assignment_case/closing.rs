@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     palw_positive_assignment_funds_v2::{AssignmentAuthorizedDueV2, relay_origin_precedes_v2 as precedes},
     palw_positive_assignment_horizon_v2::AssignmentLiabilityHorizonV2,
+    palw_positive_assignment_resources_v2::CaseServiceCostsV2,
     palw_positive_certification_v2::{
         PositiveCertificationOutcomeV2, check_assigned_certification_links_v2, check_positive_certification_result_links_v2,
         checked_positive_projection_v2, positive_certification_row_bytes_v2, positive_subject_key_v2,
@@ -18,6 +19,7 @@ use crate::{
 use misaka_palw_positive_contract::{
     messages::{ClaimStatus, MinerDataStatus, WitnessStatus},
     native::certification_subject,
+    rows::FundingRow,
 };
 
 pub(in crate::palw_state_v2) enum CaseEndV2 {
@@ -63,6 +65,29 @@ impl NativeAssignedCourtV2 {
         assignment: &AssignmentRow,
         material: &AssignmentAdmissionMaterialV2,
     ) -> Result<(u64, u64, u64), PalwStateV2Error> {
+        self.checked_service_costs(assignment, material).map(|(limits, _)| limits)
+    }
+
+    // All consumers of the selected archive see the same actual work and
+    // the same first deliveries, including a Case with no source requests.
+    pub(super) fn check_selected_service_reserve(
+        &self,
+        assignment: &AssignmentRow,
+        material: &AssignmentAdmissionMaterialV2,
+        rooted: &PositiveRowBundleV2,
+        totals: &SourceTotals,
+    ) -> Result<(), PalwStateV2Error> {
+        self.services.check_attempts(&rooted.case, rooted.result.result.decode)?;
+        let (_, costs) = self.checked_service_costs(assignment, material)?;
+        let catalog = SourceQuantityV2 { units: material.source.units, opening_bytes: material.source.opening_bytes };
+        totals.check_cover(catalog, costs, &rooted.funding)
+    }
+
+    fn checked_service_costs(
+        &self,
+        assignment: &AssignmentRow,
+        material: &AssignmentAdmissionMaterialV2,
+    ) -> Result<((u64, u64, u64), CaseServiceCostsV2), PalwStateV2Error> {
         let (max_record_bytes, retained_bytes) = crate::palw_positive_assignment_horizon_v2::case_record_and_retention_v2(
             &assignment.source_consent,
             &material.positive_policy,
@@ -76,12 +101,31 @@ impl NativeAssignedCourtV2 {
             .mandatory_relations
             .checked_mul(u64::from(material.positive_policy.max_attempts))
             .ok_or_else(|| refuse("Case relation capacity overflow"))?;
-        self.services.check_reserve(&material.native_preimages.case_fees, self.fee_reserve, max_relations, max_record_bytes)?;
-        Ok((max_relations, max_record_bytes, retained_bytes))
+        let costs =
+            self.services.check_reserve(&material.native_preimages.case_fees, self.fee_reserve, max_relations, max_record_bytes)?;
+        Ok(((max_relations, max_record_bytes, retained_bytes), costs))
     }
 }
 
 impl ServiceReplayV2 {
+    // The r1 record codec fixes the exact size of each admitted attempt.
+    // Failed attempts retain their record, but a rejected frame never
+    // counts as a completed relation. Unused attempts have no actual cost.
+    fn check_attempts(&self, case: &CaseRow, decode: u32) -> Result<(), PalwStateV2Error> {
+        let attempts = u64::from(self.attempts);
+        let bytes = misaka_palw_positive_contract::record::wire_size(decode).map_err(refuse)?;
+        let relations = case.coverage.mandatory_relations;
+        if self.attempts != case.usage.witness_attempts
+            || self.attempts > case.service.budget.witness_attempts
+            || bytes.checked_mul(attempts) != Some(self.record_bytes)
+            || relations.checked_mul(attempts).is_none_or(|n| self.checked_relations > n)
+            || (case.status == ClaimStatus::PositivePassed && self.checked_relations < relations)
+        {
+            return Err(refuse("Case service quantities differ from the accepted attempts"));
+        }
+        Ok(())
+    }
+
     /// check_selected_source_receipts_v2 retains the entire non-catalog
     /// reserve even after a partial debit. Count work across replacements
     /// against that reserve alone, never against unrequested source units.
@@ -91,15 +135,15 @@ impl ServiceReplayV2 {
         reserve: source::CaseFeeReserve,
         max_relations: u64,
         max_record_bytes: u64,
-    ) -> Result<(), PalwStateV2Error> {
+    ) -> Result<CaseServiceCostsV2, PalwStateV2Error> {
         if self.checked_relations > max_relations || self.record_bytes > max_record_bytes {
             return Err(refuse("Case work exceeds its original relation or record limit"));
         }
-        let measured = prices.case_service_due(self.checked_relations, self.record_bytes).map_err(refuse)?;
-        if !reserve.covers_services(measured) {
+        let measured = prices.case_service_costs(self.checked_relations, self.record_bytes).map_err(refuse)?;
+        if !reserve.covers_services(measured.total) {
             return Err(refuse("Case work exceeds its original non-source fee reserve"));
         }
-        Ok(())
+        Ok(measured)
     }
 
     /// Single pass on the selected Case. Price each holding against its
@@ -241,6 +285,37 @@ pub(super) struct SourceTotals {
     pub(super) outstanding: u64,
 }
 impl SourceTotals {
+    // Price and quantity are independent. A shorter delivered opening
+    // leaves bytes, not additional canonical units. Neither protected
+    // capital nor surplus can make up a shortfall in the fee leg.
+    fn check_cover(&self, catalog: SourceQuantityV2, costs: CaseServiceCostsV2, funding: &FundingRow) -> Result<(), PalwStateV2Error> {
+        let mut left = catalog;
+        for q in [self.paid_units, self.unpaid_units, self.reserved] {
+            if (q.units == 0) != (q.opening_bytes == 0) || q.units > q.opening_bytes {
+                return Err(refuse("invalid first-response quantities"));
+            }
+            left.units = left.units.checked_sub(q.units).ok_or_else(|| refuse("too many selected source units"))?;
+            left.opening_bytes =
+                left.opening_bytes.checked_sub(q.opening_bytes).ok_or_else(|| refuse("source openings exceed catalog"))?;
+        }
+        // The selected receipt walk authenticated each provider and paid
+        // output. Deduct its paid part once. A pending request protects
+        // funding here but does not create a payment at closure.
+        let protected_sources = source::source_floor(self.earned, funding.fee.paid, 0, self.outstanding)
+            .ok_or_else(|| refuse("Case service debits exceed actual provision"))?;
+        let fee = funding.fee;
+        if left.units > left.opening_bytes
+            || add(protected_sources, costs.total)? > fee.remaining
+            || add(fee.remaining, fee.paid)? != funding.basis.required_fee
+            || funding.capital.remaining != funding.basis.required_capital
+            || funding.capital.remaining != funding.capital.initial
+            || funding.surplus.remaining != funding.surplus.initial
+        {
+            return Err(refuse("Case fees, outstanding work and protected balances differ from the funded lock"));
+        }
+        Ok(())
+    }
+
     pub(super) fn check_prices(
         &self,
         prices: &crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2,
@@ -350,6 +425,7 @@ struct CloseReplay {
     worker: Option<AssignmentAuthorizedDueV2>,
     attestors: AttestorState,
     services: CaseServicesV2,
+    capital: u64,
 }
 
 fn replay_for_close(
@@ -404,7 +480,6 @@ fn replay_for_close(
     }
     let finish = machine.accepted_finish.ok_or_else(missing)?;
     if replay.terminal != Some(finish.origin)
-        || replay.attempts != bundle.case.usage.witness_attempts
         || machine
             .court
             .last_attempt()
@@ -424,10 +499,10 @@ fn replay_for_close(
     let fund = &bundle.funding;
     let unpaid = totals.reconcile(bundle.case.miner_data, bundle.case.usage.fee, fund.fee.paid, fund.fee.remaining)?;
     let prices = &m.native_preimages.case_fees;
-    prices.validate().map_err(refuse)?;
-    if prices.id() != fund.basis.schedule
+    // The closing fold also needs every unused part of the original
+    // catalog and the retention tail, just like a restored open Case.
+    if !source::retained_fee_reserve(m, &a, &bundle.case, fund)
         || fund.liability != bundle.case.liability
-        || fund.capital.remaining != fund.capital.initial
         || fund.capital.remaining == 0
     {
         return Err(refuse("Case fee or capital changed outside selected payments"));
@@ -452,7 +527,7 @@ fn replay_for_close(
         liability: fund.liability,
         finish,
     };
-    Ok(Some(CloseReplay { worker, attestors, services }))
+    Ok(Some(CloseReplay { worker, attestors, services, capital: fund.capital.remaining }))
 }
 
 impl CaseServicesV2 {
@@ -490,10 +565,7 @@ pub(in crate::palw_state_v2) fn case_at_assignment_close_v2(
     if replay.attestors != AttestorState::Released {
         return Ok(CaseEndV2::Pending);
     }
-    let NativeRowBody::Funding(f) = required(state, NativeRowKey::Funding(head.case))? else {
-        return Err(refuse("different Case funding at close"));
-    };
-    Ok(replay.services.complete(head, replay.worker, f.capital.remaining))
+    Ok(replay.services.complete(head, replay.worker, replay.capital))
 }
 
 pub(super) fn check_case_archive(
@@ -654,6 +726,65 @@ mod tests {
         assert!(totals.check_prices(&prices, 42).is_err());
         totals.reserved.opening_bytes = u64::MAX;
         assert!(totals.check_prices(&prices, 42).is_err());
+    }
+
+    #[test]
+    fn case_costs_require_the_exact_records_and_checked_relations_of_accepted_attempts() {
+        let (_, result, mut case, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let decode = result.result.decode;
+        let bytes = misaka_palw_positive_contract::record::wire_size(decode).unwrap();
+        let mandatory = case.coverage.mandatory_relations;
+        case.usage.witness_attempts = 1;
+        let mut work = ServiceReplayV2 { attempts: 1, record_bytes: bytes, checked_relations: mandatory, terminal: None };
+        work.check_attempts(&case, decode).unwrap();
+        work.checked_relations -= 1;
+        assert!(work.check_attempts(&case, decode).is_err());
+        case.status = ClaimStatus::Pending;
+        work.check_attempts(&case, decode).unwrap();
+        work.checked_relations = mandatory + 1;
+        assert!(work.check_attempts(&case, decode).is_err());
+        // One prior failed attempt with a real record and one successful
+        // retry. Neither the complete first record nor its checks vanish.
+        case.status = ClaimStatus::PositivePassed;
+        case.usage.witness_attempts = 2;
+        work.attempts = 2;
+        assert!(work.check_attempts(&case, decode).is_err());
+        work.record_bytes += bytes;
+        work.check_attempts(&case, decode).unwrap();
+        work.record_bytes += 1;
+        assert!(work.check_attempts(&case, decode).is_err());
+    }
+
+    #[test]
+    fn case_close_distinguishes_paid_source_pending_and_measured_work_at_the_fee_boundary() {
+        let (_, _, _, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let prices = crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2 {
+            admission: 1,
+            per_source_unit: 1,
+            ..test_prices()
+        };
+        let costs = prices.case_service_costs(0, 0).unwrap();
+        let one = SourceQuantityV2 { units: 1, opening_bytes: 2 };
+        let catalog = SourceQuantityV2 { units: 3, opening_bytes: 7 };
+        let totals =
+            SourceTotals { requested: 3, completed: 2, paid_units: one, unpaid_units: one, earned: 6, reserved: one, outstanding: 3 };
+        f.fee.paid = 3;
+        f.fee.remaining -= 3;
+        totals.check_prices(&prices, f.fee.paid).unwrap();
+        // 3 paid, 3 owed, 3 pending, 1 unresolved admission. Extra
+        // catalog bytes cannot be exchanged for a fourth unit.
+        totals.check_cover(catalog, costs, &f).unwrap();
+        assert!(totals.check_cover(SourceQuantityV2 { units: 2, ..catalog }, costs, &f).is_err());
+        assert!(totals.check_cover(SourceQuantityV2 { units: 5, ..catalog }, costs, &f).is_err());
+        assert!(totals.check_cover(catalog, prices.case_service_costs(1, 0).unwrap(), &f).is_err());
+        let mut moved = f.clone();
+        moved.capital.remaining -= 1;
+        moved.surplus.remaining += 1;
+        assert!(totals.check_cover(catalog, costs, &moved).is_err());
+        let missing = SourceTotals { reserved: SourceQuantityV2 { units: 0, opening_bytes: 3 }, ..totals };
+        assert!(missing.check_cover(catalog, costs, &f).is_err());
+        let overflow = SourceTotals { outstanding: u64::MAX, reserved: one, ..missing };
+        assert!(overflow.check_cover(catalog, costs, &f).is_err());
     }
 
     #[test]
