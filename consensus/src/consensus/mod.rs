@@ -7606,7 +7606,7 @@ impl ConsensusApi for Consensus {
         declarations: Vec<(kaspa_hashes::Hash64, Vec<u8>)>,
         complete: bool,
     ) -> PruningImportResult<()> {
-        self.import_pruning_point_palw_with_charges_v2(session, carriage, declarations, complete, None)
+        self.import_pruning_point_palw_with_charges_v2(session, carriage, declarations, complete, None, None)
     }
 
     fn palw_snapshot_relay_charges_v2(
@@ -7617,6 +7617,14 @@ impl ConsensusApi for Consensus {
         self.storage.palw_state_v2_store.read().snapshot_relay_charges_v2(&route.aux).map_err(reader_store_io_error)
     }
 
+    fn write_pruning_journals_v2(
+        &self,
+        carriage: &kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2,
+        output: &mut dyn std::io::Write,
+    ) -> std::io::Result<()> {
+        self.virtual_processor.write_pruning_journals_v2(carriage, output)
+    }
+
     fn import_pruning_point_palw_with_charges_v2(
         &self,
         session: PruningImportSessionV1,
@@ -7624,9 +7632,10 @@ impl ConsensusApi for Consensus {
         declarations: Vec<(kaspa_hashes::Hash64, Vec<u8>)>,
         complete: bool,
         charges: Option<kaspa_consensus_core::api::relay_charges::RelayChargesV2>,
+        journals: Option<&mut kaspa_consensus_core::api::PruningJournalsV2<'_>>,
     ) -> PruningImportResult<()> {
         self.virtual_processor.with_pruning_import_session(Some(session), |_| {
-            self.virtual_processor.import_pruning_point_palw_snapshot(session.point, carriage, Some((declarations, complete)), charges)
+            self.virtual_processor.import_pruning_point_palw_archive(session.point, carriage, Some((declarations, complete)), charges, journals)
         })
     }
 

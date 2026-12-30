@@ -580,3 +580,23 @@ fn retained_accepting_delta_survives_pruning_only_for_the_inflight_archive_owner
     assert!(store.with_positive_assignment_journal_record_v2(frame.header.id(), 4096, |bytes| bytes == raw).unwrap());
     assert_eq!(&*owner, &delta);
 }
+
+#[test]
+fn pruning_assignment_reuses_identical_records_and_never_overwrites_a_conflicting_archive() {
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(4));
+    let (frame, raw, _) = fixture();
+    let id = frame.header.id();
+    db.put(key(id), &raw).unwrap();
+    let mut batch = WriteBatch::default();
+    batch.put(b"pruning-not-yet-published", b"pending");
+    let size = batch.size_in_bytes();
+    let mut incoming = snapshot::JournalBatch::new(&store, &mut batch);
+    incoming.assignment(id, &raw).unwrap();
+    assert!(incoming.assignment(id, &raw[1..]).is_err());
+    drop(incoming);
+    assert_eq!(batch.size_in_bytes(), size);
+    drop(batch);
+    assert_eq!(db.get(key(id)).unwrap().unwrap(), raw);
+    assert!(db.get(b"pruning-not-yet-published").unwrap().is_none());
+}

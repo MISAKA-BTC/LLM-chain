@@ -57,7 +57,12 @@ fn partition(
     saved: Option<FundingRelayCarrierFeesV2>,
 ) -> StoreResult<FundingRelayCarrierFeesV2> {
     let Some(raw) = offered else {
-        return saved.ok_or_else(|| capacity("snapshot missing original relay charge"));
+        // A different donor can supply the missing original. Retrying
+        // this peer after freeing local capacity cannot supply it.
+        return saved.ok_or_else(|| {
+            let id = auth.metadata_charge.digest;
+            StoreError::KeyNotFound(DbKey::new(&key(id)[..2], id.0))
+        });
     };
     let fees = FundingRelayCarrierFeesV2::from_archive_bytes(raw).map_err(|_| invalid("snapshot charge codec"))?;
     if auth.carrier_charge_material(fees).ok() != Some(auth.metadata_charge) || saved.is_some_and(|local| local != fees) {

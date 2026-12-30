@@ -20,6 +20,7 @@ use misaka_palw_positive_contract::{
 use rocksdb::WriteBatch;
 use std::mem::size_of;
 pub(crate) mod terminal;
+pub(crate) mod snapshot;
 const ASSIGNMENT_JOURNAL_SUFFIX: u8 = 0x4b;
 // Read only the native typed envelope. This check runs before publication
 // and before the first visitor callback. It never certifies performance.
@@ -491,9 +492,33 @@ impl DbPalwStateV2Store {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         assignment: misaka_palw_positive_contract::assignment::AssignmentId,
         limits: AssignmentJournalReadLimitsV2,
-        visit: impl FnMut(AssignmentJournalHeaderV2, &[u8]) -> StoreResult<()>,
+        mut visit: impl FnMut(AssignmentJournalHeaderV2, &[u8]) -> StoreResult<()>,
     ) -> StoreResult<AssignmentJournalReadReportV2> {
-        self.visit_selected_assignment_journal_v2(state, assignment, limits, None, visit)
+        self.visit_selected_assignment_journal_v2(state, assignment, limits, None, None, |header, raw| {
+            visit(header, &raw[ASSIGNMENT_JOURNAL_HEADER_BYTES_V2..])
+        })
+    }
+
+    // Incoming bytes are private until both passes and the enclosing
+    // snapshot import succeed. Never splice a missing peer frame from disk.
+    fn with_selected_frame_v2<T>(
+        &self,
+        incoming: Option<(&[u8], &[Vec<u8>])>,
+        ordinal: usize,
+        id: Digest,
+        maximum: u64,
+        visit: impl FnOnce(&[u8]) -> T,
+    ) -> StoreResult<T> {
+        if let Some((first, frames)) = incoming {
+            let raw = if ordinal == 0 {
+                first
+            } else {
+                frames.get(ordinal - 1).ok_or_else(|| corrupt("snapshot frame ordinal"))?.as_slice()
+            };
+            bound(raw.len() as u64, maximum)?;
+            return Ok(visit(raw));
+        }
+        self.with_positive_assignment_journal_record_v2(id, maximum, visit)
     }
 
     /// The cold reader already pinned and decoded ordinal zero to obtain its
@@ -504,6 +529,7 @@ impl DbPalwStateV2Store {
         assignment: misaka_palw_positive_contract::assignment::AssignmentId,
         limits: AssignmentJournalReadLimitsV2,
         open: Option<&AssignmentJournalRecordViewV2<'_>>,
+        incoming: Option<(&[u8], &[Vec<u8>])>,
         mut visit: impl FnMut(AssignmentJournalHeaderV2, &[u8]) -> StoreResult<()>,
     ) -> StoreResult<AssignmentJournalReadReportV2> {
         if [limits.max_frames, limits.max_record_bytes, limits.max_total_raw_bytes, limits.max_work, limits.max_heap_bytes]
@@ -556,6 +582,9 @@ impl DbPalwStateV2Store {
         bound(add(dynamic, fixed_workspace)?, limits.max_heap_bytes)?;
         lease.grow_pending_memory_v1(dynamic).map_err(|e| capacity(&e.to_string()))?;
         let count = usize::try_from(head.next_ordinal).map_err(|_| capacity("frame count address space"))?;
+        if incoming.is_some_and(|(_, frames)| frames.len().checked_add(1) != Some(count)) {
+            return Err(corrupt("snapshot frame count differs from head"));
+        }
         let mut ids = Vec::new();
         ids.try_reserve_exact(count).map_err(|_| capacity("bounded frame index"))?;
         if ids.capacity() > count {
@@ -598,7 +627,7 @@ impl DbPalwStateV2Store {
             let (previous, origin, kind) = if let Some(first) = open.filter(|_| ordinal == 0) {
                 check(first)?
             } else {
-                self.with_positive_assignment_journal_record_v2(expected, extent.largest_record_bytes, |raw| {
+                self.with_selected_frame_v2(incoming, ordinal as usize, expected, extent.largest_record_bytes, |raw| {
                     let view = AssignmentJournalRecordViewV2::decode(raw, extent.largest_record_bytes)
                         .map_err(|_| corrupt("persisted frame identity/codec"))?;
                     check(&view)
@@ -618,15 +647,15 @@ impl DbPalwStateV2Store {
         if raw_bytes != extent.record_bytes {
             return Err(corrupt("literal history extent differs from rooted frames"));
         }
-        for id in ids.into_iter().rev() {
-            self.with_positive_assignment_journal_record_v2(id, extent.largest_record_bytes, |raw| {
+        for (ordinal, id) in ids.into_iter().rev().enumerate() {
+            self.with_selected_frame_v2(incoming, ordinal, id, extent.largest_record_bytes, |raw| {
                 raw_bytes = add(raw_bytes, raw.len() as u64)?;
                 let view = AssignmentJournalRecordViewV2::decode(raw, extent.largest_record_bytes)
                     .map_err(|_| corrupt("persisted frame changed during read"))?;
                 if view.header().id() != id {
                     return Err(corrupt("immutable frame identity changed"));
                 }
-                visit(view.header(), view.payload())
+                visit(view.header(), raw)
             })??;
         }
         if raw_bytes != raw_bound {

@@ -3399,6 +3399,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         }
         if msg.chunked
             || !msg.relay_charges.is_empty()
+            || !msg.journal_root.is_empty()
             || !msg.snapshot_root.is_empty()
             || msg.chunk_count != 0
             || msg.total_bytes != 0
@@ -3452,7 +3453,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 declarations.len()
             );
         }
-        Ok(Some(((carriage, declarations), None)))
+        Ok(Some(((carriage, declarations), None, None)))
     }
 
     /// Install a carriage fetched earlier by [`Self::request_pruning_point_palw_state`].
@@ -3460,7 +3461,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         &mut self,
         consensus: &ConsensusProxy,
         import_session: PruningImportSessionV1,
-        ((carriage, declarations), charges): super::palw_snapshot_chunks::ReceivedSnapshotV2,
+        ((carriage, declarations), charges, mut journals): super::palw_snapshot_chunks::ReceivedSnapshotV2,
     ) -> Result<(), ProtocolError> {
         let pruning_point = import_session.point;
         let complete = self.router.properties().protocol_version >= crate::flow_context::PROTOCOL_VERSION_PALW_SNAPSHOT_COMPRESSED;
@@ -3469,7 +3470,8 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             // Keep the decoded snapshot charged while the blocking importer
             // owns it, including when its async waiter is cancelled.
             let _receive_lease = receive_lease;
-            api.import_pruning_point_palw_with_charges_v2(import_session, carriage, declarations, complete, charges)
+            let mut reader = journals.as_mut().map(|archive| archive.reader());
+            api.import_pruning_point_palw_with_charges_v2(import_session, carriage, declarations, complete, charges, reader.as_mut())
         }).await?;
         info!("imported PALW state and validated class material for pruning point {}", pruning_point);
         Ok(())

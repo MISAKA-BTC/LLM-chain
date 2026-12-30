@@ -25,7 +25,7 @@ use rocksdb::WriteBatch;
 use std::mem::size_of;
 
 const JOURNAL_SUFFIX: u8 = 0x4a;
-fn journal_key(head: Digest) -> [u8; 66] {
+pub(super) fn journal_key(head: Digest) -> [u8; 66] {
     let mut key = [0; 66];
     key[0] = u8::from(DatabaseStorePrefixes::PalwStateV2Tip);
     key[1] = JOURNAL_SUFFIX;

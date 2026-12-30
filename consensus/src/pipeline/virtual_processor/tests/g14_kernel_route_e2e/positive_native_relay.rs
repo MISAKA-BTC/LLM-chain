@@ -156,7 +156,11 @@ fn check_snapshot_relay_transfer(
     let mut batch = WriteBatch::default();
     batch.put(b"pruning-snapshot", b"pending");
     let before = batch.data().to_vec();
-    assert!(target.stage_snapshot_relays_v2(&mut batch, Some(aux), None).is_err());
+    assert!(matches!(
+        target.stage_snapshot_relays_v2(&mut batch, Some(aux), None),
+        Err(StoreError::KeyNotFound(_))
+    ));
+    assert_eq!(batch.data(), before);
     for bytes in [bad, wire.repeat(2)] {
         let bad = RelayChargesV2::receive(bytes).unwrap();
         assert!(target.stage_snapshot_relays_v2(&mut batch, Some(aux), Some(&bad)).is_err());

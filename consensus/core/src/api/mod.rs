@@ -339,6 +339,9 @@ pub mod args;
 pub mod counters;
 pub mod gc2_fetch;
 pub mod relay_charges;
+/// Exact authenticated spill extent. The adapter consumes only the
+/// contents selected by the checked snapshot, never a peer key list.
+pub type PruningJournalsV2<'a> = std::io::Take<&'a mut dyn std::io::Read>;
 pub mod stats;
 
 pub type BlockValidationFuture = BoxFuture<'static, BlockProcessResult<BlockStatus>>;
@@ -2837,6 +2840,14 @@ pub trait ConsensusApi: Send + Sync {
         Ok(None)
     }
 
+    fn write_pruning_journals_v2(
+        &self,
+        _carriage: &crate::palw_state_v2::PalwStateCarriageV2,
+        _output: &mut dyn std::io::Write,
+    ) -> std::io::Result<()> {
+        Ok(())
+    }
+
     fn import_pruning_point_palw_with_charges_v2(
         &self,
         session: PruningImportSessionV1,
@@ -2844,10 +2855,11 @@ pub trait ConsensusApi: Send + Sync {
         declarations: Vec<(kaspa_hashes::Hash64, Vec<u8>)>,
         complete: bool,
         charges: Option<relay_charges::RelayChargesV2>,
+        journals: Option<&mut PruningJournalsV2<'_>>,
     ) -> PruningImportResult<()> {
-        if charges.is_some() {
+        if charges.is_some() || journals.is_some() {
             return Err(crate::errors::pruning::PruningImportError::PruningPointImportContextUnavailable(
-                session.point, "native relay archive import unavailable".into(),
+                session.point, "native pruning archive import unavailable".into(),
             ));
         }
         self.import_pruning_point_palw_snapshot_for_session(session, carriage, declarations, complete)

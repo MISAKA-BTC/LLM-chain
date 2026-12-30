@@ -1,12 +1,16 @@
 //! Availability at a selected cold or imported checkpoint. Only retained
 //! owners select records. A store hit never authorizes a payment or replaces
 //! the original transaction, signature and ancestry checks at execution.
+mod snapshot;
 use super::*;
 use crate::consensus::reader_store_io_error;
 use crate::model::stores::palw_state_v2::assignment_journal::AssignmentJournalReadLimitsV2;
+use crate::model::stores::palw_state_v2::assignment_journal::snapshot::JournalBatch;
+use kaspa_consensus_core::api::PruningJournalsV2;
 use kaspa_consensus_core::palw_positive_funding_relay_v2::{
     CaseRelayOpenReplayQuoteV2 as OpenQuote, pending_funding_relay_archive_workspace_v2,
 };
+use kaspa_consensus_core::palw_positive_journal_chain_v2::CaseJournalSourceV2;
 use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2;
 use std::io::{self, ErrorKind};
 use std::sync::atomic::Ordering;
@@ -76,10 +80,13 @@ fn check_relay(
 // The Case pin is already authenticated by the snapshot/selected delta walk.
 // Reopen its immutable journal without retaining a third copy of each frame
 // or charging another pair of Result signatures to the restore pass.
-fn case_pin(state: &PalwChainStateV2, a: &AssignmentRow) -> io::Result<Option<CaseJournalPinV2>> {
+fn case_pin(
+    a: &AssignmentRow,
+    mut get: impl FnMut(NativeRowKey) -> io::Result<NativeRowBody>,
+) -> io::Result<Option<CaseJournalPinV2>> {
     let AssignmentStatusV2::Consumed { case, result } = a.status else { return Ok(None) };
-    let NativeRowBody::Result(r) = row(state, NativeRowKey::Result(result))? else { return Err(invalid("assigned Result kind")) };
-    let NativeRowBody::JournalHead(head) = row(state, NativeRowKey::JournalHead(case))? else {
+    let NativeRowBody::Result(r) = get(NativeRowKey::Result(result))? else { return Err(invalid("assigned Result kind")) };
+    let NativeRowBody::JournalHead(head) = get(NativeRowKey::JournalHead(case))? else {
         return Err(invalid("assigned Case head kind"));
     };
     if r.role_assignment != (AcceptedMaterial { origin: a.origin, digest: a.id().0 }) || r.result.case_id() != case {
@@ -89,12 +96,13 @@ fn case_pin(state: &PalwChainStateV2, a: &AssignmentRow) -> io::Result<Option<Ca
 }
 
 fn check_case(
-    store: &DbPalwStateV2Store,
-    state: &PalwChainStateV2,
+    store: &impl CaseJournalSourceV2<Error = StoreError>,
+    state: Option<&PalwChainStateV2>,
     m: &AssignmentAdmissionMaterialV2,
     pin: CaseJournalPinV2,
     heap: u64,
     work: u64,
+    mut visit: impl FnMut(CaseJournalRecordView<'_>) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut limits = case_journal_limits_v2(m).map_err(fault)?;
     let n = pin.head.sequence;
@@ -119,11 +127,13 @@ fn check_case(
     links
         .visit_forward(store, |record| {
             let boundary = exact_case_boundary_v2(record).map_err(fault)?;
-            if record.header().sequence == 1 {
+            if record.header().sequence == 1
+                && let Some(state) = state
+            {
                 rooted_initial_assigned_case_bind_v2(state, m.assignment, record, boundary)
                     .map_err(|_| invalid("assigned Case does not start at the selected BindResult"))?;
             }
-            Ok(())
+            visit(record)
         })
         .map_err(|e| match e {
             CaseJournalVisitErrorV2::Chain(e) => fault(case_journal_fault_v2(e)),
@@ -136,7 +146,12 @@ fn remaining_heap(owner: u64, policy: u64, physical: u64, case: Option<u64>, hel
     case.map_or(cap, |n| n.min(cap)).checked_sub(held).ok_or_else(|| wait("original Open exceeds shared journal heap"))
 }
 
-fn check_journals(store: &DbPalwStateV2Store, state: &PalwChainStateV2, a: &AssignmentRow) -> io::Result<()> {
+fn check_journals(
+    store: &DbPalwStateV2Store,
+    state: &PalwChainStateV2,
+    a: &AssignmentRow,
+    incoming: Option<(&mut PruningJournalsV2<'_>, &mut JournalBatch<'_>)>,
+) -> io::Result<()> {
     let id = a.id();
     let mut scratch = reserve(OpenQuote::scratch_bytes())?;
     let NativeRowBody::AssignmentJournalFrame(frame) =
@@ -149,62 +164,87 @@ fn check_journals(store: &DbPalwStateV2Store, state: &PalwChainStateV2, a: &Assi
     };
     let price = OpenQuote::for_payload(frame.header.payload_bytes).map_err(|_| invalid("retained Open extent"))?;
     scratch.grow_pending_memory_v1(price.record_bytes).map_err(|e| io::Error::new(ErrorKind::WouldBlock, e))?;
-    store
-        .with_positive_assignment_journal_record_v2(frame.header.id(), price.record_bytes, |raw| {
-            let open =
-                AssignmentJournalRecordViewV2::decode(raw, price.record_bytes).map_err(|_| invalid("invalid retained Open frame"))?;
-            let (view, inventory) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(a, &frame, &open)
-                .map_err(|_| invalid("retained Open differs from original custody"))?;
-            let m = &view.material;
-            if inventory.record_bytes != price.record_bytes || head.retention_until_daa != m.custody.retention_until_daa {
-                return Err(invalid("selected assignment extent or reservation changed"));
-            }
-            let policy = &m.assignment_policy;
-            let room = |case| {
-                remaining_heap(
-                    m.custody.heap_bytes,
-                    policy.max_heap_bytes,
-                    m.native_preimages.physical.max_heap_bytes,
-                    case,
-                    OpenQuote::scratch_bytes() + price.record_bytes,
-                )
-            };
-            let heap = room(None)?;
-            let work = m
-                .custody
-                .replay_work
-                .min(policy.max_replay_work)
-                .checked_sub(price.work)
-                .ok_or_else(|| wait("Open exceeds original work"))?;
-            let limits = AssignmentJournalReadLimitsV2 {
-                max_frames: u64::from(policy.max_history_frames),
-                max_record_bytes: policy
-                    .max_frame_bytes
-                    .checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64)
-                    .ok_or_else(|| invalid("original assignment frame bound overflow"))?,
-                max_total_raw_bytes: m
-                    .native_assignment_journal_storage_limit_v2()
-                    .checked_mul(2)
-                    .ok_or_else(|| invalid("original assignment replay bound overflow"))?,
-                max_work: work,
-                max_heap_bytes: heap,
-            };
+    let verify = |raw: &[u8], source: Option<(&mut PruningJournalsV2<'_>, &mut JournalBatch<'_>)>| -> io::Result<()> {
+        let open =
+            AssignmentJournalRecordViewV2::decode(raw, price.record_bytes).map_err(|_| invalid("invalid retained Open frame"))?;
+        let (view, inventory) = AssignmentAdmissionMaterialViewV2::from_selected_open_v2(a, &frame, &open)
+            .map_err(|_| invalid("retained Open differs from original custody"))?;
+        let m = &view.material;
+        if inventory.record_bytes != price.record_bytes || head.retention_until_daa != m.custody.retention_until_daa {
+            return Err(invalid("selected assignment extent or reservation changed"));
+        }
+        let policy = &m.assignment_policy;
+        let room = |case| {
+            remaining_heap(
+                m.custody.heap_bytes,
+                policy.max_heap_bytes,
+                m.native_preimages.physical.max_heap_bytes,
+                case,
+                OpenQuote::scratch_bytes() + price.record_bytes,
+            )
+        };
+        let heap = room(None)?;
+        let work = m
+            .custody
+            .replay_work
+            .min(policy.max_replay_work)
+            .checked_sub(price.work)
+            .ok_or_else(|| wait("Open exceeds original work"))?;
+        let limits = AssignmentJournalReadLimitsV2 {
+            max_frames: u64::from(policy.max_history_frames),
+            max_record_bytes: policy
+                .max_frame_bytes
+                .checked_add(ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64)
+                .ok_or_else(|| invalid("original assignment frame bound overflow"))?,
+            max_total_raw_bytes: m
+                .native_assignment_journal_storage_limit_v2()
+                .checked_mul(2)
+                .ok_or_else(|| invalid("original assignment replay bound overflow"))?,
+            max_work: work,
+            max_heap_bytes: heap,
+        };
+        let pin = case_pin(a, |key| row(state, key))?;
+        let case_budget = |spent| {
+            Ok::<_, io::Error>((
+                room(Some(m.positive_policy.max_case_heap_bytes))?,
+                work.checked_sub(spent).ok_or_else(|| wait("assignment work exhausted"))?,
+            ))
+        };
+        if let Some((reader, batch)) = source {
+            let frames = snapshot::receive_assignment(state, id, head.next_ordinal, limits, raw, reader)?;
             let report = store
-                .visit_selected_assignment_journal_v2(state, id, limits, Some(&open), |_, _| Ok(()))
+                .visit_selected_assignment_journal_v2(state, id, limits, Some(&open), Some((raw, &frames.records)), |h, bytes| {
+                    batch.assignment(h.id(), bytes)
+                })
                 .map_err(reader_store_io_error)?;
-            if let Some(pin) = case_pin(state, a)? {
-                check_case(
-                    store,
-                    state,
-                    m,
-                    pin,
-                    room(Some(m.positive_policy.max_case_heap_bytes))?,
-                    work.checked_sub(report.hash_work).ok_or_else(|| wait("assignment work exhausted"))?,
-                )?;
+            drop(frames);
+            if let Some(pin) = pin {
+                let (heap, work) = case_budget(report.hash_work)?;
+                let records = snapshot::receive_case(reader, m, pin, work)?;
+                check_case(&records, Some(state), m, pin, heap, work, |r| {
+                    batch.case(r.head(), r.raw_bytes()).map_err(reader_store_io_error)
+                })?;
             }
-            Ok(())
-        })
-        .map_err(reader_store_io_error)?
+        } else {
+            let report = store
+                .visit_selected_assignment_journal_v2(state, id, limits, Some(&open), None, |_, _| Ok(()))
+                .map_err(reader_store_io_error)?;
+            if let Some(pin) = pin {
+                let (heap, work) = case_budget(report.hash_work)?;
+                check_case(store, Some(state), m, pin, heap, work, |_| Ok(()))?;
+            }
+        }
+        Ok(())
+    };
+    match incoming {
+        Some((reader, batch)) => {
+            let open = snapshot::read_record(reader, price.record_bytes)?;
+            verify(&open, Some((reader, batch)))
+        }
+        None => store
+            .with_positive_assignment_journal_record_v2(frame.header.id(), price.record_bytes, |raw| verify(raw, None))
+            .map_err(reader_store_io_error)?,
+    }
 }
 
 impl VirtualStateProcessor {
@@ -218,7 +258,7 @@ impl VirtualStateProcessor {
         }
         let store = self.palw_state_v2_store.try_read().ok_or_else(|| wait("native assignment archive busy"))?;
         match owner {
-            NativeRowBody::Assignment(a) => check_journals(&store, state, a),
+            NativeRowBody::Assignment(a) => check_journals(&store, state, a, None),
             NativeRowBody::FundingRelayCustody(r) => check_relay(self, &store, state, r),
             _ => Err(invalid("unexpected assignment archive owner")),
         }

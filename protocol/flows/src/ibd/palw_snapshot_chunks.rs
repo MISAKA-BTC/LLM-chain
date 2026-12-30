@@ -3,7 +3,7 @@
 use super::IbdFlow;
 use crate::palw_snapshot_chunks::{
     NativeSnapshotDecodeErrorV1, SNAPSHOT_CODEC_ROWS_V1, SNAPSHOT_CODEC_ZLIB_V1, Snapshot, SnapshotCompressionV1, SnapshotReceiver,
-    SnapshotSpill, park_interrupted_snapshot, take_interrupted_snapshot,
+    SnapshotSpill, VerifiedJournals, park_interrupted_snapshot, take_interrupted_snapshot,
 };
 use kaspa_consensus_core::{BlockHash, Hash64, api::relay_charges::RelayChargesV2};
 use kaspa_consensusmanager::ConsensusProxy;
@@ -14,7 +14,9 @@ use kaspa_p2p_lib::{
 };
 use std::time::Duration;
 
-pub(super) type ReceivedSnapshotV2 = (Snapshot, Option<RelayChargesV2>);
+mod journals;
+
+pub(super) type ReceivedSnapshotV2 = (Snapshot, Option<RelayChargesV2>, Option<VerifiedJournals>);
 
 fn hash(bytes: &[u8]) -> Result<Hash64, ProtocolError> {
     Ok(Hash64::from_bytes(bytes.try_into().map_err(|_| ProtocolError::Other("invalid PALW snapshot hash width"))?))
@@ -42,6 +44,7 @@ fn explicit_chunk_unavailable_v1(msg: &kaspa_p2p_lib::pb::PruningPointPalwStateM
         && msg.palw_state.is_empty()
         && msg.class_carriages.is_empty()
         && msg.relay_charges.is_empty()
+        && msg.journal_root.is_empty()
         && msg.pruning_point_hash.is_none()
         && msg.snapshot_root.is_empty()
         && msg.chunk_index == 0
@@ -114,7 +117,7 @@ impl IbdFlow {
             None
         };
         let mut result = self
-            .receive_pruning_point_palw_chunks(consensus, point, &mut receiver, &mut spill, &nonce, codec, expected_row_root)
+            .receive_pruning_point_palw_chunks(consensus, point, &mut receiver, &mut spill, &nonce, codec, expected_row_root, codec != 0)
             .await;
         if row_fallback_allowed_v1(codec, &result) {
             // The row generation may exceed its unchanged384MiB cap while
@@ -128,7 +131,7 @@ impl IbdFlow {
             );
             let fresh = fallback_nonce_v1(&nonce);
             result = self
-                .receive_pruning_point_palw_chunks(consensus, point, &mut receiver, &mut spill, &fresh, SNAPSHOT_CODEC_ZLIB_V1, None)
+                .receive_pruning_point_palw_chunks(consensus, point, &mut receiver, &mut spill, &fresh, SNAPSHOT_CODEC_ZLIB_V1, None, true)
                 .await;
         }
         // Older public t12 donors can serve the historical class declaration in
@@ -146,7 +149,7 @@ impl IbdFlow {
                 SnapshotSpill::new()
                     .map_err(|why| ProtocolError::LocalNativeResourceUnavailable(format!("PALW fallback spill/session: {why}")))?,
             );
-            result = self.receive_pruning_point_palw_chunks(consensus, point, &mut receiver, &mut spill, &[], 0, None).await;
+            result = self.receive_pruning_point_palw_chunks(consensus, point, &mut receiver, &mut spill, &[], 0, None, false).await;
         }
         if matches!(&result, Err(ProtocolError::Timeout(_)) | Err(ProtocolError::ConnectionClosed))
             && let Some(receiver) = receiver.take()
@@ -164,11 +167,11 @@ impl IbdFlow {
         }
         let mut spill = Some(SnapshotSpill::new().map_err(|why| ProtocolError::LocalNativeResourceUnavailable(why.to_string()))?);
         let nonce = fallback_nonce_v1(&[]);
-        let ((carriage, _), charges) = self.receive_pruning_point_palw_chunks(
-            consensus, parent, &mut None, &mut spill, &nonce, SNAPSHOT_CODEC_ZLIB_V1, None,
+        let ((carriage, _), charges, journals) = self.receive_pruning_point_palw_chunks(
+            consensus, parent, &mut None, &mut spill, &nonce, SNAPSHOT_CODEC_ZLIB_V1, None, false,
         ).await?.ok_or(ProtocolError::PruningSidecarUnavailable("PQ predecessor", parent.to_string()))?;
-        if charges.is_some() {
-            return Err(ProtocolError::Other("PQ predecessor carries unrelated relay fees"));
+        if charges.is_some() || journals.is_some() {
+            return Err(ProtocolError::Other("PQ predecessor carries an unrelated archive"));
         }
         Ok(carriage)
     }
@@ -182,48 +185,24 @@ impl IbdFlow {
         nonce: &[u8],
         codec: u32,
         expected_row_root: Option<Hash64>,
+        include_journals: bool,
     ) -> Result<Option<ReceivedSnapshotV2>, ProtocolError> {
         let mut root = receiver.as_ref().map(SnapshotReceiver::root);
         let start_index = receiver.as_ref().map_or(0, SnapshotReceiver::next_index);
         let max_chunks = crate::palw_gossip::PALW_PRUNING_STATE_MAX_BYTES.div_ceil(crate::palw_snapshot_chunks::CHUNK_BYTES);
         let mut charges = None;
+        let mut suffix = None;
         for index in start_index..max_chunks as u32 {
-            self.checkpoint.ready(consensus)?;
-            self.router
-                .enqueue(make_message!(
-                    Payload::RequestPruningPointPalwState,
-                    RequestPruningPointPalwStateMessage {
+            let msg = self.request_palw_chunk_v2(consensus, RequestPruningPointPalwStateMessage {
                         pruning_point_hash: Some(point.into()),
                         chunked: true,
+                        include_journals,
                         snapshot_root: root.map(|h: Hash64| h.as_byte_slice().to_vec()).unwrap_or_default(),
                         chunk_index: index,
                         snapshot_codec: codec,
                         snapshot_nonce: nonce.to_vec(),
                         row_stream_generation: if codec == SNAPSHOT_CODEC_ROWS_V1 { 1 } else { 0 },
-                    }
-                ))
-                .await?;
-            // A stalled continuation may be retried on another peer while the original
-            // immutable receiver is still within its total 600-second lease.
-            let timeout = Duration::from_secs(if index == 0 { 600 } else { 30 });
-            let payload = match tokio::time::timeout(timeout, self.incoming_route.recv()).await {
-                Ok(Some(message)) => message.payload,
-                Ok(None) => return Err(ProtocolError::ConnectionClosed),
-                Err(_) => return Err(ProtocolError::Timeout(timeout)),
-            };
-            self.checkpoint.ready(consensus)?;
-            let msg = match payload {
-                Some(Payload::PruningPointPalwRowStream(_)) => {
-                    return Err(ProtocolError::Other("row generations require bounded codec2 chunk replies"));
-                }
-                Some(Payload::PruningPointPalwState(msg)) => msg,
-                other => {
-                    return Err(ProtocolError::UnexpectedMessage(
-                        "PruningPointPalwState or PruningPointPalwRowStream",
-                        other.as_ref().map(Into::into),
-                    ));
-                }
-            };
+                    }).await?;
             if !msg.found {
                 if !explicit_chunk_unavailable_v1(&msg) {
                     return Err(ProtocolError::Other("malformed PALW snapshot unavailable reply"));
@@ -268,6 +247,12 @@ impl IbdFlow {
             }
             if receiver.as_ref().unwrap().profile() != profile {
                 return Err(ProtocolError::Other("PALW snapshot compression profile changed during stream"));
+            }
+            if !msg.journal_root.is_empty() {
+                if !include_journals || profile.is_none() || index + 1 != msg.chunk_count {
+                    return Err(ProtocolError::Other("unexpected PALW journal continuation"));
+                }
+                suffix = Some((hash(&msg.journal_root)?, msg.total_bytes, profile, msg.relay_charges.len()));
             }
             if !msg.relay_charges.is_empty() {
                 if index + 1 != msg.chunk_count {
@@ -336,10 +321,14 @@ impl IbdFlow {
         } else {
             (snapshot, native_lease)
         };
+        let journals = match suffix {
+            Some((root, bytes, profile, fees)) => Some(self.receive_pruning_journals_v2(consensus, point, root, bytes, profile, fees).await?),
+            None => None,
+        };
         self.native_palw_receive_lease_v1 = native_lease;
         // Declarations were length checked and filtered during streaming decode. Native
         // import/adoption still validates the consensus state and each declaration's profile.
-        Ok(Some((snapshot, charges)))
+        Ok(Some((snapshot, charges, journals)))
     }
 }
 
@@ -357,6 +346,9 @@ mod row_fallback_tests {
         malformed.push(reply);
         let mut reply = unavailable();
         reply.found = true;
+        malformed.push(reply);
+        let mut reply = unavailable();
+        reply.journal_root = vec![1; 64];
         malformed.push(reply);
         let mut reply = unavailable();
         reply.relay_charges = vec![0; 32];

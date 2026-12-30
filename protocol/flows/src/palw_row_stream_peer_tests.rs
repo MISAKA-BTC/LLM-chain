@@ -158,6 +158,7 @@ async fn real_peer_transfer(wrong_preimage: bool) {
                     snapshot_codec: SNAPSHOT_CODEC_ROWS_V1,
                     snapshot_nonce: nonce.to_vec(),
                     row_stream_generation: 1,
+                    include_journals: false,
                 }
             ))
             .await
