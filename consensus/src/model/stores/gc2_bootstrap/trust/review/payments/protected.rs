@@ -125,6 +125,39 @@ impl<'a> Settlements<'a> {
         Ok(())
     }
 
+    // Ordinary issuer updates can separate two approvals whose exports
+    // still overlap. They need not share a manifest digest. In particular
+    // the overlapping suffix can be detached from today's selection and
+    // never enter either native edge walk. Compare the retained originals
+    // before using this combined history to reopen any payment points.
+    fn check_shared_edges(&self) -> io::Result<()> {
+        if self.replayed.iter().filter(|path| !path.is_empty()).take(2).count() < 2 {
+            return Ok(());
+        }
+        // One pointer per reviewed edge, no copies of drains or pairwise
+        // history walks. Each individual path has already passed through_export.
+        let count = self
+            .replayed
+            .iter()
+            .try_fold(0usize, |n, path| n.checked_add(path.len()))
+            .ok_or_else(|| invalid("recovery edge inventory overflow"))?;
+        let mut edges: Vec<&Edge<'_>> = Vec::new();
+        edges.try_reserve_exact(count).map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))?;
+        edges.extend(self.replayed.iter().flat_map(|path| path.iter()));
+        edges.sort_unstable_by_key(|edge| edge.block);
+        if edges.windows(2).any(|pair| pair[0].block == pair[1].block && pair[0] != pair[1]) {
+            return Err(invalid("retained recovery histories disagree on the same payment block"));
+        }
+        // Different children can have different coinbases. The ordered
+        // drain, including an empty drain, is fixed by their common parent.
+        edges.dedup_by_key(|edge| edge.block);
+        edges.sort_unstable_by_key(|edge| edge.parent);
+        if edges.windows(2).any(|pair| pair[0].parent == pair[1].parent && pair[0].drain != pair[1].drain) {
+            return Err(invalid("retained recovery histories disagree on a shared parent's payment drain"));
+        }
+        Ok(())
+    }
+
     // Ordinary updates can separate two recoveries. A reservation present
     // at some, but not all, selected predecessor pins was accepted after
     // the first pin, even if neither paid projection contains its edge.
@@ -354,6 +387,8 @@ impl<'a> Settlements<'a> {
         if self.receipts.is_empty() && self.reaccepted.is_empty() && self.reaccepted_v1.is_empty() && self.replayed.is_empty() {
             return Ok(verified);
         }
+        owner.reviewing(Progress::PhysicalPayments);
+        self.check_shared_edges()?;
         owner.reviewing(Progress::ProtectedPayments);
         let locks = self.retained_locks(inherited)?;
         let mut groups = self.plan(inherited, |a, b| reader.ancestor(a, b))?;
@@ -561,6 +596,46 @@ mod tests {
                 assert!(history.plan(&origins, |_, _| panic!()).unwrap().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn detached_payment_edges_across_ordinary_updates_must_agree_before_reopening() {
+        struct NoHistory;
+        impl ConsensusApi for NoHistory {}
+        let temp = kaspa_database::utils::get_kaspa_tempdir();
+        let owner = local(temp.path());
+        let h = Hash64::from_u64_word;
+        let cut = Publication { tip: h(10), generation: 3, import_epoch: 4 };
+        let queue = [(h(31), PalwPayoutV2 { payload: h(32), amount: 19 })];
+        let first = Edge { parent: h(1), block: h(2), coinbase: h(21), drain: &[] };
+        let shared = Edge { parent: first.block, block: h(3), coinbase: h(22), drain: &queue };
+        let tail = Edge { parent: shared.block, block: h(4), coinbase: h(23), drain: &[] };
+        let retired = [first, shared, tail];
+        let unrelated = [Edge { parent: h(8), block: h(9), coinbase: h(24), drain: &[] }];
+        let sibling = Edge { parent: shared.parent, block: h(5), coinbase: h(25), drain: &queue };
+        let check_paths = |other: &[Edge<'_>], valid| {
+            // Each release is internally continuous. Their original paths
+            // can start at different positions and arrive in either order.
+            check(other[0].parent, other.last().unwrap().block, other, |_| Ok(())).unwrap();
+            for order in [[&retired[..], &unrelated, other], [other, &unrelated, &retired[..]]] {
+                let mut ledger = Settlements::default();
+                ledger.replayed.extend(order);
+                let observed = ledger.open_payment_points(&owner, Reader::Online(&NoHistory), cut, &[]);
+                if valid {
+                    assert!(observed.unwrap().is_empty());
+                } else {
+                    assert_eq!(observed.unwrap_err().kind(), io::ErrorKind::InvalidData);
+                    assert_eq!(*owner.review_progress.lock().unwrap(), Progress::PhysicalPayments);
+                }
+            }
+        };
+        check_paths(&[shared, tail], true);
+        check_paths(&[sibling], true);
+        check_paths(&[Edge { coinbase: h(26), ..shared }, tail], false);
+        check_paths(&[Edge { parent: h(7), ..shared }, tail], false);
+        check_paths(&[Edge { drain: &[], ..sibling }], false);
+        let changed = [(queue[0].0, PalwPayoutV2 { amount: 18, ..queue[0].1 })];
+        check_paths(&[Edge { drain: &changed, ..sibling }], false);
     }
 
     #[test]
