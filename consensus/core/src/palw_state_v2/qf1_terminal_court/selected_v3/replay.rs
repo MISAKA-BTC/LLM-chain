@@ -256,7 +256,7 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
     }
     let now = Observed::new(&delta.point, state)?;
     let previous = clocks::previous(&delta.entries, &delta.point, now)?;
-    supply::replay(route, delta, now)?;
+    supply::replay(state, delta, now)?;
     let mut debits = recovery::debits::Edges::default();
     let mut inserted = BTreeMap::new();
     let mut required = BTreeSet::new();

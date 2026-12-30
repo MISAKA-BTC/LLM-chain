@@ -139,7 +139,7 @@ pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_edge(
             {
                 return Err(invalid());
             }
-        } else if k.len() == 136 && (k.starts_with(REQUEST_SUPPLIER) || k.starts_with(REQUEST_AT)) {
+        } else if k.len() == 136 && (k.starts_with(REQUEST_SUPPLIER) || k.starts_with(REQUEST_AT) || k.starts_with(REQUEST_TURN)) {
             // Removing the owner would also remove this actor from the
             // active supplier scan. Keep the original attribution even
             // after a lot is released or its calendar is archived.
@@ -149,7 +149,7 @@ pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn check_edge(
             }
             let actor = Hash64::from_bytes(k[72..].try_into().map_err(|_| invalid())?);
             let mirrored: Option<Duty> = get(route, index(claim, actor))?;
-            if k.starts_with(REQUEST_AT) && mirrored.is_none() {
+            if !k.starts_with(REQUEST_SUPPLIER) && mirrored.is_none() {
                 continue; // ordinary openings need not assign a supplier
             }
             if old.is_some() || new.is_none() || mirrored.is_none_or(|d| d.request.block != delta.point.block) {
@@ -266,6 +266,8 @@ mod tests {
         };
         route.aux.insert((TABLE, index(claim, actor)), borsh::to_vec(&duty).unwrap());
         assert!(check_edge(&route, &edge(REQUEST_AT, Some(vec![2]), Some(vec![3]))).is_err());
+        assert!(check_edge(&route, &edge(REQUEST_TURN, Some(vec![2]), None)).is_err());
+        assert!(check_edge(&route, &edge(REQUEST_TURN, None, Some(vec![3]))).is_err());
         assert!(check_edge(&route, &opening).is_err());
         assert!(check_edge(&route, &edge(b"M", Some(vec![4]), Some(vec![5]))).is_err());
     }

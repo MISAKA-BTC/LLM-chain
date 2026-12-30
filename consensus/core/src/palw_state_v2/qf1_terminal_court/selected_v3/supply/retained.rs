@@ -34,6 +34,68 @@ fn check_slot(
     Ok(())
 }
 
+fn check_assigned(
+    state: &State,
+    claim: Hash64,
+    requested: u64,
+    deadline: u64,
+    remaining: usize,
+    turn: (u64, u64),
+) -> io::Result<bool> {
+    let (interval, _, covered) = state.material_service_terms(claim).ok_or_else(invalid)?;
+    let delay = if covered.is_some() {
+        Some(state.qf1_supplier_funding(claim).ok_or_else(invalid)?.attribution.inclusion_delay_daa)
+    } else {
+        None
+    };
+    check_slot(requested, deadline, remaining, interval, delay, turn)?;
+    Ok(covered.is_some())
+}
+
+// The native writer emits owner rows in packet order. The GC2 mirror
+// visits actors in key order, which need not match the paid batch.
+pub(super) fn check_turns(
+    state: &State,
+    claim: Hash64,
+    now: Observed,
+    account: &court::MaterialAccount,
+    entries: &[Entry],
+) -> io::Result<()> {
+    let mut remaining = account.duties.values().filter(|d| d.requested.block == now.block).count();
+    if remaining == 0 {
+        return Ok(());
+    }
+    let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
+    let prefix = public_key(REQUEST_SUPPLIER, claim);
+    let mut end = None;
+    for entry in entries {
+        let Entry::KernelRouteRow { table: TABLE, key, .. } = entry else { continue };
+        let Some(bytes) = key.strip_prefix(prefix.as_slice()) else { continue };
+        let actor = Hash64::from_bytes(bytes.try_into().map_err(|_| invalid())?);
+        let duty = account.duties.get(&actor).ok_or_else(invalid)?;
+        let deadline = duty.deadline_exclusive_daa;
+        if duty.requested != now || end.replace(deadline).is_some_and(|old| old != deadline) {
+            return Err(invalid());
+        }
+        let k = [REQUEST_TURN.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
+        // Only a covered assignment promises a real original booking.
+        // A historical nominal interval can collide with another claim.
+        if let Some(turn) = get::<(u64, u64)>(route, k)?
+            && check_assigned(state, claim, now.daa, deadline, remaining, turn)?
+            && state.qf1_original_material_turn_at(turn.0) != Some((claim, actor))
+        {
+            return Err(invalid());
+        }
+        // Even a coordinate with no attributable opportunity occupies
+        // its position. Absence alone does not establish non-delivery.
+        remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
+    }
+    if remaining != 0 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn request(
     state: &State,
     claim: Hash64,
@@ -47,13 +109,7 @@ fn request(
         let actor = pos.key(claim);
         let (requested, deadline) = check(actor, pos)?;
         if let Some(turn) = state.qf1_material_request_turn(claim, actor) {
-            let (interval, _, covered) = state.material_service_terms(claim).ok_or_else(invalid)?;
-            let delay = if covered.is_some() {
-                Some(state.qf1_supplier_funding(claim).ok_or_else(invalid)?.attribution.inclusion_delay_daa)
-            } else {
-                None
-            };
-            check_slot(at.daa, deadline, positions.len() - i, interval, delay, turn)?;
+            check_assigned(state, claim, at.daa, deadline, positions.len() - i, turn)?;
         }
         // The native writer assigns one exclusive end to this whole batch.
         // Do not recompute it using today's queue or available slack.
@@ -199,6 +255,68 @@ impl court::MaterialAccount {
 mod tests {
     use super::*;
     use crate::palw_qf1::TreeKind;
+
+    #[test]
+    fn selected_supplier_turn_uses_paid_order_and_original_booking_even_with_an_unscheduled_sibling() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        use crate::palw_state_v2::qf1_terminal_court::{
+            COVERED_MATERIAL_SERVICE, MATERIAL_SERVICE, MATERIAL_TURN_DUE, SUPPLIER_FUNDING,
+        };
+        use crate::palw_tb1::material_supplier::{AttributionPolicy, SupplierFunding};
+        let h = Hash64::from_u64_word;
+        let (claim, first, second) = (h(3), h(9), h(8));
+        let now = Observed { block: h(4), daa: 10, ms: 99 };
+        let grant = SupplierFunding {
+            attribution: AttributionPolicy { from_daa: 1, inclusion_delay_daa: 2, protected_pair_mass: 400, relay_sompi_per_kg: 2 },
+            inputs: [7, 8].map(|n| TransactionOutpoint::new(h(n), 0)),
+            fees: [7, 4],
+            reuse_response_change: true,
+        };
+        let mut state = State::genesis();
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let covered = (TABLE, public_key(COVERED_MATERIAL_SERVICE, claim));
+        route.aux.insert(covered.clone(), borsh::to_vec(&(5u64, 1u64, 0u64)).unwrap());
+        route.aux.insert((TABLE, public_key(SUPPLIER_FUNDING, claim)), borsh::to_vec(&grant).unwrap());
+        let duty = court::MaterialDuty {
+            offence: h(5),
+            bond: PalwBondKeyV2(TransactionOutpoint::new(h(6), 0)),
+            lot: 3,
+            requested: now,
+            deadline_exclusive_daa: 21,
+            reply: None,
+            inconclusive: None,
+        };
+        let mut account = court::MaterialAccount::default();
+        let owners = [first, second].map(|actor| {
+            account.duties.insert(actor, duty);
+            let key = [REQUEST_SUPPLIER.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
+            Entry::KernelRouteRow {
+                table: TABLE,
+                key,
+                old: None,
+                new: Some(borsh::to_vec(&(duty.offence, duty.bond, duty.lot)).unwrap()),
+            }
+        });
+        let key = (TABLE, [REQUEST_TURN.as_slice(), claim.as_byte_slice(), first.as_byte_slice()].concat());
+        let due = (TABLE, [MATERIAL_TURN_DUE.as_slice(), &13u64.to_be_bytes()].concat());
+        route.aux.insert(key.clone(), borsh::to_vec(&(13u64, 15u64)).unwrap());
+        route.aux.insert(due.clone(), borsh::to_vec(&(claim, first)).unwrap());
+        state.kernel_route = Some(route);
+        let check = |s: &State, rows: &[Entry]| check_turns(s, claim, now, &account, rows);
+        check(&state, &owners).unwrap();
+        assert!(check(&state, &owners[..1]).is_err());
+        assert!(check(&state, &[owners[1].clone(), owners[0].clone()]).is_err());
+        for wrong in [borsh::to_vec(&(claim, second)).unwrap(), borsh::to_vec(&((claim, first), true)).unwrap()] {
+            state.kernel_route.as_mut().unwrap().aux.insert(due.clone(), wrong);
+            assert!(check(&state, &owners).is_err());
+        }
+        let route = state.kernel_route.as_mut().unwrap();
+        route.aux.remove(&due);
+        route.aux.remove(&covered);
+        route.aux.insert((TABLE, public_key(MATERIAL_SERVICE, claim)), borsh::to_vec(&(5u64, 1u64)).unwrap());
+        route.aux.insert(key, borsh::to_vec(&(11u64, 15u64)).unwrap());
+        check(&state, &owners).unwrap();
+    }
 
     #[test]
     fn paid_batch_cannot_move_the_original_supplier_turn_to_a_sibling_coordinate_or_retry() {

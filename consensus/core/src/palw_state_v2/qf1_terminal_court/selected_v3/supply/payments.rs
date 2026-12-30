@@ -22,8 +22,14 @@ pub(super) fn check_coordinate(
         _ => return Err(invalid()),
     };
     let scoped = |tag: &[u8]| [tag, claim.as_byte_slice(), actor.as_byte_slice()].concat();
-    let keys = [scoped(REQUEST_SUPPLIER), scoped(REQUEST_AT), public_key(OPENING_REPLY, actor), material_key(claim, actor)];
-    let mut seen = [false; 4];
+    let keys = [
+        scoped(REQUEST_SUPPLIER),
+        scoped(REQUEST_AT),
+        public_key(OPENING_REPLY, actor),
+        material_key(claim, actor),
+        scoped(REQUEST_TURN),
+    ];
+    let mut seen = [false; 5];
     for (i, entry) in entries.iter().enumerate() {
         let Entry::KernelRouteRow { table: TABLE, key, old, new } = entry else { continue };
         let Some(n) = keys.iter().position(|k| k == key) else { continue };
@@ -50,7 +56,10 @@ pub(super) fn check_coordinate(
     }
     // derive() binds the child values to the registered lot, the exact
     // response block and the accepted material bytes.
-    if seen != [!answering, !answering, answering, true] {
+    let scheduled = !answering && route.aux.contains_key(&(TABLE, keys[4].clone()));
+    if seen != [!answering, !answering, answering, true, scheduled]
+        || route.aux.contains_key(&(TABLE, scoped(crate::palw_state_v2::qf1_terminal_court::REQUEST_RETRY)))
+    {
         return Err(invalid());
     }
     Ok(())

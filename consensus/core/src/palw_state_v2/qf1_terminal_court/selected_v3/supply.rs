@@ -3,7 +3,7 @@
 //! Preserve supply debts independently of a missed publication or refutation.
 use super::super::{
     MATERIAL_PAYMENT, MaterialPayment, OPENING_REPLY, PanelMaterialCase, REFERENCE_PAYMENT, REQUEST_AT, REQUEST_SUPPLIER,
-    SUPPLIER_DEFAULT, SUPPLIER_TERMS, SupplierTerms, material_key, public_key,
+    REQUEST_TURN, SUPPLIER_DEFAULT, SUPPLIER_TERMS, SupplierTerms, material_key, public_key,
 };
 use super::*;
 use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1};
@@ -217,6 +217,7 @@ pub(super) fn observe(
         }
     }
     account.finish(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, Some(now)).map_err(origin::failure)?;
+    retained::check_turns(builder.state, row.claim, now, &account.receipts, &builder.entries).map_err(origin::failure)?;
     spent.edge(&account.receipts, now, row.original).map_err(origin::failure)?;
     // Missing local working space to re-open a journal is retryable.
     liability::current(builder.state.kernel_route.as_ref().ok_or_else(bad)?, row, limits, Some(now), &mut account.receipts)
@@ -241,7 +242,8 @@ pub(super) fn check_snapshot(route: &Route, row: &Selected, limits: court::Limit
     Ok((account.receipts.duties.len(), account.receipts.responses.ok_or_else(invalid)?.held))
 }
 
-pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> io::Result<()> {
+pub(super) fn replay(state: &State, delta: &PalwStateDeltaV2, now: Observed) -> io::Result<()> {
+    let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
     let mut native_fees = None;
     let mut spent = Spent::default();
     let mut writes = BTreeMap::new();
@@ -286,6 +288,7 @@ pub(super) fn replay(route: &Route, delta: &PalwStateDeltaV2, now: Observed) -> 
             }
         }
         account.finish(route, &row, Some(now))?;
+        retained::check_turns(state, claim, now, &account.receipts, &delta.entries)?;
         spent.edge(&account.receipts, now, row.original)?;
         let bounds = match limits {
             Some(l) => l,
@@ -454,6 +457,10 @@ mod tests {
         open(&start, start.len()).unwrap();
         assert!(open(&[start[0].clone(), start[2].clone()], 2).is_err());
         assert!(open(&start, 2).is_err());
+        let turn = put(&mut route, scoped(REQUEST_TURN), borsh::to_vec(&(50u64, 60u64)).unwrap());
+        assert!(payments::check_coordinate(&route, &start, start.len(), claim, actor, None, request).is_err());
+        let scheduled = [turn, start[0].clone(), start[1].clone(), start[2].clone()];
+        payments::check_coordinate(&route, &scheduled, scheduled.len(), claim, actor, None, request).unwrap();
         let mut resumed: Duty = borsh::from_slice(&borsh::to_vec(&request).unwrap()).unwrap();
         let reply = at(13, 99);
         resumed.advance(reply, Some((reply, (charge(55), None))), 100).unwrap();
@@ -477,6 +484,11 @@ mod tests {
             assert!(close(&wrong).is_err());
         }
         close(&finish).unwrap();
+        let retry = (TABLE, scoped(crate::palw_state_v2::qf1_terminal_court::REQUEST_RETRY));
+        route.aux.insert(retry.clone(), borsh::to_vec(&52u64).unwrap());
+        assert!(payments::check_coordinate(&route, &finish, finish.len(), claim, actor, Some(request), resumed).is_err());
+        route.aux.remove(&retry);
+        payments::check_coordinate(&route, &finish, finish.len(), claim, actor, Some(request), resumed).unwrap();
     }
 
     #[test]
