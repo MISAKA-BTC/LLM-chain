@@ -184,8 +184,8 @@ fn bind_result_only_shares_the_exact_case_registration_within_one_action() {
 fn full_join_preflight_reopens_the_personal_reservation_after_a_partial_spend() {
     use crate::palw_positive_assignment_funds_v2::{SelectedFundingV2, native_assignment_outpoint_v2};
     use crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2;
-    let PersonalRelay { mut installed, a, mut f, custody, next, r2, spend, .. } = personal_relay_prefix();
-    let (auth, mut hold) = signed_personal_registration(next, r2);
+    let PersonalRelay { mut installed, a, mut f, auth: initial, custody, next, r2, spend, .. } = personal_relay_prefix();
+    let (auth, mut hold) = signed_personal_registration(FundingRelayTermsV2 { custody_until_daa: 520, ..next }, r2);
     hold.binding = Some(FundingRelayBindingV2 {
         origin: spend,
         predecessor: Some(f.original_outpoint),
@@ -225,8 +225,31 @@ fn full_join_preflight_reopens_the_personal_reservation_after_a_partial_spend() 
     hold.check_pair(&auth).unwrap();
     insert(&mut installed.kernel_route.as_mut().unwrap().aux, Body::FundingRelayCustody(hold));
     assert!(locks.full_relay_source_v2(&installed, &tx, &entry).is_err());
-    insert(&mut installed.kernel_route.as_mut().unwrap().aux, Body::FundingRelayCustody(saved));
+    insert(&mut installed.kernel_route.as_mut().unwrap().aux, Body::FundingRelayCustody(saved.clone()));
     assert_eq!(locks.full_relay_source_v2(&installed, &tx, &entry), Ok(Some(a.id())));
+
+    // The live R2 is intact and covers ten more scores. It cannot
+    // supply the shorter original undertaking or replace its reservation.
+    let first = custody.retention_until_daa - initial.policy.rollback_margin_daa;
+    let later = saved.retention_until_daa - auth.policy.rollback_margin_daa;
+    assert!(first < later);
+    let inspect = |state: &PalwChainStateV2| locks.with_full_relay_source_v2(state, &tx, &entry, |_, end| Ok(end));
+    assert_eq!(inspect(&installed), Ok(Some(first)));
+    let mut changed = custody.clone();
+    changed.binding.as_mut().unwrap().reservation.digest.0[0] ^= 1;
+    changed.check_pair(&initial).unwrap();
+    insert(&mut installed.kernel_route.as_mut().unwrap().aux, Body::FundingRelayCustody(changed));
+    assert!(inspect(&installed).is_err());
+    let funding = custody.funding_outpoint;
+    let purpose = custody.purpose;
+    for key in [NativeRowKey::FundingRelayCustody { funding, purpose }, NativeRowKey::FundingRelayAuthorization { funding, purpose }] {
+        installed.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
+        assert!(inspect(&installed).is_err());
+    }
+    insert(&mut installed.kernel_route.as_mut().unwrap().aux, Body::FundingRelayCustody(custody));
+    assert!(inspect(&installed).is_err());
+    insert(&mut installed.kernel_route.as_mut().unwrap().aux, Body::FundingRelayAuthorization(initial));
+    assert_eq!(inspect(&installed), Ok(Some(first)));
 }
 
 #[test]

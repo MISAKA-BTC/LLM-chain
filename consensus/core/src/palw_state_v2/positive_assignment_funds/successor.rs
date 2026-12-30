@@ -841,6 +841,34 @@ impl PalwStateCarriageV2 {
     }
 }
 
+/// A bound continuation never replaces the original Join undertaking.
+/// Use the same selected rows for Full preflight and capital release.
+/// Only the latter authenticates the purpose signature and authorizes use.
+pub(super) fn original_join_relay(
+    rows: &PositiveRowsV2<'_>,
+    a: &AssignmentRow,
+    f: &AssignmentProverFundingRow,
+    refund_before: Option<u64>,
+) -> Option<(FundingRelayAuthorizationRowV2, u64)> {
+    let purpose = RelayFundingPurposeV2::ProverJoin;
+    let funding = f.original_outpoint;
+    let NativeRowBody::FundingRelayAuthorization(auth) =
+        rows.read(NativeRowKey::FundingRelayAuthorization { funding, purpose }).ok()??.body
+    else {
+        return None;
+    };
+    let NativeRowBody::FundingRelayCustody(custody) = rows.read(NativeRowKey::FundingRelayCustody { funding, purpose }).ok()??.body
+    else {
+        return None;
+    };
+    if custody.binding?.predecessor.is_some() {
+        return None;
+    }
+    check_bound_join_relay_v2(a, f, &auth, &custody, refund_before).ok()?;
+    let cutoff = custody.retention_until_daa.checked_sub(auth.policy.rollback_margin_daa)?;
+    Some((auth, cutoff))
+}
+
 /// Resolve the original, immutable personal lock before allowing another
 /// admission or preparing a terminal distribution. The role is the one
 /// that accepted the work, including retired seats, never today's winner.
@@ -856,20 +884,11 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
     check_join_owner_v2(a, role, f).ok()?;
     let purpose = RelayFundingPurposeV2::ProverJoin;
     let funding = f.original_outpoint;
-    let NativeRowBody::FundingRelayAuthorization(auth) =
-        rows.read(NativeRowKey::FundingRelayAuthorization { funding, purpose }).ok()??.body
-    else {
-        return None;
-    };
-    let NativeRowBody::FundingRelayCustody(custody) = rows.read(NativeRowKey::FundingRelayCustody { funding, purpose }).ok()??.body
-    else {
-        return None;
-    };
     let at = f.funding_origin;
     if !protected_capital(f.capital, f.liability_floor) {
         return None;
     }
-    check_bound_join_relay_v2(a, f, &auth, &custody, Some(refund_before)).ok()?;
+    let (auth, _) = original_join_relay(rows, a, f, Some(refund_before))?;
     // R can never relabel A or C as a J. Read the actual consumed Case
     // instead of trusting a caller-supplied list of occupied outpoints.
     let selected = rows.assignment(a.id()).ok()?;

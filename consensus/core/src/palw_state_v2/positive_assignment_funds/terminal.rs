@@ -1422,7 +1422,12 @@ impl crate::palw_positive_assignment_funds_v2::SelectedFundingV2 {
         if !matches_relay_unlock_v2(&first.signature_script, &c.relay_signature, key) {
             return Ok(None);
         }
-        let cutoff = c.retention_until_daa.checked_sub(r.policy.rollback_margin_daa).ok_or("invalid Full rollback tail")?;
+        let mut cutoff = c.retention_until_daa.checked_sub(r.policy.rollback_margin_daa).ok_or("invalid Full rollback tail")?;
+        if purpose == Purpose::ProverJoin && funding != original {
+            let (_, initial) = super::successor::original_join_relay(&rows, &a, &self.assignment_prover[&point], None)
+                .ok_or("original Full Join registration missing or inconsistent")?;
+            cutoff = cutoff.min(initial);
+        }
         read_open(&a, Some(cutoff))
     }
 }
