@@ -83,7 +83,9 @@ impl Sources {
         if self.0.last() != Some(&stat(&guard.evidence, true)?) {
             return Err(super::super::unavailable("stopped issuer received new evidence"));
         }
-        Ok(())
+        // A nonblocking save can have deferred a new local cause while
+        // the review held the directory. Its absence on disk is insufficient.
+        guard.check_pending_custody()
     }
 
     pub(super) fn confirm(&self, guard: &Guard, request: &Request, record: &Approved<'_>) -> io::Result<()> {

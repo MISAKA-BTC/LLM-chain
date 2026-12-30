@@ -69,6 +69,7 @@ fn read(path: &Path) -> io::Result<ManifestV1> {
 enum Inventory {
     Notice,
     Distribution,
+    Maintenance,
     Review,
 }
 
@@ -423,9 +424,9 @@ impl Guard {
         mounted::same(&directory, &self.evidence)?;
         match purpose {
             Inventory::Review => directory.try_lock().map_err(io::Error::from)?,
-            // Distribution holds its clock. Never wait on a review that
-            // may itself need the clock to recheck the original deadline.
-            Inventory::Distribution => directory.try_lock_shared().map_err(io::Error::from)?,
+            // Maintenance can own factory or history locks and distribution
+            // owns its clock. Never wait for a reviewer needing those locks.
+            Inventory::Distribution | Inventory::Maintenance => directory.try_lock_shared().map_err(io::Error::from)?,
             // A late notice may wait only after revocation and without
             // any writer or clock lock.
             Inventory::Notice => directory.lock_shared()?,
@@ -511,6 +512,20 @@ impl Guard {
         {
             return Err(invalid("not a conflict for this protected generation"));
         }
+        // The idle observer holds the inventory before it reads the
+        // distribution. A rejected startup candidate has no such lease.
+        // Keep it stopped if the old reader is already switching custody.
+        let _startup = if self.manifest == rejected {
+            match self.incident_inventory(Inventory::Distribution) {
+                Ok(directory) => Some(directory),
+                Err(error) => {
+                    self.mark_stopped()?;
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         self.stop_and_save(|| {
             let pair = borsh::to_vec(&(protected, rejected))?;
             self.persist_distribution(&format!("conflicting-manifest-{}", rejected.digest()?), &pair)

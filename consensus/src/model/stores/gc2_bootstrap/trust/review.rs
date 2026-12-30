@@ -719,15 +719,21 @@ impl Guard {
         Ok((file, owner))
     }
 
+    fn check_pending_custody(&self) -> io::Result<()> {
+        if self.custody_loss.load(std::sync::atomic::Ordering::Acquire) {
+            self.reviewing(Progress::IncompleteOriginal);
+            return Err(super::unavailable("pending local custody-loss evidence"));
+        }
+        Ok(())
+    }
+
     // The marker drains companion processes. Node permits use a distinct
     // reader lock, which can outlive withdrawal of the owner's file lease.
     // Never wait for either while holding the other, or publish an assessment
     // while a deferred custody-loss cause has yet to be persisted.
     fn with_drained_writers(&self, inspect: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let _writers = self.writers.try_write().map_err(|_| super::unavailable("issuer signer or evidence writer active"))?;
-        if self.custody_loss.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(super::unavailable("pending local custody-loss evidence"));
-        }
+        self.check_pending_custody()?;
         // Distribution observation takes its clock before waiting for
         // writers. A blocked observer or unsaved cause must veto this cut,
         // without inverting that lock order.
@@ -1163,6 +1169,43 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn final_review_excludes_a_second_custody_recorder_without_losing_its_pending_stop() {
+        use std::sync::atomic::Ordering;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let guard = local(dir.path());
+        guard.seal(true).unwrap();
+        guard.publish_companion().unwrap();
+        guard.stop_conflict(guard.manifest, ManifestV1 { expires_ms: 19, ..guard.manifest }).unwrap();
+        let worker = local(dir.path());
+        worker.held.store(true, Ordering::Release);
+        worker.custody_loss.store(true, Ordering::Release);
+        let loss = worker.evidence.join("lost-custody-v1");
+        let mut candidate = local(dir.path());
+        candidate.manifest.expires_ms += 1;
+        let pair = worker.evidence.join(format!("conflicting-manifest-{}", candidate.manifest.digest().unwrap()));
+        guard
+            .with_drained_writers(|| {
+                assert_eq!(candidate.stop_conflict(guard.manifest, candidate.manifest).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                assert!(candidate.is_held() && !pair.exists());
+                assert_eq!(worker.record_publication_loss().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                worker.prepare_stopped_reader();
+                assert!(worker.custody_loss.load(Ordering::Acquire));
+                assert!(!loss.exists() && !worker.evidence.join("pending-v1-lost-custody-v1").exists());
+                Ok(())
+            })
+            .unwrap();
+        let saving = worker.incident_inventory(super::super::Inventory::Maintenance).unwrap();
+        assert!(guard.with_drained_writers(|| panic!("concurrent custody save")).is_err());
+        drop(saving);
+        assert!(candidate.stop_conflict(guard.manifest, candidate.manifest).unwrap());
+        assert_eq!(fs::read(pair).unwrap(), borsh::to_vec(&(guard.manifest, candidate.manifest)).unwrap());
+        worker.persist_custody_loss().unwrap();
+        assert_eq!(fs::read(loss).unwrap(), borsh::to_vec(&worker.manifest).unwrap());
+        assert!(!worker.custody_loss.load(Ordering::Acquire) && worker.permit().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn notice_admission_excludes_both_final_readers_before_its_intent_exists() {
         use std::sync::atomic::Ordering;
         let dir = kaspa_database::utils::get_kaspa_tempdir();
@@ -1576,6 +1619,10 @@ mod tests {
         assert!(original_files.confirm(&q, &input, &approved).is_err());
         let stable = sources::Sources::capture(&q, &input, &approved).unwrap();
         stable.confirm(&q, &input, &approved).unwrap();
+        q.custody_loss.store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(stable.confirm_directory(&q, &approved).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(*q.review_progress.lock().unwrap(), Progress::IncompleteOriginal);
+        q.custody_loss.store(false, std::sync::atomic::Ordering::Release);
         fs::remove_file(&owner).unwrap();
         assert!(approved.match_originals(&q, &input).is_err());
         fs::write(&owner, &bytes).unwrap();

@@ -284,6 +284,9 @@ impl Guard {
     // A local writer may still be draining. Never wait under management
     // locks, but retain the exact intent even alongside an earlier cause.
     pub(super) fn record_publication_loss(&self) -> io::Result<()> {
+        // A second reader can have withdrawn its issuer without draining
+        // the marker. Even the intent-only fallback must exclude handoff.
+        let _inventory = self.incident_inventory(super::Inventory::Maintenance)?;
         let raw = borsh::to_vec(&self.manifest)?;
         let Ok(_writer) = self.writers.try_write() else {
             self.check_directory()?;
@@ -333,7 +336,7 @@ impl Guard {
         {
             return Err(invalid("not an interrupted local incident"));
         }
-        self.check_directory()?;
+        let _inventory = self.incident_inventory(super::Inventory::Maintenance)?;
         // The retained worker already owns its bounded history read. Never
         // wait for a writer, and invalidate any previous handoff assessment.
         let _writer = self.writers.try_write().map_err(|_| unavailable("incident writer active"))?;
@@ -363,6 +366,7 @@ impl Guard {
         if bytes != raw.len() as u64 || sha256_reader(raw.as_slice())? != approved {
             return Err(invalid("interrupted custody loss differs from its approved owner"));
         }
+        let _inventory = self.incident_inventory(super::Inventory::Maintenance)?;
         let _writer = self.writers.try_write().map_err(|_| unavailable("custody evidence writer active"))?;
         self.check_stopped_owner()?;
         let pending = Pending::new(&self.evidence, "lost-custody-v1", &[&raw])?;
@@ -414,6 +418,7 @@ impl Guard {
         let original_intent = verify()?;
         original_intent.unlock()?;
         replay()?;
+        let _inventory = self.incident_inventory(super::Inventory::Maintenance)?;
         let _writer = self.writers.try_write().map_err(|_| unavailable("notice writer active"))?;
         self.reviewing(super::review::Progress::Originals);
         let intent = verify()?;
@@ -881,6 +886,14 @@ mod tests {
             assert!(reader.finish_custody_loss("other", len).is_err());
             assert!(reader.finish_custody_loss(&hash, len + 1).is_err());
             assert!(pending.intent.exists() && !pending.original.exists());
+            #[cfg(unix)]
+            {
+                let frozen = File::open(&reader.evidence).unwrap();
+                frozen.try_lock().unwrap();
+                assert_eq!(reader.finish_custody_loss(&hash, len).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                assert!(pending.intent.exists() && !pending.original.exists());
+                assert_eq!(pending.data.exists(), partial);
+            }
             reader.finish_custody_loss(&hash, len).unwrap();
             assert_eq!(fs::read(&pending.original).unwrap(), raw);
             assert!(!pending.intent.exists() && !pending.data.exists());
@@ -944,6 +957,17 @@ mod tests {
         fs::rename(&saved, &path).unwrap();
         assert_eq!(fs::read(&pending.data).unwrap(), partial);
         assert!(!pending.original.exists());
+        #[cfg(unix)]
+        {
+            let frozen = File::open(&g.evidence).unwrap();
+            frozen.try_lock().unwrap();
+            assert_eq!(
+                g.restore_notice_suffix(id, Some(&file), &original, body, || Ok(())).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            assert_eq!(fs::read(&pending.data).unwrap(), partial);
+            assert!(pending.intent.exists() && !pending.original.exists());
+        }
         g.restore_notice_suffix(id, Some(&file), &original, body, || Ok(())).unwrap();
         assert_eq!(fs::read(&pending.original).unwrap(), [original.as_slice(), body].concat());
         assert_eq!(fs::read(g.evidence.join("earlier")).unwrap(), b"retained");

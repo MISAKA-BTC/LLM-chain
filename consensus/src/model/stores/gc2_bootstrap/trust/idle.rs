@@ -154,6 +154,7 @@ impl Guard {
         if self.custody_loss.load(Ordering::Acquire) || self.interrupted_custody_loss()? {
             // A transient I/O failure leaves the latch set. Retry only in
             // the same custody directory, never regenerate a healthy marker.
+            let _inventory = self.incident_inventory(super::Inventory::Maintenance)?;
             self.stop("lost-custody-v1", &borsh::to_vec(&self.manifest)?)?;
             self.custody_loss.store(false, Ordering::Release);
         }
@@ -222,6 +223,7 @@ impl Guard {
         // latch for the ordinary monitor and blocks a recovery handoff.
         if self.custody_loss.load(Ordering::Acquire) {
             let save = || -> io::Result<()> {
+                let _inventory = self.incident_inventory(super::Inventory::Maintenance)?;
                 let _writer = self.writers.try_write().map_err(|_| unavailable("stopped writer still active"))?;
                 self.check_directory()?;
                 let marker = self.evidence.join("stopped-v1");
