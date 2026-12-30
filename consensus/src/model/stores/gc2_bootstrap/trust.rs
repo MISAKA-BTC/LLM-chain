@@ -64,6 +64,12 @@ fn read(path: &Path) -> io::Result<ManifestV1> {
     ManifestV1::decode(&bytes)
 }
 
+enum Inventory {
+    Notice,
+    Distribution,
+    Review,
+}
+
 #[derive(Debug)]
 struct Clock {
     high_water: u64,
@@ -398,26 +404,27 @@ impl Guard {
         self.stop_with_reservation(|| Ok(()), |()| save())
     }
 
-    // An incoming notice starts preserving its observation before taking
-    // the local writer lock. Serialize that entire interval against the
-    // final review, including a separately opened stopped reader. Each
-    // entrant needs its own file description, not a clone of evidence_owner.
-    fn notice_inventory(&self, exclusive: bool) -> io::Result<File> {
+    // Exclude the final review from incident observation through durable
+    // save, including a separately opened stopped reader. Each entrant
+    // needs its own file description, not a clone of evidence_owner.
+    fn incident_inventory(&self, purpose: Inventory) -> io::Result<File> {
         // On a first notice, withdraw both permits before doing more I/O.
         // A subsequent cause on a stopped reader must enter the shared
         // scope before rechecking that marker in stop_with_reservation.
-        if !exclusive && !self.is_held() {
+        if matches!(purpose, Inventory::Notice) && !self.is_held() {
             self.mark_stopped()?;
         }
         self.check_directory()?;
         let directory = File::open(&self.evidence)?;
         mounted::same(&directory, &self.evidence)?;
-        if exclusive {
-            directory.try_lock().map_err(io::Error::from)?;
-        } else {
-            // A review never waits for admission. A late notice may wait
-            // only after revocation and without any writer or clock lock.
-            directory.lock_shared()?;
+        match purpose {
+            Inventory::Review => directory.try_lock().map_err(io::Error::from)?,
+            // Distribution holds its clock. Never wait on a review that
+            // may itself need the clock to recheck the original deadline.
+            Inventory::Distribution => directory.try_lock_shared().map_err(io::Error::from)?,
+            // A late notice may wait only after revocation and without
+            // any writer or clock lock.
+            Inventory::Notice => directory.lock_shared()?,
         }
         self.check_directory()?;
         mounted::same(&directory, &self.evidence)?;
@@ -509,6 +516,13 @@ impl Guard {
     // Also check for independent conflicts while the local issuer is held.
     fn refresh_distribution(&self, bootstrap: bool, original_end: u64, observed: Option<u64>) -> io::Result<()> {
         let mut clock = self.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
+        // A different stopped reader may be switching this same directory.
+        // Obtain the shared lease before reading any new conflict or
+        // retrying an earlier one. A busy review must not consume our day.
+        let due = clock.last_check.is_none_or(|last| last.elapsed() >= Duration::from_millis(DAY_MS));
+        let _inventory = (due || !clock.pending_conflicts.is_empty())
+            .then(|| self.incident_inventory(Inventory::Distribution))
+            .transpose()?;
         // Retry observed originals independently of the daily distribution
         // read. Neither a busy earlier intent nor an advancing channel may
         // erase or suppress another observed conflict.
@@ -520,7 +534,7 @@ impl Guard {
                 true
             }
         });
-        if clock.last_check.is_none_or(|last| last.elapsed() >= Duration::from_millis(DAY_MS)) {
+        if due {
             clock.last_check = Some(Instant::now());
             clock.distribution_ok = false;
             clock.candidate = None;

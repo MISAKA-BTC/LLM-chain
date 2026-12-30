@@ -521,7 +521,7 @@ impl Guard {
         source: &[u8],
         header: impl FnOnce(u32) -> io::Result<Vec<u8>>,
     ) -> io::Result<bool> {
-        let _inventory = match self.notice_inventory(false) {
+        let _inventory = match self.incident_inventory(super::Inventory::Notice) {
             Ok(directory) => directory,
             Err(error) => {
                 // An authenticated observation without a usable custody

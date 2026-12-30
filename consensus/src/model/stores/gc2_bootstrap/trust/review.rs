@@ -623,7 +623,8 @@ impl Guard {
         // A notice can have revoked the issuer without yet creating the
         // first intent. Freeze its inventory before the final rescan and
         // keep it frozen through any authorized custody move.
-        let _inventory = self.notice_inventory(true).inspect_err(|_| self.reviewing(Progress::IncompleteOriginal))?;
+        let _inventory =
+            self.incident_inventory(super::Inventory::Review).inspect_err(|_| self.reviewing(Progress::IncompleteOriginal))?;
         inspect()
     }
 
@@ -1007,6 +1008,43 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn stopped_distribution_and_recovery_exclude_each_other_without_consuming_a_busy_daily_check() {
+        use std::sync::atomic::Ordering;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let files = kaspa_database::utils::get_kaspa_tempdir();
+        let mut observer = local(dir.path());
+        observer.source = files.path().join("distribution");
+        observer.seal(true).unwrap();
+        observer.publish_companion().unwrap();
+        observer.stop_conflict(observer.manifest, ManifestV1 { expires_ms: 19, ..observer.manifest }).unwrap();
+        let reviewer = local(dir.path());
+        reviewer.held.store(true, Ordering::Release);
+
+        let rejected = ManifestV1 { expires_ms: 18, ..observer.manifest };
+        fs::write(&observer.source, borsh::to_vec(&rejected).unwrap()).unwrap();
+        let original = observer.evidence.join(format!("conflicting-manifest-{}", rejected.digest().unwrap()));
+        observer.clock.lock().unwrap().last_check = None;
+        reviewer
+            .with_drained_writers(|| {
+                assert!(observer.observe_idle().is_err());
+                assert!(observer.clock.try_lock().unwrap().last_check.is_none());
+                assert!(!original.exists());
+                Ok(())
+            })
+            .unwrap();
+
+        // The inverse order also vetoes a stale approval, before the
+        // rejected pair has a file that a directory rescan could find.
+        let observing = observer.incident_inventory(super::super::Inventory::Distribution).unwrap();
+        assert!(reviewer.with_drained_writers(|| panic!("stale approval")).is_err());
+        drop(observing);
+        assert!(observer.observe_idle().is_err());
+        assert_eq!(fs::read(original).unwrap(), borsh::to_vec(&(observer.manifest, rejected)).unwrap());
+        assert!(observer.permit().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn notice_admission_excludes_both_final_readers_before_its_intent_exists() {
         use std::sync::atomic::Ordering;
         let dir = kaspa_database::utils::get_kaspa_tempdir();
@@ -1027,7 +1065,7 @@ mod tests {
                 assert!(reader.with_drained_writers(|| panic!("stale approval")).is_err());
                 assert_eq!(*reader.review_progress.lock().unwrap(), Progress::IncompleteOriginal);
             }
-            let _other_notice = reopened.notice_inventory(false)?;
+            let _other_notice = reopened.incident_inventory(super::super::Inventory::Notice)?;
             Ok(b"header".to_vec())
         };
         assert!(guard.stop_notice_original(id, b"body", |_| early()).unwrap());
