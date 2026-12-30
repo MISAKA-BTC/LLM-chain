@@ -52,7 +52,7 @@ class Session(unittest.TestCase):
             items.extend(self.pin(filename, doc) for filename, doc in fixture.files.items())
             changes.update(index="index.json")
         if case in ("C05", "D05"):
-            changes.update(startMs=100, endMs=604800100, dayOneMs=86400100, cycles=5040,
+            changes.update(startMs=100, endMs=43200100, cycles=360,
                            continuous=True, unattended=True, clock="monotonic" if case == "C05" else "RateClock")
         if case in session.GROUPS:
             checks = {}
@@ -177,8 +177,8 @@ class Session(unittest.TestCase):
                              ("B01", dict(paidModels=fields["B01"]["paidModels"][:1]*6)),
                              ("B06", dict(activeBftSeats=False)),
                              ("C03", dict(awardBlock=h(201))),
-                             ("C05", dict(endMs=604800099)), ("D05", dict(clock="monotonic")),
-                             ("D05", dict(cycles=5039))]:
+                             ("C05", dict(endMs=43200099)), ("D05", dict(clock="monotonic")),
+                             ("D05", dict(cycles=359))]:
             self.artifacts[case].update(change)
             self.repin(case)
             with self.subTest(case=case), self.assertRaises(ValueError):

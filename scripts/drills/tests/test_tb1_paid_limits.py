@@ -25,7 +25,7 @@ class Limits(unittest.TestCase):
         self.limit = dict(modelJobCounts=counts, sessionMaxRequests=16,
                           fundingLimitSompi=1200, budgetSompi=bounds.CEILINGS.copy(),
                           followerFeesSompi=dict(replay=120, final=120, award=120), authoritySha256='8'*64)
-        self.plan = dict(firstPaidFinal=dict(preparationSeconds=3000, sessionSeconds=bounds.WEEK, slot=0),
+        self.plan = dict(firstPaidFinal=dict(preparationSeconds=3000, sessionSeconds=bounds.RUN_SECONDS, slot=0),
                          genesis='a'*128, session='test', longRunLimits=self.limit, clock=dict(mode='wall'))
         self.pin = dict(genesis=self.plan['genesis'], network='devnet-1', chainClockMode='wall',
                         modelJobCounts=counts.copy(), modelDecisions={k:k for k in counts},
@@ -53,7 +53,7 @@ class Limits(unittest.TestCase):
             bounds.scope(self.plan, self.pin, 4, self.first)
 
     def test_durations_and_short_estimate(self):
-        for key, n in [('preparationSeconds', 3001), ('sessionSeconds', bounds.WEEK + 1),
+        for key, n in [('preparationSeconds', 3001), ('sessionSeconds', bounds.RUN_SECONDS + 1),
                        ('preparationSeconds', 0), ('sessionSeconds', True)]:
             with self.assertRaises(ValueError):
                 bounds.durations(dict(self.plan, firstPaidFinal=dict(self.plan['firstPaidFinal'], **{key:n})))
@@ -83,7 +83,7 @@ class Limits(unittest.TestCase):
         advance(3000)
         second = self.clock(3000)
         self.assertEqual(second.until, 3100)
-        stop = 3000 + bounds.WEEK
+        stop = 3000 + bounds.RUN_SECONDS
         self.assertEqual(second.begin(), stop)
         second.lock.close()
         advance(4000)
@@ -94,13 +94,12 @@ class Limits(unittest.TestCase):
         self.assertEqual(resumed.begin(), stop)
         child = Mock()
         child.poll.return_value = None
-        for delta in (bounds.HALF_DAY, bounds.DAY, bounds.WEEK):
-            advance(3000 + delta)
-            resumed.sample([child]*8, [child], True)
-            row = bounds._load(resumed.root/f'elapsed-{delta}.json')
-            self.assertFalse(row['qualification'])
-            self.assertTrue(row['resumed'])
-            self.assertEqual(row['nodes'], [None]*8)
+        advance(stop)
+        resumed.sample([child]*8, [child], True)
+        row = bounds._load(resumed.root/'elapsed-43200.json')
+        self.assertFalse(row['qualification'])
+        self.assertTrue(row['resumed'])
+        self.assertEqual(row['nodes'], [None]*8)
         with self.assertRaisesRegex(ValueError, 'session expired'):
             resumed.check()
         resumed.lock.close()
@@ -108,7 +107,7 @@ class Limits(unittest.TestCase):
             self.clock(stop)
 
     @patch('tb1_paid_limits.time')
-    def test_half_day_is_a_checkpoint_not_a_new_lease(self, time):
+    def test_half_day_sample_at_operation_deadline(self, time):
         time.monotonic.return_value = 100
         time.time_ns.return_value = 100 * bounds.NS
         clock = self.clock(100)
@@ -119,11 +118,12 @@ class Limits(unittest.TestCase):
         for wall, monotonic in [(43199,43199), (43200,43199), (43199,43200)]:
             time.monotonic.return_value = 100 + monotonic
             time.time_ns.return_value = (100 + wall) * bounds.NS
-            clock.sample([live]*8, [live], False)
+            expired = clock.sample([live]*8, [live], False)
+            self.assertEqual(expired, max(wall, monotonic) >= 43200)
             self.assertFalse(path.exists())
         time.monotonic.return_value = 43300
         time.time_ns.return_value = 43300 * bounds.NS
-        clock.sample([live]*8, [live], True)
+        self.assertTrue(clock.sample([live]*8, [live], True))
         first = bounds._load(path)
         self.assertFalse(first['qualification'])
         self.assertFalse(first['resumed'])
@@ -132,7 +132,8 @@ class Limits(unittest.TestCase):
         clock.sample([], [], False)
         self.assertEqual(first, bounds._load(path))
         self.assertEqual(clock.until, stop)
-        self.assertFalse(clock.expired())
+        self.assertEqual(stop, 43300)
+        self.assertTrue(clock.expired())
         self.assertFalse((clock.root/'elapsed-86400.json').exists())
 
     @patch('tb1_paid_limits.time')

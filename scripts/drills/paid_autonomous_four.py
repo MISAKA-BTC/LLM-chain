@@ -1404,8 +1404,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                 roles.append(subprocess.Popen(command, stdout=capture))
         while True:
             if long_clock:
-                long_clock.sample(children, roles, first_final.checked)
-                if long_clock.expired():
+                if long_clock.sample(children, roles, first_final.checked):
                     require(first_final.checked and not failures and all(p.poll() is None for p in children)
                             and all(p.poll() in (0, None) for p in roles), 'paid run ended with incomplete observations')
                     # Duration alone is never the session verdict.

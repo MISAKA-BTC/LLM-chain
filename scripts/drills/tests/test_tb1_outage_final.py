@@ -13,7 +13,7 @@ class Outage(unittest.TestCase):
     def test_long_observation_only_for_isolated_automatic_workers(self):
         for isolated in (True, False):
             for automatic in (True, False):
-                bound = 604800 if isolated and automatic else 7200
+                bound = 43200 if isolated and automatic else 7200
                 def check(n):
                     return drill.discovery_seconds(n, isolated=isolated, automatic=automatic)
                 self.assertEqual(check(bound), bound)

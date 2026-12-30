@@ -57,7 +57,7 @@ class Compare(unittest.TestCase):
                 name = row["id"] + "-synthetic-time.json"
                 timing = dict(session=self.ledger["session"], profile=self.ledger["profile"], case=row["id"],
                               accelerated=False, clock="monotonic" if row["id"] == "C05" else "RateClock",
-                              startMs=100, endMs=604800100, dayOneMs=86400100, continuous=True, unattended=True)
+                              startMs=100, endMs=43200100, cycles=360, continuous=True, unattended=True)
                 (self.root/name).write_text(json.dumps(timing))
                 row.update(timing=name, evidence=[dict(path=name, sha256=evidence_digest(self.root, name))])
         self.path.write_text(json.dumps(self.ledger))

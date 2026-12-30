@@ -70,7 +70,8 @@ def collect(peers, child, claim, marker, attempt, fixture, directory, profile=No
 def discovery_seconds(seconds, *, isolated, automatic):
     # Read-only observers inherit the session's remaining time from their
     # supervisor. They cannot authorize operation, resume, or reset its clock.
-    limit = 604800 if isolated and automatic else 7200
+    from devnet_verification import RUN_SECONDS
+    limit = RUN_SECONDS if isolated and automatic else 7200
     require(type(seconds) is int and 0 < seconds <= limit, "outside Final observation window")
     return seconds
 

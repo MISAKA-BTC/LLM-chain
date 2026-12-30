@@ -79,7 +79,7 @@ def outpoint(value):
             and type(value["index"]) is int and 0 <= value["index"] < 2**32)
 
 
-def measured(case, receipt):
+def measured(case, receipt, *, legacy=False):
     if case == "A09":
         previous, seen = None, set()
         chain = receipt["generations"]
@@ -119,7 +119,7 @@ def measured(case, receipt):
                 and receipt["reinvestedInput"] == receipt["settledOutput"]
                 and receipt["nextJobAccepted"] is True, "missing reinvestment or unattended follow-up")
     elif case == "D05":
-        require(type(receipt["cycles"]) is int and receipt["cycles"] >= 5040, "missing consensus cycles")
+        require(type(receipt["cycles"]) is int and receipt["cycles"] >= (5040 if legacy else matrix.MARKET_CYCLES), "missing consensus cycles")
 
 
 def check_group(row, receipt, sources):
@@ -169,7 +169,7 @@ def receipt_for(root, data, row):
     if case in GROUPS:
         check_group(row, doc, pins)
     else:
-        measured(case, doc)
+        measured(case, doc, legacy=data["schema"] == matrix.LEGACY_SCHEMA)
     return doc
 
 

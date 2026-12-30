@@ -12,10 +12,8 @@ import time
 
 from protected_claim_observation import hash64, require, unsigned
 from tb1_session import unique
+from devnet_verification import RUN_SECONDS
 
-HALF_DAY = 43_200
-DAY = 2 * HALF_DAY
-WEEK = 7 * DAY
 NS = 1_000_000_000
 
 
@@ -24,7 +22,7 @@ def durations(plan):
     prep = unsigned(spec['preparationSeconds'])
     run = unsigned(spec['sessionSeconds'])
     long = 'longRunLimits' in plan
-    require(0 < prep <= 3000 and (0 < run <= WEEK if long else prep <= run <= 7200),
+    require(0 < prep <= 3000 and (0 < run <= RUN_SECONDS if long else prep <= run <= 7200),
             'outside isolated session limits')
     if not long:
         require(unsigned(spec.get('dedicatedEstimateSompi', 5_554_025)) == 5_554_025,
@@ -114,9 +112,11 @@ class SessionClock:
                    time.monotonic() + (self.wall_stop - time.time_ns()) / NS)
 
     def expired(self):
-        now = time.time_ns()
-        require(self.wall_start <= now, 'paid session wall clock moved backwards')
-        return now >= self.wall_stop or time.monotonic() >= self.until
+        return self._expired_at(time.time_ns(), time.monotonic())
+
+    def _expired_at(self, wall_ns, monotonic):
+        require(self.wall_start <= wall_ns, 'paid session wall clock moved backwards')
+        return wall_ns >= self.wall_stop or monotonic >= self.until
 
     def check(self):
         require(not self.expired(),
@@ -138,20 +138,20 @@ class SessionClock:
         return self.until
 
     def sample(self, children, workers, final_checked):
-        """Elapsed-time evidence only. Does not attest to model or consensus progress."""
+        """Record elapsed time and test expiry at the same instant. No qualification."""
         now = time.time_ns()
+        steady = time.monotonic()
+        expired = self._expired_at(now, steady)
         elapsed = now - self.operation['wallNs']
-        monotonic = int(time.monotonic() * NS) - self.operation['monotonicNs']
-        # Capture the early observation at the original operation origin.
-        # Neither a wall-clock jump nor a restart can grant 12h of uptime.
-        for seconds in (HALF_DAY, DAY, WEEK):
-            path = self.root / f'elapsed-{seconds}.json'
-            observed = min(elapsed, monotonic) if seconds == HALF_DAY else max(elapsed, monotonic)
-            if seconds <= self.seconds and observed >= seconds * NS and not os.path.lexists(path):
-                _save(path, dict(self.bound, operationSha256=sha256(_json(self.operation)).hexdigest(),
-                                 observedWallNs=now, elapsedNs=elapsed, monotonicElapsedNs=monotonic, resumed=self.resumed,
-                                 nodes=[p.poll() for p in children], workers=[p.poll() for p in workers],
-                                 firstFinalObserved=final_checked, qualification=False))
+        monotonic = int(steady * NS) - self.operation['monotonicNs']
+        # The 12h sample cannot be advanced by changing either clock alone.
+        path = self.root / f'elapsed-{RUN_SECONDS}.json'
+        if self.long and self.seconds == RUN_SECONDS and min(elapsed, monotonic) >= RUN_SECONDS * NS and not os.path.lexists(path):
+            _save(path, dict(self.bound, operationSha256=sha256(_json(self.operation)).hexdigest(),
+                             observedWallNs=now, elapsedNs=elapsed, monotonicElapsedNs=monotonic, resumed=self.resumed,
+                             nodes=[p.poll() for p in children], workers=[p.poll() for p in workers],
+                             firstFinalObserved=final_checked, qualification=False))
+        return expired
 
 
 # Existing ceilings, not a grant to spend. Dedicated genesis inputs and split

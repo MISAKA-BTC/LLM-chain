@@ -9,7 +9,17 @@ import sys
 SOURCE = Path(__file__).resolve().parents[2] / "docs/devnet/verification-46.md"
 IDS = [f"{group}{n:02d}" for group, size in zip("ABCD", (13, 15, 7, 11)) for n in range(1, size + 1)]
 STATES = ("NOT_RUN", "BLOCKED", "PARTIAL", "FAIL", "PASS")
-SCHEMA = "llmarket-devnet-verification-v1"
+SCHEMA = "llmarket-devnet-verification-v2"
+LEGACY_SCHEMA = "llmarket-devnet-verification-v1"
+# Only the two changed rows differ in pre-12h ledgers. No v1 launch or regrading.
+LEGACY_CRITERIA = {
+    'C05': '同一会期で実時間24時間と7日間の無人連続運転を観測。報酬を再投資して次のJobまで無人継続。低活動・最後のJob後は未成熟報酬を担保にせず独立原資で再開し、旧債務も保護する',
+    'D05': 'MDC-24は7合意日5,040周期の基礎枠700万LMCを固定してから、対象取引の確定・成熟Burnだけを数え、80%相当、120秒更新、720周期分散、5倍上限、失効、予約・実発行ごとの連続7合意日上限（各3,500万LMC、左端を除く）、旧発行表との引継ぎを長期台帳で検証する',
+}
+RUN_SECONDS = 12 * 60 * 60
+RATE_PERIOD_MS = 120_000
+RUN_MS = RUN_SECONDS * 1000
+MARKET_CYCLES = RUN_MS // RATE_PERIOD_MS
 
 
 def require(ok, reason):
@@ -60,27 +70,38 @@ def check_duration(root, data, row):
             and sample.get("profile") == data["profile"] and sample.get("accelerated") is False,
             f"{key} timing profile mismatch")
     begin, end = sample.get("startMs"), sample.get("endMs")
-    require(type(begin) is int and type(end) is int and 0 <= begin <= end - WEEK_MS and end < 2**64,
-            f"{key} incomplete seven-day observation")
+    legacy = data['schema'] == LEGACY_SCHEMA
+    required = WEEK_MS if legacy else RUN_MS
+    require(type(begin) is int and type(end) is int and 0 <= begin <= end - required and end < 2**64,
+            f"{key} incomplete observation, need {required} ms")
     if key == "C05":
         day = sample.get("dayOneMs")
-        require(sample.get("clock") == "monotonic" and type(day) is int and begin + DAY_MS <= day < begin + 2 * DAY_MS
-                and sample.get("unattended") is True and sample.get("continuous") is True,
-                "C05 missing unattended run or 24-hour checkpoint")
+        require(sample.get("clock") == "monotonic" and sample.get("unattended") is True
+                and sample.get("continuous") is True, "C05 missing continuous unattended run")
+        if legacy:
+            require(type(day) is int and begin + DAY_MS <= day < begin + 2 * DAY_MS,
+                    "legacy C05 missing 24-hour checkpoint")
     else:
         require(sample.get("clock") == "RateClock", "D05 requires consensus time")
+        if not legacy:
+            cycles = sample.get("cycles")
+            require(type(cycles) is int and MARKET_CYCLES <= cycles <= end // RATE_PERIOD_MS - begin // RATE_PERIOD_MS,
+                    "D05 needs 360 observed consensus cycles in the measured interval")
 
 
 def audit(path, *, ready=False, close=False):
     data = json.loads(path.read_bytes(), object_pairs_hook=unique)
     expected = create(data["session"])
     rows = data["cases"]
-    require(data["schema"] == SCHEMA and [r["id"] for r in rows] == IDS, "missing, reordered or duplicate ID")
+    legacy = data["schema"] == LEGACY_SCHEMA
+    require((legacy or data["schema"] == SCHEMA) and [r["id"] for r in rows] == IDS, "missing, reordered or duplicate ID")
+    require(not (legacy and ready and not close), "historical Devnet ledger cannot start a new session")
     groups = {key: [] for key in STATES}
     checked = {}
     for record, original in zip(rows, expected["cases"], strict=True):
         key, status = record["id"], record["status"]
-        require(record["criterion"] == original["criterion"] and status in STATES, f"{key} criterion or status changed")
+        criterion = LEGACY_CRITERIA.get(key, original["criterion"]) if legacy else original["criterion"]
+        require(record["criterion"] == criterion and status in STATES, f"{key} criterion or status changed")
         groups[status].append(key)
         if ready or close or status != "NOT_RUN":
             require(text(data["profile"]) and text(record["plan"]), f"{key} profile or plan missing")
