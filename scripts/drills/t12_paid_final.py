@@ -67,6 +67,14 @@ def collect(peers, child, claim, marker, attempt, fixture, directory, profile=No
     return _collect(peers, child, claim, marker, attempt, fixture, directory, profile, None, worker_evidence=worker_evidence)
 
 
+def discovery_seconds(seconds, *, isolated, automatic):
+    # Read-only observers inherit the session's remaining time from their
+    # supervisor. They cannot authorize operation, resume, or reset its clock.
+    limit = 604800 if isolated and automatic else 7200
+    require(type(seconds) is int and 0 < seconds <= limit, "outside Final observation window")
+    return seconds
+
+
 def ordinary_profile(launch):
     from paid_autonomous_four import checked_file, generation_pin, check_generation_argv, observation_indices, read, sha256_file
     from paid_model_admission_fleet import observer_ports
@@ -312,8 +320,12 @@ if __name__ == "__main__":
         p.error("need both journals with digests and the expected registration, reservation and slot")
     ids = (args.child, args.claim, args.marker, args.attempt)
     if args.discover_seconds is not None:
-        if any(x is not None for x in ids) or evidence is None or not 0 < args.discover_seconds <= 7200:
-            p.error("automatic discovery requires worker evidence, 1 to 7200 seconds and no manual IDs")
+        try:
+            discovery_seconds(args.discover_seconds, isolated=isolated is not None, automatic=bool(args.worker_dirs))
+        except ValueError as exc:
+            p.error(str(exc))
+        if any(x is not None for x in ids) or evidence is None:
+            p.error("automatic discovery requires worker evidence and no manual IDs")
     elif not all(ids):
         p.error("supply child, claim, marker and attempt or use --discover-seconds")
     until = time.monotonic() + (args.discover_seconds or 0)

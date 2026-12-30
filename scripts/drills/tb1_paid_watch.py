@@ -9,6 +9,7 @@ import time
 
 from protected_claim_observation import hash64, require, unsigned
 from tb1_session import ready_for_launch, unique
+from tb1_paid_limits import SessionClock, durations, scope, verify_quotes
 
 
 class FirstFinal:
@@ -21,13 +22,24 @@ class FirstFinal:
         self.check_inputs()
         spec = plan["firstPaidFinal"]
         self.output = self.ledger.parent / "first-paid-final"
-        require(not os.path.lexists(self.output), "previous Final output exists")
         require(plan["clock"] == {"mode": "wall"}, "ordinary Final requires wall clock")
         self.fixture = checked_file(spec["reader"])
-        self.stop = started + unsigned(spec["sessionSeconds"])
-        self.prepare_until = started + unsigned(spec["preparationSeconds"])
-        require(started < self.prepare_until <= started + 3000 and self.prepare_until <= self.stop <= started + 7200,
-                "outside isolated session limits")
+        prep, seconds = durations(plan)
+        self.clock = None
+        self.stop = started + seconds
+        self.prepare_until = started + prep
+        if "longRunLimits" in plan:
+            self.clock = SessionClock(self.ledger, plan, self.digest, started)
+            self.prepare_until = self.clock.until
+            self.stop = self.clock.until if self.clock.resumed else None
+            # Recheck selected-chain discovery after restart. Preserve every
+            # previous result or interrupted reader directory as evidence.
+            if self.clock.resumed:
+                attempt = 1
+                while os.path.lexists(self.output):
+                    self.output = self.ledger.parent / f"first-paid-final-resume-{attempt}"
+                    attempt += 1
+        require(not os.path.lexists(self.output), "previous Final output exists")
         self.dirs = [Path(spec[key]) for key in ("producerDirectory", "panelDirectory")]
         require(all(p.is_absolute() and p.resolve(strict=True) == p and p.is_dir() for p in self.dirs)
                 and not self.dirs[0].samefile(self.dirs[1]), "expected separate worker directories")
@@ -42,6 +54,12 @@ class FirstFinal:
         self.child = None
         self.checked = False
 
+    def bind_short_launch(self, started):
+        """Preserve the original combined setup/operation window for short CLI launches."""
+        require(self.clock is None and "longRunLimits" not in self.plan, "different paid launch")
+        self.clock = SessionClock(self.ledger, self.plan, self.digest, started)
+        self.prepare_until = self.clock.until
+
     def check_inputs(self):
         raw = self.path.read_bytes()
         require(sha256(raw).hexdigest() == self.digest and json.loads(raw, object_pairs_hook=unique) == self.plan,
@@ -52,6 +70,9 @@ class FirstFinal:
         from t12_paid_replay import CANDIDATE, CANDIDATE_SHA
         model = CANDIDATE.read_bytes()
         require(sha256(model).hexdigest() == CANDIDATE_SHA, "different approved model profile")
+        if self.clock and self.clock.long:
+            scope(self.plan, pin, count, json.loads(model)["classId"])
+            return
         require(pin["network"] == "devnet-1" and count == 8 and pin["genesis"] == self.plan["genesis"]
                 and pin["modelJobCounts"] == {json.loads(model)["classId"]: 2}
                 and pin["chainClockMode"] == "wall", "outside isolated two-job scope")
@@ -60,22 +81,30 @@ class FirstFinal:
         require(0 < limit <= 3 and all(0 < unsigned(n) <= limit for n in source["maxRequests"]),
                 "outside award request limit")
 
-    def start(self):
+    def start(self, commands=None, checkpoint=None):
         from paid_autonomous_four import checked_file
         self.check_inputs()
         require(self.child is None and checked_file(self.plan["firstPaidFinal"]["reader"]) == self.fixture,
                 "repeated or changed Final observer")
-        require(not any(self.dirs[0].glob("original-*.jsonl")) and not any(self.dirs[1].glob("panel-*.jsonl")),
-                "previous worker journals")
+        if not self.clock or not self.clock.resumed:
+            require(not any(self.dirs[0].glob("original-*.jsonl")) and not any(self.dirs[1].glob("panel-*.jsonl")),
+                    "previous worker journals")
         from t12_paid_final import ordinary_profile
         ordinary_profile(self.path)
         self.tick()
+        if self.clock:
+            if self.clock.long:
+                verify_quotes(self.plan, commands, self.prepare_until, self.clock.resumed, checkpoint)
+            self.check_inputs()
+            self.stop = self.clock.begin()
         remaining = int(self.stop - time.monotonic())
         require(remaining > 0, "no time for Final observation")
         self.child = subprocess.Popen([*self.command, "--discover-seconds", str(remaining)], stdout=subprocess.DEVNULL)
         return self.child
 
     def tick(self):
+        if self.clock:
+            self.clock.check()
         if self.child is None:
             require(time.monotonic() < self.prepare_until, "paid preparation expired")
         else:

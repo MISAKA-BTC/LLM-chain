@@ -1,5 +1,8 @@
 //! Fresh, purpose-bound personal registration. The normal transaction's
 //! native spend witness is verified separately by the UTXO processor.
+mod stored;
+pub use stored::StoredRegistration;
+
 use super::{
     Position,
     election::{Contract, Election, Purpose},
@@ -9,10 +12,12 @@ use super::{
 use crate::{
     Hash64,
     config::params::Params,
+    mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN},
     palw_state_v2::{PalwChainStateV2, palw_operator_id_v2},
     palw_tb1::{
         common_keys::{BODY_LEN, CHANNEL_ROW, CommonDutyKeyBinding, channel_commitment},
         common_role::{
+            CommonRoleSeat,
             intent::{self, succession::Roster},
             promotion::{Registration, Status},
         },
@@ -24,7 +29,9 @@ use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 use std::io;
 
 pub const TAG: &[u8; 8] = b"TB1REG01";
-pub const BYTES: usize = 8 + BODY_LEN + 2 * 4627 + 4 * CHANNEL_ROW;
+const PROOF_BYTES: usize = 2 * MLDSA87_SIGNATURE_LEN + 4 * CHANNEL_ROW;
+pub const BYTES: usize = TAG.len() + BODY_LEN + PROOF_BYTES;
+type Owner = [u8; MLDSA87_PUBKEY_LEN];
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid personal ROLE registration")
@@ -53,6 +60,37 @@ pub const DOMAINS: [&[u8]; 6] = [
     b"MISAKA/TB1/succession/register/panel/v1",
     b"MISAKA/TB1/succession/register/role/v1",
 ];
+
+fn owner_at<'a>(state: &'a PalwChainStateV2, binding: &CommonDutyKeyBinding) -> io::Result<&'a Owner> {
+    let bond = state.bond(&binding.bond).ok_or_else(invalid)?;
+    if bond.operator_id != binding.operator {
+        return Err(invalid());
+    }
+    bond.pubkey.as_slice().try_into().map_err(|_| invalid())
+}
+
+/// Same six personal signatures for fresh acceptance and reopening a pruned
+/// record. The signed bytes always include the version tag and exact binding.
+fn authenticate(binding: &CommonDutyKeyBinding, owner: &Owner, msg: &[u8], proof: &[u8]) -> io::Result<()> {
+    if proof.len() != PROOF_BYTES || !msg.starts_with(TAG) || &msg[TAG.len()..] != borsh::to_vec(binding)?.as_slice() {
+        return Err(invalid());
+    }
+    let verify = |key: &Owner, sig: &[u8], i: usize| signatures::verify(&MLDSA87VerificationKey::new(*key), sig, msg, DOMAINS[i]);
+    let (owner_sig, rest) = proof.split_at(MLDSA87_SIGNATURE_LEN);
+    let (signer_sig, others) = rest.split_at(MLDSA87_SIGNATURE_LEN);
+    if !verify(owner, owner_sig, 0) || !verify(&binding.signing_key, signer_sig, 1) {
+        return Err(invalid());
+    }
+    for (i, row) in others.chunks_exact(CHANNEL_ROW).enumerate() {
+        let (key, sig) = row.split_first_chunk::<MLDSA87_PUBKEY_LEN>().ok_or_else(invalid)?;
+        let matches =
+            if i == 0 { palw_operator_id_v2(key) == binding.operator } else { channel_commitment(key) == binding.channels[i - 1] };
+        if !matches || !verify(key, sig, i + 2) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
 
 pub struct Receipt {
     pub row: Registration,
@@ -115,8 +153,8 @@ impl Record {
         if !draw.roster.windows[index as usize].contains(at) {
             return Err(invalid());
         }
-        let (msg, proof) = tx.payload.split_at(8 + BODY_LEN);
-        let binding: CommonDutyKeyBinding = borsh::from_slice(&msg[8..])?;
+        let (msg, proof) = tx.payload.split_at(TAG.len() + BODY_LEN);
+        let binding: CommonDutyKeyBinding = borsh::from_slice(&msg[TAG.len()..])?;
         let slot = usize::from(binding.seat);
         if slot >= 4
             || outcome.registered[slot].is_some()
@@ -131,22 +169,7 @@ impl Record {
         if binding.operator != seat.operator || binding.bond != seat.bond || keys != draw.keys[rank] {
             return Err(invalid());
         }
-        let bond = state.bond(&seat.bond).ok_or_else(invalid)?;
-        let verify =
-            |key: &[u8; 2592], sig: &[u8], i: usize| signatures::verify(&MLDSA87VerificationKey::new(*key), sig, msg, DOMAINS[i]);
-        if !verify(bond.pubkey.as_slice().try_into().map_err(|_| invalid())?, &proof[..4627], 0)
-            || !verify(&binding.signing_key, &proof[4627..9254], 1)
-        {
-            return Err(invalid());
-        }
-        for (i, row) in proof[9254..].chunks_exact(CHANNEL_ROW).enumerate() {
-            let (key, sig) = row.split_first_chunk::<2592>().ok_or_else(invalid)?;
-            let matches =
-                if i == 0 { palw_operator_id_v2(key) == seat.operator } else { channel_commitment(key) == binding.channels[i - 1] };
-            if !matches || !verify(key, sig, i + 2) {
-                return Err(invalid());
-            }
-        }
+        authenticate(&binding, owner_at(state, &binding)?, msg, proof)?;
         let fee = intents.registration_fee(draw.purpose == Purpose::Independent, &binding, params, state, at, tx, lookup)?;
         let row = Registration { slot: binding.seat, seat, keys, accepted: at, block };
         let mut accepted = h.accepted.to_vec();

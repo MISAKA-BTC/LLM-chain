@@ -23,7 +23,7 @@ from paid_model_admission_fleet import pin, read_admission, read_classes, regist
 from palw_fleet_pin import observe
 from protected_claim_observation import hash64, require
 from protected_registration_workflow import write_new
-from t12_paid_final import _collect, collect_discovered
+from t12_paid_final import _collect, collect_discovered, discovery_seconds
 from t12_final_discovery import worker_files
 
 
@@ -115,6 +115,8 @@ def check_continuity(before, after, final, rechecked):
 
 
 def run(root, model, output, fixture, timeout, *, workers=None):
+    discovery_seconds(timeout, isolated=True, automatic=workers is not None)
+    limit = time.monotonic() + timeout
     cfg = json.loads((root / "start.json").read_bytes())
     manifest = json.loads((root / "after.json").read_bytes())
     with ExitStack() as stack:
@@ -132,7 +134,6 @@ def run(root, model, output, fixture, timeout, *, workers=None):
         cp = before["fleet"]["checkpoint"]
         spec = dict(genesis=manifest["genesis"], args=args, model=model, beforeBlue=cp["blue"])
         target = output / "final.json"
-        limit = time.monotonic() + timeout
         require(not os.path.lexists(target), "stale Final")
         write_new(output / "armed.json", before)
         def check():
@@ -187,5 +188,5 @@ if __name__ == "__main__":
         require(opts.fixture and opts.worker_dirs and opts.registration and opts.reservation
                 and opts.slot is not None and 0 <= opts.slot < 2**64, "incomplete worker settings")
         workers = (*opts.worker_dirs, opts.registration, opts.reservation, opts.slot)
-    require(bool(opts.fixture) == bool(opts.output) and 0 < opts.timeout <= 7200, "invalid watch options")
+    require(bool(opts.fixture) == bool(opts.output), "invalid watch options")
     print(json.dumps(run(opts.root, opts.model, opts.output, opts.fixture, opts.timeout, workers=workers)))

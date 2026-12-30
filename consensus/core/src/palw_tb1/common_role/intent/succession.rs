@@ -2,6 +2,8 @@
 //! of TB1RIN01. The selected predecessor supplies both scopes before either
 //! draw. This reader cannot activate a profile or replace native UTXO checks.
 pub mod carrier;
+mod history;
+pub use history::MAX_HISTORY_BYTES;
 
 use super::super::{
     eligible_collateral,
@@ -244,7 +246,7 @@ impl Application {
     }
 }
 
-#[derive(Clone, BorshSerialize)]
+#[derive(Clone, BorshSerialize, BorshDeserialize)]
 struct Record {
     application: Application,
     accepted: Position,
@@ -254,9 +256,10 @@ struct Record {
     withdrawn: Option<(Position, Hash64)>,
 }
 
-/// Reconstructed from selected native carriers in acceptance order. No
-/// deserializer may turn a snapshot of unchecked records into an admission.
-#[derive(Clone)]
+/// Selected receipt index. Its Borsh decoder validates structure, not the
+/// authenticity of a snapshot. Reopen only under the authenticated state root
+/// or replay the signed carriers with their original UTXO and parent views.
+#[derive(Clone, BorshSerialize)]
 pub struct Roster {
     scopes: [Option<Scope>; 2],
     rows: [Vec<Record>; 2],
@@ -330,10 +333,12 @@ impl Roster {
         {
             return Err(invalid());
         }
-        Ok(Self { scopes: [Some(normal), recovery], rows: Default::default() })
+        let roster = Self { scopes: [Some(normal), recovery], rows: Default::default() };
+        roster.history_reservation()?;
+        Ok(roster)
     }
 
-    fn scope(&self, lane: usize) -> io::Result<&Scope> {
+    pub(crate) fn scope(&self, lane: usize) -> io::Result<&Scope> {
         self.scopes.get(lane).and_then(Option::as_ref).ok_or_else(invalid)
     }
 
@@ -447,6 +452,7 @@ impl Roster {
         {
             return Err(invalid());
         }
+        self.check_next_receipt(at, tx.id())?;
         let slot = self.placement(lane, &app, at, withdrawing)?;
         let [input] = tx.inputs.as_slice() else { return Err(invalid()) };
         let point = input.previous_outpoint;
@@ -500,16 +506,11 @@ impl Roster {
         let scope = self.scope(lane)?;
         self.selected(params, state)?;
         let point = state.last_point().ok_or_else(invalid)?;
-        if (point.daa_score, point.blue_score) != (stable.daa, stable.blue)
-            || self.scopes.iter().flatten().any(|s| !s.window.expired(stable))
-            || self
-                .rows
-                .iter()
-                .flatten()
-                .any(|r| !stable.reached(r.accepted) || r.withdrawn.is_some_and(|(at, _)| !stable.reached(at)))
-        {
+        if (point.daa_score, point.blue_score) != (stable.daa, stable.blue) {
             return Err(invalid());
         }
+        self.validate_history()?;
+        self.check_cut(stable)?;
         let mut candidates = Vec::new();
         let mut keys = Vec::new();
         for r in &self.rows[lane] {
@@ -521,17 +522,7 @@ impl Roster {
         if candidates.len() < 4 {
             return Err(invalid());
         }
-        let root = digest(
-            b"MISAKA/TB1/intent/frozen/v2",
-            &borsh::to_vec(&(&self.scopes, &self.rows, point.block, state.state_root(), stable, recovery, &candidates, &keys))?,
-        );
-        Ok(Frozen {
-            data: FrozenData { candidates, keys, root },
-            transition: scope.transition(),
-            rules: scope.rules,
-            round: scope.round,
-            recovery,
-        })
+        self.projection(scope, candidates, keys, point.block, state.state_root(), stable)
     }
 
     /// Recheck an authenticated personal registration against its own
@@ -560,7 +551,10 @@ impl Roster {
         }
         let fee = app.mandate.registration;
         let coin = lookup(&fee.input)?.ok_or_else(invalid)?;
-        app.mandate.charge(fee, tx, &coin, at.daa, params.coinbase_spend_maturity(), row.charged)
+        let paid = app.mandate.charge(fee, tx, &coin, at.daa, params.coinbase_spend_maturity(), row.charged)?;
+        let owner = state.bond(&app.participant.bond).ok_or_else(invalid)?.pubkey.as_slice().try_into().map_err(|_| invalid())?;
+        self.validate_charge(lane, app.participant, owner, paid, at)?;
+        Ok(paid)
     }
 }
 

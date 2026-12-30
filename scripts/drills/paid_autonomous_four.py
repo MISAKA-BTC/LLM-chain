@@ -440,6 +440,13 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
     require(type(inspection_workers) is int and inspection_workers in (1, 2)
             and (inspection_workers == 1 or preparation_deadline is not None),
             'parallel inspection requires a deadline and at most two workers')
+    long_run = 'longRunLimits' in manifest
+    if long_run:
+        from tb1_paid_limits import durations, authority_digest
+        require(not single and 'firstPaidFinal' in manifest and 'fleetRegistry' in manifest,
+                'long run requires a paid fleet and first Final observer')
+        durations(manifest)
+        require(authority_digest(manifest) == manifest['longRunLimits']['authoritySha256'], 'changed worker grant')
     if preparation_deadline is not None:
         require(type(preparation_deadline) in (float, int) and math.isfinite(preparation_deadline),
                 'invalid monotonic preparation deadline')
@@ -603,6 +610,8 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
             series, output, expected = series_workers[i]
             worker_jobs.append(expected)
             command += ['mine-paid-series', '--manifest', series, '--outbox', output]
+            if long_run:
+                command += ['--manifest-sha256', worker['manifest']['sha256']]
         else:
             require(worker['command'] == 'follow-paid-claim', 'expected a normal paid worker')
             request = checked_file(worker['request'])
@@ -690,6 +699,10 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
             if stage == 'mine':
                 eligible[job] = {hash64(actor) for actor in record['eligibleReplayActors']}
                 require(eligible[job], 'no independent G14 actor for this job')
+                if long_run:
+                    require(len(eligible[job]) == len(record['eligibleReplayActors'])
+                            and eligible[job].isdisjoint([record['producerActor'], record['executorActor']]),
+                            'ineligible paid reviewer')
                 if single:
                     require(len(eligible[job]) == len(record['eligibleReplayActors']) == 3
                             and eligible[job].isdisjoint([record['producerActor'],record['executorActor']]),
@@ -706,6 +719,8 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
                     'worker job opening differs from registered job')
         by_actor = {actor: [] for actor in eligible[job]}
         for actor, points in stages_for_job['replay']:
+            if long_run:
+                require(actor in by_actor, 'unexpected paid replay authority')
             if actor in by_actor:
                 by_actor[actor].append(points)
         require(all(by_actor.values()), 'missing replay authority for an eligible G14 actor')
@@ -750,6 +765,9 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
         required_pairs(pin)
     pin['observationNodes'] = observers
     pin['chainClockMode'] = clock['mode']
+    if long_run:
+        from tb1_paid_limits import inventory
+        inventory(manifest, pin, len(nodes), inspected_authorities, reserved)
     _remaining(preparation_deadline)
     if authority_inspections is not None:
         authority_inspections.extend(inspected_authorities)
@@ -1181,6 +1199,9 @@ def spawn_node(argv, env):
 
 
 def supervise(pin, nodes, specs, workers, award_workers, review, report, restart=None, delay=None, reorg=None, fresh=False, timing=None, *, first_final=None):
+    clock = getattr(first_final, 'clock', None)
+    long_clock = clock if clock and clock.long else None
+    require(not long_clock or report is None, 'long runs cannot stop after a pair of awards')
     observer_indices = observation_indices({'observation_nodes': pin.get('observationNodes', list(range(4)))}, len(nodes))
     observers = [nodes[index] for index in observer_indices]
     children = []
@@ -1314,8 +1335,10 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
         if delay is not None:
             resources.enter_context(delay)
         if first_final is not None:
-            final_process = first_final.start()
+            final_process = first_final.start(workers, admission['point']) if long_clock else first_final.start()
         for index, command in enumerate(workers):
+            if long_clock:
+                first_final.tick()
             if multiple:
                 observe_worker_exits(pin, roles, failures, report)
             if delay is not None and index == delay.index:
@@ -1330,6 +1353,13 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             else:
                 roles.append(subprocess.Popen(command, stdout=capture))
         while True:
+            if long_clock:
+                long_clock.sample(children, roles, first_final.checked)
+                if long_clock.expired():
+                    require(first_final.checked and not failures and all(p.poll() is None for p in children)
+                            and all(p.poll() in (0, None) for p in roles), 'paid run ended with incomplete observations')
+                    # Duration alone is never the session verdict.
+                    return
             healthy()
             if timing and (report is None or 'fleetRoots' in pin):
                 timing.check_capture()
@@ -1490,7 +1520,10 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                     if delay is not None:
                         command += ['--observed-award', delay.packet]
                     verifier = subprocess.Popen(command, stdout=review_output)
-            time.sleep(.05 if restart is not None and restart.record is None else 1)
+            delay_seconds = .05 if restart is not None and restart.record is None else 1
+            if long_clock:
+                delay_seconds = min(delay_seconds, max(0, long_clock.until - time.monotonic()))
+            time.sleep(delay_seconds)
     except BaseException as exc:
         # Snapshot before sending termination signals. A cleanup SIGTERM
         # must never be counted as an observed model outage. Keep already
@@ -1580,9 +1613,13 @@ if __name__ == '__main__':
         manifest = json.loads(manifest_bytes, object_pairs_hook=unique)
         launch_digest = hashlib.sha256(manifest_bytes).hexdigest()
         ready_for_launch(args.session_ledger, manifest, launch_digest=launch_digest)
-        if 'firstPaidFinal' in manifest:
-            from tb1_paid_watch import FirstFinal
-            first_final = FirstFinal(args.manifest, args.session_ledger, manifest, started)
+        require('firstPaidFinal' in manifest, 'run needs fixed isolated session limits and a Final observer')
+        if 'longRunLimits' in manifest and args.award_report:
+            parser.error('long run cannot use early-stop --award-report')
+        from tb1_paid_watch import FirstFinal
+        first_final = FirstFinal(args.manifest, args.session_ledger, manifest, started)
+        if 'longRunLimits' not in manifest:
+            first_final.bind_short_launch(started)
     if args.mode == 'inspect-first-job':
         # Bounded diagnostic only. No session deadline or grant is issued.
         print(json.dumps(inspect_first_job(manifest, preparation_deadline=time.monotonic()+180), indent=2))
@@ -1611,7 +1648,8 @@ if __name__ == '__main__':
                       first_final=first_final)
             if first_final is not None:
                 require(first_final.child.returncode == 0, 'first Final not observed before supervisor exit')
-                first_final.tick()
+                if not first_final.clock.long:
+                    first_final.tick()
         finally:
             if timing:
                 timing.check_capture(stopped=True)

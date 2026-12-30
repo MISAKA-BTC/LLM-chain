@@ -10,6 +10,17 @@ import tb1_outage_final as drill
 
 
 class Outage(unittest.TestCase):
+    def test_long_observation_only_for_isolated_automatic_workers(self):
+        for isolated in (True, False):
+            for automatic in (True, False):
+                bound = 604800 if isolated and automatic else 7200
+                def check(n):
+                    return drill.discovery_seconds(n, isolated=isolated, automatic=automatic)
+                self.assertEqual(check(bound), bound)
+                for n in [0, -1, True, 1.5, bound + 1]:
+                    with self.assertRaises(ValueError):
+                        check(n)
+
     def test_custody_and_process_reappearance(self):
         with tempfile.TemporaryDirectory() as d, patch.object(drill.subprocess, "check_output", return_value="node") as ps:
             root = Path(d)

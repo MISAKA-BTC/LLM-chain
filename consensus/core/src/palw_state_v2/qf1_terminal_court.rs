@@ -7,6 +7,7 @@ mod supplier_turn;
 mod shared_parameters;
 mod split_duties;
 pub(super) mod restart_receipts;
+pub mod succession;
 pub(super) mod restore;
 pub(super) mod edge_booking;
 #[cfg(test)]
@@ -882,6 +883,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
     split_cases::validate_snapshot(route)?;
     split_duties::validate_snapshot(route)?;
     restart_receipts::validate_snapshot(route)?;
+    succession::validate_snapshot(route)?;
     edge_booking::validate_snapshot(route)?;
     shared_parameters::validate_snapshot(route)?;
     super::palw_court_capacity_fold_v1::validate_service_vector_snapshot(route).map_err(|_| corrupt())?;
@@ -1807,6 +1809,15 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.strip_prefix(COMMON_ROLE_FREEZE.as_slice()).is_some_and(|id| id.len() == 64) {
         return CommonRoleFreeze::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(succession::SLOT.as_slice()).is_some_and(|id| id.len() == 64) {
+        return Hash64::scan_native_wire_v1(frame);
+    }
+    if key.starts_with(succession::ROW) {
+        if key.len() != 72 || frame.remaining() > 4 + succession::MAX_ROW as u64 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid TB1 succession frame"));
+        }
+        return Vec::<u8>::scan_native_wire_v1(frame);
+    }
     if key == edge_booking::KEY {
         if frame.remaining() > 4 + edge_booking::MAX_ROW as u64 {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "oversize TB1 booking row"));
@@ -1946,6 +1957,7 @@ pub enum Qf1TerminalUpdate {
     SelectedRoleFreeze(Box<handover::generation::edge_contract::anchor::role_lock::Checked>),
     CommonHandover(Box<handover::Handover>, Box<stage_capacity::Allocation>, Option<handover::restart::ledger::Permit>),
     CohortAuthorization(Box<handover::authorization::Verified>),
+    Succession(Box<succession::CheckedSuccession>),
     CommonReleaseConflict(crate::palw_tb1::release_batch_carrier::common_conflict::VerifiedConflict),
     CommonRoleAssignment(Box<CommonRoleAssignment>, Option<Box<handover::generation::Decision>>),
     Preparation(PreparedExecPanelCandidate),
@@ -4966,6 +4978,7 @@ pub(super) fn fold_terminal_court(
         }
         Qf1TerminalUpdate::CohortAuthorization(verified) => {
             if verified.block != point.block || selected_parent != Some(verified.parent)
+                || builder.state.tb1_succession_claimed(verified.parent_authority)
                 || builder.state.tb1_cohort_authority(verified.parent_assignment).map_err(|_| mismatch("invalid predecessor"))?
                     != Some(verified.parent_authority)
                 || builder.state.tb1_cohort_successor(verified.parent_authority).map_err(|_| mismatch("invalid successor slot"))?.is_some()
@@ -5042,6 +5055,7 @@ pub(super) fn fold_terminal_court(
             let k = [b"TB1/common-release-conflict/v1/".as_slice(), verified.assignment.as_byte_slice(), &[verified.seat]].concat();
             return builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&verified.block));
         }
+        Qf1TerminalUpdate::Succession(change) => return change.apply(builder, selected_parent, point),
         Qf1TerminalUpdate::CommonRoleAssignment(assignment, decision) => {
             let freeze = builder.state.tb1_common_role_freeze(assignment.round).map_err(|_| mismatch("invalid ROLE freeze"))?
                 .ok_or(mismatch("missing common ROLE freeze"))?;

@@ -1,4 +1,7 @@
 //! Freeze both lanes together before either can disclose a share.
+mod stored;
+pub use stored::StoredElection;
+
 use super::{Calendar, Transition, Window, hash, populated, valid};
 use crate::{
     Hash64,
@@ -6,7 +9,7 @@ use crate::{
         common_role::{intent::succession::Frozen, promotion::Roster},
         publication::{PublicationLimits, certificate_commitment},
         qualification::Tb1Qualification,
-        releases::{Tb1ReleaseCut, Tb1ReleaseSet, Tb1SignedRelease},
+        releases::{Tb1BeaconCertificate, Tb1BeaconSeed, Tb1ReleaseCut, Tb1ReleaseSet, Tb1SignedRelease},
     },
 };
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -122,6 +125,19 @@ impl Contract {
     }
 
     pub fn elect(&self, purpose: Purpose, proof: Publication<'_, '_>) -> Result<Election, &'static str> {
+        Ok(self.verified(purpose, &proof)?.0)
+    }
+
+    pub fn elect_stored(&self, purpose: Purpose, proof: Publication<'_, '_>) -> Result<StoredElection, &'static str> {
+        let (election, certificate) = self.verified(purpose, &proof)?;
+        StoredElection::capture(election, &proof, &certificate)
+    }
+
+    fn verified<'a>(
+        &self,
+        purpose: Purpose,
+        proof: &Publication<'a, '_>,
+    ) -> Result<(Election, Tb1BeaconCertificate<'a, usize>), &'static str> {
         let freeze = self.freeze(purpose)?;
         let lane = match purpose {
             Purpose::Ordinary => &self.ordinary,
@@ -144,10 +160,10 @@ pub struct Publication<'a, 'r> {
     pub limits: PublicationLimits,
 }
 
-impl Publication<'_, '_> {
+impl<'a> Publication<'a, '_> {
     #[allow(clippy::too_many_arguments)]
     fn verify(
-        self,
+        &self,
         c: &Contract,
         purpose: Purpose,
         authority: Hash64,
@@ -155,7 +171,7 @@ impl Publication<'_, '_> {
         closed: u64,
         lane: &Lane,
         freeze: Hash64,
-    ) -> Result<Election, &'static str> {
+    ) -> Result<(Election, Tb1BeaconCertificate<'a, usize>), &'static str> {
         let round = purpose.round(c.transition, c.rules, authority);
         let q = self.qualification;
         if self.batch == Hash64::default()
@@ -175,18 +191,35 @@ impl Publication<'_, '_> {
         {
             return Err("TB1 release differs from original freeze");
         }
-        let set =
-            Tb1ReleaseSet::new_in_domain(&self.cut, q, self.rows, self.limits.records, self.limits.message_bytes, purpose.domain())
-                .map_err(|_| "invalid succession release")?;
-        let cert = set.assemble(self.limits.matrix_cells).map_err(|_| "insufficient succession releases")?;
-        let seed = set.verify_seed(&cert).map_err(|_| "invalid succession certificate")?;
-        let result = Hash64::from_bytes(certificate_commitment(self.batch, &cert).map_err(|_| "invalid succession result")?);
+        let (result, seed, cert) = authenticate(self.batch, &self.cut, q, self.rows, self.limits, purpose)?;
         let candidates = &self.candidates.candidates;
         let roster = Roster::draw(round, freeze, &seed, candidates, lane.registrations.clone())?;
         let keys = roster.ranked_keys(candidates, &self.candidates.keys)?;
-        Ok(Election { contract: c.id(), purpose, result, roster, keys })
+        Ok((Election { contract: c.id(), purpose, result, roster, keys }, cert))
     }
 }
+
+/// Live acceptance and retained publications use the same signature domain,
+/// dealer quorum, certificate reconstruction and seed derivation.
+fn authenticate<'a>(
+    batch: Hash64,
+    cut: &Tb1ReleaseCut<'a>,
+    q: &Tb1Qualification<'a>,
+    rows: &BTreeMap<usize, Tb1SignedRelease<'a, '_>>,
+    limits: PublicationLimits,
+    purpose: Purpose,
+) -> Result<(Hash64, Tb1BeaconSeed, Tb1BeaconCertificate<'a, usize>), &'static str> {
+    if batch == Hash64::default() || crate::palw_tb1::check_qualified(q.roster.coordinates, q.roster.f, q.dealers).is_err() {
+        return Err("inconsistent succession qualification");
+    }
+    let set = Tb1ReleaseSet::new_in_domain(cut, q, rows, limits.records, limits.message_bytes, purpose.domain())
+        .map_err(|_| "invalid succession release")?;
+    let cert = set.assemble(limits.matrix_cells).map_err(|_| "insufficient succession releases")?;
+    let seed = set.verify_seed(&cert).map_err(|_| "invalid succession certificate")?;
+    let result = Hash64::from_bytes(certificate_commitment(batch, &cert).map_err(|_| "invalid succession result")?);
+    Ok((result, seed, cert))
+}
+
 /// The recovery members can commit to only one new ordinary round.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct ReturnFreeze {
@@ -221,8 +254,32 @@ impl ReturnFreeze {
     }
 
     pub fn elect(&self, c: &Contract, record: &super::start::Record, proof: Publication<'_, '_>) -> Result<Election, &'static str> {
+        Ok(self.verified(c, record, &proof)?.0)
+    }
+
+    pub fn elect_stored(
+        &self,
+        c: &Contract,
+        record: &super::start::Record,
+        proof: Publication<'_, '_>,
+    ) -> Result<StoredElection, &'static str> {
+        let (election, certificate) = self.verified(c, record, &proof)?;
+        StoredElection::capture(election, &proof, &certificate)
+    }
+
+    fn verified<'a>(
+        &self,
+        c: &Contract,
+        record: &super::start::Record,
+        proof: &Publication<'a, '_>,
+    ) -> Result<(Election, Tb1BeaconCertificate<'a, usize>), &'static str> {
+        c.validate()?;
         let super::start::State::Preparing(start, plan) = &record.state else { return Err("no pending recovery handover") };
-        if record.contract != c.id() || record.key != c.transition.key() || *plan != self.plan(c, start.assignment)? {
+        if start.assignment == Hash64::default()
+            || record.contract != c.id()
+            || record.key != c.transition.key()
+            || *plan != self.plan(c, start.assignment)?
+        {
             return Err("different recovery handover");
         }
         proof.verify(c, Purpose::Return, start.assignment, start.holder_root, self.closed, &self.lane, plan.freeze)

@@ -26,7 +26,7 @@
 
 ## 試験範囲
 
-版固定後の最初の一括検証はRustの型検査と対象回帰。設定、SHA256、結果、再開箇所は上記証跡先の候補別ディレクトリに保存する。実動会期は未開始。起動前に[全46行](../devnet/verification-46.md)を会期ごとに初期化し、A08〜A13・B06〜B07・D11へ[追加6群](t12-tb1-devnet-first.md)を関連付ける。開始、終了・中断、合格判定をそれぞれ ready / close / complete で検査する。全6有償モデル、6交代・第7世代準備、BFT全停止、並列・市場・会計・負荷、24時間・7日間、7合意日、網間同値を含む。現行のSmolLM2-1.7B、8台、2 Job、報酬要求3件、準備3,000秒・全体7,200秒、専用手数料見積5,554,025 sompiの範囲では長期・全モデル条件を満たせない。同一会期での拡張枠確定が必要。実績の合算はしない。
+版固定後の最初の一括検証はRustの型検査と対象回帰。設定、SHA256、結果、再開箇所は上記証跡先の候補別ディレクトリに保存する。実動会期は未開始。起動前に[全46行](../devnet/verification-46.md)を会期ごとに初期化し、A08〜A13・B06〜B07・D11へ[追加6群](t12-tb1-devnet-first.md)を関連付ける。開始、終了・中断、合格判定をそれぞれ ready / close / complete で検査する。全6有償モデル、6交代・第7世代準備、BFT全停止、並列・市場・会計・負荷、24時間・7日間、7合意日、網間同値を含む。[2026-12-30の継続承認](../../AGENTS.md)で、準備最大3,000秒後の連続7日間（604,800秒）・全6有償モデルへの拡張が承認済み。長期会期の実行経路への接続と実測は未確認。実績の合算はしない。
 
 ## 2026-12-30　固定版の回帰・容量・公開観測
 
@@ -39,8 +39,8 @@
 
 `scripts/drills` を基準とする。T12枝の推論記録照合を取り込み、通常の `paid_autonomous_four.py run` に会期台帳と初回有償Job監視を接続した。経過を以下の順で記録する。
 
-1. `tb1_session.py init LEDGER --session NAME --commit FULL40 --binary-sha256 NODE_SHA --launch PLAN` で46行と追加6群を作る。PLANのsession、sourceCommit、nodeBinary.sha256と実ファイルのSHA256を固定する。全行に計画、profileに対象版を書き、`check LEDGER --ready` と候補・全CLI・原資・通信・三時計・容量の事前検査を通す。新規と再開は各々別会期とする。
-2. `paid_autonomous_four.py run PLAN --session-ledger LEDGER` は新しい台帳と候補の一致を確認する。初回Finalを自動追跡するPLANは `firstPaidFinal` にreaderのpathとsha256、producerDirectory、panelDirectory、registration、reservation、slot、sessionSeconds、preparationSecondsを設定する。最初のJob専用の2つの空ディレクトリを使う。通常時計、8台、SmolLM2-1.7Bの2件、報酬要求合計上限3、準備3,000秒・全体7,200秒以内を照合する。監視は署名権限を持たない。従来の費目別上限、原期限、容量停止規則も別途維持する。
+1. `tb1_session.py init LEDGER --session NAME --commit FULL40 --binary-sha256 NODE_SHA --launch PLAN` で46行と追加6群を作る。PLANのsession、sourceCommit、nodeBinary.sha256と実ファイルのSHA256を固定する。全行に計画、profileに対象版を書き、`check LEDGER --ready` と候補・全CLI・原資・通信・三時計・容量の事前検査を通す。同一運転の監視再開では元の期限を維持し、再試験では新たな会期を用いる。
+2. `paid_autonomous_four.py run PLAN --session-ledger LEDGER` は新しい台帳と候補の一致を確認する。初回Finalを自動追跡するPLANは `firstPaidFinal` にreaderのpathとsha256、producerDirectory、panelDirectory、registration、reservation、slot、sessionSeconds、preparationSecondsを設定する。最初のJob専用の2つの空ディレクトリを使う。従来の短時間試験では通常時計、8台、SmolLM2-1.7Bの2件、報酬要求合計上限3、準備3,000秒・全体7,200秒以内を照合する。監視は署名権限を持たない。従来の費目別上限、原期限、容量停止規則も別途維持する。
 3. `tb1_paid_watch.py` が通常workerと並行して `t12_paid_final.py` を起動する。`original-*.jsonl` と `panel-*.jsonl` の公開後、`t12_final_discovery.py` が同じClaimとattemptを抽出し、選択親の認証済みCourt行から同一DAA内も含めて最初の収録位置を求める。4台の同じ親状態、EXEC・PANELの証明書、Original、G14署名と独立性、Court、Ticket、原期限をネイティブ読取と突合する。`t12_paid_replay.py` がGenesisと網に束縛した推論・再実行の全位置、4根、Ticket、登録・予約・slotとClaimを照合し、再度4台の選択枝・取込世代を検査する。`first-paid-final/report.json` は初回Finalの記録に限る。BFT全席停止試験は別途 `tb1_outage_final.py --worker-dirs` で事前認可・鍵隔離と非常開始を検査する。
 4. `tb1_session.py check LEDGER --close` は中断時も全行の理由と再開条件を要求する。`--complete` は全行・追加6群の原本と同一候補・会期、連続世代、全6有償モデル、BFT停止、報酬から次Jobへの対応、実時間と合意時間、D11の網間比較も確認する。機械検査だけで合格にしない。初回Finalの検出は自然受賞、無人運転、全体合格、公開再現から分離する。
 
@@ -51,3 +51,18 @@
 1. `private_tb1_close.rs` のROLE公開と `qf1_terminal_court.rs` の拘束処理に新版の受付境界を設け、順位全体と登録索引を保持し、安定した本人4登録でのみ役務を移す。旧受付分は従来の4席確定のまま再生する。
 2. `successor_exchange.rs` と `conditional_vote::prepare`、収録・選択受理、再編・Pruned IBDまでを接続し、通常権限と独立復旧の競合を同一消費キーで防ぐ。実UTXOと各予約の消費を同一差分で照合する。
 3. 実装と試験を揃えて固定し、同一ビルドで初回復旧から有償Finalまでを実走する。現行上限の範囲で独立項目を続け、長期・全モデルの前提不足を残す。全条件合格まで公開移行は保留する。
+
+## 長期会期への接続（2026-12-30 承認済み、実動未判定）
+
+旧短時間試験の検査は保持する。長期会期では `paid_autonomous_four.py` の `fleetRegistry` と認可済み全6モデルの照合を使い、`tb1_paid_watch.py` の初回監視と会期全体の終了条件を分離する。`t12_paid_final.py` の探索期限と `t12_paid_replay.py` のSmolLM2専用照合を全6モデルの証跡に流用しない。対象ごとに採択されたモデル資料・Claim・実行原本を照合する。旧上限の削除だけで長期会期を有効にしない。
+
+準備後の運転開始を記録し、24時間時点と604,800秒到達時の観測を停止前に確保する。再起動・再開で期限を更新しない。7合意日の未達は別に記録する。会期の有限なJob・報酬要求・費用計画、既定の費目別上限、空き容量監視、全46項目と追加6群を維持する。
+
+## 2026-12-30　選択台帳と会期上限の接続候補
+
+公開4台の再読取は `rc7-monitor-1798604864939539000.json`。DAA 38,123、Blue 143,171で選択先、親集合、状態root、旧失効アンカーが一致。初回Finalと復旧権の有無は未判定。新たな公開操作なし。共通API予算は予約額未満のため全担当送信0件。
+
+- `palw_state_v2/qf1_terminal_court/succession` の `AdmissionIndex` で本人申込を受け、安定状態の両候補集合と支払入力を照合する。現行のTB1REL03の署名原本・coinbaseと選択枝を照合し、通常用と独立復旧用の全順位、本人登録、3/4承認を保存する。役務移管は4人の確定時にBMR1の4件と同じ差分に載せる。後継枠と前任権限の索引を対で検査する。凍結時の入力だけでなく、復旧から通常委員会への復帰までの保存量を見積もる。
+- `tb1_succession`、snapshot、選択差分の前進・逆行で元の登録と署名を照合する。改変、欠損、旧認証との競合、同一DAAでの選択辺の順序、全予備の消尽、保管余力の不足を回帰対象にする。履歴の保存先だけでは正当な受付を証明できない。発効版の識別、通常carrierからの全申込取込、安定点・選択辺の距離・UTXO・VSSの解決、物理資源の他writerとの同時予約、共通役務の開始と次世代への接続、実再編とPruned IBDは残件。公開許可リストに加えない。
+- `paid_autonomous_four.py run` で台帳と初回監視を必須にする。長期は `longRunLimits` に固定した各モデルの件数、原資、費目上限、署名権限原本、報酬要求上限を検査する。時間記録は会期台帳の隣の `paid-session-clock` に保存し、再開時も準備開始と運転開始を維持する。別会期での再試験は新規の鍵・原資・台帳を使う。24時間と7日の生存記録は合格証跡の一部に限る。初回FinalはSmolLM2で観測し、全モデルの推論・決済・後続Jobを別途照合する。
+- 診断回帰と本番の境界を保つ。先に通常経路で有償Job 1件の4台Finalを測り、短時間試験が終了しても長期会期へ結果を足さない。全条件を満たした会期だけを未署名の切替計画の入力にする。

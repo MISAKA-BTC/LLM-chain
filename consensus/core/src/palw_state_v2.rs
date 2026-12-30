@@ -12049,6 +12049,7 @@ pub mod gc2_panel_v2;
 pub mod gc2_shared_calendar;
 pub(crate) mod qf1_terminal_court;
 pub use qf1_terminal_court::selected_v3::{CourtPaymentAuditV3, Observed as CourtPointV3, Selected as SelectedCourtV3};
+pub use qf1_terminal_court::succession as tb1_succession;
 pub use qf1_terminal_court::edge_booking::{CheckedBooking, Tb1FeeGrants, carrier as tb1_booking_carrier};
 pub(crate) use qf1_terminal_court::split_cases::split_case_stock_bytes;
 pub use qf1_terminal_court::{CertifiedExecReadError, Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
@@ -24690,6 +24691,7 @@ pub(crate) fn apply_delta_prefix_v2(
     // A booking is one atomic kernel row. Do not expose an unchecked
     // replacement through a retained prefix or inspect its unapplied suffix.
     qf1_terminal_court::restart_receipts::check_start(&state, delta.point, entries)?;
+    qf1_terminal_court::succession::check_delta(&state, delta.point, entries)?;
     qf1_terminal_court::edge_booking::check_successor(&state, entries)?;
     qf1_terminal_court::edge_booking::finish_delta(&state, entries)?;
     palw_claim_local_execution_cohort_census_v15::replay_fold_v15(&mut state, delta, false, params)?;
@@ -24945,6 +24947,7 @@ fn check_delta_before_replay_v2(
         moe3_order::batch::mdc::pending::check(state, delta.point, &delta.entries)?;
         moe3_award::service_replay::check(state, delta)?;
         qf1_terminal_court::restart_receipts::check_start(state, delta.point, &delta.entries)?;
+        qf1_terminal_court::succession::check_delta(state, delta.point, &delta.entries)?;
         qf1_terminal_court::edge_booking::check_successor(state, &delta.entries)?;
     }
     fast_cycle::validate_state(state)
@@ -24966,6 +24969,7 @@ fn check_delta_after_replay_v2(
         moe3_order::batch::mdc::pending::check(state, delta.point, &delta.entries)?;
         moe3_award::service_replay::check(state, delta)?;
         qf1_terminal_court::restart_receipts::check_start(state, delta.point, &delta.entries)?;
+        qf1_terminal_court::succession::check_delta(state, delta.point, &delta.entries)?;
         qf1_terminal_court::edge_booking::check_successor(state, &delta.entries)?;
     }
     if !revert { qf1_terminal_court::selected_v3::check_child(state, delta)?; }

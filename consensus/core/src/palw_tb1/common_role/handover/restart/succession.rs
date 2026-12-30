@@ -112,3 +112,22 @@ impl Calendar {
 
 #[cfg(test)]
 mod tests;
+
+// The signed policy precedes intake. Committing to a candidate root here
+// would be circular: the root itself includes each signed application.
+impl election::Contract {
+    pub fn policy_id(&self) -> Hash64 {
+        let mut policy = self.clone();
+        policy.ordinary.candidates = Hash64::default();
+        policy.independent.candidates = Hash64::default();
+        hash(b"MISAKA/TB1/succession/policy/v1", &policy)
+    }
+}
+
+impl election::ReturnFreeze {
+    pub fn policy_id(&self, c: &election::Contract, assignment: Hash64) -> Hash64 {
+        let mut policy = self.clone();
+        policy.lane.candidates = Hash64::default();
+        hash(b"MISAKA/TB1/succession/return-policy/v1", &(c.id(), assignment, policy))
+    }
+}

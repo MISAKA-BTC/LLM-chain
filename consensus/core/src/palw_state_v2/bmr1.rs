@@ -214,7 +214,7 @@ fn source_key(bond: PalwBondKeyV2) -> Vec<u8> {
     bytes
 }
 
-fn lot_key(bond: PalwBondKeyV2, index: u64) -> Vec<u8> {
+pub(in crate::palw_state_v2) fn lot_key(bond: PalwBondKeyV2, index: u64) -> Vec<u8> {
     let mut bytes = source_key(bond);
     bytes[0] = b'L';
     bytes.extend_from_slice(&index.to_be_bytes());

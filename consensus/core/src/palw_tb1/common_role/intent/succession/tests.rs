@@ -274,8 +274,9 @@ fn stable_cut_rechecks_selected_bonds_and_payment_history_before_freeze() {
         state.set_bond_for_tests(a.participant.bond, Some(bond));
         coins.insert(a.participant.bond.0, UtxoEntry::new(posted, p2pkh_mldsa87_spk(&[1; 64]), 1, false));
         coins.insert(a.mandate.registration.input, UtxoEntry::new(99, p2pkh_mldsa87_spk(&a.mandate.payer.as_bytes()), 1, false));
-        let slot = r.placement(0, &a, position(10), false).unwrap();
-        r.rows[0].insert(slot, Record { owner: channel_commitment(&owner), ..saved(a) });
+        let accepted = position(9 + n);
+        let slot = r.placement(0, &a, accepted, false).unwrap();
+        r.rows[0].insert(slot, Record { owner: channel_commitment(&owner), accepted, receipt: id(2000 + n), ..saved(a) });
     }
     let lookup = |p: &TransactionOutpoint| Ok(coins.get(p).cloned());
     assert!(r.freeze(&params, &state, position(19), false, lookup).is_err());
@@ -294,6 +295,10 @@ fn stable_cut_rechecks_selected_bonds_and_payment_history_before_freeze() {
     assert_eq!(cut.candidates.len(), 4);
     assert_ne!(cut.root, all.root);
     assert!(cut.key_id(first.participant).is_none());
+    let reopened: Roster = borsh::from_slice(&borsh::to_vec(&r).unwrap()).unwrap();
+    let snapshot = reopened.reopen_frozen(0, &cut.candidates, id(60), state.state_root(), position(20), cut.root).unwrap();
+    assert_eq!(snapshot.keys, cut.keys);
+    assert!(reopened.reopen_frozen(0, &all.candidates, id(60), state.state_root(), position(20), cut.root).is_err());
     assert!(
         r.freeze(&params, &state, position(20), false, |p| {
             if *p == first.mandate.registration.input {
@@ -308,3 +313,5 @@ fn stable_cut_rechecks_selected_bonds_and_payment_history_before_freeze() {
     state.set_bond_for_tests(cut.candidates[0].bond, None);
     assert!(r.freeze(&params, &state, position(20), false, lookup).is_err());
 }
+
+mod history;

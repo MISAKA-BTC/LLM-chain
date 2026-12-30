@@ -6,6 +6,10 @@
 
 Rust固定版 `43ff14d38a` の対象回帰197件成功、2件未実施。通常workerの初回Final監視と46行・追加6群の検査を接続し、Python回帰244件成功。実動会期は未開始。次は選択履歴の全順位と本人登録、役務移管、前任認証と復旧の可逆差分を接続する。
 
+### 48844e28a2 からの追加候補
+
+[台帳と起動監督の対応表](docs/maintenance/t12-devnet-succession-progress.md)。選択履歴、登録と3/4認証の保存、担保移管、復元検査、6有償モデルの費目と時間の上限を対象にする。型検査・テストビルド・回帰の順に直列実行する。チェックアウト外の `../evidence/t12-devnet-succession/resume03` と `check03`、`node03` に候補と実測を残す。新版の通常受付はまだ有効化しない。公開4台の同一有償ClaimのFinalは未確認。
+
 ## 2026-12-29　T13 統合92　新規Genesis
 
 [実装指示](docs/maintenance/t13-remaining-implementation-goal.md)・[元99行](docs/maintenance/t13-remaining-implementation-rows.md)・[作業台帳](docs/maintenance/t13-implementation-finish92.md)・[①への受渡し](docs/maintenance/t13-implementation-finish92-handoff.md)。LLMarket `dd1427441d` とStudio `4ea180a` に②の確定分を合流。旧枝は保存し、両方の `codex/t13-implementation-finish92` で作業する。最優先はCourtと資料供給の原資、実支出と再編。全行のコードと回帰、復元と網間同値を照合するまで完了としない。実動と全46項目の会期判定は①が管理する。

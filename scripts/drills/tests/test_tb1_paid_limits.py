@@ -1,0 +1,231 @@
+"""Synthetic grant and clock regression. No live wallets, workers or RPC."""
+from copy import deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paid_model_admission_fleet import BASE
+from t12_paid_replay import CANDIDATE
+import tb1_paid_limits as bounds
+
+
+class Limits(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.first = json.loads(CANDIDATE.read_bytes())['classId']
+        self.models = [self.first] + [str(i)*128 for i in range(1, 6)]
+        counts = dict.fromkeys(self.models, 2)
+        self.limit = dict(modelJobCounts=counts, sessionMaxRequests=16,
+                          fundingLimitSompi=1200, budgetSompi=bounds.CEILINGS.copy(),
+                          followerFeesSompi=dict(replay=120, final=120, award=120), authoritySha256='8'*64)
+        self.plan = dict(firstPaidFinal=dict(preparationSeconds=3000, sessionSeconds=bounds.WEEK, slot=0),
+                         genesis='a'*128, session='test', longRunLimits=self.limit, clock=dict(mode='wall'))
+        self.pin = dict(genesis=self.plan['genesis'], network='devnet-1', chainClockMode='wall',
+                        modelJobCounts=counts.copy(), modelDecisions={k:k for k in counts},
+                        fleetRoots={BASE:BASE, **{k:k for k in counts}},
+                        awardSource=dict(peer='source', sessionMaxRequests=16, maxRequests=[2]*12))
+
+    def test_bounds_are_absolute(self):
+        bounds.scope(self.plan, self.pin, 8, self.first)
+        for key in bounds.CEILINGS:
+            altered = deepcopy(self.plan)
+            altered['longRunLimits']['budgetSompi'][key] += 1
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                bounds.scope(altered, self.pin, 8, self.first)
+        for key, value in [('sessionMaxRequests', 17), ('fundingLimitSompi', 41_222_000_000),
+                           ('fundingLimitSompi', True), ('sessionMaxRequests', 65536),
+                           ('modelJobCounts', {BASE:2, **self.pin['modelJobCounts']})]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                bounds.scope(dict(self.plan, longRunLimits=dict(self.limit, **{key:value})), self.pin, 8, self.first)
+        for field, value in [('chainClockMode', 'accelerated'), ('network', 'testnet-12'),
+                             ('modelDecisions', dict.fromkeys(self.models, 'c'*128)),
+                             ('modelJobCounts', dict.fromkeys(self.models, 1))]:
+            with self.assertRaises(ValueError):
+                bounds.scope(self.plan, dict(self.pin, **{field:value}), 8, self.first)
+        with self.assertRaises(ValueError):
+            bounds.scope(self.plan, self.pin, 4, self.first)
+
+    def test_durations_and_short_estimate(self):
+        for key, n in [('preparationSeconds', 3001), ('sessionSeconds', bounds.WEEK + 1),
+                       ('preparationSeconds', 0), ('sessionSeconds', True)]:
+            with self.assertRaises(ValueError):
+                bounds.durations(dict(self.plan, firstPaidFinal=dict(self.plan['firstPaidFinal'], **{key:n})))
+        del self.plan['longRunLimits']
+        with self.assertRaises(ValueError):
+            bounds.durations(self.plan)
+        self.plan['firstPaidFinal'].update(sessionSeconds=7200, dedicatedEstimateSompi=5_554_026)
+        with self.assertRaises(ValueError):
+            bounds.durations(self.plan)
+
+    def clock(self, now, digest='d'*64):
+        clock = bounds.SessionClock(self.root/'ledger', self.plan, digest, now)
+        self.addCleanup(clock.lock.close)
+        return clock
+
+    @patch('tb1_paid_limits.time')
+    def test_resume_preserves_both_windows_and_samples(self, time):
+        def advance(t):
+            time.monotonic.return_value = t
+            time.time_ns.return_value = (80000 + t) * bounds.NS
+        advance(200)
+        first = self.clock(100)
+        self.assertEqual(first.until, 3100)
+        with self.assertRaises(BlockingIOError):
+            self.clock(200)
+        first.lock.close()
+        advance(3000)
+        second = self.clock(3000)
+        self.assertEqual(second.until, 3100)
+        stop = 3000 + bounds.WEEK
+        self.assertEqual(second.begin(), stop)
+        second.lock.close()
+        advance(4000)
+        with self.assertRaises(ValueError):
+            self.clock(4000, 'a'*64)
+        resumed = self.clock(4000)
+        self.assertTrue(resumed.resumed)
+        self.assertEqual(resumed.begin(), stop)
+        child = Mock()
+        child.poll.return_value = None
+        for delta in (bounds.DAY, bounds.WEEK):
+            advance(3000 + delta)
+            resumed.sample([child]*8, [child], True)
+            row = bounds._load(resumed.root/f'elapsed-{delta}.json')
+            self.assertFalse(row['qualification'])
+            self.assertTrue(row['resumed'])
+            self.assertEqual(row['nodes'], [None]*8)
+        with self.assertRaisesRegex(ValueError, 'session expired'):
+            resumed.check()
+        resumed.lock.close()
+        with self.assertRaisesRegex(ValueError, 'expired'):
+            self.clock(stop)
+
+    @patch('tb1_paid_limits.time')
+    def test_short_preparation_counts_against_total(self, time):
+        del self.plan['longRunLimits']
+        self.plan['firstPaidFinal']['sessionSeconds'] = 7200
+        time.monotonic.return_value = 500
+        time.time_ns.return_value = 1000 * bounds.NS
+        clock = self.clock(100)
+        self.assertEqual(clock.begin(), 7300)
+        clock.lock.close()
+        with self.assertRaisesRegex(ValueError, 'already entered'):
+            self.clock(500)
+
+    @patch('tb1_paid_limits.time')
+    def test_corrupt_or_missing_operation_fails_closed(self, time):
+        time.monotonic.return_value = 200
+        time.time_ns.return_value = 200 * bounds.NS
+        clock = self.clock(100)
+        clock.begin()
+        clock.lock.close()
+        operation = clock.root/'operation.json'
+        operation.write_text('{}')
+        with self.assertRaises(ValueError):
+            self.clock(200)
+        operation.unlink()
+        with self.assertRaises(ValueError):
+            self.clock(200)
+
+    def file(self, name, data):
+        path = self.root / name
+        raw = json.dumps(data).encode()
+        path.write_bytes(raw)
+        return dict(path=str(path), sha256=sha256(raw).hexdigest())
+
+    def fixture(self):
+        def point(i):
+            return dict(transactionId='a'*128, index=i)
+        workers, reports, jobs, quotes = [], [], [], []
+        self.file('original', {})
+        self.file('public', {})
+        for i in range(12):
+            def fee(name, j):
+                return self.file(f'{name}-{i}', dict(point=point(100+4*i+j)))['path']
+            role = dict(plan_funding=fee('plan', 0), deal_funding=fee('deal', 1), ordinary_c1_funding=fee('c1', 2),
+                        service_funding=[fee('service', 3)], dealer_bonds=[point(900+i)],
+                        policy='public', owner_grant='public', panel_specs=['public'], plan_draft='public')
+            mine = self.file(f'mine-{i}', dict(operation=dict(producer_bond=point(700+i))))
+            selector = {'successor_of_job':0} if i%2 else f'{i+1:0128x}'
+            jobs.append(dict(request='public', mine_request=mine['path'], role_inputs=role, assignment=selector))
+            quotes.append(dict(job=i%2, assignment=selector, registrationQuote=dict(status='awaiting-selected-allocation'),
+                               prerequisites=dict(fundingEnvelope=dict(limitSompi=100, shortageSompi='0',
+                                                                       hasCourtReservation=False, knownMaximumSompi='70'))))
+        for i, model in enumerate(self.models):
+            series = self.file(f'series-{i}', dict(assignments=jobs[2*i:2*i+2],
+                               follow_on=dict(original='original', pipeline_version=1, funding_limits_sompi=[100,100])))
+            workers.append(dict(command='mine-paid-series', modelIds=[model, model], manifest=series))
+            reports.append(dict(jobs=[dict(slot=j, fundingInputs=[point(j)]) for j in (2*i, 2*i+1)]))
+        for i, stage in enumerate(('final','replay','award')):
+            fee = dict(point=point(500+i), fee_cap=120, output=dict(value=121))
+            request = self.file(stage, dict(operation=dict(stage=stage, fees=[fee])))
+            workers.append(dict(command='follow-paid-claim', request=request))
+            reports.append(dict(stage=stage, fundingInputs=[fee['point']]))
+        self.plan['workers'] = workers
+        self.limit['authoritySha256'] = bounds.authority_digest(self.plan)
+        return reports, [dict(outcome='finite_series_unsigned_preflight', submitted=False, signatures=0,
+                              genesis=self.plan['genesis'], capacity=dict(status='future-demands-pending'),
+                              jobs=quotes[i:i+2], fundingLimitSompi=200) for i in range(0, 12, 2)]
+
+    def test_independent_reservations_and_indirect_grants(self):
+        reports, _ = self.fixture()
+        def inspect():
+            bounds.inventory(self.plan, self.pin, 8, reports, set())
+        inspect()
+        miner = self.plan['workers'][1]
+        miner['modelIds'] = [self.first]*2
+        with self.assertRaisesRegex(ValueError, 'parallel'):
+            inspect()
+        miner['modelIds'] = [self.models[1]]*2
+        self.limit['followerFeesSompi']['award'] = 119
+        with self.assertRaisesRegex(ValueError, 'follower fees'):
+            inspect()
+        self.limit['followerFeesSompi']['award'] = 120
+        self.limit['fundingLimitSompi'] -= 1
+        with self.assertRaisesRegex(ValueError, 'miner limits'):
+            inspect()
+        self.limit['fundingLimitSompi'] += 1
+        self.file('deal-1', dict(point=dict(transactionId='a'*128, index=1)))
+        with self.assertRaisesRegex(ValueError, 'changed worker'):
+            inspect()
+        self.limit['authoritySha256'] = bounds.authority_digest(self.plan)
+        with self.assertRaisesRegex(ValueError, 'overlapping'):
+            inspect()
+
+    @patch('paid_autonomous_four._preflight_output')
+    def test_native_quote_is_required_before_launch(self, output):
+        _, quotes = self.fixture()
+        quote = quotes[-1]
+        def verify():
+            output.side_effect = list(map(json.dumps, quotes))
+            bounds.verify_quotes(self.plan, [['mine-paid-series']]*6, 123, False, dict(block='b'*128, daa=10))
+        verify()
+        self.assertEqual(output.call_count, 6)
+        output.assert_called_with(['mine-paid-series', '--quote', '--checkpoint', '10:'+'b'*128], 180, 123)
+        quote['capacity']['status'] = 'prospective-set-refused'
+        with self.assertRaises(ValueError):
+            verify()
+        quote['capacity']['status'] = 'future-demands-pending'
+        registration = quote['jobs'][-1]['registrationQuote']
+        registration['status'] = 'registration-window-closed'
+        with self.assertRaises(ValueError):
+            verify()
+        registration['status'] = 'awaiting-selected-assignment'
+        envelope = quote['jobs'][-1]['prerequisites']['fundingEnvelope']
+        envelope['hasCourtReservation'] = True
+        with self.assertRaises(ValueError):
+            verify()
+        envelope.update(hasCourtReservation=False, shortageSompi='1')
+        with self.assertRaises(ValueError):
+            verify()
+
+
+if __name__ == '__main__':
+    unittest.main()

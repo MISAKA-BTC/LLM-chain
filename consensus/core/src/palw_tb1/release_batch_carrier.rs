@@ -202,7 +202,14 @@ pub(super) fn successor_certificate_from_batch(
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "successor release batch failed certificate verification"))
 }
 
-fn signed_successor_rows(
+impl RetainedRelease<'_, &'_ [u8]> {
+    pub(crate) fn signed_at(&self, accepted_position: u64) -> super::releases::Tb1SignedRelease<'_, '_> {
+        let row = Tb1HolderRelease { context: self.context, holder_slot: self.holder_slot, shares: &self.shares };
+        super::releases::Tb1SignedRelease { row, accepted_position, signature: self.signature }
+    }
+}
+
+pub(crate) fn signed_successor_rows(
     block: &Block, limits: super::publication::PublicationLimits, common: bool,
 ) -> std::io::Result<Vec<RetainedRelease<'_, &'_ [u8]>>> {
     use std::io;
@@ -222,10 +229,7 @@ fn release_views<'a>(
     block: &Block, rows: &'a [RetainedRelease<'a, &'a [u8]>],
 ) -> std::io::Result<std::collections::BTreeMap<usize, super::releases::Tb1SignedRelease<'a, 'a>>> {
     let accepted_position = super::publication::position(block.header.daa_score, block.header.blue_score, 2)?;
-    Ok(rows.iter().enumerate().map(|(i, r)| {
-        let row = Tb1HolderRelease { context: r.context, holder_slot: r.holder_slot, shares: &r.shares };
-        (i, super::releases::Tb1SignedRelease { row, accepted_position, signature: r.signature })
-    }).collect())
+    Ok(rows.iter().enumerate().map(|(i, r)| (i, r.signed_at(accepted_position))).collect())
 }
 
 /// Reconstruct the independent ROLE seed with the same signature and polynomial checks as EXEC/PANEL.

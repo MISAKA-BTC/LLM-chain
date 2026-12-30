@@ -13,7 +13,9 @@ use crate::{
     mldsa87_primitives::MLDSA87_PUBKEY_LEN,
     palw_state_v2::PalwChainStateV2,
     palw_tb1::{
+        bootstrap::Tb1BootstrapPlan,
         common_role::promotion::{Position, Roster, Window},
+        qualification::Tb1Roster,
         rebootstrap::RecoveryPurpose,
         signatures,
         split_windows::Service,
@@ -307,6 +309,71 @@ impl Accepted {
         Self::from_quorum(selected, &source.keys, block, parent, at, packet, |seat| {
             state.tb1_mining_duty_backed(source.assignment, seat, at.daa, &mut unspent).map_err(io::Error::other)
         })
+    }
+}
+
+/// Commitment to the full, ordered predecessor key set, including the
+/// non-voting seat. Use the same roster encoding as ROLE qualification.
+pub(crate) fn holder_root(keys: &Keys) -> io::Result<Hash64> {
+    let public = keys.each_ref().map(|key| MLDSA87VerificationKey::new(*key));
+    Tb1Roster { coordinates: &Tb1BootstrapPlan::coordinates(), holder_keys: &public, f: 1 }
+        .root()
+        .map(Hash64::from_bytes)
+        .map_err(|_| invalid("invalid conditional approval holder roster"))
+}
+
+/// Fixed-size, reversible ledger evidence. The expected statement and holder
+/// root come from the authenticated pre-election contract or the selected
+/// recovery committee. Neither is inferred from the current active cohort.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct StoredApproval {
+    receipt: Accepted,
+    keys: Box<Keys>,
+}
+
+impl StoredApproval {
+    // Statement: 12 digests, generation and two 3-axis positions.
+    // Receipt: block, parent, 3-axis acceptance point and original packet.
+    pub const BYTES: usize = 12 * 64 + 7 * 8 + 2 * 64 + 3 * 8 + CERTIFICATE_BYTES + 4 * MLDSA87_PUBKEY_LEN;
+
+    /// Save an admitted original. This does not replace at_parent or the
+    /// corresponding recovery authority, funding and single-use checks.
+    pub fn from_accepted(receipt: Accepted, keys: &Keys, holder_root: Hash64) -> io::Result<Self> {
+        let row = Self { receipt, keys: Box::new(*keys) };
+        row.check(&row.receipt.statement, holder_root)?;
+        Ok(row)
+    }
+
+    fn check(&self, expected: &Statement, original_root: Hash64) -> io::Result<()> {
+        if original_root == Hash64::default() || holder_root(self.keys())? != original_root {
+            return Err(invalid("conditional approval differs from the original holder roster"));
+        }
+        self.receipt.verify(expected, self.keys())?;
+        Ok(())
+    }
+
+    /// Recheck all three ballots and their authorization window at acceptance,
+    /// even after retirement. The history reader also matches block, parent and
+    /// clocks to its selected prefix before using this receipt for a start.
+    pub fn reopen(&self, expected: &Statement, holder_root: Hash64) -> io::Result<Accepted> {
+        self.check(expected, holder_root)?;
+        Ok(self.receipt.clone())
+    }
+
+    pub fn block(&self) -> Hash64 {
+        self.receipt.block
+    }
+
+    pub fn parent(&self) -> Hash64 {
+        self.receipt.parent
+    }
+
+    pub fn at(&self) -> Position {
+        self.receipt.at
+    }
+
+    pub fn keys(&self) -> &Keys {
+        &self.keys
     }
 }
 

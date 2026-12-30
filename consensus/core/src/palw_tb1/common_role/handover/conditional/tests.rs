@@ -160,3 +160,57 @@ fn certification_excludes_each_upper_bound_and_preserves_the_original_intent_on_
     assert!(rival.reserve_vote(&keys, 1, point(12), persist_once).is_err());
     assert_eq!(s.reserve_vote(&keys, 1, point(13), persist_once).unwrap(), s.message());
 }
+
+#[test]
+fn retained_approval_binds_the_four_original_keys_including_the_absent_voter() {
+    let s = plan();
+    let (keys, votes) = ballots(&s, DOMAIN);
+    let original = packet(&s, &votes, [0, 1, 3]);
+    let receipt = Accepted::from_quorum(&s, &keys, id(14), id(13), point(10), &original, |seat| Ok(seat != 2)).unwrap();
+    let root = holder_root(&keys).unwrap();
+    assert!(StoredApproval::from_accepted(receipt.clone(), &keys, id(99)).is_err());
+    let stored = StoredApproval::from_accepted(receipt.clone(), &keys, root).unwrap();
+    let bytes = borsh::to_vec(&stored).unwrap();
+    assert_eq!(bytes.len(), StoredApproval::BYTES);
+    assert!(borsh::from_slice::<StoredApproval>(&bytes[..bytes.len() - 1]).is_err());
+    let mut loaded: StoredApproval = borsh::from_slice(&bytes).unwrap();
+    assert_eq!((loaded.block(), loaded.parent(), loaded.at()), (id(14), id(13), point(10)));
+    assert_eq!(loaded.keys(), &keys);
+    assert_eq!(loaded.reopen(&s, root).unwrap(), receipt);
+    assert!(loaded.reopen(&s, id(99)).is_err());
+    assert!(loaded.reopen(&Statement { schedule: id(42), ..s }, root).is_err());
+    loaded.keys[2] = ml_dsa_87::generate_key_pair([9; 32]).verification_key.as_slice().try_into().unwrap();
+    // Checking only the three signers would have missed this change.
+    assert_eq!(loaded.receipt.verify(&s, loaded.keys()).unwrap(), [0, 1, 3]);
+    assert!(loaded.reopen(&s, root).is_err());
+}
+
+#[test]
+fn retained_approval_rechecks_quorum_and_original_child_bounds_after_deserialization() {
+    let s = plan();
+    let (keys, votes) = ballots(&s, DOMAIN);
+    let original = packet(&s, &votes, [0, 1, 2]);
+    let receipt = Accepted::from_quorum(&s, &keys, id(14), id(13), point(19), &original, |_| Ok(true)).unwrap();
+    let root = holder_root(&keys).unwrap();
+    let stored = StoredApproval::from_accepted(receipt, &keys, root).unwrap();
+    let reject = |corrupt: StoredApproval| {
+        let loaded: StoredApproval = borsh::from_slice(&borsh::to_vec(&corrupt).unwrap()).unwrap();
+        assert!(loaded.reopen(&s, root).is_err());
+    };
+    for at in [point(9), Position { daa: 20, ..point(19) }, Position { blue: 40, ..point(19) }, Position { edge: 20, ..point(19) }] {
+        let mut corrupt = stored.clone();
+        corrupt.receipt.at = at;
+        reject(corrupt);
+    }
+    let mut wrong_parent = stored.clone();
+    wrong_parent.receipt.parent = stored.block();
+    reject(wrong_parent);
+    let mut repeated = stored.clone();
+    repeated.receipt.packet[HEADER_BYTES + VOTE_BYTES..HEADER_BYTES + 2 * VOTE_BYTES].copy_from_slice(&votes[0]);
+    reject(repeated);
+    for index in 0..3 {
+        let mut bad_signature = stored.clone();
+        bad_signature.receipt.packet[HEADER_BYTES + index * VOTE_BYTES + 1] ^= 1;
+        reject(bad_signature);
+    }
+}
