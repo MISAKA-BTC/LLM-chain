@@ -1,7 +1,7 @@
 //! Reopen selected C coins using the observed acceptance positions. The
 //! caller still owns the external fee coin, permission and submission.
 use super::*;
-mod fee;
+pub(super) mod fee;
 use crate::positive_source::selected_relay_inputs;
 use fee::FeeSource;
 use kaspa_consensus_core::{
@@ -215,6 +215,19 @@ impl PaymentCandidate {
         external_fee: (TransactionOutpoint, &UtxoEntry, u64),
     ) -> io::Result<CaseRelayPlan> {
         self.selected_relay(client, params, report, Request::Reopen(None), FeeSource::Pinned(external_fee)).await
+    }
+
+    /// Reprice an approved window without substituting a different fee coin.
+    pub async fn pinned_payer_relay(
+        &self,
+        client: &(impl RpcApi + ?Sized),
+        params: &Params,
+        report: &Observation,
+        window: CaseRelayWindow,
+        point: TransactionOutpoint,
+        fee: u64,
+    ) -> io::Result<CaseRelayPlan> {
+        self.selected_relay(client, params, report, Request::Prepare(window), FeeSource::CasePayer(Some(point), fee)).await
     }
 
     async fn selected_relay(
@@ -435,6 +448,7 @@ impl CaseRelayPlan {
         if refreshed.terms != self.terms
             || refreshed.key != self.key
             || refreshed.quote != self.quote
+            || refreshed.debit_entry != self.debit_entry
             || refreshed.spend.id() != self.spend.id()
         {
             return Err(held());

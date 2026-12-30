@@ -72,18 +72,29 @@ struct Policy<'a> {
     fee: u64,
 }
 
+pub(in crate::positive_source::candidate::relay) fn ordinary(
+    params: &Params,
+    now: u64,
+    point: TransactionOutpoint,
+    entry: &UtxoEntry,
+    owner: Hash64,
+) -> bool {
+    point.transaction_id != Hash64::default()
+        && entry.amount > 0
+        && entry.amount <= MAX_SOMPI
+        && entry.block_daa_score <= now
+        && (!entry.is_coinbase || coinbase_spend_settled(entry.block_daa_score, now, params.coinbase_spend_maturity(), None))
+        && p2pkh_mldsa87_payload(&entry.script_public_key) == Some(owner)
+}
+
 impl Policy<'_> {
     fn eligible(&self, point: TransactionOutpoint, coin: &UtxoEntry, owner: Hash64) -> bool {
-        point.transaction_id != Hash64::default()
+        ordinary(self.params, self.now, point, coin, owner)
             && point != self.candidate.debit
             && point != self.original
             && self.fee != 0
             && coin.amount >= self.fee
             && coin.amount.checked_add(self.candidate.input_amount).is_some_and(|sum| sum <= MAX_SOMPI)
-            && coin.block_daa_score <= self.now
-            && (!coin.is_coinbase
-                || coinbase_spend_settled(coin.block_daa_score, self.now, self.params.coinbase_spend_maturity(), None))
-            && p2pkh_mldsa87_payload(&coin.script_public_key) == Some(owner)
     }
 
     fn quote(&self, point: TransactionOutpoint, entry: UtxoEntry, owner: Hash64) -> Option<Coin> {
@@ -168,14 +179,31 @@ impl FeeSource<'_> {
             Self::Reopen(owner, point, _) => (owner, Some(point)),
             Self::Discover(owner, _) => (owner, None),
         };
-        let Some(point) = point else { return discover(client, report, &policy, owner).await };
+        let Some(point) = point else {
+            return discover(
+                client,
+                report,
+                params,
+                owner,
+                |p, e| policy.eligible(p, e, owner),
+                |p, e| policy.quote(p, e.clone(), owner),
+            )
+            .await;
+        };
         let entry = selected_fee_coin(client, report, point).await?.ok_or_else(unavailable)?;
         policy.quote(point, entry, owner).ok_or_else(unavailable)
     }
 }
 
-async fn discover(client: &(impl RpcApi + ?Sized), report: &Observation, policy: &Policy<'_>, owner: Hash64) -> io::Result<Coin> {
-    let address = kaspa_txscript::extract_script_pub_key_address(&p2pkh_mldsa87_spk(&owner.as_bytes()), policy.params.prefix())
+pub(in crate::positive_source::candidate::relay) async fn discover<T>(
+    client: &(impl RpcApi + ?Sized),
+    report: &Observation,
+    params: &Params,
+    owner: Hash64,
+    eligible: impl Fn(TransactionOutpoint, &UtxoEntry) -> bool,
+    quote: impl Fn(TransactionOutpoint, &UtxoEntry) -> Option<T>,
+) -> io::Result<T> {
+    let address = kaspa_txscript::extract_script_pub_key_address(&p2pkh_mldsa87_spk(&owner.as_bytes()), params.prefix())
         .map_err(|_| unavailable())?;
     let mut cursor = String::new();
     let mut remaining = QUOTES;
@@ -194,7 +222,7 @@ async fn discover(client: &(impl RpcApi + ?Sized), report: &Observation, policy:
             }
             let point = TransactionOutpoint::from(row.outpoint);
             let coin = UtxoEntry::from(row.utxo_entry);
-            if policy.eligible(point, &coin, owner) {
+            if eligible(point, &coin) {
                 rows.push((point, coin));
             }
         }
@@ -203,9 +231,9 @@ async fn discover(client: &(impl RpcApi + ?Sized), report: &Observation, policy:
         rows.sort_unstable_by_key(|(point, coin)| (coin.amount, point.transaction_id.as_bytes(), point.index));
         for (point, entry) in rows {
             remaining = remaining.checked_sub(1).ok_or_else(discovery_limit)?;
-            let Some(coin) = policy.quote(point, entry, owner) else { continue };
+            let Some(coin) = quote(point, &entry) else { continue };
             let Some(live) = selected_fee_coin(client, report, point).await? else { continue };
-            same_coin(&coin.entry, Some(live))?;
+            same_coin(&entry, Some(live))?;
             return Ok(coin);
         }
         if page.next_cursor.is_empty() {

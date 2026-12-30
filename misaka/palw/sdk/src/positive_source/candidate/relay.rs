@@ -1,5 +1,11 @@
 //! R2 planning needs the original selected journal and the retained pair.
 //! An op227 observation by itself cannot establish custody or role authority.
+mod execution;
+mod registration;
+pub use execution::check_selected_case_payment;
+pub use misaka_palw_positive_contract::assignment::funding_relay::FUNDING_RELAY_REGISTER_CONTEXT_V2;
+pub use registration::CaseRelayRegistration;
+
 use super::*;
 use kaspa_consensus_core::{
     config::params::AssignmentFundingRelayProfileV2,
@@ -83,6 +89,7 @@ pub struct CaseRelayPlan {
     quote: FundingRelayMoneyQuoteV2,
     key: [u8; PUBKEY_BYTES],
     candidate: PaymentCandidate,
+    debit_entry: UtxoEntry,
     fee_entry: UtxoEntry,
     external_fee: u64,
 }
@@ -301,12 +308,15 @@ impl PaymentCandidate {
         if selected_source_candidate(client, params, report).await?.as_ref() != Some(self) {
             return Err(held());
         }
+        let locked = current.outputs.get(self.debit.index as usize).ok_or_else(held)?;
+        let debit_entry = UtxoEntry::new(locked.value, locked.script_public_key.clone(), created.accepted_daa, false);
         Ok(CaseRelayPlan {
             spend,
             terms,
             quote,
             key: f.payer_key,
             candidate: self.clone(),
+            debit_entry,
             fee_entry: external_fee.1.clone(),
             external_fee: external_fee.2,
         })
@@ -370,6 +380,7 @@ impl CaseRelayPlan {
         if self.terms != refreshed.terms
             || self.key != refreshed.key
             || self.quote != refreshed.quote
+            || self.debit_entry != refreshed.debit_entry
             || self.spend.id() != refreshed.spend.id()
         {
             return Err(held());
