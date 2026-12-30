@@ -277,6 +277,19 @@ pub(crate) fn recovering(params: &Params) -> io::Result<bool> {
 }
 
 impl Guard {
+    // The earliest archived predecessor may predate the retained recovery
+    // history. Never substitute its successor's timestamp in that case.
+    pub(super) fn check_predecessor_time(&self, authenticated: u64) -> io::Result<()> {
+        let clock = self.clock.lock().map_err(|_| trust::unavailable("stopped issuer clock unavailable"))?;
+        if authenticated == 0
+            || authenticated > self.manifest.issued_ms
+            || clock.authenticated.is_some_and(|saved| saved != authenticated)
+        {
+            return Err(invalid("selected predecessor header differs from the stopped issuer clock"));
+        }
+        Ok(())
+    }
+
     // The clock loaded from management may look plausible without
     // matching the exact selected header. A later ordinary successor
     // has its own protected clock, independent of this retired origin.
@@ -622,6 +635,9 @@ pub(crate) fn adopt(
     let opening = publication(Reader::Opening(native))?;
     let installed = native.virtual_processor.gc2_recovery_publication_v3(opening.tip, opening.generation, None)?;
     if !resuming {
+        // After commitment the live management clock belongs to the new
+        // generation. pending_history checks the retired predecessor then.
+        old.bind_stopped_time(before)?;
         // Finish only an independently identified, complete interrupted
         // save before freezing the read-only inspection. Never rewrite
         // an original, especially after the handoff batch has committed.
@@ -680,6 +696,7 @@ pub(crate) fn adopt(
                 return Err(invalid("recovery requires the unmodified stopped owner"));
             }
             old.verify_local_issuer(props, old.manifest)?;
+            old.bind_stopped_time(props)?;
             old.save_prior(props)?;
             let raw = borsh::to_vec(&target)?;
             let record = receipt(input, old.manifest, target, props, &old.evidence, &staged)?;

@@ -152,6 +152,7 @@ impl<'a> Opening<'a> {
             Point::anchor(guard.manifest, None)
                 .inspect(guard, native, params, cut.tip, |s| Ok((self.prior_external.exact(s)?, s.state_root())))
         })?;
+        guard.check_predecessor_time(old_ms)?;
         guard.reviewing(Progress::Obligations);
         let (authenticated, corrected) = reader.read_route(|native| {
             Point::anchor(target, Some(approved.paid_reference)).inspect(guard, native, params, cut.tip, |s| {
@@ -159,7 +160,7 @@ impl<'a> Opening<'a> {
                 self.corrected_external.exact(s)
             })
         })?;
-        if old_ms > guard.manifest.issued_ms || authenticated > target.issued_ms {
+        if authenticated == 0 || authenticated > target.issued_ms {
             return Err(invalid("independently reviewed payment anchors have different times"));
         }
         Ok((prior, corrected, authenticated, prior_root))

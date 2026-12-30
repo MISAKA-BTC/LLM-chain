@@ -113,7 +113,12 @@ fn project(
     {
         return Err(invalid("prior handoff has another stopped head, database or clock"));
     }
-    let mut view = Properties::from([(HEAD.to_vec(), raw), (VERIFIED.to_vec(), saved.owner), (HANDOFF.to_vec(), saved.receipt)]);
+    let mut view = Properties::from([
+        (HEAD.to_vec(), raw),
+        (VERIFIED.to_vec(), saved.owner),
+        (HANDOFF.to_vec(), saved.receipt),
+        (PROTECTED.to_vec(), saved.protected.to_le_bytes().to_vec()),
+    ]);
     if let Some(binding) = saved.continuity {
         view.insert(successor::CONTINUITY.to_vec(), binding);
     }
@@ -179,6 +184,10 @@ fn check_saved<'a>(
         // from the real head. Only a projection of that same chain is read.
         archive.verify_link(terminal, &view, input)?;
         archive.verify_originals(destination)?;
+        // The terminal is the predecessor of the following correction,
+        // possibly after several ordinary updates. Its own retained header
+        // must match that predecessor's selected payment replay.
+        terminal.bind_stopped_time(&view)?;
         owner = successor::original_owner(&view, archive.target)?;
         utc = observed;
         terminal = &archive.old;
@@ -187,6 +196,21 @@ fn check_saved<'a>(
 }
 
 impl Guard {
+    // Keep the stopped owner's original protected timestamp for comparison
+    // only. Never transfer it to the corrected owner or advance the local
+    // UTC observation because the historical image was read again.
+    pub(super) fn bind_stopped_time(&self, props: &Properties) -> io::Result<()> {
+        let protected = time(props, PROTECTED)?;
+        if !self.is_held() || successor::head(props)? != self.manifest || protected > self.manifest.issued_ms {
+            return Err(invalid("protected time belongs to another stopped recovery owner"));
+        }
+        let mut clock = self.clock.lock().map_err(|_| trust::unavailable("stopped issuer clock unavailable"))?;
+        if *clock.authenticated.get_or_insert(protected) != protected {
+            return Err(invalid("stopped issuer changed its retained protected time"));
+        }
+        Ok(())
+    }
+
     pub(super) fn save_prior(&self, props: &mut Properties) -> io::Result<()> {
         if let Some(active) = self.history.last() {
             retire(props, active.target.generation)
@@ -273,6 +297,43 @@ mod tests {
         assert_eq!(committed_time(&props, later, u64::MAX).unwrap(), deadline);
         props.remove(OBSERVED);
         assert!(committed_time(&props, later, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn stopped_payment_replay_uses_only_its_own_retained_header_and_never_renews_the_clock() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let old = local(dir.path());
+        let mut props = Properties::new();
+        set_head(&mut props, old.manifest, 11);
+        assert!(old.bind_stopped_time(&props).is_err());
+        old.seal(true).unwrap();
+        old.publish_companion().unwrap();
+        old.stop_conflict(old.manifest, ManifestV1 { expires_ms: 19, ..old.manifest }).unwrap();
+        let observed = old.clock.lock().unwrap().high_water;
+        // The earliest predecessor may lack a retained management row.
+        // Its timestamp still comes from the selected native header.
+        old.check_predecessor_time(8).unwrap();
+        assert!(old.check_predecessor_time(0).is_err());
+        assert!(old.check_predecessor_time(old.manifest.issued_ms + 1).is_err());
+        let mut missing = props.clone();
+        missing.remove(PROTECTED);
+        assert!(old.bind_stopped_time(&missing).is_err());
+        for other in [0, old.manifest.issued_ms + 1] {
+            missing.insert(PROTECTED.to_vec(), other.to_le_bytes().to_vec());
+            assert!(old.bind_stopped_time(&missing).is_err());
+        }
+        old.bind_stopped_time(&props).unwrap();
+        old.check_predecessor_time(9).unwrap();
+        assert!(old.check_predecessor_time(8).is_err());
+        let mut changed = props.clone();
+        changed.insert(PROTECTED.to_vec(), 8u64.to_le_bytes().to_vec());
+        assert!(old.bind_stopped_time(&changed).is_err());
+        set_head(&mut changed, next(old.manifest), 12);
+        assert!(old.bind_stopped_time(&changed).is_err());
+        old.bind_stopped_time(&props).unwrap();
+        old.check_predecessor_time(9).unwrap();
+        assert_eq!(old.clock.lock().unwrap().high_water, observed);
+        assert!(old.is_held() && old.permit().is_err());
     }
 
     #[test]
@@ -408,6 +469,7 @@ mod tests {
         request.adopt = Some(Adoption { archive: second_dir.clone(), record_sha256: request.sha256.clone() });
         current.corrected = Some((Release { digest: d.digest().unwrap(), ..current.release }, fs::File::open(&live).unwrap()));
         current.review = Some(request.clone());
+        updated.insert(PROTECTED.to_vec(), 8u64.to_le_bytes().to_vec());
         let intact = updated.clone();
         assert!(current.pending_handoff(&updated).is_err());
         assert!(current.save_prior(&mut updated).is_err());
@@ -423,6 +485,9 @@ mod tests {
         let verify = |stopped: &Guard| {
             let (view, _) = project(&updated, 2, None, c, &owner, 13).unwrap();
             assert_eq!(view.get(HANDOFF), Some(&prior_receipt));
+            stopped.bind_stopped_time(&view).unwrap();
+            stopped.check_predecessor_time(8).unwrap();
+            assert!(stopped.check_predecessor_time(time(&updated, PROTECTED).unwrap()).is_err());
             assert_eq!(successor::original_owner(&view, b).unwrap(), vec![2; 80]);
             current.history[0].verify_link(stopped, &view, &old_request).unwrap();
         };
@@ -432,6 +497,8 @@ mod tests {
         fs::rename(&active, &moved).unwrap();
         let mut stopped = local(&moved);
         stopped.manifest = c;
+        stopped.corrected =
+            Some((Release { digest: d.digest().unwrap(), ..stopped.release }, fs::File::open(moved.join(companion::OWNER)).unwrap()));
         verify(&stopped);
         interrupted::check_pending(&request, c, d, &updated, &moved, &active, d.expires_ms, 14).unwrap();
         install(&active, &second_dir, &staged, true, |original| {
