@@ -2921,3 +2921,18 @@ e623360c2e以降のRust差分は19ファイル +1410/−32、回帰8件追加。
 0f5c042cdb以降はRust 25ファイル +1713/−130、追加回帰13件。静的確認はLLMarket Rust 1086、Python 116、TOML 8、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30とTS/TSX 30。AGENTS.mdの既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は予約額不足で未送信。EVM非搭載の有償PQ登録には引き続き[第243回](#handoff243)の制約がある。通常売買にEVM口座やGasは要求しない。
 
 [99行](t13-implementation-finish92.md)の判定は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は交代の署名目録・再提示・閉鎖・Full通常受付と無人署名・提出、R06系5件は外部原資とlotの対応・提供者別全期間履行・失権・全額精算、R05系2件は独立原本と承認、審査済みの読取・再計算器と原因別解除が残る。①は型検査、ビルド、[対象回帰・全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds244)、R19・R63・R66を判定。署名・実資金操作・配備・push・公開発効なし。
+
+<a id="handoff245"></a>
+## 第245回　C口登録と部分払い、旧First原資の保護と通知復元
+
+通常の市場は native ML-DSA-87 と所有者別POSITIONを使う。moe3_order.rs の authenticated_first_payer_key、moe3_award/position_fill.rs の wallet_position を維持。対象契約は自然受賞・成熟・責任解除・内部購入後に登録済みWalletへ直接付与。利用者側のEVM口座、Gas、ブリッジ、中間Transferは不要。旧Bond残高は旧契約のまま。EVM非搭載ビルドでは consensus/src/consensus/mod.rs の native PQ登録・有償Falcon起動条件と config/paid_native_pq.rs の選択枝の占有検査が残る。非搭載の有償一巡は未達。
+
+- edd2519ddb。既存の手数料選定と元C口を再使用。登録総額と保管料の上限を分離。対象は `case_registration_excludes_case_bond_and_both_spend_inputs_and_keeps_change`、`case_registration_charges_metadata_once_and_checks_the_signed_mass_and_exact_cap`、`case_registration_verifies_only_the_exact_all_unlock_and_storage_commitment`。
+- 779d80fc85。op227の運用者用投影に指定継続出力の両行不在を示すタグ2を追加。既存0と1を維持。対象は `only_two_absent_rows_at_the_requested_pending_point_mean_vacant`、`relay_vacancy_requires_an_explicit_lookup_of_the_exact_continuation`、既存の `relay_pages_require_the_same_publication_pending_coin_and_exact_suffix`。
+- 3959f41c83。支払者の承認1件に対し共有予約簿と既存署名journalを使用。登録の目的署名とFull用署名を部分払いに流用しない。登録と部分払いを各1回まで送信し、受理の判定は署名済み原本で行う。対象は `partial_case_debit_and_ordinary_fee_both_require_all_for_the_exact_two_entries`、`selected_case_carrier_requires_saved_unlock_and_mass_even_with_the_same_id`、`case_stage_is_single_use_across_journal_rollback_and_fee_replacement`、`case_delivery_needs_both_submit_and_payer_but_reconciliation_needs_neither`、`case_packet_roundtrip_preserves_mass_and_rejects_trailing_bytes`、既存の `source_fee_preview_requires_a_finite_cap_or_the_original_coin_and_never_both`。
+- 9dfd81bfb4。供給者の応答2入力を両方のOriginal受付で旧世代の実支出に照合。対象は `original_response_pair_reopens_retired_first_funding_and_keeps_unspent_change`。
+- 34c663458c。通知保存中断時の既払原本を元の観測枝から再取得。対象は `partial_notice_header_reopens_the_saved_branch_and_its_paid_root_with_a_different_hosts_body`。
+
+2c374558a8以降のRustは23ファイル +1616/−84。新しい通貨台帳・DB・署名形式は追加なし。LLMarket Rust 1090、Python 116、TOML 8、lock 1、JSON 3、messages.proto、復旧枝Rust 26、Studio 867deae Rust 30、TS/TSX 30を静的確認。既存AGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は共通予約不足で未送信。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付・常駐役務での承認供給、R06系5件は外部原資とlot、提供者別全期間の保管原本・失権・全額精算、R05系2件は独立原本配布・審査済み読取と再計算・独立承認と原因別解除が残る。①が型検査・ビルド・[対象回帰、全46行とTB1追加6群](t13-recovery-closure-drill.md#funds245)、R19・R63・R66を判定。公開発効・署名実行・資金操作・配備・pushなし。
