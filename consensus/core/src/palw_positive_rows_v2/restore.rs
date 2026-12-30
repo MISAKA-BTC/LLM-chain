@@ -23,9 +23,11 @@ mod assignment;
 pub(crate) use assignment::check_replayed_join_service_v2;
 pub(crate) use assignment::source::{check_replayed_unions_v2, visit_assigned_sources_v2};
 mod funding_relay;
+mod tenure;
 pub(crate) use funding_relay::{check_replayed_case_funding_v2, check_replayed_custody_v2};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Included, Unbounded};
+pub(crate) use tenure::check_replayed_witness_v2;
 
 pub type PositiveAuxRowsV2 = BTreeMap<(u8, Vec<u8>), Vec<u8>>;
 
@@ -285,7 +287,7 @@ impl Reader<'_> {
             NativeRowBody::Result(row) => self.validate_result_row(row),
             NativeRowBody::ClaimIndex(row) => self.validate_claim_index_row(row),
             NativeRowBody::Case(row) => self.validate_case_row(row),
-            NativeRowBody::Witness(row) => self.validate_witness_row(row, attempts),
+            NativeRowBody::Witness(row) => self.validate_witness_row(row, attempts, &mut carriers.tenures),
             NativeRowBody::Coverage(row) => self.validate_coverage_row(row),
             NativeRowBody::SourceUnion(row) => self.validate_source_union_row(row),
             NativeRowBody::ServiceReceipt(row) => self.validate_service_receipt_row(row),
@@ -357,7 +359,12 @@ impl Reader<'_> {
         Ok(())
     }
     #[inline(never)]
-    fn validate_witness_row(&mut self, row: &WitnessRow, attempts: &mut BTreeSet<(CaseId, u32)>) -> Result<(), PositiveRowErrorV2> {
+    fn validate_witness_row(
+        &mut self,
+        row: &WitnessRow,
+        attempts: &mut BTreeSet<(CaseId, u32)>,
+        tenures: &mut tenure::Tenures,
+    ) -> Result<(), PositiveRowErrorV2> {
         add(&mut self.report.witnesses, 1)?;
         let case = self.case(row.witness.case)?;
         let result = self.result(row.witness.result)?;
@@ -369,7 +376,7 @@ impl Reader<'_> {
             return inconsistent();
         }
 
-        Ok(())
+        tenures.witness(self, &result, row)
     }
     #[inline(never)]
     fn validate_coverage_row(&mut self, row: &CoverageRow) -> Result<(), PositiveRowErrorV2> {
@@ -525,6 +532,7 @@ impl JoinCarriers {
 // Each A/J spend is represented by one frame, each C spend by one group.
 #[derive(Default)]
 struct FundingCarriers {
+    tenures: tenure::Tenures,
     events: Vec<AcceptedOrigin>,
     once: Vec<[u8; 64]>,
 }
@@ -625,11 +633,14 @@ fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveR
                     carriers.push(f.header.origin)?;
                 }
             }
+            NativeRowBody::AssignmentRole(role) if role.role == AssignmentRoleV2::Prover => carriers.tenures.role(role)?,
+            NativeRowBody::AssignmentUse(used) => carriers.tenures.binding(used)?,
             NativeRowBody::AssignmentProverFunding(f) => joins.observe(f.funding_origin, JoinCarriers::ACCOUNT)?,
             _ => {}
         }
         reader.validate_row(&row, &mut attempts, &mut carriers)?;
     }
+    carriers.tenures.check(&mut reader)?;
     carriers.check_markers(aux, &mut reader.report.reference_reads)?;
     carriers.check()?;
     if !joins.complete() {

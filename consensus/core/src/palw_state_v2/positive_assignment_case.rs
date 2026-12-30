@@ -795,10 +795,22 @@ fn assigned_prover_rows_v2(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum AssignedProverUseV2 {
+enum AssignedProverUseV2<'a> {
     Witness,
-    Frame,
+    Frame(&'a AcceptedMaterial),
     SourceRequest,
+}
+
+impl AssignedProverUseV2<'_> {
+    // Multiple registered bonds may have the same signing key. The
+    // authenticated opening owns subsequent frames, even after retirement.
+    // Only the incumbent can take on new work.
+    fn selects(self, retired: bool, admission: &AcceptedMaterial) -> bool {
+        match self {
+            Self::Frame(original) => original == admission,
+            Self::Witness | Self::SourceRequest => !retired,
+        }
+    }
 }
 
 fn same_initial_prover(
@@ -820,7 +832,7 @@ fn find_prover_step(
     material: &AssignmentAdmissionMaterialV2,
     author: PrincipalId,
     origin: AcceptedOrigin,
-    purpose: AssignedProverUseV2,
+    purpose: AssignedProverUseV2<'_>,
     original: &misaka_palw_positive_contract::assignment::rows::AssignmentRoleRow,
 ) -> Result<Option<NativeAssignedPanelStepV2>, PalwStateV2Error> {
     use misaka_palw_positive_contract::assignment::{AssignmentRoleV2, rows::AssignmentRoleAuthorizationV2};
@@ -877,11 +889,10 @@ fn find_prover_step(
         if !assignment_tx_precedes_v2(role.origin, origin) {
             return Err(refuse("role begins after the actual event prefix"));
         }
-        if role.retired && purpose != AssignedProverUseV2::Frame {
-            if purpose == AssignedProverUseV2::SourceRequest {
-                continue;
-            }
-            return Err(refuse("retired role cannot open a candidate"));
+        // Authenticate all matching role originals before narrowing the
+        // choice. This preserves the historical signature count.
+        if !purpose.selects(role.retired, &role.admission) {
+            continue;
         }
         let registered = state
             .bond(&PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_bytes(role.bond.transaction.0), role.bond.index)))
@@ -900,7 +911,7 @@ fn find_prover_step(
                     return Err(refuse("joined prover has no actual separate purpose account"));
                 };
                 crate::palw_positive_assignment_funds_v2::check_join_owner_v2(a, &role, &funding).map_err(refuse)?;
-                if purpose != AssignedProverUseV2::Frame && material.funding_relay.requires_relay() {
+                if !matches!(purpose, AssignedProverUseV2::Frame(_)) && material.funding_relay.requires_relay() {
                     let end = super::positive_assignment_funds::successor::join_refund_before(
                         a.source_consent.budget.retention_until,
                         material.assignment_policy.refund_window_daa,
@@ -916,7 +927,7 @@ fn find_prover_step(
                     )
                     .ok_or_else(missing)?;
                 }
-                if purpose != AssignedProverUseV2::Frame && funding.current_outpoint.is_none() {
+                if !matches!(purpose, AssignedProverUseV2::Frame(_)) && funding.current_outpoint.is_none() {
                     return Err(refuse("drained prover account cannot accept new work"));
                 }
                 (join.service_before_daa, join.max_submitted_bytes, join.max_attempts)
@@ -1070,13 +1081,17 @@ impl NativeAssignedCourtV2 {
                 if !self.court.matches_opened_witness(&witness.witness, &witness.panel_key, &witness.panel_signature) {
                     return Err(refuse("frame changed the authenticated opening witness"));
                 }
+                let opened = self.prover_usage.ok_or_else(missing)?;
+                if witness.role_assignment != opened.admission || witness.origin != opened.opened {
+                    return Err(refuse("frame differs from the accepted prover or opening position"));
+                }
                 let step = find_prover_step(
                     state,
                     assignment,
                     material,
                     witness.witness.author,
                     origin,
-                    AssignedProverUseV2::Frame,
+                    AssignedProverUseV2::Frame(&opened.admission),
                     &self.original_prover,
                 )?
                 .ok_or_else(missing)?;
@@ -1088,7 +1103,7 @@ impl NativeAssignedCourtV2 {
                     return Err(refuse("exact frame work key or original candidate substitution"));
                 }
                 let usage = step
-                    .frame(self.prover_usage.ok_or_else(missing)?, witness.role_assignment, witness.origin, frame.signed_wire_bytes())
+                    .frame(opened, witness.role_assignment, witness.origin, frame.signed_wire_bytes())
                     .ok_or_else(|| refuse("frame differs from original prover admission, start or submission limit"))?;
                 let signature = PanelPacketSignatureV2 { key: step.key, signature: *panel_signature };
                 *self.authority.step.borrow_mut() = Some(step);
@@ -3429,6 +3444,25 @@ mod tests {
             }
             assert!(!same_bind_signatures(&b, &p, &worker, &source, clock), "changed input {n}");
         }
+    }
+
+    #[test]
+    fn same_key_handover_resolves_only_the_opening_role_for_frames_and_incumbent_for_new_work() {
+        use AssignedProverUseV2::*;
+        let (a, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
+        let old = a.admission_material;
+        let mut current = old;
+        current.origin.accepted_tx_ordinal += 1;
+        current.origin.carrier_transaction.0[0] ^= 1;
+        for roles in [[(true, old), (false, current)], [(false, current), (true, old)]] {
+            for (purpose, expected) in [(Frame(&old), old), (Frame(&current), current), (Witness, current), (SourceRequest, current)] {
+                let mut matching = roles.iter().filter(|(retired, admission)| purpose.selects(*retired, admission));
+                assert_eq!(matching.next().map(|r| r.1), Some(expected));
+                assert!(matching.next().is_none());
+            }
+        }
+        assert!(!Witness.selects(true, &old));
+        assert!(!Frame(&old).selects(false, &current));
     }
 
     #[test]

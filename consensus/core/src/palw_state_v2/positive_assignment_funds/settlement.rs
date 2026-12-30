@@ -183,6 +183,13 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
         return Ok(());
     }
     match (key_kind(key)?, old) {
+        // The original opening is immutable; an undo still presents the
+        // forward (None, Some) pair. Leave independent pruning to its owner.
+        (NativeRowKey::Witness(_), Some(_)) if new.is_some() => return Err(mismatch()),
+        (NativeRowKey::Witness(_), None) => {
+            let NativeRowBody::Witness(row) = native(key, new.ok_or_else(mismatch)?)? else { return Err(mismatch()) };
+            return crate::palw_positive_rows_v2::restore::check_replayed_witness_v2(aux, &row).map_err(|_| mismatch());
+        }
         (NativeRowKey::AssignmentRole { .. }, None) => {
             return handover::check_role(aux, key, new.ok_or_else(mismatch)?);
         }

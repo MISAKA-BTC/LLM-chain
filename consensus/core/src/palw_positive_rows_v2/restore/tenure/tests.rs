@@ -1,0 +1,257 @@
+// The bundle and roles use actual test signatures. Exercise the cross-row
+// restore pass separately from the archive's Case replay and live op13 gate.
+use super::*;
+use libcrux_ml_dsa::ml_dsa_87 as ml;
+use misaka_palw_positive_contract::assignment::role_actions::{ASSIGNMENT_PROVER_JOIN_CONTEXT_V2, AssignmentProverJoinV2};
+
+fn position(open: AcceptedOrigin, ordinal: u32) -> AcceptedOrigin {
+    AcceptedOrigin { accepted_tx_ordinal: ordinal, carrier_transaction: NativeHash64([ordinal as u8; 64]), ..open }
+}
+
+struct History {
+    assignment: AssignmentRow,
+    used: AssignmentUseRow,
+    case: CaseRow,
+    result: ResultRow,
+    initial: AssignmentRoleRow,
+    replacement: AssignmentRoleRow,
+    first: WitnessRow,
+    second: WitnessRow,
+}
+
+fn move_opening(row: &mut WitnessRow, at: AcceptedOrigin) {
+    row.origin = at;
+    row.record_header.origin = at;
+    row.generated_tokens.origin = at;
+}
+
+fn history(service_before_daa: u64) -> History {
+    let (_, mut result, mut case, _, mut first, _) = crate::palw_positive_rows_v2::tests::signed_bundle();
+    let (mut a, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
+    let id = a.id();
+    let binding = position(a.origin, 2);
+    let join = position(a.origin, 4);
+    a.status = AssignmentStatusV2::Consumed { case: case.case, result: case.result };
+    a.last_event = join;
+    result.role_assignment = AcceptedMaterial { origin: a.origin, digest: id.0 };
+    result.origin = binding;
+    let used = AssignmentUseRow {
+        assignment: id,
+        case: case.case,
+        result: case.result,
+        origin: binding,
+        binding: AcceptedMaterial { origin: binding, digest: Digest([33; 64]) },
+    };
+    let keys = ml::generate_key_pair([3; 32]);
+    let role = AssignmentRoleV2::Prover;
+    let initial = AssignmentRoleRow {
+        assignment: id,
+        role,
+        bond: a.bundle.terms.prover,
+        key: first.panel_key,
+        signature: *ml::sign(&keys.signing_key, &a.bundle.id().0, role.signing_context(), [3; 32]).unwrap().as_ref(),
+        bundle: a.bundle.id(),
+        authorization: AssignmentRoleAuthorizationV2::Initial,
+        admission: a.admission_material,
+        funding: None,
+        lease: a.reservation,
+        origin: a.origin,
+        retired: true,
+    };
+    let bond = NativeOutpoint { transaction: NativeHash64([88; 64]), index: 1 };
+    // Same registered key on two bonds: the admission, not the author
+    // alone, distinguishes consecutive tenures.
+    let consent = AssignmentProverJoinV2 {
+        version: 2,
+        revision: 1,
+        assignment: id,
+        original_bundle: a.bundle.id(),
+        case: Some((case.case, case.result)),
+        prover: bond,
+        payer: principal(&first.panel_key),
+        funding_output_index: 0,
+        max_fee: 5,
+        max_capital: 10,
+        max_locked: 20,
+        max_attempts: 1,
+        max_build_work: 10,
+        max_submitted_bytes: 10,
+        max_retained_bytes: 10,
+        admission_before_daa: 20,
+        service_before_daa,
+        retention_until_daa: a.bundle.terms.reserve_until_daa,
+        cancellation_policy: a.bundle.cancellation_policy,
+    };
+    let admission = AcceptedMaterial { origin: join, digest: Digest([61; 64]) };
+    let replacement = AssignmentRoleRow {
+        bond,
+        signature: *ml::sign(&keys.signing_key, &consent.id().0, ASSIGNMENT_PROVER_JOIN_CONTEXT_V2, [3; 32]).unwrap().as_ref(),
+        authorization: AssignmentRoleAuthorizationV2::Joined(consent),
+        admission,
+        funding: Some(AcceptedMaterial { origin: join, digest: consent.id() }),
+        lease: admission,
+        origin: join,
+        retired: false,
+        ..initial.clone()
+    };
+    initial.authenticate(&a).unwrap();
+    replacement.authenticate(&a).unwrap();
+    first.role_assignment = initial.admission;
+    move_opening(&mut first, position(a.origin, 3));
+    let mut second = first.clone();
+    move_opening(&mut second, position(a.origin, 5));
+    second.witness.attempt = 1;
+    second.role_assignment = admission;
+    second.panel_signature = *ml::sign(&keys.signing_key, &second.witness.id().0.0, WITNESS_SIGN_CONTEXT, [3; 32]).unwrap().as_ref();
+    case.positive_witness = Some(second.witness.id());
+    case.usage.witness_attempts = 2;
+    case.last_event = second.origin;
+    History { assignment: a, used, case, result, initial, replacement, first, second }
+}
+
+impl History {
+    fn check(&self, starts: &[&WitnessRow]) -> Result<(), PositiveRowErrorV2> {
+        let mut aux = PositiveAuxRowsV2::new();
+        let mut put = |body: NativeRowBody| {
+            let row = NativeRowValue::new(body).unwrap();
+            aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
+        };
+        put(NativeRowBody::Assignment(self.assignment.clone()));
+        put(NativeRowBody::AssignmentUse(self.used));
+        put(NativeRowBody::Case(self.case));
+        put(NativeRowBody::AssignmentRole(self.replacement.clone()));
+        put(NativeRowBody::AssignmentRole(self.initial.clone()));
+        for &row in starts {
+            row.witness.authenticate(&self.result.result, &row.panel_key, &row.panel_signature).unwrap();
+            put(NativeRowBody::Witness(row.clone()));
+        }
+        let mut reader = Reader { aux: &aux, report: PositiveRestoreReportV2::default() };
+        let mut index = Tenures::default();
+        index.role(&self.replacement)?;
+        for &row in starts.iter().rev() {
+            index.witness(&mut reader, &self.result, row)?;
+        }
+        index.binding(&self.used)?;
+        index.role(&self.initial)?;
+        index.check(&mut reader)
+    }
+}
+
+#[test]
+fn restored_attempts_keep_the_original_admission_across_a_same_key_handover() {
+    let h = history(45);
+    h.check(&[&h.first, &h.second]).unwrap();
+    let mut changed = h.first.clone();
+    changed.role_assignment = h.replacement.admission;
+    assert!(h.check(&[&changed, &h.second]).is_err());
+    changed = h.second.clone();
+    changed.role_assignment = h.initial.admission;
+    assert!(h.check(&[&h.first, &changed]).is_err());
+    changed = h.second.clone();
+    changed.role_assignment.digest.0[0] ^= 1;
+    assert!(h.check(&[&h.first, &changed]).is_err());
+    assert!(h.check(&[&h.first]).is_err());
+    assert!(h.check(&[&h.second]).is_err());
+    assert!(h.check(&[]).is_err());
+    let mut shifted = h.second.clone();
+    shifted.record_header.origin = h.first.origin;
+    assert!(h.check(&[&h.first, &shifted]).is_err());
+    let mut stale = h;
+    stale.case.positive_witness = Some(stale.first.witness.id());
+    assert!(stale.check(&[&stale.first, &stale.second]).is_err());
+}
+
+#[test]
+fn assigned_attempts_restore_the_personal_cap_and_exclusive_service_deadline() {
+    let h = history(45);
+    let mut earlier = h.first.clone();
+    move_opening(&mut earlier, AcceptedOrigin { event_ordinal: 1, ..h.replacement.origin });
+    assert!(h.check(&[&earlier, &h.second]).is_err());
+    move_opening(&mut earlier, position(h.assignment.origin, 5));
+    earlier.role_assignment = h.replacement.admission;
+    let mut later = h.second.clone();
+    move_opening(&mut later, position(h.assignment.origin, 6));
+    let mut h = h;
+    h.case.last_event = later.origin;
+    assert!(h.check(&[&earlier, &later]).is_err());
+    for (personal, boundary) in [(45, 45), (150, 50)] {
+        let mut h = history(personal);
+        let mut w = h.second.clone();
+        let at = AcceptedOrigin {
+            accepting_block: NativeHash64([75; 64]),
+            accepted_blue_score: w.origin.accepted_blue_score + 1,
+            accepted_daa: boundary - 1,
+            ..w.origin
+        };
+        move_opening(&mut w, at);
+        assert!(h.check(&[&h.first, &w]).is_err());
+        h.case.last_event = at;
+        h.check(&[&h.first, &w]).unwrap();
+        h.case.last_event.accepted_daa = boundary;
+        move_opening(&mut w, h.case.last_event);
+        assert!(h.check(&[&h.first, &w]).is_err());
+    }
+}
+
+#[test]
+fn replay_uses_the_witness_predecessor_on_both_sides_of_a_role_change() {
+    use misaka_palw_positive_contract::messages::WitnessStatus;
+    let h = history(45);
+    let mut aux = PositiveAuxRowsV2::new();
+    let put = |aux: &mut PositiveAuxRowsV2, body: NativeRowBody| {
+        let row = NativeRowValue::new(body).unwrap();
+        aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
+    };
+    let id = h.assignment.id();
+    let mut case = h.case;
+    case.status = ClaimStatus::ResultCommitted;
+    case.witness_status = WitnessStatus::Building;
+    case.usage.witness_attempts = 0;
+    case.positive_witness = None;
+    case.last_event = h.used.origin;
+    let mut a = h.assignment.clone();
+    a.last_event = h.used.origin;
+    let mut head = AssignmentJournalHeadRow {
+        assignment: id,
+        next_ordinal: 2,
+        last_frame: h.used.binding.digest,
+        origin: a.last_event,
+        retention_until_daa: 500,
+    };
+    put(&mut aux, NativeRowBody::Assignment(a));
+    put(&mut aux, NativeRowBody::AssignmentUse(h.used));
+    put(&mut aux, NativeRowBody::AssignmentJournalHead(head));
+    put(&mut aux, NativeRowBody::AssignmentRole(AssignmentRoleRow { retired: false, ..h.initial.clone() }));
+    put(&mut aux, NativeRowBody::Result(h.result.clone()));
+    put(&mut aux, NativeRowBody::Case(case));
+    check_replayed_witness_v2(&aux, &h.first).unwrap();
+    put(&mut aux, NativeRowBody::Witness(h.first.clone()));
+    check_replayed_witness_v2(&aux, &h.first).unwrap();
+    assert!(check_replayed_witness_v2(&aux, &h.second).is_err());
+
+    case.status = ClaimStatus::Pending;
+    case.witness_status = WitnessStatus::Rejected;
+    case.usage.witness_attempts = 1;
+    case.last_event = h.first.origin;
+    head.origin = h.replacement.origin;
+    head.next_ordinal += 1;
+    head.last_frame = h.replacement.admission.digest;
+    put(&mut aux, NativeRowBody::Case(case));
+    put(&mut aux, NativeRowBody::Assignment(h.assignment.clone()));
+    put(&mut aux, NativeRowBody::AssignmentJournalHead(head));
+    put(&mut aux, NativeRowBody::AssignmentRole(h.initial.clone()));
+    put(&mut aux, NativeRowBody::AssignmentRole(h.replacement.clone()));
+    check_replayed_witness_v2(&aux, &h.second).unwrap();
+    let active = CaseRow { witness_status: WitnessStatus::Checking, ..case };
+    put(&mut aux, NativeRowBody::Case(active));
+    assert!(check_replayed_witness_v2(&aux, &h.second).is_err());
+    put(&mut aux, NativeRowBody::Case(case));
+    put(&mut aux, NativeRowBody::Witness(h.second.clone()));
+    check_replayed_witness_v2(&aux, &h.second).unwrap();
+    let mut stale = h.second.clone();
+    stale.role_assignment = h.initial.admission;
+    assert!(check_replayed_witness_v2(&aux, &stale).is_err());
+    assert!(check_replayed_witness_v2(&aux, &h.first).is_err());
+    put(&mut aux, NativeRowBody::Case(h.case));
+    assert!(check_replayed_witness_v2(&aux, &h.second).is_err());
+}
