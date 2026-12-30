@@ -2870,3 +2870,15 @@ kaspad既定はevm搭載。非搭載時は `kaspad/src/daemon.rs` が発効予�
 40be7b89c3からRust 12ファイル +675/−45、新規回帰5件。構文確認はLLMarket Rust 1069、Python 116、TOML 7、lock 1、JSON 3、messages.proto及び参照先、復旧枝Rust 26、Studio 867deae Rust 30とTS/TSX 30。既存AGENTS.mdを保全。[合成入力8件](t13-recovery-closure-api.md)は予算の予約不足でプレビューのみ。新しい支払権、台帳、wire変更なし。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖とFull通常受付、R06系5件は保存下限前の入金・既払帰属と提供者別の全期間履行・失権・全原資精算、R05系2件は独立審査原本と再計算・原因別解除などが残る。①が型検査・ビルド・回帰実行、[全46行とTB1追加6群](t13-recovery-closure-drill.md#funds240)、R19・R63・R66を判定。公開署名、実資金操作、配備、push、公開発効なし。
+
+<a id="handoff241"></a>
+## 第241回　原資の受理順と署名前の支払候補
+
+- 7ccd254c3f。通常受付・保存・選択履歴の部分再生・撤回・再適用で、BindResultの両journal、資料要求・初回応答、Witness・検査票・CoverageとCase更新を同じ受理順で検査。受付と復元が資料量と費目の検査を共用する。各headから全Case本文を反復走査していた検査を、各記録の書込範囲と全体の行数を照合する処理へ変更。対象は `selected_source_prefix_needs_the_whole_case_step_and_one_native_position`、`replayed_relation_requires_its_own_packet_coverage_case_and_head`、`case_material_census_rejects_unowned_heads_and_shifted_checkpoint_ends`、`bind_result_rejects_a_different_payer_or_either_poster_coin_at_registration`。
+- 0ee4e85380。op227の未払初回応答をSDKとCLIの `--payment-candidate` へ接続した。GC2は既存市場の順序検査を共用し、同じページの受理序数、搬送ブロック内index、署名込み取引hashと実本文を照合。非GC2は自ノードの観測に限定。未署名op12と外部手数料用の別入力、元scriptの継続を区別する。自動列挙、R2の準備、署名・送信・無人支払の一巡は未接続。対象は `candidate_preserves_the_distinct_carrier_and_acceptance_ordinal_of_the_first_response`、`source_candidate_fixes_the_live_continuation_and_uses_only_external_fee_change`、`source_page_requires_the_original_gc2_extension_and_unique_ids`、`source_holds_do_not_emit_payment_amounts_or_take_signing_parameters`。
+- 364528ffdc・351302e9d6。GC2回収を再適用する直前と撤回で担保を戻した直後に役務ポインタとlot、登録・Claim・TB1・QF1・P2・kernelの予約を照合。再生途中の派生索引を使わず、原本から確認できる拘束の下限だけを適用。受付時の全検査を維持。対象は `recovery_uses_journaled_exposure_at_the_slash_on_redo_and_undo`、`recovery_requires_the_claim_pointer_only_for_a_complete_registered_debit`、`recovery_reopens_kernel_reservations_at_the_debit_and_never_counts_unreadable_rows_as_free`。
+- e83442e349。独立復旧で既払の再計算結果を元承認、支払原本と切替時点の選択世代へ結び付けた。対象は `switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_record`。承認表は空のまま。採択済みの根拠がない解除を許さない。
+
+61025df96cからRust 21ファイル +1258/−139、新規回帰9件。既存の署名・wire・DB形式を維持。静的確認はLLMarket Rust 1073、Python 116、TOML 7、lock 1、JSON 3、messages.protoと参照先、復旧枝Rust 26、Studio 867deae Rust 30とTS/TSX 30。既存のAGENTS.md変更を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予算の予約不足で未送信。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は新版の交代署名、再提示、閉鎖とFull通常受付、R06系5件は下限前のFirst実入金、外部原資とlotの対応、提供者別全期間履行・失権・全額精算、R05系2件は実原本と審査済み読取・再計算器、独立承認、原因別解除などが残る。EVM非搭載ノードでの有償PQ登録条件は変更なし。①は型検査、ビルド、[対象回帰・全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds241)、R19・R63・R66を判定。公開署名・実資金操作・配備・push・公開発効なし。
