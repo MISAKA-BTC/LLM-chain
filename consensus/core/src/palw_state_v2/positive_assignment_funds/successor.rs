@@ -362,7 +362,11 @@ impl OriginalJoin<'_> {
             || row.admission_material != self.open
             || row.bundle.id() != self.bundle
             || *self.worker_key != row.worker_key
-            || row.source_consent.budget.retention_until.checked_add(m.assignment_policy.refund_window_daa) != Some(self.refund_before)
+            || join_refund_before(
+                row.source_consent.budget.retention_until,
+                m.assignment_policy.refund_window_daa,
+                row.bundle.terms.reserve_until_daa,
+            ) != Some(self.refund_before)
         {
             return Err(bad());
         }
@@ -504,6 +508,12 @@ pub(in crate::palw_state_v2) fn target(
     Ok(())
 }
 
+/// Join admission and historical readers all use the policy pinned by
+/// Open. Personal retention is a separate floor, never a refund window.
+pub(in crate::palw_state_v2) fn join_refund_before(retention: u64, window: u64, reserved: u64) -> Option<u64> {
+    retention.checked_add(window).filter(|&end| end > retention && end <= reserved)
+}
+
 /// R may follow Open in the same accepting block, but F must see
 /// the personally signed R in its selected parent. Equal DAA scores
 /// alone establish neither order nor the right to spend a rollback tail.
@@ -512,13 +522,12 @@ pub(in crate::palw_state_v2) fn prior_relay_covers(
     registered: AcceptedOrigin,
     funding: AcceptedOrigin,
     service_cutoff: u64,
-    assignment_retention: u64,
+    refund_before: u64,
     personal_retention: u64,
 ) -> bool {
     relay_origin_precedes_v2(open, registered)
-        && relay_origin_precedes_v2(registered, funding)
-        && registered.accepting_block != funding.accepting_block
-        && service_cutoff >= assignment_retention.max(personal_retention)
+        && crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2(registered, funding)
+        && service_cutoff >= refund_before.max(personal_retention)
 }
 
 /// Resolve the original, immutable personal lock before allowing another
@@ -529,6 +538,7 @@ pub(in crate::palw_state_v2) fn prior_relay_covers(
 pub(in crate::palw_state_v2) fn selected_join_capital(
     rows: &PositiveRowsV2<'_>,
     a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    refund_before: u64,
     role: &AssignmentRoleRow,
     f: &AssignmentProverFundingRow,
 ) -> Option<()> {
@@ -546,7 +556,10 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
     };
     custody.check_pair(&auth).ok()?;
     let at = f.funding_origin;
-    let retention = a.source_consent.budget.retention_until.max(f.consent.retention_until_daa);
+    if refund_before <= a.source_consent.budget.retention_until || refund_before > a.bundle.terms.reserve_until_daa {
+        return None;
+    }
+    let retention = refund_before.max(f.consent.retention_until_daa);
     target(&auth.terms, &f.consent, &a.bundle, &role.key, funding, f.initial_locked, at.accepted_daa).ok()?;
     if auth.payer_key != role.key
         || !prior_relay_covers(
@@ -554,7 +567,7 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
             auth.origin,
             at,
             custody.retention_until_daa.checked_sub(auth.policy.rollback_margin_daa)?,
-            a.source_consent.budget.retention_until,
+            refund_before,
             f.consent.retention_until_daa,
         )
         || custody.binding
@@ -599,7 +612,7 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
             || t.expected_amount != f.remaining().ok()?
             || t.expected_amount >= f.initial_locked
             || !relay_origin_precedes_v2(at, next.origin)
-            || !relay_origin_precedes_v2(next.origin, last.origin)
+            || !crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2(next.origin, last.origin)
             || binding.origin != last.origin
             || binding.original_funding != funding
             || binding.original_contract != f.consent.id()
@@ -762,7 +775,7 @@ impl TransitionBuilder<'_> {
                 else {
                     return Err(bad());
                 };
-                selected_join_capital(&rows, row, &role, &prior).ok_or_else(bad)?;
+                selected_join_capital(&rows, row, window.refund_before, &role, &prior).ok_or_else(bad)?;
                 let original = prefix.earlier[i - 1];
                 open.incremental(i, original.catalogue, original.measured).ok_or_else(bad)?;
                 if original.lease != prior.reservation
@@ -950,6 +963,20 @@ mod tests {
         assert!(!valid(&[a, Digest([0; 64])]));
         assert!(check_catalogues(poster, &order, 2, 1, 100).is_err());
         assert!(check_catalogues(poster, &order, 2, 1024, 1).is_err());
+    }
+
+    #[test]
+    fn prior_join_must_still_cover_refunds_when_the_next_prover_takes_over() {
+        let open = accepted(1).origin;
+        let r = accepted(2).origin;
+        let f = AcceptedOrigin { accepting_block: NativeHash64([89; 64]), accepted_blue_score: 52, ..accepted(3).origin };
+        let end = join_refund_before(160, 10, 170).unwrap();
+        assert!(!prior_relay_covers(open, r, f, 160, end, 158));
+        assert!(prior_relay_covers(open, r, f, 170, end, 158));
+        assert!(!prior_relay_covers(open, r, AcceptedOrigin { carrier_transaction: r.carrier_transaction, ..f }, 170, end, 158));
+        assert_eq!(join_refund_before(160, 10, 169), None);
+        assert_eq!(join_refund_before(160, 0, 170), None);
+        assert_eq!(join_refund_before(u64::MAX, 1, u64::MAX), None);
     }
 
     #[test]

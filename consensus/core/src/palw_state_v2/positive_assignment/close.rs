@@ -24,7 +24,7 @@ pub(super) fn check_join_carriage(
     tx: &Transaction,
     available: u64,
 ) -> Result<(), PalwStateV2Error> {
-    use super::super::positive_assignment_funds::successor::selected_join_capital;
+    use super::super::positive_assignment_funds::successor::{join_refund_before, selected_join_capital};
     use crate::palw_positive_funding_relay_v2::{FundingRelayBodyErrorV2, verify_funding_relay_package_signatures_v2};
     use misaka_palw_positive_contract::{CONTRACT_REVISION, CONTRACT_VERSION, assignment::funding_relay::FUNDING_RELAY_OPERATION_V2};
     let require_relay = rules.funding_relay_profile().requires_relay();
@@ -49,7 +49,13 @@ pub(super) fn check_join_carriage(
     if !require_relay {
         return crate::palw_positive_assignment_funds_v2::check_join_owner_v2(a, role, &f).map_err(refusal);
     }
-    selected_join_capital(rows, a, role, &f).ok_or_else(missing_assignment_history)?;
+    let end = join_refund_before(
+        a.source_consent.budget.retention_until,
+        rules.assignment_policy().refund_window_daa,
+        a.bundle.terms.reserve_until_daa,
+    )
+    .ok_or_else(missing_assignment_history)?;
+    selected_join_capital(rows, a, end, role, &f).ok_or_else(missing_assignment_history)?;
     let auth_key = NativeRowKey::FundingRelayAuthorization { funding, purpose };
     let custody_key = NativeRowKey::FundingRelayCustody { funding, purpose };
     let prior = before.read(auth_key).map_err(refusal)?.ok_or_else(missing_assignment_history)?;

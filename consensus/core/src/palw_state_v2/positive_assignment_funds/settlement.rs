@@ -7,6 +7,7 @@ pub(in crate::palw_state_v2) mod archive;
 mod replay_tests;
 mod rotation;
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
+pub(in crate::palw_state_v2) use rotation::poster_package;
 
 /// Reopen the current A or C reservation before consuming the cursor.
 /// check_pair binds the pending package, but only the original account

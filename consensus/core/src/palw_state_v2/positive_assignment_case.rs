@@ -779,9 +779,16 @@ fn find_prover_step(
                 };
                 crate::palw_positive_assignment_funds_v2::check_join_owner_v2(a, &role, &funding).map_err(refuse)?;
                 if purpose != AssignedProverUseV2::Frame && material.funding_relay.requires_relay() {
+                    let end = super::positive_assignment_funds::successor::join_refund_before(
+                        a.source_consent.budget.retention_until,
+                        material.assignment_policy.refund_window_daa,
+                        a.bundle.terms.reserve_until_daa,
+                    )
+                    .ok_or_else(missing)?;
                     super::positive_assignment_funds::successor::selected_join_capital(
                         &PositiveRowsV2::new(state),
                         a,
+                        end,
                         &role,
                         &funding,
                     )
@@ -2532,7 +2539,6 @@ pub(super) fn check_poster_relay_v2(
     assignment: &AssignmentRow,
     plan: &crate::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2,
 ) -> Result<(), PalwStateV2Error> {
-    let id = assignment.id();
     let predecessor = plan.old.current_outpoint.ok_or_else(missing)?;
     use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2;
     let purpose = RelayFundingPurposeV2::PosterA;
@@ -2546,18 +2552,7 @@ pub(super) fn check_poster_relay_v2(
     else {
         return Err(missing());
     };
-    prior.check_pair(&old).map_err(refuse)?;
-    if !super::positive_assignment_funds::settlement::retained_reservation(assignment.reservation, plan.old.last_settlement, &prior)
-        || plan.old.reservation != assignment.reservation
-        || old.terms.assignment != id
-        || old.payer_key != plan.old.payer_key
-        || old.terms.expected_amount != plan.old.remaining().map_err(refuse)?
-        || prior.binding.is_none_or(|b| {
-            b.original_contract != assignment.bundle.id()
-                || b.original_funding != plan.old.original_outpoint
-                || b.origin != plan.old.last_settlement.map_or(plan.old.funding_origin, |m| m.origin)
-        })
-    {
+    if !super::positive_assignment_funds::settlement::poster_package(assignment, &plan.old, None, &old, &prior).map_err(refuse)? {
         return Err(refuse("Assignment payment lost its bound current package"));
     }
     if let Some(funding) = plan.new.current_outpoint {

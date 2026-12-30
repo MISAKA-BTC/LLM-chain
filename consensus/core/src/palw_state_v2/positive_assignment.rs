@@ -1075,7 +1075,7 @@ impl TransitionBuilder<'_> {
         row: &AssignmentRow,
         max_roles: u32,
         max_joins: u32,
-        incoming: Option<&crate::tx::Transaction>,
+        incoming: Option<(&crate::tx::Transaction, u64)>,
         mut ordered: Option<&mut Vec<AcceptedOrigin>>,
     ) -> Result<(u32, u32), PalwStateV2Error> {
         let id = row.id();
@@ -1121,8 +1121,8 @@ impl TransitionBuilder<'_> {
                     let NativeRowBody::AssignmentProverFunding(funds) = funding.body else {
                         return Err(refusal("wrong joined funding row kind"));
                     };
-                    if let Some(tx) = incoming {
-                        super::positive_assignment_funds::successor::selected_join_capital(&rows, row, &role, &funds)
+                    if let Some((tx, refund_before)) = incoming {
+                        super::positive_assignment_funds::successor::selected_join_capital(&rows, row, refund_before, &role, &funds)
                             .ok_or_else(missing_assignment_history)?;
                         check_join_inputs(tx, funds.original_outpoint, funds.current_outpoint)?;
                         let origins = ordered.as_deref_mut().ok_or_else(missing_assignment_history)?;
@@ -1212,8 +1212,18 @@ impl TransitionBuilder<'_> {
             rules.original_history_storage_limit_v2().ok_or_else(missing_assignment_history)?,
             action.transaction().payload[3..].len(),
         )?;
-        let incoming = rules.funding_relay_profile().requires_relay().then(|| action.transaction());
-        if let Some(tx) = incoming {
+        let incoming = if rules.funding_relay_profile().requires_relay() {
+            let end = super::positive_assignment_funds::successor::join_refund_before(
+                row.source_consent.budget.retention_until,
+                policy.refund_window_daa,
+                row.bundle.terms.reserve_until_daa,
+            )
+            .ok_or_else(missing_assignment_history)?;
+            Some((action.transaction(), end))
+        } else {
+            None
+        };
+        if let Some((tx, _)) = incoming {
             check_join_inputs(tx, selected.funding.original_outpoint, selected.funding.current_outpoint)?;
             if let Some(used) = selected.use_row {
                 let Some(NativeRowBody::Funding(f)) =
@@ -1284,9 +1294,7 @@ impl TransitionBuilder<'_> {
             return Err(refusal("joined funding amount exceeds the signed nonzero envelope"));
         }
         self.require_assignment_output_unlocked_v2(outpoint)?;
-        if !rules.funding_relay_profile().requires_relay() {
-            return Ok((None, work));
-        }
+        let Some((_, refund_before)) = incoming else { return Ok((None, work)) };
         // The R preimage must name this exact op13 F. A future contract
         // extension must keep this lease until the complete write commits.
         let relay =
@@ -1299,7 +1307,7 @@ impl TransitionBuilder<'_> {
             registered,
             action.origin(),
             relay.service_cutoff,
-            row.source_consent.budget.retention_until,
+            refund_before,
             consent.retention_until_daa,
         ) {
             return Err(refusal("missing earlier personal R covering the exact join liability"));

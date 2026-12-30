@@ -419,6 +419,7 @@ impl Account<'_> {
     fn selected_account(
         &self,
         rows: &PositiveRowsV2<'_>,
+        refund_before: u64,
         r: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
         custody: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,
     ) -> Option<()> {
@@ -538,7 +539,7 @@ impl Account<'_> {
                     }
                 }
                 role.authenticate(&a).ok()?;
-                super::successor::selected_join_capital(rows, &a, &role, &f)?;
+                super::successor::selected_join_capital(rows, &a, refund_before, &role, &f)?;
                 (
                     f.original_outpoint,
                     f.current_outpoint,
@@ -594,7 +595,7 @@ impl Account<'_> {
             return None;
         }
         let binding = c.binding?;
-        self.selected_account(&rows, &r, &c)?;
+        self.selected_account(&rows, window.refund_before, &r, &c)?;
         let t = r.terms;
         let amount = self.legs.iter().try_fold(0u64, |n, l| n.checked_add(l.remaining))?;
         if t.assignment != self.assignment

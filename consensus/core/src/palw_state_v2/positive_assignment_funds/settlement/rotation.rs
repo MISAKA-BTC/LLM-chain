@@ -87,9 +87,24 @@ fn bound(
         (Some(NativeRowBody::FundingRelayCustody(c)), Some(NativeRowBody::FundingRelayAuthorization(r))) => (c, r),
         _ => return Err(mismatch()),
     };
-    custody.check_pair(&auth).map_err(|_| mismatch())?;
+    poster_package(a, f, prior, &auth, &custody)
+}
+
+// Preview and forward or reverse replay must apply identical rules to
+// the same bound cursor. Callers keep their own missing-row semantics.
+pub(in crate::palw_state_v2) fn poster_package(
+    a: &AssignmentRow,
+    f: &AssignmentFundingRow,
+    prior: Option<&AssignmentFundingRow>,
+    auth: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+    custody: &FundingRelayCustodyRowV2,
+) -> Result<bool, PalwStateV2Error> {
+    custody.check_pair(auth).map_err(|_| mismatch())?;
     let Some(binding) = custody.binding else { return Ok(false) };
-    if !retained_reservation(a.reservation, f.last_settlement, &custody)
+    if f.reservation != a.reservation
+        || f.current_outpoint != Some(custody.funding_outpoint)
+        || custody.purpose != PosterA
+        || !retained_reservation(a.reservation, f.last_settlement, custody)
         || auth.terms.assignment != a.id()
         || auth.terms.expected_amount != f.remaining().map_err(|_| mismatch())?
         || auth.payer_key != f.payer_key
@@ -133,7 +148,7 @@ fn bound(
     }
     if let Some(before) = prior {
         check_assignment_relay_continuation_account_v2(&auth.terms, a, before, auth.origin).map_err(|_| mismatch())?;
-        expect_binding(a, before, f, &custody)?;
+        expect_binding(a, before, f, custody)?;
     }
     Ok(true)
 }
