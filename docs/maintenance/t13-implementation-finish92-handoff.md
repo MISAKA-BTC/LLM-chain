@@ -3426,3 +3426,15 @@ LLMarket Rust 1137、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝
 63c3a35414からRust 20ファイル +961/−74、新規回帰8件。DB・wire・署名形式は維持。Studio 867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージ、構文と差分検査は成功。型検査・ビルド・回帰実行は①。合成APIは予算不足で8件プレビューのみ。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。R01系9件は§11の交代目録署名と搬送・最終再提示、全口閉鎖とFull通常受付、R06系5件は提供者別の全期間履行・失権・全額精算と外部IssuedSuccessの元UTXO・成熟、R05系2件は実配布と独立承認、支払原本、審査済み読取器・最終再計算器、原因別解除が残る。R19独立監査・R63資源実測・R66性能は①。
+
+<a id="handoff279"></a>
+## 第279回　Jの履行と原支出を同じ履歴で照合
+
+- cd12dfa493・bca63f907f。未消費の終了と実Caseの両方で、replay_prover_tenures_v2から実支出の前、直後、次回支出または選択先端を照合。全額精算側の既存の明細、支払前後のAssignment、実UTXO支出、R2原本の検査を共用した。A・別Jの支払を挟んでもworkerの通し番号で1〜2件だけを開き、既得対価、本人の拘束残額、実手数料と一回消費を確認。①は `retired_service_uses_the_shared_numeric_tail_across_interleaved_accounts`、`personal_service_replays_one_atomic_debit_with_the_selected_r2_and_literal_worker_output`、`personal_service_rejects_a_payer_output_even_with_the_matching_transaction_id_and_r2`、`joined_service_reopens_the_actual_poster_tail_and_both_debits_across_ordinal_rollover`、`personal_case_replay_reopens_both_signed_images_at_the_original_rotation_budget` で連番境界、送付先変更、全保存点での誤った元本、直後のR2欠落、後段での回収と撤回を確認。
+- 076649ec55。SDKで支払と登録のFull再計算時に同じ受付の全搬送ブロックを順次確認。GC2の既存の受付順を再利用。①は `sibling_coin_requires_its_signed_body_and_selected_location`、`empty_acceptance_group_still_locks_repeated_bond_but_not_its_change`、`own_node_scope_requires_parent_unique_sources_and_every_full_carrier` で空グループ、登録と釣銭、別搬送の原本不足を照合。非GC2は自ノードの観測に限る。
+- 236ac3a0b6。GC2候補処理の成熟前に、新規EXEC・応答予約の該当入力から差替費用の元ブロックを特定。既存の主・参照支払行からメモリ上だけに索引を再構築し、正逆差分と資源予約に接続。選択祖先、ヘッダ、元差分が揃った場合だけ使用済みと判定。保存下限以前で差分取得不能なら保留。①は `funding_source_keeps_the_canonical_outpoint_hash_at_every_index_width`、`material_origin_index_rebuilds_from_carriage_and_pages_without_changing_the_root`、`new_exec_and_response_reservations_reopen_only_the_matching_selected_replacement` で既存形式、状態根、再取得と撤回を確認。
+- 0aa08c7a8c。復旧対象の既払釣銭を別の払出手数料に使う場合、署名時点で元予約、支払原本、DAAと出力番号を照合。①は `signed_payout_reopens_the_fee_change_origin_before_using_an_older_pending_reservation` と `a_recovered_payment_cannot_use_post_import_fee_change_under_an_older_signature` で後発の支払と欠落を区別する。その他の入力には通常の取引・UTXO照合が必要。
+
+83a46cdf04からRust 30ファイル +1261/−217、新規回帰9件。DB・wire・署名形式の変更なし。Studio 867deae。構文と差分、LLMarket 348a9547dc・Studio 44faee8への仮マージは成功。合成APIは共通予算不足で8件プレビューのみ。①が型検査・ビルド・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds279)、R19独立監査、R63資源実測、R66性能を担当。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。R01系9件は§11の交代目録署名と搬送、最終再提示、全口閉鎖、Full通常受付、R06系5件は提供者別の全期間履行、失権、全額精算と外部IssuedSuccessの元UTXO・成熟、R05系2件は実配布、独立承認、支払原本、審査済み読取器・最終再計算器と原因別解除が残る。旧r1の受付権限、EVM非搭載時の[有償PQ起動条件](#handoff259)、公開発効は変更していない。
