@@ -2,6 +2,7 @@
 //! drain rows. It is local review data, not a digest domain or a wire format.
 use super::*;
 mod live;
+mod protected;
 mod replay;
 use kaspa_consensus_core::palw_state_v2::PalwPayoutV2;
 pub(super) use live::Live;
@@ -676,9 +677,6 @@ struct Snapshot<'a> {
 
 impl Snapshot<'_> {
     fn check(self, id: Hash64, lock: &v2::LockRow, receipt: v2::Payment) -> io::Result<()> {
-        if lock.block == self.block || lock.daa >= self.daa || self.daa > receipt.daa || self.block == receipt.block {
-            return Err(invalid("reviewed payout prefix does not follow the lock or precede payment"));
-        }
         // The independently opened inventories use native byte order.
         // Search without copying the archive or re-reading selected state.
         let mut rows = self.rows;
@@ -689,10 +687,7 @@ impl Snapshot<'_> {
                 std::cmp::Ordering::Less => rows = &rows[mid + 1..],
                 std::cmp::Ordering::Greater => rows = &rows[..mid],
                 std::cmp::Ordering::Equal => {
-                    if prior.paid.is_none() && preserved(prior, lock) {
-                        return Ok(());
-                    }
-                    return Err(invalid("signed recovery prefix changed or already settled its pending lock"));
+                    return protected::check_lock(self.block, self.daa, prior, lock, receipt);
                 }
             }
         }
@@ -738,6 +733,7 @@ impl<'a> Opening<'a> {
 pub(super) struct Settlements<'a> {
     snapshots: BTreeMap<Hash64, Snapshot<'a>>,
     prior_roots: BTreeMap<Hash64, Hash64>,
+    replayed: Vec<&'a [Edge<'a>]>,
     later: BTreeSet<(Hash64, Hash64)>,
     signed: BTreeSet<(Hash64, Hash64)>,
     roots: BTreeMap<Hash64, Hash64>,

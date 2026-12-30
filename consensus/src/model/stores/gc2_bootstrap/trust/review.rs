@@ -848,8 +848,9 @@ impl Guard {
         self.reviewing(Progress::PriorPayments);
         let mut later = payments::Settlements::default();
         let roots = payments::ReviewedRoots::from_approved(approved, &export);
-        later.bind(paid.points(self.manifest, target, roots, export.daa)?, replay.prior_root)?;
-        let inherited = self.inherited_external(params, reader, cut, &mut later)?;
+        later.bind_replay(paid.points(self.manifest, target, roots, export.daa)?, replay.prior_root, paid.payments)?;
+        let mut inherited: Vec<payments::Inherited<'_>> = self.inherited_external(params, reader, cut, &mut later)?;
+        inherited.push(replay.installed_rows());
         self.reviewing(Progress::Obligations);
         let mut visited = false;
         native.palw_tb1_read_schedule_state(cut.tip, cut.tip, &mut |state| {
@@ -860,7 +861,6 @@ impl Guard {
             for external in &inherited {
                 external.inherited(state, &mut later)?;
             }
-            replay.inherited(state, &mut later)?;
             visited = true;
             Ok(())
         })?;
@@ -870,6 +870,8 @@ impl Guard {
         if !visited {
             return Err(super::unavailable("review changed across selected replay"));
         }
+        later.open_signed_points(self, reader, cut, &inherited)?;
+        drop(inherited);
         later.confirm(cut.tip, |a, b| reader.ancestor(a, b))?;
         self.reviewing(Progress::Distribution);
         self.stopped_origin(target)?;

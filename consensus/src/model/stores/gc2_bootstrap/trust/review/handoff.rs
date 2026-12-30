@@ -320,7 +320,7 @@ impl Guard {
                 confirm_publication(cut, publication(reader)?)?;
                 root
             };
-            settlements.bind(opening.points(old.manifest, target, roots, export.daa)?, prior_root)?;
+            settlements.bind_replay(opening.points(old.manifest, target, roots, export.daa)?, prior_root, opening.payments)?;
             archive.confirm()?;
         }
         Ok(rows)
@@ -516,7 +516,9 @@ fn inspect_selected_cut(
     if !visited {
         return Err(invalid("missing selected writer history"));
     }
-    later.confirm(cut.tip, |a, b| Reader::Opening(native).ancestor(a, b))
+    let reader = Reader::Opening(native);
+    later.open_signed_points(old, reader, cut, &inherited)?;
+    later.confirm(cut.tip, |a, b| reader.ancestor(a, b))
 }
 
 /// Only the factory invokes this after the native cold-open checks and
