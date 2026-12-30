@@ -226,6 +226,14 @@ class DirectSeries(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.d.direct_order([a,dict(b,jobBlock=a['finalBlock'])],self.history['selected']['blocks'],a['assignment'])
 
+    def test_paid_job_cannot_be_selected_on_the_first_final_committing_child(self):
+        a,b = self.read()
+        blocks = self.history['selected']['blocks']
+        with self.assertRaises(ValueError):
+            self.d.direct_order([a,dict(b,jobBlock=a['committingChild'])],blocks,a['assignment'])
+        with self.assertRaises(ValueError):
+            self.d.direct_order([dict(a,committingChild=b['jobBlock']),b],blocks,a['assignment'])
+
     def test_only_explicit_continuation_may_leave_the_initial_pair_open(self):
         self.resident['resident']['order']['stopAfterPair']=False
         with self.assertRaises(ValueError):

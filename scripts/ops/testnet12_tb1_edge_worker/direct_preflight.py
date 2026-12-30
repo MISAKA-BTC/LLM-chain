@@ -87,6 +87,10 @@ def _capacity_reason(capacity):
             for axis, cost in capacity['roleOverlapIfUnsplit']['axes'].items():
                 if cost['deficit']:
                     missing += f", unsplit ROLE overlap would lack {cost['deficit']} {axis} Mass"
+            held = capacity['listing'].get('ifThreeRetentionRows')
+            if held and held['oneLane']['deficit']:
+                missing += (f", one untransferred market with three retained rows would lack "
+                            f"{held['oneLane']['deficit']} bytes before receipts and history")
             return missing + ', W12 requires selected reservations and observed ordinary supply'
         for axis in ('transient','compute'):
             bound = capacity[axis]
@@ -386,7 +390,18 @@ def _registrations(t, plan, candidate, regs, first):
     return fees
 
 
-def _candidate(t, plan, candidate, fleet, result, *, commissioned=False):
+def _accepted_child(t, carrier, name, until_daa, *, through=None):
+    # The next selected child accepts this carrier. The worker may use
+    # that authority only on a subsequent edge. Never search past a late
+    # child, or use a DAA/Blue increment as a proxy for this position.
+    child = carrier+1
+    require(child < t.end and t.rows[child]['daa'] < until_daa
+            and (through is None or t.clocks[child] <= through),
+            f'{name} missing accepting child within original bounds at edge {child}')
+    return child
+
+
+def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edge=False):
     terms = candidate['terms']
     require(len(terms) == (7 if t.long else 1), 'need seven ordinary assignments for a long run')
     starts = [unsigned(term['startEdge']) for term in terms]
@@ -398,6 +413,12 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False):
             'direct start needs four prior registrations in the original start window')
     for k,n in zip(AXES,_values(candidate['registrationFloor'])):
         require(rows[min(regs)][k] >= n, f'premature registration on {k}')
+    if per_edge:
+        from paid_direct_genesis import AUTH_DEPTH
+        last, parent = rows[max(regs)], rows[starts[0]-1]
+        for key, bound in (('edge','selectedEdges'),('blue','blue'),('daa','daa')):
+            require(parent[key]-last[key] >= AUTH_DEPTH[bound], f'missing selected registration {key} depth')
+        result['startChild'] = rows[_accepted_child(t,starts[0],'start',candidate['startUntilDaa'])]
     result['seatFeeCapsSompi'] = _registrations(t,plan,candidate,regs,terms[0])
     result['registrations'] = [rows[e] for e in regs]
     result['firstService'] = rows[starts[0]]
@@ -444,6 +465,11 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False):
         # Price all four consents, exchange, fee checks and selection before
         # the first preparation phase. Never shift an accepted start.
         lease = t.find(start,'lease',through=deadline,delta=setup)
+        round_anchor = lease
+        if per_edge and not i:
+            lease = max(lease,result['startChild']['edge']+1)
+            round_anchor = _accepted_child(t,lease,'lease',duty['serviceUntilDaa'],through=deadline)
+            result['leaseChild'] = rows[round_anchor]
         require(lease < (starts[i+1] if i+1 < len(starts) else t.end)
                 and rows[lease]['daa'] < duty['serviceUntilDaa'], 'lease after initial service')
         events.append((lease,'lease'))
@@ -463,7 +489,7 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False):
         next_start = starts[i+1] if i+1<len(starts) else t.end
         usable = []
         for sequence in range(n,end):
-            cycle = _round(t,lease,sequence,duty)
+            cycle = _round(t,round_anchor,sequence,duty)
             events.extend((edge,k) for k,edge in cycle['stages'].items())
             ready = cycle['stages']['jointReady']
             eligible = max(ready+1,t.begin)
@@ -473,7 +499,7 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False):
                 if not i:
                     first_cycles.append(cycle)
         result['generations'].append(dict(generation=i+1,start=at,lease=rows[lease],
-                                           leaseDeadlineMs=deadline,leaseSlackMs=deadline-t.clocks[lease],
+                                           leaseDeadlineMs=deadline,leaseSlackMs=deadline-t.clocks[round_anchor],
                                            leaseSetupRealMs=rows[lease]['realMs']-at['realMs'],
                                            firstSequence=n,endSequenceExclusive=end,intakeSequences=usable))
     require(first_cycles and len(plan['pairContracts']) == 2, 'missing first-term intake or pair')
@@ -498,6 +524,19 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False):
         result['pair'].append(job)
         events.extend((p['edge'],stage) for stage,p in job['positions'].items())
         previous = job['positions']['final']['edge']
+        if per_edge:
+            checks = {}
+            for stage, through in (('execFreeze',cycle['startMs']-1),
+                                   ('execCertificate',cycle['startMs']+30_000),
+                                   ('panelCertificate',min(cycle['startMs']+270_000,contract['deadlineMs']-1)),
+                                   ('final',contract['deadlineMs']-1)):
+                edge = job['positions'][stage]['edge']
+                until = min(terms[0]['serviceUntilDaa'],contract['deadlineDaa'])
+                checks[stage] = rows[_accepted_child(t,edge,stage,until,through=through)]
+            job['acceptingChildren'] = checks
+            # The second offer is new only after the first selected Final
+            # has been observed. Its preparation may already be underway.
+            previous = checks['final']['edge']
         if len(result['pair']) == 1:
             result['genesisToFirstFinalMs'] = rows[previous]['realMs']-rows[0]['realMs']
     require((not t.long or previous < starts[1]) and rows[previous]['daa'] < terms[0]['serviceUntilDaa'],
@@ -563,7 +602,12 @@ def compare(native, plan, *, fixed=None):
                 from .direct_readback import match
                 report['registrationWindow'] = registration_window(native,candidate,t)
                 match(native,fixed,plan,candidate)
-            _candidate(t,plan,candidate,fleet,report,commissioned='directRegistration' in native)
+            per_edge = native.get('tb1CarriageVersion') in (2,3)
+            if per_edge:
+                from paid_direct_genesis import AUTH_DEPTH
+                require(native.get('directRegistration') == AUTH_DEPTH and supply
+                        and supply.get('capacity',{}).get('perEdge'), 'missing W12 registration or capacity')
+            _candidate(t,plan,candidate,fleet,report,commissioned='directRegistration' in native,per_edge=per_edge)
             if supply is not None and not supply['sufficient']:
                 report['timelineFits'] = True
                 report['projected'] = False

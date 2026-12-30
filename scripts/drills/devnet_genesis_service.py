@@ -100,7 +100,9 @@ def direct_order(finals, blocks, assignment):
         require(item['assignment'] == assignment and item['jobAccepted'] is True
                 and previous < order[item['jobBlock']] < order[item['finalBlock']],
                 'Job must be accepted after the preceding selected Final')
-        previous = order[item['finalBlock']]
+        previous = order[item['finalBlock']]+1
+        require(previous < len(blocks) and blocks[previous] == item['committingChild'],
+                'Final must have its own selected committing child before a new Job')
     for keys in (('job',),('claim',),('finalBlock',),('execFreeze','panelFreeze'),
                  ('execRelease','panelRelease'),('execRound','panelRound'),('reservation',),('work',)):
         values = [item[k] for item in finals for k in keys]

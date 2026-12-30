@@ -84,6 +84,75 @@ class Rules(TestCase):
         with self.assertRaisesRegex(ValueError,'funded envelope'):
             c.profile_bounds(self.native)
 
+    def test_w12_peak_counts_only_simultaneous_untransferred_lanes(self):
+        view = self.edge_capacity(None)
+        report = c.profile_bounds(self.native)
+        listing = report['listing']
+        self.assertIsNone(listing['activeLanes'])
+        self.assertEqual(listing['transferredBytesCredited'],0)
+        one = listing['ifThreeRetentionRows']['oneLane']
+        self.assertEqual(one,dict(lanes=1,untransferred=6706784,marketPerReplica=261564576,
+                                  required=7930176,remaining=6291456,deficit=1638720))
+        self.assertIsNone(report['firstCapacityShortage'])
+        for n in (0,1,2,6,256):
+            cost = c.listing_pressure(n,9437184,9437184,0)
+            self.assertEqual(cost['required'],c.PAIR_STOCK+n*6706784)
+            self.assertEqual(cost['marketPerReplica'],n*261564576)
+        for n in (False,-1,257):
+            with self.assertRaises(ValueError):
+                c.listing_pressure(n,9437184,9437184,0)
+        for offset in (-1,0,1):
+            self.assertEqual(c.listing_pressure(1,9437184,7930176+offset,0)['deficit'],max(0,-offset))
+        view['retainedStage'] += 1
+        with self.assertRaises(ValueError):
+            c.profile_bounds(self.native)
+
+    def w12_plan(self):
+        from paid_direct_genesis import AUTH_DEPTH
+        self.edge_capacity(True)
+        self.native['directRegistration'] = dict(AUTH_DEPTH)
+        self.plan['models'][self.plan['firstModel']]['inputs'].extend(
+            dict(transactionId=h(700),index=i) for i in range(4,8))
+        candidate = self.plan['candidates'][0]
+        self.plan['candidates'] = [candidate]
+        candidate['costs']['operator'] = [5]*6
+        candidate['terms'][0]['startEdge'] = 25
+        return candidate
+
+    def test_w12_projected_start_lease_and_final_need_committing_children(self):
+        candidate = self.w12_plan()
+        report = preflight.compare(self.native,self.plan)['candidates'][0]
+        self.assertTrue(report.get('timelineFits'),report.get('blocked'))
+        self.assertFalse(report['projected'])
+        self.assertEqual(report['startChild']['edge'],26)
+        self.assertEqual(report['generations'][0]['lease']['edge'],27)
+        self.assertEqual(report['leaseChild']['edge'],28)
+        a,b = report['pair']
+        for job in (a,b):
+            for name,child in job['acceptingChildren'].items():
+                self.assertEqual(child['edge'],job['positions'][name]['edge']+1)
+        self.assertGreater(b['positions']['job']['edge'],a['acceptingChildren']['final']['edge'])
+        candidate['terms'][0]['startEdge'] = 24
+        report = preflight.compare(self.native,self.plan)['candidates'][0]
+        self.assertIn('registration daa depth',report['blocked'])
+
+    def test_w12_carrier_on_time_but_child_too_late(self):
+        candidate = self.w12_plan()
+        term = candidate['terms'][0]
+        term['leaseSetup'] = dict(edge=215,daa=0,blue=0,work=0,clockMs=0,realMs=1)
+        report = preflight.compare(self.native,self.plan)['candidates'][0]
+        self.assertIn('lease missing accepting child',report['blocked'])
+        term['leaseSetup']['edge'] -= 1
+        report = preflight.compare(self.native,self.plan)['candidates'][0]
+        self.assertTrue(report.get('timelineFits'),report.get('blocked'))
+        self.assertEqual(report['generations'][0]['leaseSlackMs'],0)
+        rows = self.plan['opportunities']
+        rows[26]['daa'] = candidate['startUntilDaa']
+        for row in rows[27:]:
+            row['daa'] = max(row['daa'],rows[26]['daa'])
+        report = preflight.compare(self.native,self.plan)['candidates'][0]
+        self.assertIn('start missing accepting child',report['blocked'])
+
     def test_w12_keeps_selected_schedule_and_market_checks(self):
         view = self.edge_capacity(True)
         report = c.profile_bounds(self.native)
@@ -100,6 +169,11 @@ class Rules(TestCase):
             short[axis] -= 1
             with self.assertRaises(ValueError):
                 c.require_lease_resources(self.native, short)
+        for i,limit in enumerate(view['schedule']):
+            over = resources.copy()
+            over[i] = limit+1
+            with self.assertRaisesRegex(ValueError,'native ceiling'):
+                c.require_lease_resources(self.native,over)
         self.assertFalse(report['listing']['custodyConfirmed'])
         self.assertFalse(report['launchAuthorized'])
         self.native['directSupply']['market1'] = view['market1'] = False

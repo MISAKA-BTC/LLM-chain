@@ -42,7 +42,7 @@ PAIR_STOCK = 2*(80*(_PUBLIC+1024) + 16*(_READY+1024)) + 65_536
 
 
 def profile_bounds(native):
-    """Check the fixed split even on the Genesis-only reader, before Minimal.
+    """Read the W11 fixed split or W12 individual floors, even before Minimal.
 
     Solve two inequalities on one immutable SCHEDULE partition. A later
     lease does not spend a registration slot. Its floor still constrains
@@ -106,12 +106,29 @@ def profile_bounds(native):
     return result
 
 
+def listing_pressure(lanes, stage, schedule, protected):
+    """Conditional floors only. Never treat a model count as selected lanes.
+
+    Match venue/supply/capacity::stage_peak before any transfer. A separate
+    39-cycle reservation does not itself release the current originals.
+    Both numbers exclude actual receipts, indexes and restoration overhead.
+    """
+    require(unsigned(lanes) <= 256 and unsigned(protected) <= unsigned(stage)
+            and unsigned(schedule) <= stage, 'invalid W12 listing reservation')
+    provisional = lanes*(5*PAIR_STOCK+9*65_536)
+    floor = unsigned(PAIR_STOCK+provisional)
+    room = min(stage-protected,schedule)
+    return dict(lanes=lanes,untransferred=provisional,marketPerReplica=unsigned(39*provisional),
+                required=floor,remaining=room,deficit=max(0,floor-room))
+
+
 def _edge_bounds(view, native):
     # Only necessary inequalities. No presumed positions, custodians,
     # transfers, acceptance children or reusable payment inputs.
     stage = view['stage']
     require(type(stage) is list and [unsigned(x) for x in stage]==
             [100_000,260_000,16_384,134_217_728,4_194_304,9_437_184]
+            and unsigned(view['retainedStage'])==stage[5]
             and unsigned(view['paidPair'])==PAIR_STOCK
             and unsigned(view['listingLane'])==39*(5*PAIR_STOCK+9*65_536),
             'different W12 native envelope')
@@ -132,6 +149,13 @@ def _edge_bounds(view, native):
                   firstCapacityShortage=None,
                   resume='price selected positions, payments, dependencies, custody and acceptance children')
     axes = ('compute','transient')
+    if view['version']==3:
+        # The three independent policy retention rows are conditional;
+        # neither reserve all lanes nor exempt any previously selected one.
+        held = 3*1_048_576
+        result['listing'].update(activeLanes=None,transferredBytesCredited=0,
+                provisionalPerLane=listing_pressure(1,stage[5],limit,0)['untransferred'],
+                ifThreeRetentionRows=dict(protected=held,oneLane=listing_pressure(1,stage[5],limit,held)))
     # A Genesis read cannot establish a split or disjoint clock windows.
     # Report the overlap independently of the unconditional structural floors.
     overlap = result['roleOverlapIfUnsplit'] = dict(selected=False,axes={})
@@ -183,6 +207,12 @@ def require_lease_resources(native, resources):
     for key, n, floor in zip(('computeMass','transientMass','verification','io','transport','retained'),
                              resources,floors,strict=True):
         require(unsigned(n)>=floor, f'W11 lease {key} requires at least {floor}, authorized {n}')
+    if cap.get('perEdge'):
+        view = native['tb1CarriageCapacity']
+        ceilings = view['schedule'] if view['schedule'] is not None else view['stage']
+        # Actual plans, history and outstanding duties may leave less.
+        for i,(n,limit) in enumerate(zip(resources,ceilings,strict=True)):
+            require(n <= limit, f'W12 lease axis {i} exceeds the native ceiling {limit}')
 
 
 def _first_capacity_shortage(capacity):
@@ -405,7 +435,7 @@ def _route(rows,rule,tip):
     return effects,positions
 
 
-def _check_pair(rows,events,plan,candidate,head,history,finals,observed):
+def _check_pair(rows,events,plan,candidate,head,history,finals,observed,*,per_edge=False):
     """Join the existing full Minimal replay observations to the checked trace."""
     def locate(stage,sequence=None,seat=None,*,block=None,identity=None):
         item = events.get((stage,sequence,seat))
@@ -437,10 +467,23 @@ def _check_pair(rows,events,plan,candidate,head,history,finals,observed):
         reg = locate('registration',seat=i,identity=original)
         require(candidate['openDaa']<=reg['daa'] and reg['edge']<service['edge'],'out-of-window registration')
         reaches(reg,rows[service['edge']-1],candidate['stableRegistration'],'registration')
+        if per_edge:
+            from paid_direct_genesis import AUTH_DEPTH
+            reaches(reg,rows[service['edge']-1],dict(edge=AUTH_DEPTH['selectedEdges'],
+                    blue=AUTH_DEPTH['blue'],daa=AUTH_DEPTH['daa']),'registration')
     selected = history['selected']
     cycles = {int(c['sequence']):c for c in selected['cycles']}
     lease = locate('lease',block=selected['cycles'][0]['lease']['acceptedBlock'],identity=finals[0]['lease'])
     require(lease['edge']>service['edge'],'lease before selected start')
+    if per_edge:
+        require(rows[service['edge']+1]['daa'] < candidate['startUntilDaa']
+                and lease['edge'] > service['edge']+1, 'lease before accepting start child')
+        require(rows[lease['edge']+1]['daa'] < first['serviceUntilDaa']
+                and all(row['edge'] > lease['edge']+1 for (stage,_,_), (row,_) in events.items()
+                        if stage in CONTROL and stage not in ('registration','start','lease')),
+                'cycle before accepting lease child')
+        require(locate('job',finals[1]['sequence'])['edge'] > locate('final',finals[0]['sequence'])['edge']+1,
+                'second Job before observed first Final')
     enrollment = [locate('operator',seat=i)['edge'] for i in (5,6,7)]
     require(len(set(enrollment))==3 and min(enrollment)>service['edge']
             and max(enrollment)+1<locate('job',finals[0]['sequence'])['edge'],
@@ -582,7 +625,7 @@ def measure(native,plan,index,*,history,start,resident,peers,read_native,guard):
         require(blocks[blocks.index(head['parent']):]==history['selected']['blocks'],
                 'different selected start or Final ancestry')
         stage = 'first-term original'
-        _check_pair(rows,events,plan,candidate,head,history,finals,observed)
+        _check_pair(rows,events,plan,candidate,head,history,finals,observed,per_edge=rule['version'] in (2,3))
         guard()
         report.update(positions=positions,observedNs=observed,selectedSha256=common,
                       measuredFeesSompi=unsigned(sum(p['feeSompi'] for p in positions)),
