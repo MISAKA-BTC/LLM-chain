@@ -2573,3 +2573,17 @@ LLMarket `df4ab6d5c2` からRust 12ファイル +406/−88、新規回帰5件。
 - `bd91bcf10d`。trust/review のlookupで同じ修正版の承認記録を照合し、paymentsで再計算用の同一記録を異なる版の組へ割り当てることを拒否。既払参照、同じ物理世代の既払値、状態、認証集合、未決債権を確認する。`both_recovery_readers_reject_competing_paid_pins_before_the_second_opening_arrives`、`one_independent_payment_record_cannot_reopen_under_two_manifest_pairs`。正規の独立承認、支払原本、版別再計算器と発効情報は未提供。全writer復帰は未確認。
 
 LLMarket `ee4166e31c` からRust 16ファイル +662/−94、新規回帰6件。変更は既存形式内。Studio `867deae` 据置。累積構文確認はLLMarket Rust 1020、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。GPT API合成8件は予算の必要予約額未満で未送信・回答採用なし。型検査、ビルド、実証は①。R19・R63・R66の監査・資源・性能は別判定。
+
+<a id="handoff220"></a>
+## 第220回　EVMなしの到達範囲と原資検査
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。M01〜M04・S12・C03・R27の7行は静的確認済み。市場の通常署名はaccepted_for_marketから先頭入力のML-DSA-87。新規受付のresolve_at_fillは元Jobに固定した条件で成熟・必要な責任解除と内部購入後に登録済み受取先のwallet_positionへ加算。旧Bond残高を移さず同じnative鍵で売却する。EVM登録、Gas、ブリッジ、Falcon登録、中間Transferは通常売買に不要。
+
+kaspadの既定はevmを含み、標準DevnetはDAA 0で発効。非搭載ノードは最終設定にEVM発効予定があると起動できない。T13の新規Genesis・初回Falcon設定は未承認。[第218回](#handoff218)の保護条件を維持する。①は `native_only_build_requires_an_unscheduled_evm_lane_in_resolved_parameters`、`direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`native_last_round_partial_fifo_restart_and_boundary_reorg`、`two_sales_of_one_owner_share_one_rounded_payment_after_the_bid_refund` と[46項目の追加手順](t13-recovery-closure-drill.md#funds220)を実施。自然受賞から実際の売却代金UTXOの再利用、再編・再起動と両IBDまでの非搭載一巡は未実証。
+
+- R01系9件。2248c4e535でinspect_full_payment_v2からの事前検査と選択口の再計算にposter_package・case_packageを共用。Cは元の予約を再計算。RFC-0010 §9.10の回収後も旧R全件を永久必須にはしない。J固有の原初登録照合を維持。`full_poster_preflight_requires_a_rotation_after_open_covering_the_original_reserve`、`case_successor_reopens_the_original_reservation_even_when_the_balance_matches`、`full_join_preflight_reopens_the_personal_reservation_after_a_partial_spend`。
+- 99f8e0cf0bで同一バッチのAssignmentとjournal headを直前の書込バイトに照合。569ec63efdで選択口とsnapshot復元時のAのworker・担保、Jの担保を各残額に照合。`assignment_store_requires_the_original_worker_and_the_whole_admission_in_one_batch`、`restore_and_selected_locks_reject_lower_floors_without_a_corresponding_debit`。署名済みの原資一覧、専用終端枠を伴う通常の受付・移行と全額精算は未完。旧r1への支払権追加なし。
+- R06系5件。c22b5b5c1cで資料解放前のdocket::pendingに全世代の原本照合を追加。保管者の配分がゼロの行も含めて照合。`material_unlock_requires_the_selected_provider_handoff_and_keeps_the_reserve`。GC2CRT03のPublish・First・Nextだけで全期間履行や失権を認定できず、支払・返金への転換は未完。
+- R05・R17は再点検のみ。RELEASES、APPROVED、INDEPENDENTは空。完全な競合原本対以外の保全喪失・単独競合等は解除条件と適用規則が必要。`switching_requires_exact_pair_count_and_no_unresolved_cause`。R19独立監査、R63資源実測、R66性能は別判定。
+
+d65a6b9101からRust 12ファイル +282/−74、回帰新規3件。A・Cの個別の初回判定を通常精算の検査で置換。既存行、署名、UTXO、保存形式を維持。累積構文はLLMarket Rust 1020、Python 116、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。Studio専用枝867deae。LLMarket 348a9547dc、Studio 44faee8への仮マージは競合なし。既存AGENTS.mdの変更を保全。[合成API8件](t13-recovery-closure-api.md)は共通予算不足で未送信。型検査・ビルド・実動は①。公開操作・実資金・配備・pushなし。
