@@ -42,17 +42,54 @@ pub(crate) fn unresolved_submission() -> RpcError {
     RpcError::RpcSubsystem("guarded submission timed out; reconcile the original transaction".into())
 }
 
+// Persisting the intent can span a stop. Keep the old marker locked until
+// the installed writer has revalidated the same chain for the actual RPC.
+fn refresh<P>(held: Option<P>, acquire: impl FnOnce() -> std::io::Result<Option<P>>) -> RpcResult<Option<P>> {
+    let fresh = acquire().map_err(|e| RpcError::RpcSubsystem(format!("local submission withheld: {e}")))?;
+    if fresh.is_some() != held.is_some() {
+        return Err(RpcError::RpcSubsystem("issuer binding changed before send; reconcile the original intent".into()));
+    }
+    drop(held);
+    Ok(fresh)
+}
+
 impl Writer<'_> {
     // No new orphan or retry permission. A timeout after consuming an
     // intent is ambiguous, never a reason to recreate that intent.
     pub(crate) async fn submit(self, transaction: RpcTransaction) -> RpcResult<RpcTransactionId> {
+        let lease = refresh(self.lease, || misaka_cli::writer::lease(&self.node.params))?;
         let request = self.node.client.submit_transaction(transaction, false);
-        let result = if self.lease.is_some() {
+        let result = if lease.is_some() {
             tokio::time::timeout(Duration::from_secs(30), request).await.map_err(|_| unresolved_submission())?
         } else {
             request.await
         };
-        drop(self.lease);
+        drop(lease);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_rechecks_after_persisting_intent_and_cannot_downgrade_a_held_writer() {
+        use std::rc::Rc;
+        let locked = Rc::new(());
+        let fresh = refresh(Some(locked.clone()), || {
+            assert_eq!(Rc::strong_count(&locked), 2);
+            Ok(Some(locked.clone()))
+        })
+        .unwrap();
+        assert_eq!(Rc::strong_count(&locked), 2);
+        drop(fresh);
+        assert_eq!(Rc::strong_count(&locked), 1);
+        assert!(refresh::<()>(None, || Ok(None)).unwrap().is_none());
+        assert!(refresh(None, || Ok(Some(()))).is_err());
+        assert!(refresh(Some(()), || Ok(None)).is_err());
+        let refused = refresh(Some(()), || Err(std::io::Error::other("stop during intent sync"))).unwrap_err();
+        assert!(matches!(refused, RpcError::RpcSubsystem(_)));
+        assert!(!kaspa_wrpc_client::error::rpc_error_is_transient_transport(&refused));
     }
 }
