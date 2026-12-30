@@ -1001,6 +1001,15 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_tb1_check_conflict_packet(&self, _tip: BlockHash, _packet: &[u8]) -> std::io::Result<Option<(BlockHash, u8)>> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// A collected conflict can be retained before its qualification cut
+    /// is available for funding. Readers without a candidate quote may
+    /// still check ordinary common evidence, but cannot fund SCHEDULE.
+    fn palw_tb1_conflict_funding_preview(&self, tip: BlockHash, packet: &[u8]) -> std::io::Result<Option<(BlockHash, u8)>> {
+        if crate::palw_tb1::release_batch_carrier::common_conflict::is_schedule_evidence(packet) {
+            return Ok(None);
+        }
+        self.palw_tb1_check_conflict_packet(tip, packet)
+    }
     fn palw_tb1_check_duty_key_packet(&self, _tip: BlockHash, _assignment: BlockHash, _seat: u8, _packet: &[u8]) -> std::io::Result<bool> {
         Err(std::io::ErrorKind::Unsupported.into())
     }

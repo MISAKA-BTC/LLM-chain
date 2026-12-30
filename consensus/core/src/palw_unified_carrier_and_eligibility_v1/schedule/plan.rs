@@ -539,6 +539,15 @@ impl SchedulePlan {
         Ok(keys)
     }
 
+    // A borrowed roster is not evidence of enrollment. Compare all four
+    // seats in order against the keys authenticated in this invocation.
+    fn match_enrolled_keys(verified: &[MLDSA87VerificationKey; 4], roster: Tb1Roster<'_>) -> io::Result<()> {
+        if verified.iter().map(|key| key.as_slice()).ne(roster.holder_keys.iter().map(|key| key.as_slice())) {
+            return Err(invalid("SCHEDULE roster differs from enrolled keys"));
+        }
+        Ok(())
+    }
+
     pub fn prepare_on_branch<'a>(
         &self,
         native: &dyn ConsensusApi,
@@ -551,7 +560,7 @@ impl SchedulePlan {
             return Err(invalid("SCHEDULE freeze does not descend from its plan"));
         }
         self.check_anchor(native, state)?;
-        self.roster_keys(state)?;
+        Self::match_enrolled_keys(&self.roster_keys(state)?, roster)?;
         let limits = self.limits();
         let mut prepared = self.round.prepare_cut(
             native,

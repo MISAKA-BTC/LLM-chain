@@ -1863,6 +1863,7 @@ impl Exchange {
                 None
             };
             let mut gc2_funding = None;
+            let mut schedule_conflict_seat = None;
             let packet = if let Some(id) = booking {
                 let Some((point, ref entry)) = fixed else { continue };
                 let protected = |p| spent(p) || self.fast_cycle.as_ref().is_some_and(|worker| worker.protects_job_source(p));
@@ -1915,8 +1916,11 @@ impl Exchange {
                     self.root.join(format!("approved-{assignment}")).join(&name),
                 ] {
                     if let Some(packet) = bounded_packet(&path, MAX_PAYLOAD)?
-                        && native.palw_tb1_check_conflict_packet(tip, &packet)? == Some((assignment, seat))
+                        && native.palw_tb1_conflict_funding_preview(tip, &packet)? == Some((assignment, seat))
                     {
+                        if kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::is_schedule_evidence(&packet) {
+                            schedule_conflict_seat = Some(seat);
+                        }
                         selected = Some(packet);
                         break;
                     }
@@ -2165,6 +2169,14 @@ impl Exchange {
             // the protected calendar) after fee selection and before any debit.
             let opening = &prepared.unsigned_transaction().payload;
             use kaspa_consensus_core::palw_state_v2::exec_carrier::control::{RESERVE, RESERVE_V2};
+            if let Some(seat) = schedule_conflict_seat {
+                clock.check(native)?;
+                if native.palw_tb1_conflict_funding_preview(tip, opening)? != Some((assignment, seat)) {
+                    continue;
+                }
+                handover_votes::current(native, tip, import)?;
+                clock.check(native)?;
+            }
             if opening.starts_with(RESERVE) || opening.starts_with(RESERVE_V2) {
                 let intent = schedule_reservation_intent(&name).ok_or_else(|| invalid("unnamed SCHEDULE reservation"))?;
                 clock.check(native)?;
@@ -2297,7 +2309,8 @@ impl CandidateGuard {
     pub(in crate::palw_tb1_holder) fn for_packet(packet: &[u8], generation: Option<u64>) -> io::Result<Self> {
         use kaspa_consensus_core::palw_tb1::{common_keys, common_rebootstrap, common_role::handover, vss_public};
         use kaspa_consensus_core::palw_state_v2::exec_carrier::control::{RESERVE, RESERVE_V2};
-        let clock_bound = [RESERVE, RESERVE_V2,
+        let clock_bound = kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::is_schedule_evidence(packet)
+            || [RESERVE, RESERVE_V2,
             kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::TAG, b"TB1SFR01", b"TB1REL03", b"TB1CRT01", b"TB1PCF01", b"TB1CRA01",
             b"TB1CRF01", handover::TAG, handover::authorization::TAG, common_rebootstrap::KEY_BOUND_TAG,
             kaspa_consensus_core::palw_tb1::common_role::intent::JOIN, kaspa_consensus_core::palw_tb1::common_role::intent::WITHDRAW,
@@ -2512,6 +2525,27 @@ mod tests {
             assert_eq!(key.check(&Generation(current)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         }
         assert!(CandidateGuard::for_packet(b"unrelated", None).unwrap().check(&Generation(None)).is_ok());
+    }
+
+    #[test]
+    fn schedule_conflict_funding_requires_a_quote_and_an_unchanged_child_generation() {
+        struct View;
+        impl ConsensusApi for View {
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(7) }
+            fn palw_tb1_check_conflict_packet(&self, tip: Hash64, _: &[u8]) -> io::Result<Option<(Hash64, u8)>> {
+                Ok(Some((tip, 1)))
+            }
+        }
+        let tip = Hash64::from_u64_word(22);
+        let packet = b"TB1CEV02TB1REL01";
+        assert_eq!(View.palw_tb1_check_conflict_packet(tip, packet).unwrap(), Some((tip, 1)));
+        assert_eq!(View.palw_tb1_conflict_funding_preview(tip, packet).unwrap(), None);
+        assert!(CandidateGuard::for_packet(packet, None).is_err());
+        assert!(CandidateGuard::for_packet(packet, Some(6)).unwrap().check(&View).is_err());
+        CandidateGuard::for_packet(packet, Some(7)).unwrap().check(&View).unwrap();
+        let ordinary = b"TB1CEV02TB1REL03";
+        assert_eq!(View.palw_tb1_conflict_funding_preview(tip, ordinary).unwrap(), Some((tip, 1)));
+        assert!(CandidateGuard::for_packet(ordinary, None).unwrap().0.is_none());
     }
 
     #[test]

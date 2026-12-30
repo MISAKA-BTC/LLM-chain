@@ -97,7 +97,10 @@ impl NativeEvidence<'_> {
         if state.schedule_evidence_freeze(round.generation, round.round)? != Some((at, freeze.clone())) {
             return Ok(None);
         }
-        let keys = plan.roster_keys(&state)?;
+        // Borrow only the four immutable bindings, as in checked_cut.
+        // prepare_on_branch below authenticates all enrollments and matches
+        // these exact keys in this same freeze state before any VSS read.
+        let keys = plan.retained_keys(&state)?;
         if keys[holder].as_slice() != binding.signing_key.as_slice() {
             return Ok(None);
         }

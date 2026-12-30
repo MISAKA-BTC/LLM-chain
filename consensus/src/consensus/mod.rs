@@ -3119,6 +3119,22 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_conflict_funding_preview(&self, tip: BlockHash, packet: &[u8]) -> std::io::Result<Option<(BlockHash, u8)>> {
+        if !kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::is_schedule_evidence(packet) {
+            return self.palw_tb1_check_conflict_packet(tip, packet);
+        }
+        self.with_gc2_candidate_clock(tip, |blue, daa| self.read_holder_state(tip, |state, _| {
+            let p = state.last_point().filter(|p| p.block == tip).ok_or(std::io::ErrorKind::WouldBlock)?;
+            if blue <= p.blue_score || daa < p.daa_score { return Err(std::io::ErrorKind::WouldBlock.into()); }
+            if let Some(mut meter) = self.services.transaction_validator.source_auth_meter(daa)
+                && !meter.preview_conflict_fee_v1(state, packet)?
+            {
+                return Ok(None);
+            }
+            self.virtual_processor.check_tb1_conflict_at(state, tip, daa, packet)
+        }))
+    }
+
     fn palw_tb1_check_duty_key_packet(&self, tip: BlockHash, assignment: BlockHash, seat: u8, packet: &[u8]) -> std::io::Result<bool> {
         let params = &self.config.params;
         let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));

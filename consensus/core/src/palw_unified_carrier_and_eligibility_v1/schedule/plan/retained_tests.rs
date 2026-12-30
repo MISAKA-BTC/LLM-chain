@@ -76,6 +76,20 @@ fn projection(entries: u64, bodies: &[&SchedulePlanBody]) -> ScheduleAcceptance 
 }
 
 #[test]
+fn borrowed_conflict_roster_requires_every_enrolled_key_in_the_same_seat() {
+    let keys = |seats: [u8; 4]| seats.map(|n| MLDSA87VerificationKey::new([n; 2592]));
+    let enrolled = keys([1, 2, 3, 4]);
+    let coords = Tb1BootstrapPlan::coordinates();
+    let check = |holder_keys: &[MLDSA87VerificationKey]| {
+        SchedulePlan::match_enrolled_keys(&enrolled, Tb1Roster { coordinates: &coords, holder_keys, f: 1 })
+    };
+    check(&keys([1, 2, 3, 4])).unwrap();
+    assert!(check(&keys([1, 3, 2, 4])).is_err());
+    assert!(check(&keys([1, 2, 3, 5])).is_err());
+    assert!(check(&enrolled[..3]).is_err());
+}
+
+#[test]
 fn enrollment_trials_keep_both_signatures_and_share_the_ready_operation_limit() {
     use crate::pq_accounts::auth_limits::{Block, Scheme, rechecks, with_source_preparation};
     let (_, body) = fixture();
