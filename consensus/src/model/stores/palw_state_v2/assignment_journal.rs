@@ -19,6 +19,8 @@ use misaka_palw_positive_contract::{
 };
 use rocksdb::WriteBatch;
 use std::mem::size_of;
+mod payments;
+pub(crate) use payments::{PaymentOrder, Payments};
 pub(crate) mod terminal;
 pub(crate) mod snapshot;
 const ASSIGNMENT_JOURNAL_SUFFIX: u8 = 0x4b;
@@ -40,6 +42,7 @@ fn metadata(
 // Open itself is checked against the accepted material by the cold owner.
 pub(crate) fn retained_control(
     view: &AssignmentJournalRecordViewV2<'_>,
+    payments: &mut Payments<'_>,
     read: impl FnOnce(NativeRowKey) -> Option<NativeRowBody>,
 ) -> StoreResult<()> {
     use kaspa_consensus_core::palw_positive_court_v2::coordinator::assignment_body::scan_assignment_continuation_id_v2;
@@ -53,6 +56,8 @@ pub(crate) fn retained_control(
         if !kaspa_consensus_core::palw_positive_assignment_funds_v2::matches_retained_join_v2(&h, body, read) {
             return Err(corrupt("retained Join differs from original selected funding"));
         }
+    } else if h.kind == AssignmentJournalEventKindV2::Settlement {
+        payments.check(&h, body)?;
     } else if scan_assignment_continuation_id_v2(body).ok() != Some(h.assignment) {
         return Err(corrupt("assignment control names another source"));
     }
@@ -486,6 +491,7 @@ pub struct AssignmentJournalReadLimitsV2 {
 pub struct AssignmentJournalReadReportV2 {
     pub frames: u64,
     pub raw_bytes: u64,
+    /// Journal authentication including the ordered receipt comparisons.
     pub hash_work: u64,
 }
 impl AssignmentJournalReadReportV2 {
@@ -599,7 +605,16 @@ impl DbPalwStateV2Store {
         let index = mul(head.next_ordinal, size_of::<Digest>() as u64)?;
         // The caller retains and deducts any separately pinned Open.
         let dynamic = add(index, extent.largest_record_bytes)?;
-        bound(add(dynamic, fixed_workspace)?, limits.max_heap_bytes)?;
+        let held = bound(add(dynamic, fixed_workspace)?, limits.max_heap_bytes)?;
+        let aux = &state.kernel_route_state_v1().ok_or_else(|| capacity("missing assignment route"))?.aux;
+        let mut payments = Payments::open(
+            aux,
+            &rows.assignment,
+            limits.max_heap_bytes - held,
+            limits.max_work - hash_work,
+            PaymentOrder::Reopen,
+        )?;
+        let receipt_work = payments.work;
         lease.grow_pending_memory_v1(dynamic).map_err(|e| capacity(&e.to_string()))?;
         let count = usize::try_from(head.next_ordinal).map_err(|_| capacity("frame count address space"))?;
         if incoming.is_some_and(|(_, frames)| frames.len().checked_add(1) != Some(count)) {
@@ -622,7 +637,7 @@ impl DbPalwStateV2Store {
                 if h.id() != expected || h.assignment != assignment || h.ordinal != ordinal {
                     return Err(corrupt("persisted frame chain identity"));
                 }
-                retained_control(view, |key| {
+                retained_control(view, &mut payments, |key| {
                     kaspa_consensus_core::palw_positive_rows_v2::PositiveRowsV2::new(state).read(key).ok().flatten().map(|r| r.body)
                 })?;
                 if let Some((child, boundary, child_receipt)) = pending_receipt.take() {
@@ -637,6 +652,7 @@ impl DbPalwStateV2Store {
                 if let Some((boundary, receipt)) = metadata(view)? {
                     if worker.is_none() {
                         hash_work = work(rows.assignment.worker_key.len())?;
+                        bound(add(hash_work, receipt_work)?, limits.max_work)?;
                         worker = Some(misaka_palw_positive_contract::identity::principal(&rows.assignment.worker_key));
                     }
                     if Some(receipt.provider) != worker {
@@ -666,6 +682,9 @@ impl DbPalwStateV2Store {
             ids.push(expected);
             expected = previous;
         }
+        payments.finish()?;
+        // Preserve the single shared work ceiling with the Case walk.
+        hash_work = bound(add(hash_work, receipt_work)?, limits.max_work)?;
         if raw_bytes != extent.record_bytes {
             return Err(corrupt("literal history extent differs from rooted frames"));
         }

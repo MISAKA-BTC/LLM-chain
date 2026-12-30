@@ -2,6 +2,7 @@
 //! record size. Only Case records need a length prefix. Neither side takes
 //! DB keys, signatures, economic decisions or retention limits from the peer.
 use super::*;
+use crate::model::stores::palw_state_v2::assignment_journal::{PaymentOrder, Payments, retained_control};
 use kaspa_consensus_core::{palw_positive_rows_v2::restore::PositiveAuxRowsV2, palw_state_v2::PalwStateCarriageV2};
 use misaka_palw_positive_contract::journal::CASE_JOURNAL_MIN_RECORD_BYTES;
 use std::{
@@ -73,11 +74,10 @@ fn write_owner(store: &DbPalwStateV2Store, aux: &PositiveAuxRowsV2, a: &Assignme
                     OpenQuote::scratch_bytes() + quote.record_bytes,
                 )
             };
-            let after_open = if original.relay_open().is_some() {
-                original.check_retained_relay_cursors_v2(aux, a, room(None)?, after_open)?
-            } else {
-                after_open
-            };
+            let room_left = room(None)?;
+            let after_open = original.check_retained_relay_cursors_v2(aux, a, room_left, after_open)?;
+            let mut payments = Payments::open(aux, a, room_left, after_open, PaymentOrder::Export).map_err(reader_store_io_error)?;
+            let after_open = after_open.checked_sub(payments.work).ok_or_else(|| wait("snapshot receipt work"))?;
             let remaining = |left, worker_bytes| {
                 use crate::model::stores::palw_state_v2::assignment_journal::AssignmentJournalReadReportV2;
                 let used = m.native_assignment_journal_storage_limit_v2().checked_sub(left)?;
@@ -98,6 +98,9 @@ fn write_owner(store: &DbPalwStateV2Store, aux: &PositiveAuxRowsV2, a: &Assignme
                     worker_bytes = a.worker_key.len();
                 }
                 work = remaining(left, worker_bytes).ok_or_else(|| wait("snapshot history work"))?;
+                if payments.heap.checked_add(len).is_none_or(|n| n > room_left) {
+                    return Err(wait("snapshot payment index and frame exceed original heap"));
+                }
                 let _record = reserve(len)?;
                 previous = f.header.id();
                 store
@@ -106,12 +109,13 @@ fn write_owner(store: &DbPalwStateV2Store, aux: &PositiveAuxRowsV2, a: &Assignme
                         if view.frame() != f {
                             return Err(invalid("snapshot frame identity"));
                         }
-                        crate::model::stores::palw_state_v2::assignment_journal::retained_control(&view, |key| get(aux, key).ok())
+                        retained_control(&view, &mut payments, |key| get(aux, key).ok())
                             .map_err(reader_store_io_error)?;
                         out.write_all(raw)
                     })
                     .map_err(reader_store_io_error)??;
             }
+            payments.finish().map_err(reader_store_io_error)?;
             if previous != head.last_frame {
                 return Err(invalid("snapshot assignment tip"));
             }

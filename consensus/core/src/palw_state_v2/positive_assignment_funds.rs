@@ -125,7 +125,8 @@ impl PalwSettlementObligationV1 {
     }
 }
 
-pub(super) fn settlement_prefix(id: AssignmentId) -> Vec<u8> {
+/// Native key prefix for all settlement rows belonging to one Assignment.
+pub fn settlement_prefix(id: AssignmentId) -> Vec<u8> {
     let mut prefix = NativeRowKey::AssignmentSettlement {
         assignment: id,
         leg: AssignmentSettlementLegV2::WorkerPayment,

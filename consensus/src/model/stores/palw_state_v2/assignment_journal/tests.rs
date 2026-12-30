@@ -1,3 +1,4 @@
+mod payments;
 use super::*;
 use kaspa_consensus_core::{
     BlockHash,
@@ -242,10 +243,12 @@ fn retained_journal_matches_each_literal_control_to_its_original_subject_and_ope
         let payload = encode_assignment_control_v2(&b.canonical_bytes().unwrap(), &inner, 4096).unwrap();
         let frame = assignment_frame_v2(a.id(), 1, d(17), kind, b.origin, &payload, 4096).unwrap();
         let raw = encode_assignment_journal_record_v2(frame.header, &payload, 4096).unwrap();
-        retained_control(&AssignmentJournalRecordViewV2::decode(&raw, 4096).unwrap(), |_| panic!("truncated Join read a row"))
+        retained_control(&AssignmentJournalRecordViewV2::decode(&raw, 4096).unwrap(), &mut Payments::default(), |_| {
+            panic!("truncated Join read a row")
+        })
     };
     for (kind, op) in [(BindResult, 9), (Cancel, 10), (Expire, 11), (Settlement, 12), (JoinProver, 13)] {
-        assert_eq!(read(kind, op, a.id()).is_ok(), kind != JoinProver);
+        assert_eq!(read(kind, op, a.id()).is_ok(), !matches!(kind, JoinProver | Settlement));
         assert!(read(kind, op, AssignmentId(d(91))).is_err());
         assert!(read(kind, if op == 9 { 10 } else { 9 }, a.id()).is_err());
     }

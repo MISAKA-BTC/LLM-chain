@@ -442,14 +442,7 @@ impl Reader<'_> {
         {
             return inconsistent();
         }
-        let mut prefix = NativeRowKey::AssignmentSettlement {
-            assignment: a.id(),
-            leg: AssignmentSettlementLegV2::WorkerPayment,
-            party: PrincipalId(Digest([0; 64])),
-            ordinal: 0,
-        }
-        .encode();
-        prefix.truncate(prefix.len() - 73);
+        let prefix = crate::palw_state_v2::assignment_settlement_prefix_v2(a.id());
         if let (Some(close), Some(last)) = (terminal, funds.last_settlement) {
             if close.header.ordinal.checked_add(2) != Some(head.next_ordinal)
                 || last.origin != head.origin

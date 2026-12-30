@@ -14699,6 +14699,7 @@ pub use positive_assignment_backing::{
     NativeCommittedAssignedCaseV2, NativeCommittedAssignmentRecordV2, NativeCommittedCaseRecordV2, NativePositiveDecisionHistoryV2,
 };
 pub use positive_assignment_funds::{
+    settlement_prefix as assignment_settlement_prefix_v2,
     AssignmentMoneyOwnerErrorV2, NativeAssignmentFullHistoryV2, qualify_rooted_assignment_candidate_v2, validate_assignment_once_reference_v2,
 };
 pub use positive_assignment_materials::{

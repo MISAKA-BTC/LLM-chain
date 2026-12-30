@@ -48,6 +48,50 @@ pub(in crate::palw_state_v2) fn ordered(
     body.is_empty().then_some(()).ok_or_else(mismatch)
 }
 
+impl AssignmentControlBoundaryV2 {
+    /// Compare the literal partial op12 with one selected debit. The
+    /// Assignment may have been used *after* this payment. Never infer the
+    /// payment's Case from the latest status alone. Terminal slots have
+    /// their own reader and cannot enter through an empty receipt vector.
+    pub fn check_retained_receipts_v2(
+        header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+        body: &[u8],
+        used: Option<&misaka_palw_positive_contract::assignment::rows::AssignmentUseRow>,
+        rows: impl ExactSizeIterator<Item = Option<AssignmentSettlementRow>>,
+    ) -> Result<(), PalwStateV2Error> {
+        use crate::palw_positive_assignment_funds_v2::{assignment_payment_follows_v2, assignment_tx_precedes_v2};
+        if header.kind != AssignmentJournalEventKindV2::Settlement {
+            return Err(mismatch());
+        }
+        let case = match used {
+            None => None,
+            Some(u) if u.assignment != header.assignment => return Err(mismatch()),
+            Some(u) if assignment_tx_precedes_v2(u.origin, header.origin) => Some(u.case),
+            Some(u) if assignment_tx_precedes_v2(header.origin, u.origin) => None,
+            Some(_) => return Err(mismatch()),
+        };
+        let mut previous = None;
+        ordered(
+            body,
+            header.assignment,
+            case,
+            rows.map(|row| {
+                let row = row.ok_or_else(mismatch)?;
+                if row.assignment != header.assignment
+                    || row.origin != header.origin
+                    || row.once.origin != row.origin
+                    || row.amount == 0
+                    || previous.as_ref().is_some_and(|prior| !assignment_payment_follows_v2(prior, &row))
+                {
+                    return Err(mismatch());
+                }
+                previous = Some(row);
+                Ok((row.leg, row.receipt))
+            }),
+        )
+    }
+}
+
 pub(in crate::palw_state_v2) fn posted(
     body: &[u8],
     event: &[PalwDeltaEntryV2],
