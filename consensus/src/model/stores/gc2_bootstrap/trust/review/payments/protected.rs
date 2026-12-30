@@ -643,7 +643,7 @@ mod tests {
         let h = Hash64::from_u64_word;
         let (lock, receipt) = payout_fixture();
         let paid = v2::LockRow { paid: Some(receipt), ..lock };
-        let pending = v2::LockRow { request: v2::Request { nonce: 2, source: h(61), ..lock.request }, ..lock };
+        let pending = v2::LockRow { request: v2::Request { nonce: 2, source: h(61), ..lock.request }, intent_tx: h(181), ..lock };
         let earlier = v2::LockRow { request: v2::Request { nonce: 3, source: h(62), ..lock.request }, block: h(63), daa: 9, ..lock };
         let legacy = legacy_fixture(lock);
         let prior =
@@ -766,7 +766,7 @@ mod tests {
     fn intermediate_signed_point_reopens_one_exact_pending_lock_per_payment_across_generations() {
         let h = Hash64::from_u64_word;
         let (one, receipt) = payout_fixture();
-        let two = v2::LockRow { request: v2::Request { nonce: 2, source: h(43), ..one.request }, ..one };
+        let two = v2::LockRow { request: v2::Request { nonce: 2, source: h(43), ..one.request }, intent_tx: h(181), ..one };
         let other = v2::Payment { tx: h(44), fee_tx: h(45), ..receipt };
         let first = v2::LockRow { paid: Some(receipt), ..one };
         let second = v2::LockRow { paid: Some(other), ..two };
@@ -821,7 +821,7 @@ mod tests {
     fn a_post_export_settlement_reopens_its_acceptance_and_only_the_retained_signed_point() {
         let h = Hash64::from_u64_word;
         let (first, receipt) = payout_fixture();
-        let second = v2::LockRow { request: v2::Request { nonce: 2, source: h(71), ..first.request }, ..first };
+        let second = v2::LockRow { request: v2::Request { nonce: 2, source: h(71), ..first.request }, intent_tx: h(181), ..first };
         let later = v2::Payment { tx: h(72), fee_tx: h(73), ..receipt };
         let rows = [first, second];
         let external = External { locks: &[], payouts: &rows };
@@ -901,7 +901,7 @@ mod tests {
     fn one_intermediate_opening_checks_a_settlement_and_another_requests_signed_prefix() {
         let h = Hash64::from_u64_word;
         let (lock, receipt) = payout_fixture();
-        let other = v2::LockRow { request: v2::Request { nonce: 2, source: h(60), ..lock.request }, ..lock };
+        let other = v2::LockRow { request: v2::Request { nonce: 2, source: h(60), ..lock.request }, intent_tx: h(181), ..lock };
         let next = v2::Payment {
             prefix: v2::Prefix { block: receipt.block, root: h(61) },
             block: h(62),
@@ -1069,7 +1069,7 @@ mod tests {
     fn reopened_receipts_sharing_a_block_repeat_the_ancestry_read_only_on_a_new_cut() {
         let h = Hash64::from_u64_word;
         let (lock, receipt) = payout_fixture();
-        let second = v2::LockRow { request: v2::Request { nonce: 2, source: h(70), ..lock.request }, ..lock };
+        let second = v2::LockRow { request: v2::Request { nonce: 2, source: h(70), ..lock.request }, intent_tx: h(181), ..lock };
         let other = v2::Payment { tx: h(71), fee_tx: h(72), ..receipt };
         let mut cold = Settlements::default();
         cold.record(h(32), lock.request.id().unwrap(), &lock, receipt).unwrap();
@@ -1097,7 +1097,7 @@ mod tests {
         let daa = lock.daa + 1;
         let opened = BTreeMap::from([(receipt.prefix.block, (receipt.prefix.root, daa)), (receipt.block, (h(56), receipt.daa))]);
         let verified = cold.reopened(h(35), opened, |_, _| Ok(true)).unwrap();
-        let later = v2::LockRow { request: v2::Request { nonce: 2, source: h(47), ..lock.request }, ..lock };
+        let later = v2::LockRow { request: v2::Request { nonce: 2, source: h(47), ..lock.request }, intent_tx: h(181), ..lock };
         let payment = v2::Payment { tx: h(48), fee_tx: h(49), block: h(50), ..receipt };
         for accepted in [receipt.daa, receipt.daa + 1] {
             let mut current = Settlements::default();

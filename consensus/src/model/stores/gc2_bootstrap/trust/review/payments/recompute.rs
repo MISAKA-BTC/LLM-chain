@@ -35,8 +35,38 @@ struct Book<'a> {
     // A terminal row can already include a receipt. Its payment only
     // takes effect when the accepting edge is reached.
     reservations: BTreeMap<Hash64, (Reservation<'a>, Option<&'a v2::Payment>)>,
-    transactions: BTreeSet<Hash64>,
+    spent: Spent,
+}
+
+// One set per selected review, never a global cache. The accepting edge
+// can change on a reorg. A V2 payment consumes output zero of its intent
+// and a separate fee outpoint, with one namespace for both input roles.
+#[derive(Default)]
+pub(super) struct Spent {
+    transactions: BTreeMap<Hash64, Hash64>,
     inputs: BTreeSet<(Hash64, u32)>,
+}
+
+impl Spent {
+    pub(super) fn consume(&mut self, intent: Hash64, receipt: &v2::Payment) -> io::Result<()> {
+        let escrow = (intent, 0);
+        let fee = (receipt.fee_tx, receipt.fee_index);
+        if [intent, receipt.tx, receipt.fee_tx].contains(&Hash64::default())
+            || escrow == fee
+            || self.transactions.contains_key(&receipt.tx)
+            || self.inputs.contains(&escrow)
+            || self.inputs.contains(&fee)
+        {
+            return Err(invalid("recovery payments reuse a transaction, escrow or fee input"));
+        }
+        self.transactions.insert(receipt.tx, intent);
+        self.inputs.extend([escrow, fee]);
+        Ok(())
+    }
+
+    pub(super) fn matches(&self, intent: Hash64, payment: Hash64) -> bool {
+        self.transactions.get(&payment) == Some(&intent)
+    }
 }
 
 impl<'a> Book<'a> {
@@ -57,18 +87,10 @@ impl<'a> Book<'a> {
     fn settle(&mut self, row: &'a v2::LockRow) -> io::Result<()> {
         let receipt = row.paid.as_ref().ok_or_else(|| invalid("missing replayed payment"))?;
         let (locked, paid) = self.reservations.get_mut(&row.request.id()?).ok_or_else(|| invalid("missing replayed reservation"))?;
-        // The V2 payout spends escrow output zero of the intent and a
-        // separate fee outpoint. Reusing either as either input would
-        // spend the same output twice, even with distinct transaction IDs.
-        if paid.is_some()
-            || !preserved(locked.0, row)
-            || [locked.0.intent_tx, receipt.tx, receipt.fee_tx].contains(&Hash64::default())
-            || !self.transactions.insert(receipt.tx)
-            || !self.inputs.insert((locked.0.intent_tx, 0))
-            || !self.inputs.insert((receipt.fee_tx, receipt.fee_index))
-        {
-            return Err(invalid("replayed external payment changed its lock or reused an input or transaction"));
+        if paid.is_some() || !preserved(locked.0, row) {
+            return Err(invalid("replayed external payment changed or already settled its lock"));
         }
+        self.spent.consume(locked.0.intent_tx, receipt)?;
         *paid = Some(receipt);
         Ok(())
     }

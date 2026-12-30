@@ -750,6 +750,9 @@ fn writer_refuses_a_reused_payment_transaction_or_fee_output_across_recovery_gen
         (independent, true),
         (v2::Payment { tx: receipt.tx, ..independent }, false),
         (v2::Payment { fee_index: receipt.fee_index, ..independent }, false),
+        (v2::Payment { fee_tx: one.intent_tx, fee_index: 0, ..independent }, false),
+        (v2::Payment { fee_tx: one.intent_tx, fee_index: 1, ..independent }, true),
+        (v2::Payment { fee_tx: two.intent_tx, fee_index: 0, ..independent }, false),
         (v2::Payment { prefix: v2::Prefix { root: h(42), ..receipt.prefix }, ..independent }, false),
     ] {
         let other = v2::LockRow { paid: Some(payment), ..two };
@@ -777,4 +780,33 @@ fn writer_refuses_a_reused_payment_transaction_or_fee_output_across_recovery_gen
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn recovered_writer_deduplicates_an_archived_receipt_only_for_its_original_escrow() {
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let paid = v2::LockRow { paid: Some(receipt), ..lock };
+    let id = lock.request.id().unwrap();
+    let mut ledger = Settlements::default();
+    ledger.check_paid(&[paid], |_| Ok(Some(paid))).unwrap();
+    // The same payment can appear in a later archive and a pending
+    // opening. Count it once, while preserving the pending cut.
+    ledger.record(h(50), id, &lock, receipt).unwrap();
+    assert_eq!(ledger.receipts.len(), 1);
+    assert!(ledger.later.contains(&(h(50), receipt.block)));
+    let changed = v2::LockRow { intent_tx: h(51), ..paid };
+    assert!(ledger.check_paid(&[changed], |_| Ok(Some(changed))).is_err());
+    let other = v2::LockRow { request: v2::Request { source: h(52), nonce: 2, ..lock.request }, ..lock };
+    let another = v2::Payment { tx: h(53), fee_tx: h(54), ..receipt };
+    let other_id = other.request.id().unwrap();
+    // A new receipt cannot spend output zero of a prior intent, or a
+    // fee output already spent in the original history as its escrow.
+    for intent_tx in [lock.intent_tx, receipt.fee_tx] {
+        let pending = v2::LockRow { intent_tx, ..other };
+        assert!(ledger.record(h(55), other_id, &pending, another).is_err());
+    }
+    ledger.record(h(55), other_id, &v2::LockRow { intent_tx: h(56), ..other }, another).unwrap();
+    assert_eq!(ledger.receipts.len(), 2);
 }

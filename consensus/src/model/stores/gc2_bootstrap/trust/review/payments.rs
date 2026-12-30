@@ -991,8 +991,7 @@ pub(super) struct Settlements<'a> {
     signed: BTreeSet<(Hash64, Hash64)>,
     roots: BTreeMap<Hash64, Hash64>,
     receipts: BTreeMap<Hash64, (v2::Payment, u64)>,
-    transactions: BTreeSet<Hash64>,
-    fees: BTreeSet<(Hash64, u32)>,
+    spent: recompute::Spent,
 }
 
 impl<'a> Settlements<'a> {
@@ -1037,8 +1036,8 @@ impl<'a> Settlements<'a> {
 
     // Different approved cuts often contain the same request. Count the
     // exact selected receipt once, but keep every unpaid-cut constraint
-    // in record(). Distinct payments can share a block or a fee parent,
-    // never a transaction or the same output of that parent.
+    // in record(). The same receipt must still spend the same escrow.
+    // Distinct payments may share a parent but never either input.
     fn observe(&mut self, request: Hash64, locked: &v2::LockRow, receipt: v2::Payment) -> io::Result<()> {
         for block in [receipt.prefix.block, receipt.block] {
             if let Some(point) = self.snapshots.get(&block) {
@@ -1046,18 +1045,13 @@ impl<'a> Settlements<'a> {
             }
         }
         if let Some(original) = self.receipts.get(&request) {
-            return if *original == (receipt, locked.daa) {
+            return if *original == (receipt, locked.daa) && self.spent.matches(locked.intent_tx, receipt.tx) {
                 Ok(())
             } else {
                 Err(invalid("recovery request has two payment receipts"))
             };
         }
-        if [receipt.tx, receipt.fee_tx].contains(&Hash64::default())
-            || !self.transactions.insert(receipt.tx)
-            || !self.fees.insert((receipt.fee_tx, receipt.fee_index))
-        {
-            return Err(invalid("recovery payments share a transaction or fee input"));
-        }
+        self.spent.consume(locked.intent_tx, &receipt)?;
         self.pin(receipt.prefix)?;
         self.receipts.insert(request, (receipt, locked.daa));
         Ok(())
