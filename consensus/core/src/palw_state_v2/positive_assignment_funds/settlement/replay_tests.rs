@@ -439,3 +439,5 @@ fn case_funding_replay_distinguishes_a_legacy_coin_from_one_half_of_a_relay() {
         check(&aux).unwrap();
     }
 }
+
+mod handover;

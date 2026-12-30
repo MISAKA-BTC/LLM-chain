@@ -410,6 +410,12 @@ fn archived_assignment_coin_rejects_a_conserving_but_different_initial_split() {
 pub(crate) fn journal_fixture()
 -> (misaka_palw_positive_contract::assignment::rows::AssignmentRow, AssignmentFundingRow, Transaction, AssignmentSpendAuthorizationV2)
 {
+    journal_fixture_for([17; PUBKEY_BYTES])
+}
+
+pub(crate) fn journal_fixture_for(key: [u8; PUBKEY_BYTES])
+-> (misaka_palw_positive_contract::assignment::rows::AssignmentRow, AssignmentFundingRow, Transaction, AssignmentSpendAuthorizationV2)
+{
     use assignment_fixture::{bundle, d};
     use misaka_palw_positive_contract::{
         assignment::{
@@ -419,7 +425,6 @@ pub(crate) fn journal_fixture()
         messages::AggregateBudget,
         native::ruleset_id,
     };
-    let key = [17; PUBKEY_BYTES];
     let mut b = bundle();
     b.terms.ruleset = ruleset_id(d(31), d(32));
     b.terms.payer = principal(&key);

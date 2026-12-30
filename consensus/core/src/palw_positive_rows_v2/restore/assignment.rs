@@ -85,7 +85,9 @@ impl Reader<'_> {
         let NativeRowBody::AssignmentFunding(funds) = self.required(NativeRowKey::AssignmentFunding(row.id()))? else {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
-        self.assignment_funding_links(&funds, row)?;
+        // The immutable full-table walk authenticates each role once.
+        // The funding copy has no separate signing context. It must be
+        // byte-identical to the original poster approval, even after a debit.
         let mut provers = crate::palw_positive_rows_v2::assignment::ProverHead::default();
         for (role, bond) in
             [(AssignmentRoleV2::Poster, t.poster), (AssignmentRoleV2::Worker, t.worker), (AssignmentRoleV2::Prover, t.prover)]
@@ -96,6 +98,7 @@ impl Reader<'_> {
                 return Err(PositiveRowErrorV2::WrongRowKind);
             };
             if auth.authorization != AssignmentRoleAuthorizationV2::Initial
+                || (role != AssignmentRoleV2::Prover && auth.retired)
                 || auth.lease != row.reservation
                 || auth.admission != row.admission_material
                 || auth.funding != (role == AssignmentRoleV2::Poster).then_some(row.admission_material)
@@ -103,11 +106,9 @@ impl Reader<'_> {
             {
                 return inconsistent();
             }
-            auth.authenticate(row)?;
             if role == AssignmentRoleV2::Prover {
                 provers.observe(&auth, row.origin)?;
             }
-            add(&mut self.report.signature_checks, 1)?;
         }
         let key = (KERNEL_AUX_TABLE, NativeRowKey::AssignmentUse(row.id()).encode());
         match row.status {
@@ -444,7 +445,8 @@ impl Reader<'_> {
         }
         Ok(())
     }
-    fn assignment_funding_links(&mut self, row: &AssignmentFundingRow, a: &AssignmentRow) -> Result<(), PositiveRowErrorV2> {
+    pub(super) fn validate_assignment_funding_row(&mut self, row: &AssignmentFundingRow) -> Result<(), PositiveRowErrorV2> {
+        let a = self.assignment(row.assignment)?;
         if row.authorization != a.bundle.funding
             || row.funding_origin != a.origin
             || row.worker.initial != a.bundle.terms.worker_reward
@@ -453,14 +455,7 @@ impl Reader<'_> {
         {
             return inconsistent();
         }
-        a.bundle.authenticate_role(AssignmentRoleV2::Poster, &row.payer_key, &row.payer_signature)?;
-        add(&mut self.report.signature_checks, 1)?;
         Ok(())
-    }
-    #[inline(never)]
-    pub(super) fn validate_assignment_funding_row(&mut self, row: &AssignmentFundingRow) -> Result<(), PositiveRowErrorV2> {
-        let a = self.assignment(row.assignment)?;
-        self.assignment_funding_links(row, &a)
     }
     // Bounded full-row check on import. The actual selected Case replay must
     // still re-authenticate all votes and resolve the literal Finish.
@@ -699,8 +694,9 @@ impl Reader<'_> {
         row: &AssignmentProverFundingRow,
     ) -> Result<(), PositiveRowErrorV2> {
         let a = self.assignment(row.assignment)?;
-        row.consent.authenticate(&a.bundle, &row.payer_key, &row.payer_signature, row.funding_origin.accepted_daa)?;
-        add(&mut self.report.signature_checks, 1)?;
+        // validate_assignment_role_row verifies this exact Join signature,
+        // including for a retired prover. Require its owner's row even if
+        // this account has no remaining funds or payment history.
         let NativeRowBody::AssignmentRole(role) = self.required(NativeRowKey::AssignmentRole {
             assignment: row.assignment,
             role: AssignmentRoleV2::Prover,
