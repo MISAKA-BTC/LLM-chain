@@ -2,7 +2,9 @@
 //! workflow so it cannot accept an outbox, signing key or submit flag.
 use super::super::{CliResult, Ctx, Hash64, error, selected_carriage, wallet, worker_sink};
 use misaka_palw_sdk::{
-    positive_source::{AssignmentRefundCoin, AssignmentStatusV2, observed_assignment_refund_quote},
+    positive_source::{
+        AssignmentRefundCoin, AssignmentRefundFees, AssignmentStatusV2, observed_assignment_refund_quote, plan_assignment_refund,
+    },
     resident_job::{checked_import, live_publication},
 };
 use serde_json::json;
@@ -12,6 +14,17 @@ pub(crate) struct Args {
     /// Exact original Assignment ID.
     #[arg(long)]
     assignment: Hash64,
+    /// Also price a cooperative return using this separate poster-owned fee coin.
+    #[arg(long, requires_all = ["fee_index", "fee_sompi", "max_metadata_fee_sompi"])]
+    fee_txid: Option<Hash64>,
+    #[arg(long, requires = "fee_txid")]
+    fee_index: Option<u32>,
+    /// Exact external fee. Dust change is never added to this amount.
+    #[arg(long, requires = "fee_txid", value_parser = clap::value_parser!(u64).range(1..))]
+    fee_sompi: Option<u64>,
+    /// Separate maximum R2 metadata cost in sompi. Does not fund registration.
+    #[arg(long, requires = "fee_txid", value_parser = clap::value_parser!(u64).range(1..))]
+    max_metadata_fee_sompi: Option<u64>,
 }
 
 fn observation(coin: &AssignmentRefundCoin) -> (bool, serde_json::Value) {
@@ -46,8 +59,39 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     if cut.import_epoch() != epoch || cut.selected_daa().is_some_and(|daa| daa != header.daa_score) {
         return Err(error("Assignment publication differs from the selected header or import"));
     }
-    let (quote, coin) =
-        observed_assignment_refund_quote(client, params, &view, &header, args.assignment, &cut).await.map_err(error)?;
+    let (quote, coin, draft) = if let Some(txid) = args.fee_txid {
+        let fees = AssignmentRefundFees {
+            point: kaspa_consensus_core::tx::TransactionOutpoint::new(txid, args.fee_index.ok_or_else(|| error("missing fee index"))?),
+            spend_fee: args.fee_sompi.ok_or_else(|| error("missing spend fee"))?,
+            metadata_cap: args.max_metadata_fee_sompi.ok_or_else(|| error("missing R2 metadata cap"))?,
+        };
+        let d = Box::pin(plan_assignment_refund(client, params, &view, &header, args.assignment, &cut, fees)).await.map_err(error)?;
+        let t = &d.successor;
+        let details = json!({
+            "unsignedTransactionId": d.spend.id(),
+            "feeInput": fees.point, "feeInputSompi": d.fee_entry.amount.to_string(),
+            "feeSompi": fees.spend_fee.to_string(),
+            "changeSompi": d.spend.outputs.get(2).map_or(0, |o| o.value).to_string(),
+            "storageMass": d.spend.mass().to_string(),
+            "continuationIndex": t.funding_outpoint.index,
+            "successorTerms": Hash64::from_bytes(t.id().0),
+            "registrationAtCommittedParent": d.registration,
+            "depositOutputChecked": true, "closeBodyChecked": true,
+            "originalRegistrationBodyChecked": true,
+            "successorRegistrationBodyChecked": d.registration.is_some(),
+            "registrationFeesReplayed": false, "registrationCarrierReplayed": false,
+            "metadataFeeSompi": d.metadata.fee.to_string(),
+            "metadataCapSompi": fees.metadata_cap.to_string(),
+            "registerBeforeDaa": t.register_before_daa.to_string(),
+            "fundingBeforeDaa": t.funding_admission_before_daa.to_string(),
+            "custodyUntilDaa": t.custody_until_daa.to_string(),
+        });
+        (d.quote, AssignmentRefundCoin::Matched { entry: d.debit_entry, virtual_daa: d.virtual_daa }, Some(details))
+    } else {
+        let (quote, coin) =
+            observed_assignment_refund_quote(client, params, &view, &header, args.assignment, &cut).await.map_err(error)?;
+        (quote, coin, None)
+    };
     let (checked, live) = observation(&coin);
     let reason = match quote.status {
         AssignmentStatusV2::Cancelled => "cancelled",
@@ -75,7 +119,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         "sompi":{"worker":quote.worker.to_string(),"surplus":quote.surplus.to_string(),
                  "returned":quote.returned.to_string(),"continued":quote.continued.to_string()},
         "liveUtxoChecked":checked, "liveUtxo":live, "signedControlsReplayed":false, "signingAuthorized":false, "spendingAuthorized":false,
-        "submissionAuthorized":false, "fullSettlementAuthorized":false
+        "submissionAuthorized":false, "fullSettlementAuthorized":false, "cooperativeDraft":draft
     });
     drop(view);
     if live_publication(client, params, tip).await.map_err(error)? != cut
@@ -120,5 +164,26 @@ fn assignment_coin_observation_distinguishes_absence_from_incomplete_reads() {
         assert_eq!(read["status"], status);
         assert_eq!(read["virtualDaa"], "93");
         assert!(read.get("amountSompi").is_none());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn assignment_draft_requires_an_explicit_fee_coin_amount_and_metadata_cap_together() {
+    use clap::Parser;
+    let h = Hash64::from_u64_word(1).to_string();
+    let args = ["misaka", "palw", "assignment-refund-quote", "--assignment", &h];
+    let limits = ["--fee-txid", &h, "--fee-index", "0", "--fee-sompi", "1000000", "--max-metadata-fee-sompi", "50000"];
+    let parse = |flags: &[&str]| crate::Cli::try_parse_from(args.into_iter().chain(flags.iter().copied())).is_ok();
+    assert!(parse(&limits));
+    for i in 0..4 {
+        let mut partial = limits.to_vec();
+        partial.drain(i * 2..i * 2 + 2);
+        assert!(!parse(&partial));
+    }
+    for i in [5, 7] {
+        let mut zero = limits;
+        zero[i] = "0";
+        assert!(!parse(&zero));
     }
 }

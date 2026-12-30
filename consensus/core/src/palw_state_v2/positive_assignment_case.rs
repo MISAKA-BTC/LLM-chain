@@ -2838,13 +2838,17 @@ fn qualify_checked_worker_payment_v2(
     Ok(plan)
 }
 
-pub(super) fn check_poster_relay_v2(
+/// Read the selected bound package together. A client cannot infer
+/// that an absent or unbound pair permits a cooperative-only spend.
+pub fn bound_poster_relay_v2(
     state: &PalwChainStateV2,
-    daa: u64,
     assignment: &AssignmentRow,
-    plan: &crate::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2,
-) -> Result<(), PalwStateV2Error> {
-    let predecessor = plan.old.current_outpoint.ok_or_else(missing)?;
+    account: &misaka_palw_positive_contract::assignment::rows::AssignmentFundingRow,
+) -> Result<(
+    misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+    misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,
+), PalwStateV2Error> {
+    let predecessor = account.current_outpoint.ok_or_else(missing)?;
     use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2;
     let purpose = RelayFundingPurposeV2::PosterA;
     let NativeRowBody::FundingRelayAuthorization(old) =
@@ -2857,9 +2861,20 @@ pub(super) fn check_poster_relay_v2(
     else {
         return Err(missing());
     };
-    if !super::positive_assignment_funds::settlement::poster_package(assignment, &plan.old, None, &old, &prior).map_err(refuse)? {
+    if !super::positive_assignment_funds::settlement::poster_package(assignment, account, None, &old, &prior).map_err(refuse)? {
         return Err(refuse("Assignment payment lost its bound current package"));
     }
+    Ok((old, prior))
+}
+
+pub(super) fn check_poster_relay_v2(
+    state: &PalwChainStateV2,
+    daa: u64,
+    assignment: &AssignmentRow,
+    plan: &crate::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2,
+) -> Result<(), PalwStateV2Error> {
+    bound_poster_relay_v2(state, assignment, &plan.old)?;
+    let purpose = misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA;
     if let Some(funding) = plan.new.current_outpoint {
         let NativeRowBody::FundingRelayAuthorization(auth) =
             required(state, NativeRowKey::FundingRelayAuthorization { funding, purpose })?

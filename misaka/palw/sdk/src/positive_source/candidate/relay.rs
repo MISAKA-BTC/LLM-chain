@@ -1,6 +1,8 @@
 //! R2 planning needs the original selected journal and the retained pair.
 //! An op227 observation by itself cannot establish custody or role authority.
 mod execution;
+mod poster;
+pub use poster::{AssignmentRefundDraft, AssignmentRefundFees, plan_assignment_refund};
 mod registration;
 pub use execution::{check_selected_case_payment, check_selected_scoped_case_payment};
 pub use misaka_palw_positive_contract::assignment::funding_relay::FUNDING_RELAY_REGISTER_CONTEXT_V2;
@@ -117,6 +119,41 @@ fn continuation(
         return Err(held());
     }
     Ok((next, RelayTargetV2::Continuation { original_funding, predecessor, parent_spend: next.transaction, original_contract }))
+}
+
+// One registration recipe for both owner-funded partial spends.
+// Never transfer the previous package between funding purposes.
+fn successor_terms(
+    params: &Params,
+    previous: &Authorization,
+    window: CaseRelayWindow,
+    purpose: RelayFundingPurposeV2,
+    next: NativeOutpoint,
+    target: RelayTargetV2,
+    amount: u64,
+) -> io::Result<FundingRelayTermsV2> {
+    if previous.terms.funding_purpose != purpose {
+        return Err(held());
+    }
+    let at = window.registration_daa;
+    let fence = params.palw_positive_funding_relay_v2_at(at).ok_or_else(held)?;
+    let scope = params.palw_positive_funding_relay_rule_scope_v2_at(at).ok_or_else(held)?;
+    let terms = FundingRelayTermsV2 {
+        funding_purpose: purpose,
+        target,
+        funding_outpoint: next,
+        expected_amount: amount,
+        relay_ruleset: scope.ruleset(),
+        relay_policy: scope.policy(),
+        register_before_daa: window.register_before_daa,
+        funding_admission_before_daa: window.funding_admission_before_daa,
+        custody_until_daa: window.custody_until_daa,
+        max_metadata_fee: window.max_metadata_fee,
+        metadata_fee_schedule: fence.fees.id(),
+        physical_custody_profile: fence.physical.id(),
+        ..previous.terms
+    };
+    Ok(terms)
 }
 
 fn signature_template(t: &FundingRelayTermsV2, key: &[u8; PUBKEY_BYTES]) -> io::Result<FundingRelaySignatureTemplateV2> {
@@ -277,7 +314,6 @@ impl PaymentCandidate {
         {
             return Err(held());
         }
-        let scope = params.palw_positive_funding_relay_rule_scope_v2_at(at).ok_or_else(held)?;
         let fence = params.palw_positive_funding_relay_v2_at(at).ok_or_else(held)?;
         check_cutoff(
             window.custody_until_daa,
@@ -287,21 +323,7 @@ impl PaymentCandidate {
         )?;
         let (next, target) =
             continuation(&spend, f.original_outpoint, f.current_outpoint.ok_or_else(held)?, f.consent.id().0, self.continuation)?;
-        let terms = FundingRelayTermsV2 {
-            funding_purpose: RelayFundingPurposeV2::CaseC,
-            target,
-            funding_outpoint: next,
-            expected_amount: self.continuation,
-            relay_ruleset: scope.ruleset(),
-            relay_policy: scope.policy(),
-            register_before_daa: window.register_before_daa,
-            funding_admission_before_daa: window.funding_admission_before_daa,
-            custody_until_daa: window.custody_until_daa,
-            max_metadata_fee: window.max_metadata_fee,
-            metadata_fee_schedule: fence.fees.id(),
-            physical_custody_profile: fence.physical.id(),
-            ..previous.terms
-        };
+        let terms = successor_terms(params, previous, window, RelayFundingPurposeV2::CaseC, next, target, self.continuation)?;
         check_predecessor_package_v2(&terms, previous, custody, &f.payer_key, created, self.input_amount).map_err(|_| held())?;
         check_case_relay_minimum_replay_v2(&terms, &fence.physical, archive.open_frame.header.payload_bytes).map_err(|_| held())?;
         let quote = fence.fees.registration_quote(&fence.policy, &fence.physical, &terms, at).map_err(|_| held())?;

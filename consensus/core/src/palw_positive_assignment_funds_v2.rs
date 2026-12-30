@@ -217,6 +217,26 @@ pub fn matches_retained_close_v2(
     row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
     body: &[u8],
 ) -> bool {
+    retained_close(header, row, body, None)
+}
+
+/// Check both original cancellation signatures when planning a return.
+/// The native writer must still reopen the historical bond and policy prefix.
+pub fn authenticated_return_close_v2(
+    header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    body: &[u8],
+    payer: &[u8; misaka_palw_positive_contract::identity::PUBKEY_BYTES],
+) -> bool {
+    retained_close(header, row, body, Some(payer))
+}
+
+fn retained_close(
+    header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    body: &[u8],
+    payer: Option<&[u8; misaka_palw_positive_contract::identity::PUBKEY_BYTES]>,
+) -> bool {
     use misaka_palw_positive_contract::{assignment::role_actions::AssignmentCancellationV2, identity::SIGNATURE_BYTES};
     let now = header.origin.accepted_daa;
     if header.assignment != row.id()
@@ -228,7 +248,14 @@ pub fn matches_retained_close_v2(
         AssignmentJournalEventKindV2::Cancel => {
             let Some(mut bytes) = body.strip_prefix(&[2, 0, 1, 0, 10]) else { return false };
             let Ok(cancel) = AssignmentCancellationV2::deserialize_reader(&mut bytes) else { return false };
-            bytes.len() == 2 * SIGNATURE_BYTES && cancel.check(&row.bundle, now).is_ok()
+            if bytes.len() != 2 * SIGNATURE_BYTES {
+                return false;
+            }
+            let Some(payer) = payer else { return cancel.check(&row.bundle, now).is_ok() };
+            let (poster, worker) = bytes.split_at(SIGNATURE_BYTES);
+            let (Ok(poster), Ok(worker)) = (poster.try_into(), worker.try_into()) else { return false };
+            cancel.authenticate_poster(&row.bundle, payer, poster, now).is_ok()
+                && cancel.authenticate_worker(&row.bundle, &row.worker_key, worker, now).is_ok()
         }
         AssignmentJournalEventKindV2::Expire => body.strip_prefix(&[2, 0, 1, 0, 11]) == Some(header.assignment.0.0.as_slice()),
         _ => false,

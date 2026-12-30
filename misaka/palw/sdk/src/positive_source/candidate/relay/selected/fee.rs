@@ -105,32 +105,45 @@ impl Policy<'_> {
         let locked = self.current.outputs.get(c.debit.index as usize)?;
         let mut tx = c.unsigned(self.current, point, &entry, self.fee).ok()?;
         let spend_id = tx.id();
-        // The standard ML-DSA-87 ALL shape has two PUSHDATA2 prefixes and
-        // one sighash byte. Only lengths are used, never a signature.
-        if tx.inputs.len() > self.params.max_tx_inputs
-            || tx.outputs.len() > self.params.max_tx_outputs
-            || UNLOCK > self.params.max_signature_script_len
-            || tx.outputs.iter().any(|o| o.script_public_key.script().len() > self.params.max_script_public_key_len)
-        {
-            return None;
-        }
-        for i in &mut tx.inputs {
-            i.signature_script.resize(UNLOCK, 0);
-        }
-        let mass = MassCalculator::new_with_consensus_params(self.params).calc_non_contextual_masses(&tx);
-        let storage = calc_storage_mass(
-            false,
-            [UtxoCell::from(locked), UtxoCell::from(&entry)].into_iter(),
-            tx.outputs.iter().map(Into::into),
-            self.params.storage_mass_parameter,
-        )?;
-        if mass.max().max(storage) > self.params.max_block_mass.min(PALW_MIRRORED_STANDARD_TX_MASS)
-            || !relayable(mass.compute_mass, self.fee, &tx.outputs)
-        {
-            return None;
-        }
+        let storage = partial_storage(self.params, &mut tx, [UtxoCell::from(locked), UtxoCell::from(&entry)], self.fee)?;
         Some(Coin { point, entry, fee: self.fee, spend_id, storage })
     }
+}
+
+// The candidate remains unsigned. Model the two standard input sizes
+// for the same relay and storage checks on A and C.
+pub(in crate::positive_source::candidate::relay) fn partial_storage(
+    params: &Params,
+    tx: &mut Transaction,
+    inputs: [UtxoCell; 2],
+    fee: u64,
+) -> Option<u64> {
+    if tx.inputs.len() != 2 || tx.inputs.iter().any(|input| !input.signature_script.is_empty()) {
+        return None;
+    }
+    // The standard ML-DSA-87 ALL shape has two PUSHDATA2 prefixes and
+    // one sighash byte. Only lengths are used, never a signature.
+    if tx.inputs.len() > params.max_tx_inputs
+        || tx.outputs.len() > params.max_tx_outputs
+        || UNLOCK > params.max_signature_script_len
+        || tx.outputs.iter().any(|o| o.script_public_key.script().len() > params.max_script_public_key_len)
+    {
+        return None;
+    }
+    for i in &mut tx.inputs {
+        i.signature_script.resize(UNLOCK, 0);
+    }
+    let mass = MassCalculator::new_with_consensus_params(params).calc_non_contextual_masses(tx);
+    for i in &mut tx.inputs {
+        i.signature_script.clear();
+    }
+    let storage = calc_storage_mass(false, inputs.into_iter(), tx.outputs.iter().map(Into::into), params.storage_mass_parameter)?;
+    if mass.max().max(storage) > params.max_block_mass.min(PALW_MIRRORED_STANDARD_TX_MASS)
+        || !relayable(mass.compute_mass, fee, &tx.outputs)
+    {
+        return None;
+    }
+    Some(storage)
 }
 
 // Use the same economic test as the production relay for ordinary

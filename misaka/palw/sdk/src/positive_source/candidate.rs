@@ -55,28 +55,47 @@ impl PaymentCandidate {
             || current.id() != self.debit.transaction_id
             || current.is_coinbase()
             || locked.value != self.input_amount
-            || self.amount == 0
-            || self.continuation == 0
-            || self.amount.checked_add(self.continuation) != Some(locked.value)
-            || p2pkh_mldsa87_payload(&locked.script_public_key).is_none()
-            || self.debit == fee_input
-            || fee == 0
-            || fee > coin.amount
-            || coin.amount.checked_add(locked.value).is_none()
-            || p2pkh_mldsa87_payload(&coin.script_public_key).is_none()
         {
             return Err(held());
         }
-        let inputs = vec![TransactionInput::new(self.debit, vec![], 0, 1), TransactionInput::new(fee_input, vec![], 0, 1)];
-        let mut outputs = vec![
-            TransactionOutput::new(self.amount, p2pkh_mldsa87_spk(&self.recipient.as_bytes())),
-            TransactionOutput::new(self.continuation, locked.script_public_key.clone()),
-        ];
-        if fee < coin.amount {
-            outputs.push(TransactionOutput::new(coin.amount - fee, coin.script_public_key.clone()));
-        }
-        Ok(Transaction::new(TX_VERSION, inputs, outputs, 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, self.payload.clone()))
+        unsigned_partial(
+            (self.debit, locked.value, &locked.script_public_key),
+            (self.recipient, self.amount, self.continuation),
+            &self.payload,
+            (fee_input, coin, fee),
+        )
     }
+}
+
+// The r1 C delivery and unused A return have the same output order.
+// Do not infer a payment decision from this unsigned construction.
+fn unsigned_partial(
+    (debit, locked_amount, script): (TransactionOutpoint, u64, &kaspa_consensus_core::tx::ScriptPublicKey),
+    (recipient, amount, continuation): (Hash64, u64, u64),
+    payload: &[u8],
+    (fee_input, coin, fee): (TransactionOutpoint, &UtxoEntry, u64),
+) -> io::Result<Transaction> {
+    if amount == 0
+        || continuation == 0
+        || amount.checked_add(continuation) != Some(locked_amount)
+        || p2pkh_mldsa87_payload(script).is_none()
+        || debit == fee_input
+        || fee == 0
+        || fee > coin.amount
+        || coin.amount.checked_add(locked_amount).is_none()
+        || p2pkh_mldsa87_payload(&coin.script_public_key).is_none()
+    {
+        return Err(held());
+    }
+    let inputs = vec![TransactionInput::new(debit, vec![], 0, 1), TransactionInput::new(fee_input, vec![], 0, 1)];
+    let mut outputs = vec![
+        TransactionOutput::new(amount, p2pkh_mldsa87_spk(&recipient.as_bytes())),
+        TransactionOutput::new(continuation, script.clone()),
+    ];
+    if fee < coin.amount {
+        outputs.push(TransactionOutput::new(coin.amount - fee, coin.script_public_key.clone()));
+    }
+    Ok(Transaction::new(TX_VERSION, inputs, outputs, 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload.to_vec()))
 }
 
 // A transport position, never a generated service receipt.
@@ -108,8 +127,7 @@ impl Position {
 async fn locate(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
-    parent_tip: Hash64,
-    selected: &Selected,
+    (parent_tip, import_epoch, generation): (Hash64, u64, u64),
     r: &Position,
 ) -> io::Result<(Hash64, Hash64, Option<u32>)> {
     let raw = client.get_block(r.accepting_block, false).await.map_err(|_| held())?;
@@ -163,7 +181,7 @@ async fn locate(
     // committed effective order, never a raw merge-list hint, decides this.
     if h.version == GC2_HEADER_VERSION || params.isolated_gc2_profile_at(h.daa_score).is_some() {
         let view = PositionPublication::read(client, params.net, params.genesis.hash, parent_tip).await.map_err(|_| held())?;
-        if view.import_epoch() != Some(selected.import_epoch) || view.virtual_generation() != Some(selected.generation) {
+        if view.import_epoch() != Some(import_epoch) || view.virtual_generation() != Some(generation) {
             return Err(held());
         }
         let (source, index) =
@@ -187,7 +205,17 @@ async fn accepted_carrier<T>(
     r: &Position,
     inspect: impl FnOnce(Hash64, &Transaction) -> io::Result<T>,
 ) -> io::Result<(Hash64, Option<u32>, T)> {
-    let (carrier, signed, ordered_carrier_index) = locate(client, params, report.query.selected_parent, s, r).await?;
+    accepted_at(client, params, (report.query.selected_parent, s.import_epoch, s.generation), r, inspect).await
+}
+
+async fn accepted_at<T>(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    pin: (Hash64, u64, u64),
+    r: &Position,
+    inspect: impl FnOnce(Hash64, &Transaction) -> io::Result<T>,
+) -> io::Result<(Hash64, Option<u32>, T)> {
+    let (carrier, signed, ordered_carrier_index) = locate(client, params, pin, r).await?;
     {
         let raw = client.get_block(carrier, true).await.map_err(|_| held())?;
         if raw.header.hash != carrier {
@@ -461,6 +489,6 @@ mod tests {
 
 mod relay;
 pub use relay::{
-    CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration, CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2,
-    check_selected_case_payment, check_selected_scoped_case_payment,
+    AssignmentRefundDraft, AssignmentRefundFees, CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration, CaseRelayWindow,
+    FUNDING_RELAY_REGISTER_CONTEXT_V2, check_selected_case_payment, check_selected_scoped_case_payment, plan_assignment_refund,
 };

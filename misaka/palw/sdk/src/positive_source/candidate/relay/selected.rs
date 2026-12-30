@@ -127,7 +127,7 @@ fn check_deposit(input: &CaseRelayInputsV2, tx: &Transaction, limits: Assignment
 // Use the original exclusive refund deadline. Limit registration and
 // funding by the live fence without extending service or refund rights.
 // Custody covers that entire deadline plus the adopted rollback margin.
-fn payer_window(
+pub(super) fn payer_window(
     now: u64,
     refund_before: u64,
     registration: u64,

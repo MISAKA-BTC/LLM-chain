@@ -147,6 +147,7 @@ fn exact_unused_payment_count(state: &PalwChainStateV2, id: AssignmentId, expect
 /// the original signed controls are authenticated by this projection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UnusedAssignmentRefundQuoteV2 {
+    pub assignment: AssignmentId,
     pub status: AssignmentStatusV2,
     pub debit: crate::tx::TransactionOutpoint,
     pub recipient: crate::Hash64,
@@ -156,6 +157,64 @@ pub struct UnusedAssignmentRefundQuoteV2 {
     pub continued: u64,
     pub before_daa: u64,
     pub receipt: misaka_palw_positive_contract::rows::AcceptedMaterial,
+}
+
+impl UnusedAssignmentRefundQuoteV2 {
+    /// Cooperative return only. The accepted close is the sole receipt.
+    /// This can never be the empty Full carrier signed by the relay.
+    pub fn partial_payload(&self) -> Result<Vec<u8>, PalwStateV2Error> {
+        use crate::palw_positive_court_v2::coordinator::assignment_body::PositiveAssignmentNativeBodyV2;
+        let body = PositiveAssignmentNativeBodyV2 {
+            version: 2,
+            revision: 1,
+            operation: O::SettleAssignment { assignment: self.assignment, case: None, receipts: vec![self.receipt] },
+        };
+        let mut payload = vec![1, 0, 176];
+        borsh::to_writer(&mut payload, &body).map_err(refusal)?;
+        Ok(payload)
+    }
+
+    /// Validate a client draft against this exact selected prefix. This
+    /// checks the refund and the retained coin, never grants a signature,
+    /// replaces the original control replay or presumes R2 is registered.
+    pub fn check_draft(
+        &self,
+        state: &PalwChainStateV2,
+        now: u64,
+        tx: &Transaction,
+        entries: &[crate::tx::UtxoEntry; 2],
+        fee: u64,
+    ) -> Result<NativeOutpoint, PalwStateV2Error> {
+        use crate::{mldsa87_primitives::p2pkh_mldsa87_payload, palw_native_settlement_v1::conditional};
+        if self.continued == 0
+            || fee == 0
+            || !tx.id_is_current()
+            || tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+            || tx.payload != self.partial_payload()?
+            || *self != unused_assignment_refund_quote_v2(state, self.assignment, now)?
+        {
+            return Err(refusal("draft is not the selected cooperative return with a continuation"));
+        }
+        let funding = PositiveRowsV2::new(state).assignment(self.assignment).map_err(refusal)?.funding;
+        let owner = self.recipient.as_bytes();
+        if !conditional::locked_input(tx, entries, self.debit, funding.funding_origin, funding.initial_locked, &owner)
+            || p2pkh_mldsa87_payload(&entries[1].script_public_key) != Some(self.recipient)
+        {
+            return Err(refusal("draft requires the original poster coin and a separate owner fee coin"));
+        }
+        let tail = conditional::Spend::new(tx).finish(entries.iter().map(|e| e.amount), &owner, self.returned, 0).map_err(refusal)?;
+        if tail.continued != self.continued
+            || tail.continuation != Some(1)
+            || tail.external_fee != fee
+            || tx.outputs.len() > 3
+            || tx.outputs.get(2).is_some_and(|change| change.script_public_key != entries[1].script_public_key)
+        {
+            return Err(refusal("poster refund, continuation or external change differs"));
+        }
+        let next = NativeOutpoint { transaction: misaka_palw_positive_contract::rows::NativeHash64(tx.id().as_bytes()), index: 1 };
+        state.check_assignment_debit_points_v2(tx, Some(next))?;
+        Ok(next)
+    }
 }
 
 fn check_first_return(
@@ -229,6 +288,7 @@ pub fn unused_assignment_refund_quote_v2(
         return Err(refusal("unused return would release protected capital or fees"));
     }
     Ok(UnusedAssignmentRefundQuoteV2 {
+        assignment: id,
         status: a.status,
         debit: native_assignment_outpoint_v2(f.original_outpoint),
         recipient: crate::Hash64::from_bytes(f.authorization.refund_payload.0),

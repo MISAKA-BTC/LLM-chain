@@ -156,6 +156,15 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     let old = a.clone();
     a.status = AssignmentStatusV2::ExpiredUnconsumed;
     a.last_event = close;
+    use crate::palw_positive_assignment_funds_v2::authenticated_return_close_v2;
+    assert!(authenticated_return_close_v2(&end.header, &a, &expire, &f.payer_key));
+    assert!(!authenticated_return_close_v2(&end.header, &a, &literal, &f.payer_key));
+    let mut changed = expire.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    assert!(!authenticated_return_close_v2(&end.header, &a, &changed, &f.payer_key));
+    let mut early = end.header;
+    early.origin.accepted_daa -= 1;
+    assert!(!authenticated_return_close_v2(&early, &a, &expire, &f.payer_key));
     let expiry = PalwStateDeltaV2 {
         point: PalwBlockContextV2 { block, daa_score: now, blue_score: close.accepted_blue_score, subsidy: 0 },
         entries: vec![
@@ -206,6 +215,27 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     tx.outputs[1].value = 50;
     tx.finalize();
     let populated = [UtxoEntry::new(175, payer.clone(), 10, false), UtxoEntry::new(10, payer, 10, false)];
+    // An unsigned cooperative draft must name the one actual close.
+    // The empty Full relay and a receipt with even one changed byte
+    // are not interchangeable with it, even with identical outputs.
+    assert_eq!(quoted.partial_payload().unwrap(), tx.payload);
+    let successor = quoted.check_draft(&parent, now, &tx, &populated, 10).unwrap();
+    assert_eq!(native_assignment_outpoint_v2(successor), crate::tx::TransactionOutpoint::new(tx.id(), 1));
+    assert!(quoted.check_draft(&parent, now, &tx, &populated, 9).is_err());
+    let mut stale = tx.clone();
+    *stale.payload.last_mut().unwrap() ^= 1;
+    stale.finalize();
+    assert!(quoted.check_draft(&parent, now, &stale, &populated, 10).is_err());
+    stale.payload = crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2(a.id()).to_vec();
+    stale.finalize();
+    assert!(quoted.check_draft(&parent, now, &stale, &populated, 10).is_err());
+    let mut changed = tx.clone();
+    changed.outputs.push(crate::tx::TransactionOutput::new(7, populated[1].script_public_key.clone()));
+    changed.finalize();
+    assert_ne!(quoted.check_draft(&parent, now, &changed, &populated, 3).unwrap(), successor);
+    changed.outputs[2].script_public_key = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&[8; 64]);
+    changed.finalize();
+    assert!(quoted.check_draft(&parent, now, &changed, &populated, 3).is_err());
     let event = AcceptedOrigin { accepted_tx_ordinal: 2, carrier_transaction: NativeHash64(tx.id().as_bytes()), ..close };
     let selected = Hash64::from_u64_word(16);
     let carrier = Hash64::from_bytes(event.carrier_block.0);
@@ -302,6 +332,8 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
         b.check_archived_assignment_debit_v2((prefix, &confirmed), d, (frame, None), &tx, &populated, None)
     };
     assert!(quote(&confirmed, now).is_err());
+    assert!(quoted.check_draft(&confirmed, now, &tx, &populated, 10).is_err());
+    assert_eq!(quoted.check_draft(&reverted, now, &tx, &populated, 10).unwrap(), successor);
     assert!(quote(&replayed, now).is_err());
     assert_eq!(quote(&reverted, now).unwrap(), quoted);
     assert!(quote(&rolled_back, now).is_err());
