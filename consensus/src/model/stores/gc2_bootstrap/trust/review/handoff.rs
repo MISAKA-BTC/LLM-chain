@@ -710,12 +710,40 @@ fn inspect_selected_cut(
     later.reopened(cut.tip, opened, |a, b| reader.ancestor(a, b))
 }
 
+// The outer error belongs to the read phase. Consume the one-shot
+// handoff before any staging operation so that a disk failure, even
+// before the management batch, is never interpreted as a replay wait.
+fn stopped_attempt<F>(
+    handoff: &mut Option<F>,
+    confirm: impl FnOnce() -> io::Result<()>,
+    replay: impl FnOnce(&mut dyn FnMut(ManifestV1, u64, Publication) -> io::Result<()>) -> io::Result<()>,
+) -> io::Result<io::Result<()>>
+where
+    F: FnOnce(ManifestV1, u64, Publication) -> io::Result<()>,
+{
+    if handoff.is_none() {
+        return Err(invalid("recovery handoff was already attempted"));
+    }
+    confirm()?;
+    let result = replay(&mut |target, authenticated, cut| {
+        let finish = handoff.take().ok_or_else(|| invalid("repeated recovery handoff"))?;
+        finish(target, authenticated, cut)
+    });
+    if handoff.is_none() {
+        return Ok(result);
+    }
+    result?;
+    Err(invalid("stopped review did not reach the authorized handoff"))
+}
+
 /// Only the factory invokes this after the native cold-open checks and
 /// before any worker starts. No filesystem-only retry can authorize release.
 pub(crate) fn adopt(
     params: &Params,
     native: &crate::consensus::Consensus,
     before: &Properties,
+    progress: &mut crate::model::stores::gc2_bootstrap::recovery::progress::Recorder<'_>,
+    recheck_owner: impl Fn() -> io::Result<()>,
     commit: impl FnOnce(&mut dyn FnMut(&mut Properties) -> io::Result<()>) -> io::Result<()>,
 ) -> io::Result<bool> {
     let Some(old) = trust::guard(params)? else { return Ok(false) };
@@ -755,14 +783,15 @@ pub(crate) fn adopt(
         confirm_installation(native, opening, installed)?;
     }
     let sources = sources::Sources::capture(old, input, approved)?;
-    old.replay_selected(params, Reader::Opening(native), |target, authenticated, cut| {
+    let window = super::super::super::VERIFIED
+        .get()
+        .and_then(|v| v.window.as_ref())
+        .ok_or_else(|| invalid("missing original recovery window"))?;
+    let mut handoff = Some(|target: ManifestV1, authenticated: u64, cut: Publication| {
         confirm_publication(opening, cut)?;
         confirm_installation(native, cut, installed)?;
         trust::mounted::same(&directory, archive)?;
-        let window = super::super::super::VERIFIED
-            .get()
-            .and_then(|v| v.window.as_ref())
-            .ok_or_else(|| invalid("missing original recovery window"))?;
+        window.stopped_review_wait(approved.original_end_ms)?;
         let (origin, end) = window.bounds();
         let now = super::super::super::freshness::now_ms()?;
         if now < origin {
@@ -775,6 +804,7 @@ pub(crate) fn adopt(
         let staged = archive.join("staged");
 
         let confirm_inputs = |original: Option<&Path>| -> io::Result<()> {
+            window.stopped_review_wait(approved.original_end_ms)?;
             old.confirm_archives()?;
             if let Some(original) = original {
                 sources.confirm_archived(old, input, approved, original)?;
@@ -835,6 +865,32 @@ pub(crate) fn adopt(
             confirm_inputs(Some(original))
         })?;
         stage.check(archive, destination)
+    });
+    let wait = |params: &Params| {
+        if !trust::guard(params)?.is_some_and(|guard| std::ptr::eq(guard, old))
+            || !old.is_held()
+            || old.published.load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(invalid("lost the stopped predecessor during recovery review"));
+        }
+        window.stopped_review_wait(approved.original_end_ms)
+    };
+    let mut retry = false;
+    let mut recheck = || {
+        if std::mem::replace(&mut retry, true) {
+            // Reopen exactly the same reviewed sources and installation.
+            // No management, reader or signer lock survives the pause.
+            wait(params)?;
+            recheck_owner()?;
+            trust::mounted::same(&directory, archive)?;
+            old.confirm_archives()?;
+            sources.confirm(old, input, approved)?;
+            confirm_installation(native, opening, installed)?;
+        }
+        Ok(())
+    };
+    progress.retry_stopped_review(&wait, || {
+        stopped_attempt(&mut handoff, &mut recheck, |finish| old.replay_selected(params, Reader::Opening(native), finish))
     })?;
     Ok(true)
 }
@@ -957,6 +1013,49 @@ mod tests {
         owner.clock.lock().unwrap().authenticated = Some(10);
         owner.confirm_recovered_time(target, 9).unwrap();
         assert_eq!(owner.clock.lock().unwrap().authenticated, Some(10));
+    }
+
+    #[test]
+    fn stopped_handoff_retries_only_reads_and_never_reenters_staging() {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let guard = local(dir.path());
+        let target = guard.manifest;
+        let pin = Publication { tip: target.block, generation: 7, import_epoch: 8 };
+        let calls = std::cell::Cell::new(0);
+        let mut handoff = Some(|m: ManifestV1, authenticated: u64, cut: Publication| {
+            assert_eq!(m, target);
+            assert_eq!(authenticated, 9);
+            confirm_publication(pin, cut)?;
+            calls.set(calls.get() + 1);
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        let failed = stopped_attempt(&mut handoff, || Ok(()), |_| Err(Wait::Memory.error("review read"))).unwrap_err();
+        assert_eq!(Wait::classify(&failed), Some(Wait::Memory));
+        assert!(handoff.is_some());
+        let changed = stopped_attempt(
+            &mut handoff,
+            || confirm_publication(pin, Publication { import_epoch: 9, ..pin }),
+            |_| panic!("stale selected import"),
+        )
+        .unwrap_err();
+        assert_eq!(Wait::classify(&changed), None);
+        let path = dir.path().join("original");
+        fs::write(&path, b"original").unwrap();
+        let original = fs::File::open(&path).unwrap();
+        let next = dir.path().join("replacement");
+        fs::write(&next, b"original").unwrap();
+        fs::rename(&next, &path).unwrap();
+        let changed = stopped_attempt(&mut handoff, || trust::mounted::same(&original, &path), |_| panic!("replaced recovery input"))
+            .unwrap_err();
+        assert_eq!(Wait::classify(&changed), None);
+        assert_eq!(calls.get(), 0);
+        // Even a normally retryable error is terminal inside the commit.
+        let committed = stopped_attempt(&mut handoff, || confirm_publication(pin, pin), |finish| finish(target, 9, pin)).unwrap();
+        assert_eq!(Wait::classify(&committed.unwrap_err()), Some(Wait::Storage));
+        assert!(handoff.is_none());
+        assert!(stopped_attempt(&mut handoff, || Ok(()), |_| panic!("repeated handoff")).is_err());
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]

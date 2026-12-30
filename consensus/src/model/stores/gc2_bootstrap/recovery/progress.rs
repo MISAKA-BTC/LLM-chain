@@ -366,11 +366,35 @@ impl<'a> Recorder<'a> {
         result
     }
 
+    // The normal pause requires a live issuer. A stopped predecessor
+    // may repeat only the read phase under the original review deadline.
+    // Once the handoff callback starts, its result is final even when the
+    // error itself would have qualified for a resource wait.
+    pub(in crate::model::stores::gc2_bootstrap) fn retry_stopped_review(
+        &mut self,
+        check: impl Fn(&Params) -> io::Result<()>,
+        mut review: impl FnMut() -> io::Result<io::Result<()>>,
+    ) -> io::Result<()> {
+        let result = if self.params.isolated_gc2_profile().and_then(configured).is_some() {
+            retry(self, |_| review(), |recorder, wait, delay| recorder.pause_checked(wait, delay, &check))
+        } else {
+            review()
+        }.and_then(|completed| completed);
+        if let Err(e) = &result {
+            self.set_hold(Some(Hold::from_error(e)));
+        }
+        result
+    }
+
     pub(super) fn pause(&mut self, wait: Wait, delay: Duration) -> io::Result<()> {
+        self.pause_checked(wait, delay, |params| freshness::ready(params, true))
+    }
+
+    fn pause_checked(&mut self, wait: Wait, delay: Duration, check: impl Fn(&Params) -> io::Result<()>) -> io::Result<()> {
         let Some(generation) = self.params.isolated_gc2_profile().and_then(configured) else {
             return Err(super::unavailable("GC2 recovery lost adopted generation"));
         };
-        freshness::ready(self.params, true)?;
+        check(self.params)?;
         generation.retries.record(wait);
         self.set_hold(Some(match wait {
             Wait::Memory => Hold::Memory,
@@ -379,12 +403,12 @@ impl<'a> Recorder<'a> {
         }));
         kaspa_core::warn!("GC2 startup waiting for {:?}, retry in {:?}", wait, delay);
         std::thread::sleep(delay);
-        freshness::ready(self.params, true)?;
+        check(self.params)?;
         if wait == Wait::Storage && let Some(budget) = kaspa_utils::storage_budget::global() {
             budget.refresh();
         }
         generation.check_destination(&self.root)?;
-        freshness::ready(self.params, true)?;
+        check(self.params)?;
         self.set_hold(None);
         Ok(())
     }
@@ -473,6 +497,27 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(Wait::classify(&expired), None);
     }
+
+    #[test]
+    fn stopped_review_waits_for_a_read_but_never_repeats_a_handoff_write() {
+        let mut waits = 0;
+        let mut reads = 0;
+        let result: io::Result<io::Result<()>> = retry(&mut reads, |n| {
+            *n += 1;
+            match *n {
+                1 => Err(Wait::Memory.error("read")),
+                2 => Ok(Err(Wait::Storage.error("handoff"))),
+                _ => panic!("a write must never be repeated"),
+            }
+        }, |_, reason, _| {
+            assert_eq!(reason, Wait::Memory);
+            waits += 1;
+            Ok(())
+        });
+        assert_eq!(Wait::classify(&result.unwrap().unwrap_err()), Some(Wait::Storage));
+        assert_eq!((reads, waits), (2, 1));
+    }
+
     fn row() -> Sample {
         let id = Hash64::from_u64_word;
         Sample {

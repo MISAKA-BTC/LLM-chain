@@ -385,7 +385,13 @@ impl Factory {
             return Err(hold("GC2 owner or archived history changed during cold replay"));
         }
         let checked = trust::check_recovered_cut(params, consensus, progress).map_err(hold)?;
-        let changed = trust::adopt(params, consensus, &before.props, |stage| {
+        let recheck_owner = || {
+            let store = self.management_store.read();
+            let _generation = store.generation_guard();
+            let current = store.writer_metadata().map_err(availability::completed)?;
+            reopen.confirm(&current, db)
+        };
+        let changed = trust::adopt(params, consensus, &before.props, progress, recheck_owner, |stage| {
             let mut store = self.management_store.write();
             let _generation = store.generation_guard();
             if store.writer_metadata().map_err(availability::completed)? != before {
