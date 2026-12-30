@@ -309,12 +309,13 @@ impl Guard {
     // may include additional payments, including settlement of pending rows.
     pub(super) fn inherited_external(
         &self,
-        params: &Params,
+        settings: &ReplaySettings<'_>,
         reader: Reader<'_>,
         cut: Publication,
         settlements: &mut payments::Settlements,
     ) -> io::Result<Vec<payments::Inherited<'static>>> {
         use super::payments::Inherited::Selected;
+        let params = settings.params;
         let mut rows = Vec::new();
         for archive in self.history.iter().chain(self.archived.iter()) {
             let old = &archive.old;
@@ -325,6 +326,9 @@ impl Guard {
             if target != archive.target {
                 return Err(invalid("prior payment review has another protected origin"));
             }
+            // A displaced export must pass the same installation checks
+            // before any of its archived suffix can enter recomputation.
+            settings.check(old.manifest, target, approved, &export).inspect_err(|_| self.reviewing(Progress::CorrectedProfile))?;
             let roots = payments::ReviewedRoots::from_approved(approved, &export);
             continuity([old.manifest.block, target.block, cut.tip], |a, b| reader.ancestor(a, b))?;
             rows.extend([Selected(opening.prior_external, old.manifest.block), Selected(opening.corrected_external, target.block)]);
@@ -653,7 +657,12 @@ fn inspect_selected_cut(
     }
     writer_prefix(old.manifest, installed.into(), |a, b| native.virtual_processor.gc2_recovery_ancestor_v3(a, b))?;
     let mut later = payments::Settlements::default();
-    let inherited = if recovered { old.inherited_external(params, Reader::Opening(native), cut, &mut later)? } else { Vec::new() };
+    let inherited = if recovered {
+        let settings = ReplaySettings::installed(params)?;
+        old.inherited_external(&settings, Reader::Opening(native), cut, &mut later)?
+    } else {
+        Vec::new()
+    };
     // Also check ordinary pinned imports and restarts. A still-selected
     // tip alone does not establish the active notice checkpoint or the
     // absence of a Court stop on the state the writer is about to use.

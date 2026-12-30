@@ -477,6 +477,51 @@ impl Guard {
     }
 }
 
+// One immutable installation per replay, including retired approvals.
+// The execution settings are shared, but each pair keeps its own verifier
+// versions. A later release does not reissue retired payment approvals.
+struct ReplaySettings<'a> {
+    params: &'a Params,
+    id: kaspa_consensus_core::Hash,
+    schedule: String,
+    profile: super::Gc2Profile,
+}
+
+impl<'a> ReplaySettings<'a> {
+    fn installed(params: &'a Params) -> io::Result<Self> {
+        let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
+        if profile.public_activation_id().is_some() {
+            return Err(super::unavailable("payment recovery requires the isolated installation"));
+        }
+        Ok(Self { params, id: params.consensus_params_id(), schedule: params.consensus_schedule_id().to_string(), profile })
+    }
+
+    fn check(&self, old: ManifestV1, target: ManifestV1, approved: &Approved<'_>, export: &ReviewTip) -> io::Result<()> {
+        if old.verifier != approved.old.verifier
+            || target.verifier != approved.corrected.verifier
+            || old.params != self.id
+            || target.params != self.id
+            || old.roots.policy != self.profile.id()
+            || target.roots.policy != self.profile.id()
+            || !self.profile.active_at(target.daa)
+            || !self.profile.active_at(export.daa)
+        {
+            return Err(super::unavailable("review needs the corrected staged profile"));
+        }
+        let bootstrap = &self.profile.manifest().bootstrap;
+        check_export_settings(export, &self.schedule, bootstrap.block, bootstrap.blue_score)
+    }
+}
+
+// The generation reader verifies the pinned file and its roots. As with
+// a fresh generation import, the installed reader supplies these pins.
+fn check_export_settings(export: &ReviewTip, schedule: &str, predecessor: Hash64, blue: u64) -> io::Result<()> {
+    if export.schedule != schedule || export.predecessor != predecessor || export.blue <= blue {
+        return Err(super::unavailable("reviewed export differs from the installed schedule or bootstrap predecessor"));
+    }
+    Ok(())
+}
+
 #[derive(PartialEq, Eq, Debug, Copy, Clone)]
 struct Publication {
     tip: Hash64,
@@ -908,22 +953,8 @@ impl Guard {
         let input = self.review.as_ref().ok_or_else(|| invalid("missing local recovery record"))?;
         let ReviewInputs { approved, originals, target, export, paid } = self.review_inputs(input)?;
         self.reviewing(Progress::CorrectedProfile);
-        let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
-        // Each verifier is bound to its own release. An old executable
-        // may inspect retained originals but never supply corrected results.
-        if self.manifest.verifier != approved.old.verifier
-            || target.verifier != approved.corrected.verifier
-            || self.manifest.params != params.consensus_params_id()
-            || target.params != params.consensus_params_id()
-            || self.manifest.roots.policy != profile.id()
-            || target.roots.policy != profile.id()
-            || export.schedule != params.consensus_schedule_id().to_string()
-            || export.predecessor != profile.manifest().bootstrap.block
-            || !profile.active_at(target.daa)
-            || !profile.active_at(export.daa)
-        {
-            return Err(super::unavailable("review needs the corrected staged profile"));
-        }
+        let settings = ReplaySettings::installed(params)?;
+        settings.check(self.manifest, target, approved, &export)?;
         self.reviewing(Progress::SelectedHistory);
         let cut = publication(reader)?;
         self.reviewing(Progress::RetainedIssuer);
@@ -943,7 +974,7 @@ impl Guard {
         let mut later = payments::Settlements::default();
         let roots = payments::ReviewedRoots::from_approved(approved, &export);
         later.bind_replay(paid.points(self.manifest, target, roots, export.daa)?, replay.prior_root, paid.payments)?;
-        let mut inherited: Vec<payments::Inherited<'_>> = self.inherited_external(params, reader, cut, &mut later)?;
+        let mut inherited: Vec<payments::Inherited<'_>> = self.inherited_external(&settings, reader, cut, &mut later)?;
         inherited.push(replay.installed_rows());
         self.reviewing(Progress::Obligations);
         let mut visited = false;
@@ -1537,18 +1568,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn pinned_review_requires_a_complete_generation_and_preserves_the_export_material_counts() {
+    fn generation_fixture(target: ManifestV1, paid: Hash64) -> serde_json::Value {
         use crate::model::stores::{
-            gc2_bootstrap::recovery::check_review_candidate, palw_class_carriage::PALW_CLASS_CARRIAGE_SCHEMA_VERSION,
-            palw_state_v2::PALW_STATE_V2_STORE_SCHEMA_VERSION,
+            palw_class_carriage::PALW_CLASS_CARRIAGE_SCHEMA_VERSION, palw_state_v2::PALW_STATE_V2_STORE_SCHEMA_VERSION,
         };
-        let d = kaspa_database::utils::get_kaspa_tempdir();
-        let target = local(d.path()).manifest;
-        let path = d.path().canonicalize().unwrap().join("generation");
         let h = Hash64::from_u64_word;
-        let paid = h(15);
-        let mut raw = serde_json::json!({
+        serde_json::json!({
             "version": 1, "dbVersion": 10, "stateSchema": PALW_STATE_V2_STORE_SCHEMA_VERSION,
             "classSchema": PALW_CLASS_CARRIAGE_SCHEMA_VERSION,
             "exporter": {"packageVersion":"1", "commit":"a".repeat(40), "binarySha256":"b".repeat(64)},
@@ -1562,7 +1587,48 @@ mod tests {
                 "certifiedIndex": target.roots.authorization_index, "secureHead": h(19), "confirmedHead": target.block,
                 "pendingLiabilities": h(25), "retainedMaterial": h(26), "sourceReferences": 5, "requiredSourcePairs": 3
             }
-        });
+        })
+    }
+
+    #[test]
+    fn archived_payment_replay_rechecks_the_installed_schedule_and_predecessor_even_on_a_pinned_file() {
+        use crate::model::stores::gc2_bootstrap::recovery::check_review_candidate;
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let target = local(d.path()).manifest;
+        let path = d.path().canonicalize().unwrap().join("retired-generation");
+        let h = Hash64::from_u64_word;
+        let paid = h(15);
+        let mut raw = generation_fixture(target, paid);
+        let reopen = |v: &serde_json::Value| {
+            let bytes = serde_json::to_vec(v).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            // Each variant passes its own original file hash and roots.
+            // Neither proves the node can replay it under these settings.
+            let export = check_review_candidate(&path, &sha256_reader(bytes.as_slice()).unwrap(), &target, paid).unwrap();
+            check_export_settings(&export, "fixture", h(17), 4)
+        };
+        reopen(&raw).unwrap();
+        raw["schedule"] = "other".into();
+        assert_eq!(reopen(&raw).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        raw["schedule"] = "fixture".into();
+        raw["predecessor"] = serde_json::json!(h(18));
+        assert_eq!(reopen(&raw).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        raw["predecessor"] = serde_json::json!(h(17));
+        raw["roots"]["blue"] = 4.into();
+        assert_eq!(reopen(&raw).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        raw["roots"]["blue"] = 5.into();
+        reopen(&raw).unwrap();
+    }
+
+    #[test]
+    fn pinned_review_requires_a_complete_generation_and_preserves_the_export_material_counts() {
+        use crate::model::stores::gc2_bootstrap::recovery::check_review_candidate;
+        let d = kaspa_database::utils::get_kaspa_tempdir();
+        let target = local(d.path()).manifest;
+        let path = d.path().canonicalize().unwrap().join("generation");
+        let h = Hash64::from_u64_word;
+        let paid = h(15);
+        let mut raw = generation_fixture(target, paid);
         let inspect = |v: &serde_json::Value| {
             let input = serde_json::to_vec(v).unwrap();
             fs::write(&path, &input).unwrap();
