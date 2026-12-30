@@ -1189,7 +1189,14 @@ impl History<'_> {
             },
         )?;
         let payments = close_accounts(&accounts, &issued, window, case, &joins)?;
+        let original_aux = &self.prefix.kernel_route_state_v1()?.aux;
+        let selected_aux = &selected.kernel_route_state_v1()?.aux;
         for account in &accounts {
+            // Cover both the cold projection and the live payment, even
+            // when this particular account is not the requested debit.
+            if account.original != account.current {
+                prior::retained_initial(original_aux, selected_aux, account.original, account.purpose, None)?;
+            }
             let (template, signature) = account.selected_relay(self.prefix, window, None)?;
             template.verify(&signature).ok()?;
         }
@@ -1474,14 +1481,11 @@ impl Closed<'_> {
             {
                 return None;
             }
-            prior::retained_cursor(
-                original_aux,
-                &before.kernel_route_state_v1()?.aux,
-                previous.assignment,
-                previous.current,
-                previous.purpose,
-                false,
-            )?;
+            let before_aux = &before.kernel_route_state_v1()?.aux;
+            if previous.original != previous.current {
+                prior::retained_initial(original_aux, current_aux, previous.original, previous.purpose, Some(before_aux))?;
+            }
+            prior::retained_cursor(original_aux, before_aux, previous.assignment, previous.current, previous.purpose, false)?;
             previous.check_current(before, self.window, &record.payment, prior.transaction(), prior.entries(), prior.fee())?;
         }
         if let Some(action) = candidate {

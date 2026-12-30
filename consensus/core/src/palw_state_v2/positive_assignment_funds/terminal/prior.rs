@@ -138,6 +138,35 @@ fn retained(prefix: &Aux, selected: &Aux, key: (u8, Vec<u8>)) -> Option<()> {
     (prefix.get(&key)? == selected.get(&key)?).then_some(())
 }
 
+// A partial debit replaces the spend cursor, not the identity of its
+// original R. Compare the selected bytes with the authenticated closing
+// prefix and, when available, the actual pre-Full image. A consumed pair
+// may have been collected together. It cannot reappear in a later image.
+// J additionally needs the original personal undertaking at close and
+// at its own debit, including after retirement (selected_join_capital).
+pub(super) fn retained_initial(
+    prefix: &Aux,
+    selected: &Aux,
+    funding: NativeOutpoint,
+    purpose: Purpose,
+    debit: Option<&Aux>,
+) -> Option<()> {
+    let auth = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayAuthorization { funding, purpose }.encode());
+    let custody = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode());
+    let absent = |aux: &Aux| !aux.contains_key(&auth) && !aux.contains_key(&custody);
+    let personal = purpose == Purpose::ProverJoin;
+    if !personal && absent(prefix) {
+        return (absent(selected) && debit.is_none_or(absent)).then_some(());
+    }
+    if let Some(before) = debit {
+        // The inventory pass has checked the selected pair independently.
+        // If it still exists, it must also exist immediately before Full.
+        spends::retained_pair(prefix, before, funding, purpose, personal || !absent(selected))
+    } else {
+        spends::retained_pair(prefix, selected, funding, purpose, false)
+    }
+}
+
 // Re-read every account on resumption, not just the next debit. Its R
 // pair is the exact original verified by at_close, even after that cursor
 // drained. The other pending accounts must retain their full preimages too.
@@ -444,6 +473,50 @@ mod tests {
     use super::*;
     use crate::palw_positive_assignment_funds_v2::tentative_tests::fixture;
     use misaka_palw_positive_contract::identity::PUBKEY_BYTES;
+
+    #[test]
+    fn rotated_full_preserves_the_original_pair_and_personal_undertaking_across_collection() {
+        let (f, ..) = fixture(&[7; PUBKEY_BYTES]);
+        let funding = f.original_outpoint;
+        let current = NativeOutpoint { index: funding.index ^ 1, ..funding };
+        for purpose in [Purpose::PosterA, Purpose::CaseC, Purpose::ProverJoin] {
+            let pair = |funding| {
+                [
+                    (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayAuthorization { funding, purpose }.encode()),
+                    (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode()),
+                ]
+            };
+            let [auth, custody] = pair(funding);
+            let [r2, hold] = pair(current);
+            let collected = Aux::from([(r2, vec![3]), (hold, vec![4])]);
+            let mut close = collected.clone();
+            close.insert(auth.clone(), vec![1]);
+            close.insert(custody.clone(), vec![2]);
+            let check = |prefix: &Aux, before: &Aux, now: &Aux| {
+                spends::retained_pair(prefix, now, current, purpose, true)?;
+                retained_initial(prefix, now, funding, purpose, None)?;
+                retained_initial(prefix, now, funding, purpose, Some(before))
+            };
+            check(&close, &close, &close).unwrap();
+            check(&close, &close, &collected).unwrap();
+            assert_eq!(check(&close, &collected, &collected).is_some(), purpose != Purpose::ProverJoin);
+            assert_eq!(check(&collected, &collected, &collected).is_some(), purpose != Purpose::ProverJoin);
+            assert!(check(&collected, &close, &collected).is_none());
+            assert!(check(&close, &collected, &close).is_none());
+            for key in [auth, custody] {
+                let mut changed = close.clone();
+                changed.insert(key.clone(), vec![5]);
+                assert!(check(&close, &close, &changed).is_none());
+                assert!(check(&close, &changed, &collected).is_none());
+                changed.remove(&key);
+                assert!(check(&close, &close, &changed).is_none());
+                assert!(check(&close, &changed, &collected).is_none());
+                assert!(check(&changed, &collected, &collected).is_none());
+            }
+            // Undo returns to the original projection. No new R is issued.
+            check(&close, &close, &close).unwrap();
+        }
+    }
 
     #[test]
     fn settled_and_pending_cursors_cannot_lose_their_selected_relay_pair() {
