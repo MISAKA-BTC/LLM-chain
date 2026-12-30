@@ -417,6 +417,30 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
     check_original(&b.state, slot.origin, &account, false);
     reopen_delta(&b, from, &account, &slot, &changes);
     let forward = b.entries[from..].to_vec();
+    // The shared receipt reader accepts this interval only with the
+    // reconstructed slot. Appending unrelated rows cannot manufacture
+    // a missing ordinary journal tail.
+    changes.check_entries(&slot, &forward).unwrap();
+    let mut diverted = slot.clone();
+    diverted.payment.returned -= 1;
+    diverted.payment.burned = 1;
+    assert!(changes.check_entries(&diverted, &forward).is_none());
+    let mut extended = forward.clone();
+    extended.extend_from_slice(&forward[..2]);
+    assert!(payments::visit_groups(&extended, |_, _, _| Ok(())).is_err());
+    let mut repeated = forward.clone();
+    repeated[2..4].clone_from_slice(&forward[..2]);
+    assert!(changes.check_entries(&slot, &repeated).is_none());
+    // Reorder every projected copy together. A matching total, party,
+    // delta and paid receipt vector do not change the accepted order.
+    let mut reversed_slot = slot.clone();
+    reversed_slot.lines.swap(0, 1);
+    let mut reversed = forward.clone();
+    reversed[..4].rotate_left(2);
+    let mut reversed_changes =
+        Changes { before: changes.before.clone(), after: changes.after.clone(), responses: changes.responses.clone() };
+    reversed_changes.responses.reverse();
+    assert!(reversed_changes.check_entries(&reversed_slot, &reversed).is_none());
     let mut swapped = forward.clone();
     swapped.swap(1, 3);
     assert!(changes.undo(&mut b, &slot, &swapped).is_err());
