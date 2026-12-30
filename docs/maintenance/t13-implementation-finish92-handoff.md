@@ -2777,3 +2777,16 @@ kaspadは既定でevmを含み標準DevnetはDAA 0発効。非搭載版の `nati
 99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名済み目録、閉鎖・再提示・Fullの通常受付、下限前のFirst元入金と給付帰属、提供者別の全期間履行・失権、独立承認・既払原本と原因別の解除が残る。R19・63・66は実証担当。通常市場のnative認可とD07を維持。EVM非搭載での有償運転は未達。
 
 76e2727b3b以降のRust 21ファイル +582/−41、回帰追加7件。Studio 867deaeは変更なし。構文確認はRust 1056・旧復旧枝26・Studio 30、Python 116、TOML 7、lock 1、JSON 3、TS/TSX 30とproto。合成APIは予算不足で8件のプレビューとハッシュ照合のみ。①が型検査・ビルド・回帰・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds233)を実施する。公開操作なし。
+
+<a id="handoff234"></a>
+## 第234回　ネイティブ市場と非搭載ノードの境界、支払の原本復元
+
+通常市場のM01〜M04・S12・C03・R27は静的確認。moe3_orderの先頭入力ML-DSA-87とposition_fillの登録済み宛先への直接付与を維持。新契約で中間Transfer、Falcon登録、EVM署名・Gas・ブリッジは不要。旧Bond別残高を維持。一方、kaspadの既定はevmを含み、非搭載時はconsensus/src/consensus/mod.rsがnative PQ登録と隔離有償Falconを拒否する。paid_native_pq.rsのpaid_pq_first_daaも選択枝でのEVMアドレス占有確認の予定を要求する。発効予定なしを空き証拠と扱わない。非搭載で有償の全経路は未達。対象は `direct_fills_share_one_wallet_preserve_old_bonds_and_replay_exact_deltas`、`selected_orders_reserve_cancel_close_and_replay`、`native_only_build_requires_an_unscheduled_evm_lane_in_resolved_parameters`。
+
+- e5aa80890b。A・J共通の選択済み支払行から上限付きの一時索引を作る。キーの接頭辞を3か所から1定義へ集約し、既存の受領書検査を逆順の復元と順方向のPruned送出で共用。非空の部分op12だけを、元のCase使用位置・支出単位・数値順で照合する。一つの返金決定に対応する2明細を維持。履歴取引、署名、実UTXOと差分の照合は引き続き必要。対象は `retained_partial_receipts_follow_numeric_order_and_the_original_use_in_both_directions`、`retained_refund_has_one_literal_decision_and_cannot_hide_a_second_input_or_orphan_row`、既存拡張 `retained_journal_matches_each_literal_control_to_its_original_subject_and_operation`。
+- 5cf727b1c2。保存下限で入金済みのCourtに対し、後続給付・返金と実支出を逆算し、親時点の共有待ち行・入金ID・終端ID・保管分IDを照合する。下限前を完済と推定しない。対象は `pinned_refund_reopens_the_old_deposit_without_counting_its_delivery_drain`、`funded_floor_requires_the_exact_shared_queue_even_after_a_later_drain`、`missing_checkpoint_journal_holds_the_suffix_and_cannot_finish_as_a_full_payment`。
+- 951a9a4016。独立承認記録の再開前に別Genesisへの転用と同一世代の期限変更を拒否。対象は `a_cold_recovery_record_cannot_be_reassigned_to_another_genesis_or_extend_the_same_export` と既存拡張 `both_recovery_readers_reject_competing_paid_pins_before_the_second_opening_arrives`。
+
+b4ab748938からRust 16ファイル +663/−51、新規回帰6件。DB、署名、wireの追加なし。構文検査はLLMarket Rust 1059、Python 116、TOML 7、lock 1、JSON 3、proto参照一式、復旧枝Rust 26、Studio 867deaeのRust 30、TS/TSX 30。既存AGENTS.md差分は保全。合成APIは共通予算不足で8件ともプレビューのみ。
+
+99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名目録、閉鎖・再提示・Full受付、下限前のFirst入金と既払帰属、提供者別の全期間履行・失権、独立承認と既払原本・原因別解除が残る。①が型検査、ビルド、[回帰と同一会期の全46項目](t13-recovery-closure-drill.md#funds234)、R19・R63・R66を判定する。公開T13 Genesis未承認。署名、支出、配備、push、発効なし。
