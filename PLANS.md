@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+## 2026-12-30　初回の独立記録と8台の共通観測
+
+[対象行と実測方法](docs/devnet/verification-46.md)・[進捗と時間制約](docs/maintenance/t12-devnet-succession-progress.md#eight-observers)。通常時計の起動監督から各台の読取を並行し、同一会期の原本を5試験で共有する。初回4台のFinal、連続2件の8台再照合、実費と手動介入の監査を区別する。加速診断の時計を実時間に換算しない。
+
 ## 2026-12-30　5統合試験での並行観測
 
 [担当行と実測入力](docs/devnet/verification-46.md)・[実装と残件](docs/maintenance/t12-devnet-succession-progress.md)。全46行と追加6群の計画を維持。集計器は同一会期内の原本を共有する。通常の各workerから5つの実測入力の全項目を供給する接続と、実機での同時運転は未確認。

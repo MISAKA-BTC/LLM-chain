@@ -173,7 +173,31 @@ def verify_clock(root, data, receipt):
             "clock, fleet or first Final mismatch")
 
 
-def collect(path, output, *, interrupted=False):
+def check_trace(root, data, trace, rows):
+    name = trace['path']
+    require(matrix.evidence_digest(root, name) == trace['sha256'], 'changed shared observations')
+    with (root/name).open('rb') as stream:
+        head = json.loads(next(stream), object_pairs_hook=unique)
+        require(head['ledgerSha256'] == data['sourceLedgerSha256'] and head['session'] == data['session']
+                and head['launchSha256'] == data['launchSha256'] and head['qualification'] is False
+                and len(head['peers']) == len(set(head['peers'])) == 8, 'different live trace')
+        counts = {case: 0 for case in rows}
+        sample = {}
+        for line in stream:
+            require('counts' not in sample, 'repeated shutdown record')
+            sample = json.loads(line, object_pairs_hook=unique)
+            require(type(sample) is dict, 'invalid shared observation')
+            if 'values' in sample:
+                nodes = sample['observers']
+                require(len(nodes) == 8 and {n['peer'] for n in nodes} == set(head['peers'])
+                        and all(n['genesis'] == head['genesis'] for n in nodes), 'different shared observers')
+                for case, (field, _, _) in rows.items():
+                    counts[case] += int(field in sample['values'])
+        require(counts == trace['counts'] == sample['counts'], 'incomplete shared observations')
+    return counts
+
+
+def collect(path, output, *, interrupted=False, trace=None):
     """Build a new audit snapshot without rewriting the launch ledger or raw reports."""
     import tb1_session as session
     raw = path.read_bytes()
@@ -218,7 +242,11 @@ def collect(path, output, *, interrupted=False):
                 require(type(doc) is dict, "invalid observation")
                 if doc.get("status") in ("NOT_RUN", "BLOCKED", "PARTIAL", "FAIL"):
                     require(text(doc["result"]) and text(doc["next"]), "missing reason or resumption")
-                    row.update(status=doc["status"], result=doc["result"], next=doc["next"], evidence=[pin])
+                    sources = doc.get("sources", [])
+                    require(type(sources) is list, "invalid diagnostic sources")
+                    for item in sources:
+                        require(matrix.evidence_digest(root, item["path"]) == item["sha256"], "changed raw evidence")
+                    row.update(status=doc["status"], result=doc["result"], next=doc["next"], evidence=[*sources, pin])
                     continue
                 if interrupted:
                     row.update(status="BLOCKED", result="運転中断のため無人合格の対象外", evidence=[pin])
@@ -237,7 +265,26 @@ def collect(path, output, *, interrupted=False):
 
     with ThreadPoolExecutor(max_workers=5) as pool:
         list(pool.map(read_suite, catalog))
-    require(path.read_bytes() == raw, "changed launch ledger")
+    if trace is not None:
+        # An observation is never enough to grant PASS. Keep explicit
+        # failures, interruptions and suite evidence in preference to it.
+        from devnet_shared_trace import ROWS
+        pin = {key: trace[key] for key in ('path', 'sha256')}
+        try:
+            counts = check_trace(root, data, trace, ROWS)
+        except (OSError, KeyError, ValueError, TypeError, StopIteration) as exc:
+            for case in ROWS:
+                row = by_id[case]
+                if row['status'] == 'NOT_RUN' and not row['evidence']:
+                    row.update(status='BLOCKED', result=f'共通原本を照合できない {type(exc).__name__}',
+                               next='同一会期の8台の原本、起動台帳と保存時のハッシュを照合')
+        else:
+            data['sharedTrace'] = pin
+            for case, (_, message, resume) in ROWS.items():
+                row = by_id[case]
+                if counts[case] and row['status'] == 'NOT_RUN' and not row['evidence']:
+                    row.update(status='PARTIAL', result=f"{message}（8台一致 {counts[case]}回）",
+                               next=resume, evidence=[pin])
     # Preserve independent results when a cross-suite lineage or the final
     # three-network comparison is inconsistent.
     if all(by_id[k]["status"] == "PASS" for k in ("C01", "C03", "C05")):

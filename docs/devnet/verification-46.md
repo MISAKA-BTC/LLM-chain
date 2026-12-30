@@ -33,7 +33,13 @@
 - 各ファイルの `kind` は `devnet-suite-v1`。担当名 `suite`、`session`、`profile`、`commit`、`binarySha256`、開始台帳の `ledgerSha256`、`genesis`、8台の `peers`、単調時計の稼働区間 `activeMs`、行ID別の `observations` を含む。総合判定で全5試験とB01各モデルの `activeMs`、市場の `marketActiveMs` の重なりを検査する。
 - 各行は従来のTB1実測receiptに `mode=live` と `signals` を加える。各測定は `source`（同じ行の `sources` にSHA256と共に載せた相対パス）、`mode`、`ok` を持つ。対象の副検査だけ `mode=regression` を許す。TB1追加6群は従来の `checks` を使う。合格の自己申告を受け付けない。未実施等は `status`、`result`、`next` を残す。
 - C05の原本に起動監督の `paid-session-clock/operation.json` と `elapsed-43200.json` を含め、単調時計と壁時計、開始時のmanifest、8台と初回Finalを照合する。A05の `finals`、A13・C06の再編前後の照合、D11の履歴比較を含む形式は `scripts/drills/tests/test_devnet_suites.py` に例がある。例は合成データであり実測に使わない。
-- `paid_autonomous_four.py run` の長期会期は監督終了時に自動集計する。別途読取検査を行う場合は `python3 -B scripts/drills/devnet_suites.py "$RUN/ledger.json" "$RUN/result.json"` で新しい結果を保存し、`python3 -B scripts/drills/tb1_session.py check "$RUN/result.json" --complete` で再照合する。これらの検査はノードを起動せず、公開操作を許可しない。原本の内容と独立監査は別途確認する。
+- `paid_autonomous_four.py run` の長期会期と短時間の `selectedSeries` は監督終了時に自動集計する。別途読取検査を行う場合は `python3 -B scripts/drills/devnet_suites.py "$RUN/ledger.json" "$RUN/result.json"` で新しい結果を保存し、`python3 -B scripts/drills/tb1_session.py check "$RUN/result.json" --complete` で再照合する。これらの検査はノードを起動せず、公開操作を許可しない。原本の内容と独立監査は別途確認する。
+
+### 8台共通の観測と短時間の連続Final
+
+- 通常時計の運転中、`devnet_shared_trace.py` は30秒ごとに最大1組の読取を並行する。選択先と取込世代を読取前後に確認し、8台の同じ選択点で内容が一致した観測だけを `first-paid-final-shared.jsonl` に保存する。不一致と取得不能も記録する。再開時は出力を分離する。
+- A06の選択点、A09の委員会、B02の配賦、C01の受賞照会、C03の成熟時計、C07の残責任、D01の市場状態は同じ原本を参照できる。未実施の行に観測があれば部分判定まで進める。受賞照会が返っても受賞記録が空なら受賞は未確認。既存の結果や失敗を上書きしない。
+- 短時間会期では4台の初回Finalを `first-selected.json` に先に保存する。別JobのFinal後に、両方の親子・状態と連続する選択履歴を同じ8台で読み直し、`selected-pair.json` と終了記録 `mining-close.json` を照合する。選択先や取込世代の変更、保存した状態の改変を拒否する。実費や無人性の裏付けが不足するため、この記録だけでA04・A05を合格にしない。
 
 ## 運転手順
 

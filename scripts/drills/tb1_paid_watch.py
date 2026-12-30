@@ -36,18 +36,25 @@ class FirstFinal:
             # previous result or interrupted reader directory as evidence.
             if self.clock.resumed:
                 attempt = 1
-                while os.path.lexists(self.output):
+                while os.path.lexists(self.output) or os.path.lexists(self.output.with_name(self.output.name+"-shared.jsonl")):
                     self.output = self.ledger.parent / f"first-paid-final-resume-{attempt}"
                     attempt += 1
-        require(not os.path.lexists(self.output), "previous Final output exists")
+        require(not os.path.lexists(self.output) and
+                not os.path.lexists(self.output.with_name(self.output.name+"-shared.jsonl")), "previous Final output exists")
         self.child = None
+        self.live_peers = []
+        self.live_claim = self.shared_trace = None
+        self.node_exits, self.worker_exits = [], []
+        self.pair_sha256 = None
+        self.first_sha256 = None
         self.checked = False
         self.series = None
         if "selectedSeries" in spec:
             from tb1_selected_series import targets
             self.series = targets(plan, fresh=True)
             require(all(not os.path.lexists(self.ledger.parent/name)
-                        for name in ("second-paid-final", "selected-pair.json")), "previous series evidence")
+                        for name in ("second-paid-final", "selected-pair.json", "first-selected.json",
+                                     "mining-close.json", "suites/mining.json")), "previous series evidence")
             return
         self.dirs = [Path(spec[key]) for key in ("producerDirectory", "panelDirectory")]
         require(all(p.is_absolute() and p.resolve(strict=True) == p and p.is_dir() for p in self.dirs)
@@ -128,6 +135,8 @@ class FirstFinal:
             require(time.monotonic() < self.prepare_until, "paid preparation expired")
         else:
             require(time.monotonic() < self.stop, "paid session expired")
+            if self.series and self.first_sha256 is None:
+                self.observe_first()
             status = self.child.poll()
             if status is not None and not self.checked:
                 path = self.output / "report.json"
@@ -146,14 +155,44 @@ class FirstFinal:
                         and final["winner"]["registration"] == spec["registration"]
                         and final["reservation"] == spec["reservation"] and unsigned(final["slot"]) == spec["slot"],
                         "observed Final differs from paid launch")
+                self.live_claim = final["claim"]
                 self.checked = True
 
+    def observe_first(self):
+        """Report the first verified Final independently of successor eligibility."""
+        from tb1_selected_series import _file
+        path = self.ledger.parent / "first-selected.json"
+        if not path.exists():
+            return
+        raw = _file(path, 8192)
+        mark = json.loads(raw, object_pairs_hook=unique)
+        report = _file(self.output / "report.json", 4 << 20)
+        doc = json.loads(report, object_pairs_hook=unique)
+        final = doc["final"]
+        peers = {node["peer"] for node in doc["fleet"]["nodes"]}
+        require(mark["launchSha256"] == self.digest and mark["workerStart"] == self.baseline
+                and mark["qualification"] is False and mark["reportSha256"] == sha256(report).hexdigest()
+                and hash64(mark["claim"]) == final["claim"] == doc["workerReplay"]["claim"]
+                and hash64(mark["finalBlock"]) == final["finalBlock"] and final["ordinaryPaidFinal"] is True
+                and final["genesis"] == self.plan["genesis"] and doc["workerReplay"]["matchingRoots"] == 4
+                and len(peers) == len(doc["fleet"]["nodes"]) == 4 and peers < set(self.live_peers),
+                "different first selected Final")
+        self.first_sha256 = sha256(raw).hexdigest()
+        self.live_claim = mark["claim"]
+        print(json.dumps(dict(event="first-selected-final", claim=mark["claim"], finalBlock=mark["finalBlock"],
+                              peers=4, qualification=False)), flush=True)
+
     def check_pair(self):
-        from tb1_selected_series import ordered, targets, _file
+        from tb1_selected_series import ordered, targets, verify_fleets, _file
         self.check_inputs()
         require(targets(self.plan) == self.series, "changed paid inputs")
         root = self.ledger.parent
-        pair = json.loads(_file(root/"selected-pair.json", 16384), object_pairs_hook=unique)
+        if self.first_sha256 is None:
+            self.observe_first()
+        require(sha256(_file(root/"first-selected.json", 8192)).hexdigest() == self.first_sha256,
+                "changed first Final marker")
+        pair_raw = _file(root/"selected-pair.json", 128 << 10)
+        pair = json.loads(pair_raw, object_pairs_hook=unique)
         require(pair["scope"] == "two isolated paid Finals" and pair["qualification"] is False
                 and pair["launchSha256"] == self.digest and pair["workerStart"] == self.baseline,
                 "unbound paid series")
@@ -170,4 +209,10 @@ class FirstFinal:
                     and len(fleet["nodes"]) == len({node["peer"] for node in fleet["nodes"]}) == 4
                     and unsigned(final["slot"]) == row["slot"], "observed series differs from paid launch")
             reports.append(report)
-        ordered(*reports, selector=self.series[1]["selector"])
+        require(pair["selector"] == self.series[1]["selector"], "changed paid successor selector")
+        milestone = json.loads(_file(root/"first-selected.json", 8192), object_pairs_hook=unique)
+        require(milestone["reportSha256"] == pair["reports"][0] and self.live_claim == pair["claims"][0],
+                "changed first Final after observation")
+        ordered(*reports, selector=pair["selector"])
+        verify_fleets(reports, pair["fleets"], self.live_peers)
+        self.pair_sha256 = sha256(pair_raw).hexdigest()

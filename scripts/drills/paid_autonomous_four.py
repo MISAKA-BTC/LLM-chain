@@ -1267,6 +1267,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
     delayed_claim = None
     resources = ExitStack()
     reward_watch = None
+    trace = None
     last_review_tip = None
     retry_after = 0
     verifier = None
@@ -1385,7 +1386,11 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             resources.enter_context(delay)
         if first_final is not None:
             selected_series = getattr(first_final, 'series', None)
+            first_final.live_peers = sorted(ids)
             final_process = first_final.start(workers, admission['point']) if long_clock or selected_series else first_final.start()
+            if long_clock or selected_series:
+                from devnet_shared_trace import Trace
+                trace = Trace(first_final, pin, nodes)
         for index, command in enumerate(workers):
             if long_clock:
                 first_final.tick()
@@ -1410,6 +1415,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                     # Duration alone is never the session verdict.
                     return
             healthy()
+            if trace is not None:
+                trace.tick()
             if timing and (report is None or 'fleetRoots' in pin):
                 timing.check_capture()
             if reward_watch is not None:
@@ -1601,6 +1608,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             if reward_watch is not None:
                 reward_watch.close()
         finally:
+            if first_final is not None:
+                first_final.stopped_ns = time.monotonic_ns()
             processes = ([verifier] if verifier is not None else []) + roles + children
             if final_process is not None:
                 processes.append(final_process)
@@ -1609,7 +1618,12 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                     child.terminate()
             for child in processes:
                 child.wait()
+            if first_final is not None:
+                first_final.node_exits = [child.returncode for child in children]
+                first_final.worker_exits = [role.returncode for role in roles]
             resources.close()
+            if trace is not None:
+                first_final.shared_trace = trace.close()
 
 
 def start_timing(directory, manifest, pin, workers, report):
@@ -1720,11 +1734,17 @@ if __name__ == '__main__':
                     first_final.tick()
             completed = True
         finally:
-            if long_run:
+            if long_run or first_final.series:
                 from devnet_suites import collect
+                if first_final.series:
+                    from devnet_short_observer import close_series
+                    pair_checked = close_series(first_final, completed)
                 output = args.session_ledger.with_name(f"integrated-{time.time_ns()}.json")
-                report = collect(args.session_ledger, output, interrupted=not completed)
+                report = collect(args.session_ledger, output, interrupted=not completed, trace=first_final.shared_trace)
                 print(json.dumps(dict(ledger=str(output), suites=report["suites"], passed=report["allReportedPass"]),
                                  ensure_ascii=False), flush=True)
-                if completed:
+                if long_run and completed:
                     require(report["allReportedPass"], "incomplete integrated Devnet verification")
+                elif completed:
+                    require(pair_checked and 'A05' in report['groups']['PARTIAL'],
+                            'incomplete two-Job Devnet observation')

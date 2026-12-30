@@ -137,11 +137,12 @@ def init(base, out, reader, *, session=None):
                          f'params={plan["consensusParamsId"]} schedule={plan["consensusScheduleId"]} '
                          f'launch={ledger["launchSha256"]} wall 1x 8台 SmolLM2-1.7B 2 Job 報酬要求合計最大{limit}件 '
                          '専用手数料見積5,554,025 sompi 準備最大3,000秒を含む全体7,200秒以内')
+    owner = {case: spec["file"] for spec in ledger["suites"].values() for case in spec["cases"]}
     for row in ledger["cases"] + ledger["tb1"]:
         case = row["id"]
         criterion = row.get("criterion") or "、".join(f"{key}={value}" for key, value in row["expected"].items())
         row["plan"] = (f"{ENTRY[case]} で受付時契約・発効点と原期限を固定し、選択親と実測原本を照合。"
-                       f"{criterion}。証跡は {case}/ に保存し、不一致・未発効・資料不足を合格に含めない。")
+                       f"{criterion}。証跡は {owner[case]} から原本を参照し、不一致・未発効・資料不足を合格に含めない。")
         if case in SHORT_GAPS:
             row["result"], row["next"] = SHORT_GAPS[case]
     require(base.read_bytes() == original, "base manifest changed")

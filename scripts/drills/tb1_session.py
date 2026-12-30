@@ -218,6 +218,9 @@ def audit(path, *, ready=False, close=False, complete=False):
     if "sourceLedgerSha256" in data:
         require(matrix.evidence_digest(root, data["openingLedger"]) == data["sourceLedgerSha256"],
                 "changed opening ledger")
+        if "sharedTrace" in data:
+            trace = data["sharedTrace"]
+            require(matrix.evidence_digest(root, trace["path"]) == trace["sha256"], "changed shared trace")
     passed = report["allReportedPass"] and len(groups["PASS"]) == len(GROUPS)
     if passed:
         if data["schema"] == matrix.SCHEMA and "launchSha256" in data:

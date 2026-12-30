@@ -119,7 +119,8 @@ class ShortPlan(unittest.TestCase):
         self.assertEqual(ledger["launchSha256"], digest)
         self.assertIn(digest, ledger["profile"])
         for row in ledger["cases"] + ledger["tb1"]:
-            self.assertIn(row["id"] + "/", row["plan"])
+            owner, = [s for s in ledger["suites"].values() if row["id"] in s["cases"]]
+            self.assertIn(owner["file"], row["plan"])
             self.assertIn(short.ENTRY[row["id"]], row["plan"])
             if row["id"] in short.SHORT_GAPS:
                 self.assertTrue(row["result"] and row["next"])

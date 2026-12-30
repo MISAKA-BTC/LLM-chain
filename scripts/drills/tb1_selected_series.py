@@ -203,10 +203,39 @@ def target_digest(rows):
     return sha256(json.dumps(rows, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def verify_fleets(reports, fleets, expected_peers=None):
+    """Bind the native four-node reads to the same eight selected imports on both turns."""
+    require(len(reports) == len(fleets) == 2, 'two selected fleet observations required')
+    previous = prior_subset = None
+    for report, fleet in zip(reports, fleets, strict=True):
+        final, before, checkpoint = report['final'], report['fleet'], fleet['checkpoint']
+        require(checkpoint == before['checkpoint'] and checkpoint['parent'] == hash64(final['finalBlock'])
+                and checkpoint['block'] == hash64(final['committingChild'])
+                and checkpoint['palwCommitment'] == hash64(final['committedRoot'])
+                and checkpoint['genesis'] == hash64(final['genesis']), 'different selected Final checkpoint')
+        peers = {}
+        for node in fleet['nodes']:
+            peer = node['peer']
+            require(isinstance(peer, str) and peer.strip() and peer not in peers
+                    and all(node[k] == checkpoint[k] for k in ('genesis', 'params', 'schedule'))
+                    and unsigned(node['selectedDaa']) == unsigned(checkpoint['daa']), 'different local observer')
+            peers[peer] = unsigned(node['importEpoch'])
+        subset = {node['peer']: unsigned(node['importEpoch']) for node in before['nodes']}
+        require(len(peers) == 8 and len(subset) == len(before['nodes']) == 4
+                and subset.items() <= peers.items() and (previous is None or previous == peers)
+                and (prior_subset is None or prior_subset == subset)
+                and (expected_peers is None or set(expected_peers) == peers.keys()),
+                'different peer or import generation in selected series')
+        previous = peers
+        prior_subset = subset
+    return sorted(previous)
+
+
 def run(launch, digest, root, deadline, inputs_digest, baseline):
     from misaka_wrpc_json import WsRpc
     from paid_autonomous_four import checked_file
-    from palw_fleet_pin import observe, selected
+    from paid_model_admission_fleet import observer_ports
+    from palw_fleet_pin import observe_eight_local, selected
     from protected_registration_workflow import write_new
     from t12_paid_final import ordinary_profile, collect_discovered
     pin = dict(path=launch, sha256=digest)
@@ -215,6 +244,7 @@ def run(launch, digest, root, deadline, inputs_digest, baseline):
     require(target_digest(rows) == inputs_digest, 'different authorized series')
     reader = checked_file(plan['firstPaidFinal']['reader'])
     isolated, ports = ordinary_profile(launch)
+    all_ports = observer_ports(pinned_json(plan['topology'])['node'], eight=True)
 
     def check():
         require(time.monotonic() < deadline, 'paid series observation expired')
@@ -226,7 +256,9 @@ def run(launch, digest, root, deadline, inputs_digest, baseline):
 
     names = ('first-paid-final', 'second-paid-final')
     with ExitStack() as stack:
-        peers = [stack.enter_context(closing(WsRpc(port=port, timeout=30))) for port in ports]
+        connections = {port: stack.enter_context(closing(WsRpc(port=port, timeout=30))) for port in all_ports}
+        peers = [connections[port] for port in ports]
+        local = list(connections.values())
         reports = []
         previous = hash64(baseline)
         for row, name in zip(rows, names, strict=True):
@@ -246,7 +278,7 @@ def run(launch, digest, root, deadline, inputs_digest, baseline):
                         'first paid assignment differs from authorization')
             else:
                 handovers = ordered(reports[0], report, selector=row['selector'])
-            for peer in peers:
+            for peer in local:
                 check()
                 blue = selected(peer, final['close'])['blue']
                 require(selected(peer, previous)['blue'] < blue,
@@ -258,18 +290,22 @@ def run(launch, digest, root, deadline, inputs_digest, baseline):
                     blue = parent_blue
             reports.append(report)
             previous = final['finalBlock']
+            if len(reports) == 1:
+                # Publish atomically. The second turn may still miss eligibility.
+                from tb1_short_plan import _publish, _encode
+                pins()
+                raw = _file(root/name/'report.json', 4 << 20)
+                require(json.loads(raw, object_pairs_hook=unique) == report, 'changed first Final')
+                mark = dict(launchSha256=digest, workerStart=baseline, reportSha256=sha256(raw).hexdigest(),
+                            claim=final['claim'], finalBlock=previous, observedNs=time.monotonic_ns(), qualification=False)
+                _publish(root/'first-selected.json', _encode(mark), lambda _: None)
         # The first Final could have left the selected chain during the second turn.
-        def identities(fleet):
-            return [(n['peer'], n['importEpoch']) for n in fleet['nodes']]
-
-        digests = []
+        digests, fleets = [], []
         for row, report, name in zip(rows, reports, names, strict=True):
             check()
             before = report['fleet']
-            current = observe(peers, before['checkpoint']['block'], include_parent_daa=True, include_selected_daa=True)
-            require(current['checkpoint'] == before['checkpoint'] and all(
-                identities(r['fleet']) == identities(current) for r in reports),
-                'selected Final or observer changed')
+            current = observe_eight_local(local, before['checkpoint']['block'])
+            fleets.append(current)
             evidence = worker_pair(row, plan['genesis'])
             bind_receipt(evidence, report['final'])
             require(all(evidence[key][1] == report['workerReplay'][label + 'JournalSha256']
@@ -277,10 +313,11 @@ def run(launch, digest, root, deadline, inputs_digest, baseline):
             raw = _file(root/name/'report.json', 4 << 20)
             require(json.loads(raw, object_pairs_hook=unique) == report, 'changed Final report')
             digests.append(sha256(raw).hexdigest())
+        verify_fleets(reports, fleets)
         pins()
         write_new(root/'selected-pair.json', dict(scope='two isolated paid Finals', launchSha256=digest,
                   workerStart=baseline, claims=[r['final']['claim'] for r in reports],
-                  reports=digests, qualification=False))
+                  reports=digests, fleets=fleets, selector=rows[1]['selector'], qualification=False))
 
 
 if __name__ == '__main__':
