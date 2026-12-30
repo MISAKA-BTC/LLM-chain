@@ -217,6 +217,14 @@ pub(in crate::palw_state_v2) fn selected<T>(
     let union=union_digest(route,claim,profile.manifest().certification.max_positions).unwrap();
     assert_eq!(union.0,4);
     assert_eq!(route.aux_row(TABLE,&key(UNION,claim)),Some(union));
+    // Overlapping certificates share two signers. A paid precommit sees
+    // each selected position once and needs one later DAA for disclosure.
+    let mut ids: Vec<_> = rows.values().map(|r| offence(src, r, 0).unwrap()).collect();
+    let mut targets = b.state.gc2_unsettled_vote_keys(claim, 2199).unwrap();
+    ids.sort_unstable();
+    targets.sort_unstable();
+    assert_eq!(targets, ids);
+    assert!(b.state.gc2_unsettled_vote_keys(claim, 2200).is_err());
     super::super::rows::validate_snapshot(route).unwrap();
     let delta=PalwStateDeltaV2{point,entries:b.entries};
     visit(&booked,&b.state,&delta,profile,&assignment,&raw)

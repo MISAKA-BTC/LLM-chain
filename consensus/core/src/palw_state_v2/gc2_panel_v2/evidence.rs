@@ -325,6 +325,40 @@ pub(in crate::palw_state_v2) fn position_debit(
     let src = super::super::gc2_original_receipt::read_source(route, claim)?.ok_or_else(|| invalid("P2 proof lacks Original"))?;
     Ok(detail(route, &src, &r, j as usize)?.map_or(0, |x| x.principal_debit))
 }
+
+impl PalwChainStateV2 {
+    /// Candidate keys only. Use the same retained, independently signed
+    /// positions and the same offence derivation as settle_evidence. A
+    /// future C1 or a panel's unsigned capacity contributes no targets.
+    pub(in crate::palw_state_v2) fn gc2_unsettled_vote_keys(&self, claim: Hash64, daa: u64) -> io::Result<Vec<Hash64>> {
+        let route = self.kernel_route.as_ref().ok_or_else(|| invalid("missing P2 vote route"))?;
+        let src = self.gc2_original_source(claim)?.ok_or_else(|| invalid("missing P2 Original"))?;
+        let manifest = self.gc2_protocol_manifest()?.ok_or_else(|| invalid("missing P2 profile"))?;
+        let max = manifest.certification.max_positions;
+        if manifest.version != 2 || archived(route, claim)? {
+            return Err(invalid("expected live P2 positions"));
+        }
+        let union = union_digest(route, claim, max)?;
+        if route.aux_row::<(u16, Hash64)>(TABLE, &key(UNION, claim)) != Some(union) {
+            return Err(invalid("P2 commitment targets lack their selected signer union"));
+        }
+        check_first_certificate_votes(route, claim, &manifest)?;
+        let mut ids = Vec::with_capacity(usize::from(union.0));
+        for (_, raw) in rows(route, key(VOTE, claim)) {
+            let r = read_vote(raw, max)?;
+            check_vote(route, &src, &r)?;
+            // A commitment must strictly precede its disclosure.
+            if daa >= r.terms.retention_until_daa {
+                return Err(invalid("no remaining P2 disclosure window"));
+            }
+            for j in 0..r.vote.positions.len() {
+                ids.push(offence(&src, &r, j)?);
+            }
+        }
+        Ok(ids)
+    }
+}
+
 pub(in crate::palw_state_v2) fn reporter_for_vote(
     state: &PalwChainStateV2,
     off: Hash64,

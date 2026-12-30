@@ -11,6 +11,8 @@ use crate::{
 };
 use sha3::{Digest, Sha3_512};
 
+mod commitments;
+
 struct Prepared {
     parent: Observed,
     now: Observed,
@@ -132,11 +134,7 @@ fn derive(route: &Route, j: &Journal, event: &Carrier, id: Case, input: Transact
     let clock: native::Deadlines = route.aux_row(TABLE, &native::public_key(native::CLOCKS, claim)).ok_or_else(invalid)?;
     let e = j.book.entries.get(&id).ok_or_else(invalid)?;
     let m = e.start.manifest(clock.hard_until)?;
-    let mut h = m.evidence_hasher();
-    for p in &e.parts {
-        h.update(&p.data)
-    }
-    let evidence = Hash64::from_bytes(h.finalize().into());
+    let evidence = commitments::evidence(&m, e.parts.iter().map(|p| p.data.as_slice()));
     let block = event.at.block;
     let receipt = Qf1RefutationReceipt {
         case: block,
@@ -328,8 +326,7 @@ pub(in crate::palw_state_v2) fn reporter_for_paid(
     Ok(Some(
         receipt.decision == r.receipt.decision
             && receipt.evidence_case == r.receipt.case
-            && r.claimant == actor
-            && r.prover == payload,
+            && commitments::recipient(r.claimant, r.prover, actor, payload),
     ))
 }
 
