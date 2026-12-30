@@ -216,6 +216,7 @@ pub(in crate::palw_state_v2) fn check_child(state: &State, delta: &PalwStateDelt
 }
 fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
     let Some(route) = &state.kernel_route else { return Ok(()) };
+    recovery::distribution::check(state, &delta.entries, &delta.point)?;
     if !court::registration::has_releases()
         && !delta
             .entries

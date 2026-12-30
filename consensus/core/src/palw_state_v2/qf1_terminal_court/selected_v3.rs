@@ -374,6 +374,7 @@ pub(in crate::palw_state_v2) fn register(
 pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, point: &Point, mut paid: docket::PaidCases) -> Result<(), Error> {
     let Some(route) = builder.state.kernel_route.as_ref() else { return paid.finish() };
     if rows(route, ACTIVE).next().is_none() {
+        recovery::distribution::check(&builder.state, &builder.entries, point).map_err(origin::failure)?;
         return paid.finish();
     }
     let now = Observed::new(point, &builder.state).map_err(mismatch)?;
@@ -460,6 +461,7 @@ pub(in crate::palw_state_v2) fn observe(builder: &mut TransitionBuilder<'_>, poi
         }
     }
     paid.finish()?;
+    recovery::distribution::check(&builder.state, &builder.entries, point).map_err(origin::failure)?;
     spent.check_edge(builder.state.kernel_route.as_ref().ok_or_else(|| mismatch(invalid()))?, now).map_err(origin::failure)
 }
 

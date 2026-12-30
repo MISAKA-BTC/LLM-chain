@@ -8,6 +8,7 @@ use crate::{
 use court::settlement::{Asset, Collection, Receipt};
 
 pub(super) mod debits;
+pub(super) mod distribution;
 
 fn project(
     offence: Hash64,
