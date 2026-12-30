@@ -102,13 +102,54 @@ fn supplier_boundary(row: SelectedCourtV3, floor: (Hash64, u64, u64), publicatio
     .then_some(start)
 }
 
+// The selected journal attests G14 and C1 even if their incoming
+// blocks are already pruned. Do not invent a Blue score for either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ServiceOrder {
+    BeforeFloor,
+    At(u64),
+}
+
+// A complete signed book can outlive its approval block. The first
+// Publish is an accepting position, not the contributor's source DAA.
+// Do not ask for old carriers when even the ending cut is outside.
+fn retained_publication(
+    row: SelectedCourtV3,
+    floor: (Hash64, u64, u64),
+    publication: Position,
+    mut header: impl FnMut(Hash64) -> io::Result<(u64, u64)>,
+) -> io::Result<Option<(CourtPointV3, u64)>> {
+    let (approval, _) = row.g14.ok_or_else(|| invalid("Court publication lacks its original approval"))?;
+    if approval.block == floor.0 || publication.block == approval.block || publication.block == floor.0 {
+        return Ok(None);
+    }
+    for cut in [row.missed.map(|p| p.0), row.locked].into_iter().flatten() {
+        if !service_history_retained(cut, floor, || {
+            let (daa, blue) = header(cut.block)?;
+            if daa != cut.daa {
+                return Err(invalid("Court payment cut differs from its selected DAA"));
+            }
+            Ok(blue)
+        })? {
+            return Ok(None);
+        }
+    }
+    let (daa, blue) = header(publication.block)?;
+    let point = CourtPointV3 { block: publication.block, daa, ms: publication.ms };
+    let retained = service_history_retained(point, floor, || Ok(blue))?;
+    if blue == floor.2 || retained != (blue > floor.2) || retained && (daa < approval.daa || publication.ms < approval.ms) {
+        return Err(invalid("Court publication conflicts with its retained payment interval"));
+    }
+    Ok(retained.then_some((point, blue)))
+}
+
 struct FilingClock {
     row: SelectedCourtV3,
     // Original for full history, pinned lower bound for a released
     // service-only replay. A lower bound is never a payment receipt.
     history_start: u64,
-    approval: Option<u64>,
-    certified: Option<u64>,
+    approval: Option<ServiceOrder>,
+    certified: Option<ServiceOrder>,
     through: u64,
 }
 
@@ -151,12 +192,17 @@ fn next_group(last: u64, blue: u64) -> io::Result<u64> {
     Ok(blue)
 }
 
-fn check_publication_order(g14: u64, published: u64, certified: Option<u64>, economic: Option<u64>) -> io::Result<()> {
+fn check_publication_order(
+    g14: ServiceOrder,
+    published: u64,
+    certified: Option<ServiceOrder>,
+    economic: Option<u64>,
+) -> io::Result<()> {
     // A C1 marker is written at the end of an accepting block. Its
     // economic publication must therefore use a later acceptance.
-    if published < g14
+    if ServiceOrder::At(published) < g14
         || certified.is_some_and(|at| at < g14)
-        || economic.is_some_and(|at| at < published || certified.is_none_or(|cut| at <= cut))
+        || economic.is_some_and(|at| at < published || certified.is_none_or(|cut| ServiceOrder::At(at) <= cut))
     {
         return Err(invalid("Court publication crosses its approval or certificate"));
     }
@@ -585,7 +631,13 @@ impl<'a> History<'a> {
             return Err(invalid("Court decision precedes Original on the selected branch"));
         }
         self.service_cuts(row, limits, through, origin)?;
-        Ok(FilingClock { row, history_start: origin, approval, certified, through })
+        Ok(FilingClock {
+            row,
+            history_start: origin,
+            approval: approval.map(ServiceOrder::At),
+            certified: certified.map(ServiceOrder::At),
+            through,
+        })
     }
 
     fn service_cuts(&mut self, row: SelectedCourtV3, limits: Limits, through: u64, earliest: u64) -> io::Result<()> {
@@ -708,38 +760,61 @@ impl<'a> History<'a> {
             account.check_funded_response_allowance_v3(grant, daa, |paid| paid_before_empty_turn(turn, paid, || score(paid)))?;
         }
         let Released::Published(book, records, contract) = history else { return Ok(()) };
-        let start = retained_supplier_start(row, floor, |at| {
-            let header = self.vp.headers_store.get_header(at.block).map_err(reader_store_io_error)?;
-            check_history_header_v1(&header, at.block)?;
-            check_event(row.original.daa, through, at.daa, None, header.daa_score, header.blue_score)?;
-            Ok(header.blue_score)
-        })?;
-        let (start, approval) = if let Some(start) = start {
-            (start, self.position(start, row.original.daa, through)?)
-        } else if let Some(start) =
-            supplier_boundary(row, floor, book.times.g14.ok_or_else(|| invalid("missing G14 publication"))?.origin)
-        {
+        let vp = self.vp;
+        let header = |id| -> io::Result<(u64, u64)> {
+            let h = vp.headers_store.get_header(id).map_err(reader_store_io_error)?;
+            check_history_header_v1(&h, id)?;
+            Ok((h.daa_score, h.blue_score))
+        };
+        let score = |at: CourtPointV3| -> io::Result<u64> {
+            let (daa, blue) = header(at.block)?;
+            check_event(row.original.daa, through, at.daa, None, daa, blue)?;
+            Ok(blue)
+        };
+        let publication = book.times.g14.ok_or_else(|| invalid("missing G14 publication"))?.origin;
+        let (start, earliest, approval) = if let Some(start) = retained_supplier_start(row, floor, score)? {
+            let blue = self.position(start, row.original.daa, through)?;
+            (start, blue, ServiceOrder::At(blue))
+        } else if let Some(start) = supplier_boundary(row, floor, publication) {
             if !self.anchor_service(floor, start)? {
                 return Ok(());
             }
-            (start, floor.2)
+            (start, floor.2, ServiceOrder::At(floor.2))
         } else {
-            return Ok(());
+            let Some((start, blue)) = retained_publication(row, floor, publication, header)? else { return Ok(()) };
+            (start, blue, ServiceOrder::BeforeFloor)
         };
-        let certified =
-            row.certificate.map(|(p, _)| if p == start { Ok(approval) } else { self.position(p, start.daa, through) }).transpose()?;
-        // An older Original does not truncate this book. Every First,
-        // provider reservation, refund and failure cut follows the
-        // retained approval. Rewind the actual queue and coinbases.
-        self.service_cuts(row, contract.limits, through, approval)?;
+        // C1 may precede the first Publish. Only the already checked
+        // pre-floor approval branch permits a certificate in that prefix.
+        let certified = if let Some((at, _)) = row.certificate {
+            Some(if at == start {
+                ServiceOrder::At(earliest)
+            } else if approval == ServiceOrder::BeforeFloor && !service_history_retained(at, floor, || score(at))? {
+                if at.block == floor.0 { ServiceOrder::At(floor.2) } else { ServiceOrder::BeforeFloor }
+            } else {
+                let from = if approval == ServiceOrder::BeforeFloor { row.original.daa } else { start.daa };
+                ServiceOrder::At(self.position(at, from, through)?)
+            })
+        } else {
+            None
+        };
+        // carrier_debits checks the first Publish on the selected path.
+        // If First shares that block, include its incoming debit too.
+        self.service_cuts(row, contract.limits, through, earliest)?;
         if book.entries.values().any(|entry| entry.origin.block == start.block) {
-            self.selected.court_debit_parent_v3(start.block, approval)?;
+            self.selected.court_debit_parent_v3(start.block, earliest)?;
         }
         let clock = FilingClock { row, history_start: floor.2, approval: Some(approval), certified, through };
         self.filings(state, &clock, &account, book, records, contract)
     }
 
-    fn check_publications(&self, book: &Book, g14: u64, certified: Option<u64>, account: &MaterialAccount) -> io::Result<()> {
+    fn check_publications(
+        &self,
+        book: &Book,
+        g14: ServiceOrder,
+        certified: Option<ServiceOrder>,
+        account: &MaterialAccount,
+    ) -> io::Result<()> {
         let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
         let start = book.times.g14.ok_or_else(|| invalid("Court docket lost its first G14 publication"))?;
         let economic = if let Some(window) = book.times.economic {
@@ -939,6 +1014,71 @@ mod tests {
         assert_eq!(supplier_boundary(row, (h(49), 40, 90), publication), None);
         assert_eq!(supplier_boundary(row, (h(50), 39, 90), publication), None);
         assert_eq!(supplier_boundary(SelectedCourtV3 { g14: None, ..row }, floor, publication), None);
+    }
+
+    #[test]
+    fn pruned_supplier_approval_still_reopens_the_first_publish_above_the_pinned_floor() {
+        let h = Hash64::from_u64_word;
+        let floor = (h(50), 40, 90);
+        let at = |n, daa| CourtPointV3 { block: h(n), daa, ms: 900 };
+        let publication = Position { block: h(51), group: 1, order: 2, ms: 900 };
+        let row = SelectedCourtV3 {
+            reservation: h(1),
+            claim: h(2),
+            original: at(38, 35),
+            work: h(3),
+            g14: Some((at(40, 37), h(4))),
+            certificate: Some((at(42, 38), h(5))),
+            adverse: None,
+            missed: None,
+            locked: Some(at(57, 50)),
+        };
+        assert_eq!(retained_supplier_start(row, floor, |_| panic!("pruned G14")).unwrap(), None);
+        assert_eq!(supplier_boundary(row, floor, publication), None);
+        let read = |pair| {
+            let mut reply = Some(pair);
+            retained_publication(row, floor, publication, |block| {
+                assert_eq!(block, publication.block);
+                reply.take().expect("single accepting header")
+            })
+        };
+        let missing = read(Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(read(Ok((40, 91))).unwrap(), Some((at(51, 40), 91)));
+        assert_eq!(read(Ok((41, 95))).unwrap(), Some((at(51, 41), 95)));
+        assert_eq!(read(Ok((40, 89))).unwrap(), None);
+        assert_eq!(read(Ok((39, 89))).unwrap(), None);
+        for pair in [(40, 90), (41, 89), (39, 91)] {
+            assert_eq!(read(Ok(pair)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+        assert!(retained_publication(row, floor, Position { ms: 899, ..publication }, |_| Ok((40, 91))).is_err());
+        let pruned = |row, block| {
+            retained_publication(row, floor, Position { block, ..publication }, |_| panic!("unavailable old publication")).unwrap()
+        };
+        assert_eq!(pruned(row, h(40)), None);
+        assert_eq!(pruned(row, h(50)), None);
+        assert_eq!(pruned(SelectedCourtV3 { locked: Some(at(49, 39)), ..row }, h(43)), None);
+        let tied = SelectedCourtV3 { locked: Some(at(52, 40)), ..row };
+        assert_eq!(
+            retained_publication(tied, floor, publication, |id| {
+                assert_eq!(id, h(52));
+                Ok((40, 89))
+            })
+            .unwrap(),
+            None
+        );
+        assert!(retained_publication(tied, floor, publication, |_| Ok((41, 91))).is_err());
+    }
+
+    #[test]
+    fn pruned_approval_keeps_retained_certificate_cut_separate_from_publication() {
+        use ServiceOrder::{At, BeforeFloor};
+        check_publication_order(BeforeFloor, 91, Some(BeforeFloor), Some(91)).unwrap();
+        check_publication_order(BeforeFloor, 91, Some(At(90)), Some(91)).unwrap();
+        check_publication_order(BeforeFloor, 91, Some(At(91)), Some(92)).unwrap();
+        assert!(check_publication_order(BeforeFloor, 91, Some(At(91)), Some(91)).is_err());
+        assert!(check_publication_order(BeforeFloor, 91, None, Some(92)).is_err());
+        assert!(check_publication_order(At(91), 92, Some(BeforeFloor), None).is_err());
     }
 
     #[test]
@@ -1177,15 +1317,16 @@ mod tests {
 
     #[test]
     fn court_equal_milliseconds_preserve_g14_and_end_of_block_certificate_order() {
-        check_publication_order(5, 5, None, None).unwrap();
-        check_publication_order(5, 7, Some(7), Some(8)).unwrap();
-        assert!(check_publication_order(7, 5, None, None).is_err());
-        check_publication_order(5, 7, Some(6), None).unwrap();
-        check_publication_order(5, 7, Some(6), Some(7)).unwrap();
-        assert!(check_publication_order(5, 7, Some(4), None).is_err());
-        assert!(check_publication_order(5, 7, Some(5), Some(6)).is_err());
-        assert!(check_publication_order(5, 7, Some(8), Some(8)).is_err());
-        assert!(check_publication_order(5, 7, None, Some(9)).is_err());
+        use ServiceOrder::At;
+        check_publication_order(At(5), 5, None, None).unwrap();
+        check_publication_order(At(5), 7, Some(At(7)), Some(8)).unwrap();
+        assert!(check_publication_order(At(7), 5, None, None).is_err());
+        check_publication_order(At(5), 7, Some(At(6)), None).unwrap();
+        check_publication_order(At(5), 7, Some(At(6)), Some(7)).unwrap();
+        assert!(check_publication_order(At(5), 7, Some(At(4)), None).is_err());
+        assert!(check_publication_order(At(5), 7, Some(At(5)), Some(6)).is_err());
+        assert!(check_publication_order(At(5), 7, Some(At(8)), Some(8)).is_err());
+        assert!(check_publication_order(At(5), 7, None, Some(9)).is_err());
     }
 
     #[test]
