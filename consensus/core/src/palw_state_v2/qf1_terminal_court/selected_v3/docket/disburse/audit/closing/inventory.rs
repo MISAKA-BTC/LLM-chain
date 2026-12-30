@@ -113,7 +113,9 @@ impl CourtPaymentAuditV3 {
         for (&claim, expected) in &boundary.inventories {
             let j = read_book(route, claim)?.ok_or_else(invalid)?;
             expected.check(boundary.at, &j.book, &j.balances)?;
-            if self.requested == Some(claim) {
+            // Display an empty miss if the tip contains a later First.
+            // A claim with no First anywhere has no service report.
+            if self.requested == Some(claim) && self.claims.contains(&claim) {
                 let id = j.book.service_inventory_id(None)?;
                 let inventory = self.inventory.as_mut().ok_or_else(invalid)?;
                 if self.at_miss.as_ref().is_some_and(|miss| miss.block == point.block) && inventory.missed.replace(id).is_some() {
@@ -176,6 +178,22 @@ mod tests {
         b.sweep(end, &BTreeMap::from([(p.case, BTreeSet::new())])).unwrap();
         let deposits = b.failure_deposits(&sources, &plan, fixed).unwrap();
         (early, b, fixed, deposits)
+    }
+
+    #[test]
+    fn published_without_first_reopens_both_empty_deposit_cuts() {
+        let (book, later, fixed, _) = sample(94);
+        let claim = book.times.claim;
+        let mut closing = Closing::default();
+        closing.retain_cuts(&book, &BTreeMap::new(), fixed).unwrap();
+        let wrong = money::derive(&later).unwrap();
+        for at in [fixed.fixed, fixed.lock.unwrap()] {
+            let inventory = &closing.edges[&at.block].inventories[&claim];
+            inventory.check(at, &book, &Accounts::new()).unwrap();
+            assert!(inventory.check(at, &book, &wrong).is_err());
+            assert!(inventory.check(at, &later, &wrong).is_err());
+        }
+        assert!(closing.finish().is_err());
     }
 
     #[test]

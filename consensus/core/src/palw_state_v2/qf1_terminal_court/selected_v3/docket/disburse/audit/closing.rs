@@ -29,6 +29,14 @@ struct Boundary {
     checked: bool,
 }
 
+// Empty books need no per-source counters, but each distinct cut keeps
+// the full publication and scope until its selected child is reopened.
+pub(super) fn empty_cut_bytes(fixed: court::FailureRecord) -> u64 {
+    use crate::palw_native_resource_v1::btree_node_envelope_bytes_v1 as node;
+    let cuts = 1 + u64::from(fixed.lock.is_some_and(|lock| lock != fixed.fixed));
+    cuts * (node::<Hash64, Boundary>() + node::<Hash64, inventory::Inventory>()) as u64
+}
+
 impl Boundary {
     fn check_parent(&self, previous: Observed) -> io::Result<()> {
         if previous.ms > self.last_parent_ms || previous.block == self.at.block || !self.at.follows(previous) {
@@ -179,7 +187,7 @@ impl CourtPaymentAuditV3 {
             let last = if at_lock { last_before_lock } else { limits.publication_ms };
             self.closing.boundary(fixed.fixed, last)?.batches.push(claim);
         }
-        if self.requested == Some(claim) {
+        if self.requested == Some(claim) && !book.entries.is_empty() {
             self.at_miss = (!at_lock).then(|| empty(fixed.fixed.block));
             self.closing.lock = fixed.lock.map(|at| empty(at.block));
         }

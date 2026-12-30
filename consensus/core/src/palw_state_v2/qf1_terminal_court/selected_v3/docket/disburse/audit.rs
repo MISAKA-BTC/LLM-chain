@@ -9,11 +9,13 @@ mod closing;
 mod legs;
 mod missed;
 mod receipts;
+mod unpublished;
 
 #[derive(Default)]
 pub struct CourtPaymentAuditV3 {
     reporter: super::super::super::payment::history::Trace,
     receipts: receipts::Receipts,
+    unpublished: unpublished::Claims,
     // Only an explicit single-claim read retains the displayed prefix.
     requested: Option<Hash64>,
     inventory: Option<crate::api::CourtInventoryV3>,
@@ -96,7 +98,22 @@ impl CourtPaymentAuditV3 {
         contract: &Contract,
         failure: Option<court::FailureRecord>,
     ) -> io::Result<()> {
+        if self.unpublished.contains_key(&book.times.claim) || self.requested.is_some_and(|claim| claim != book.times.claim) {
+            return Err(invalid());
+        }
         if book.entries.is_empty() {
+            // Publish without First can still fail at the original miss
+            // or at a material-only lock. Reopen the empty selected book
+            // at those cuts without manufacturing a service account.
+            if let Some(fixed) = failure {
+                let held = reserve_native_pending_requests_v1(closing::empty_cut_bytes(fixed))
+                    .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
+                self.prepare_cuts(book, contract, fixed)?;
+                if let Some(lease) = held {
+                    lease.materialized_v1();
+                    self.leases.push(lease);
+                }
+            }
             return Ok(());
         }
         // One source counter, at most one payee per part plus judgment
@@ -257,9 +274,18 @@ impl CourtPaymentAuditV3 {
         for entry in entries.iter().rev() {
             match entry {
                 Entry::KernelRouteRow { table: TABLE, key, old, new }
+                    if key.starts_with(court::TAG) && key.get(8) == Some(&CLAIM) && !self.unpublished.is_empty() =>
+                {
+                    let claim = Hash64::from_bytes(key[9..].try_into().map_err(|_| invalid())?);
+                    unpublished::cross(&mut self.unpublished, claim, point, old.as_deref(), new.as_deref())?;
+                }
+                Entry::KernelRouteRow { table: TABLE, key, old, new }
                     if key.starts_with(court::TAG) && key.get(8) == Some(&DOCKET) =>
                 {
                     let claim = Hash64::from_bytes(key[9..].try_into().map_err(|_| invalid())?);
+                    if self.unpublished.contains_key(&claim) {
+                        return Err(invalid());
+                    }
                     if !self.claims.contains(&claim) {
                         continue;
                     }
@@ -388,6 +414,9 @@ impl CourtPaymentAuditV3 {
     }
 
     pub fn finish(self) -> io::Result<()> {
+        if self.unpublished.values().any(Option::is_some) {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "missing Court history through the unpublished Original"));
+        }
         if !self.sources.is_empty() {
             return Err(invalid());
         }

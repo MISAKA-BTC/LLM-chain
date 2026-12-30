@@ -74,6 +74,23 @@ fn check_reference(main: &MaterialCharge, reference: &MaterialCharge) -> io::Res
     Ok(())
 }
 
+// The request and its separately charged reference may cover several
+// coordinates. Deduct their exact pair once, using the actual selected
+// order even when the DAA and millisecond clocks tie across the cut.
+fn charge_failure(
+    balances: &mut [u64; 2],
+    cut: (u64, Hash64),
+    block: (u64, Hash64),
+    amount: u64,
+) -> io::Result<()> {
+    if amount == 0 || (cut.0 == block.0) != (cut.1 == block.1) {
+        return Err(invalid("Court fee differs from selected failure edge"));
+    }
+    let slot = &mut balances[usize::from(block.0 > cut.0)];
+    *slot = slot.checked_sub(amount).ok_or_else(|| invalid("Court fee exceeds its original failure balance"))?;
+    Ok(())
+}
+
 fn check_material_fee<'a>(
     expected: Moe2AwardReference,
     transactions: &'a [Transaction],
@@ -81,7 +98,7 @@ fn check_material_fee<'a>(
     id: Hash64,
     fee: &MaterialCharge,
     trail: &mut material::Trail,
-) -> io::Result<(&'a [u8], usize)> {
+) -> io::Result<(&'a [u8], usize, u64)> {
     let mut records = transactions.iter().filter(|tx| {
         tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
             && [REQUEST_TAG, PUBLIC_END_REQUEST_TAG, REPLY_TAG].iter().any(|tag| tx.payload.starts_with(tag.as_slice()))
@@ -102,7 +119,8 @@ fn check_material_fee<'a>(
     let debit = material::leg(transactions, main, id, fee)?;
     let extra = pair.map(|other| material::leg(transactions, reference, reference.id(), other)).transpose()?;
     trail.remember(fee.block, fee.daa, debit, extra)?;
-    Ok((&main.payload, 1 + usize::from(pair.is_some())))
+    let amount = fee.amount.checked_add(pair.map_or(0, |other| other.amount)).ok_or_else(|| invalid("Court fee overflow"))?;
+    Ok((&main.payload, 1 + usize::from(pair.is_some()), amount))
 }
 
 impl<'a> History<'a> {
@@ -267,15 +285,25 @@ impl<'a> History<'a> {
         // Each selected block has exactly one material transaction. Its
         // distinct ID and the canonical ordering within a request make
         // these counts exact without a second unbounded coordinate index.
+        let mut failure = if let Some(f) = account.failure {
+            let score = self.vp.headers_store.get_blue_score(f.fixed.block).map_err(reader_store_io_error)?;
+            Some(((score, f.fixed.block), [f.native_fees_at_cut, f.native_fees_after_cut]))
+        } else {
+            None
+        };
         let mut material = None;
         let (mut charges, mut requests, mut replies) = (0usize, 0usize, 0usize);
         for (&id, fee) in account.charges.iter().filter(|(_, p)| !p.reference) {
             let at = CourtPointV3 { block: fee.block, daa: fee.daa, ms: fee.ms };
-            if self.position(at, from, through)? < origin {
+            let blue = self.position(at, from, through)?;
+            if blue < origin {
                 return Err(invalid("Court charge precedes Original"));
             }
             let body = self.vp.restored_body_v1(at.block)?;
-            let (packet, count) = check_material_fee(reference, &body.transactions, &account, id, fee, &mut self.materials)?;
+            let (packet, count, amount) = check_material_fee(reference, &body.transactions, &account, id, fee, &mut self.materials)?;
+            if let Some((cut, remaining)) = &mut failure {
+                charge_failure(remaining, *cut, (blue, at.block), amount)?;
+            }
             charges = charges.checked_add(count).ok_or_else(|| invalid("Court payment count overflow"))?;
             if fee.response {
                 account.check_retained_reply_v3(state, row.claim, at, &body)?;
@@ -293,7 +321,8 @@ impl<'a> History<'a> {
                 requests = requests.checked_add(n).ok_or_else(|| invalid("Court opening count overflow"))?;
             }
         }
-        if charges != account.charges.len()
+        if failure.is_some_and(|(_, remaining)| remaining != [0; 2])
+            || charges != account.charges.len()
             || requests != account.duties.len()
             || replies != account.duties.values().filter(|d| d.reply.is_some()).count()
         {
@@ -325,7 +354,9 @@ impl<'a> History<'a> {
             let blue = self.vp.headers_store.get_blue_score(decision.block).map_err(reader_store_io_error)?;
             self.payments.include(blue, decision.block)?;
         }
+        let mut published = false;
         state.visit_gc2_court_funding_v3(row.claim, |book, records, contract| {
+            published = true;
             let score = |block| self.vp.headers_store.get_blue_score(block).map_err(reader_store_io_error);
             let g14 = approval.ok_or_else(|| invalid("Court docket lacks G14 approval"))?;
             let start = book.times.g14.ok_or_else(|| invalid("Court docket lost its first G14 publication"))?.origin;
@@ -338,9 +369,7 @@ impl<'a> History<'a> {
             self.cash.include(state, book, records, contract, account.failure)?;
             // Even if every First came later, the empty inventory at the
             // original miss must be reopened on this same selected path.
-            if !book.entries.is_empty()
-                && let Some(f) = account.failure
-            {
+            if let Some(f) = account.failure {
                 self.payments.include(score(f.fixed.block)?, f.fixed.block)?;
             }
             for entry in book.entries.values() {
@@ -381,7 +410,15 @@ impl<'a> History<'a> {
                 }
             }
             Ok(())
-        })
+        })?;
+        if !published && let Some(fixed) = account.failure {
+            // No publication means no First is possible. Rewind through
+            // Original on the same authenticated payment cursor, even
+            // when no claim in this batch has a pending queue entry.
+            self.cash.include_unpublished(state, row, fixed)?;
+            self.payments.include(origin, row.original.block)?;
+        }
+        Ok(())
     }
 
     fn carriers(&self, block: Hash64, records: &[Carrier], meter: &mut OrdinaryMeter<'_>) -> io::Result<()> {
@@ -426,6 +463,20 @@ impl<'a> History<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn physical_material_pair_is_counted_once_on_its_own_side_of_the_miss() {
+        let h = Hash64::from_u64_word;
+        let cut = (90, h(1));
+        let mut unpaid = [18, 7];
+        charge_failure(&mut unpaid, cut, (89, h(8)), 7).unwrap();
+        charge_failure(&mut unpaid, cut, cut, 11).unwrap();
+        assert!(charge_failure(&mut unpaid, cut, cut, 7).is_err());
+        assert!(charge_failure(&mut unpaid, cut, (90, h(2)), 7).is_err());
+        assert!(charge_failure(&mut unpaid, cut, (91, h(1)), 7).is_err());
+        charge_failure(&mut unpaid, cut, (91, h(2)), 7).unwrap();
+        assert_eq!(unpaid, [0, 0]);
+    }
+
     #[test]
     fn selected_reference_fee_cannot_move_to_another_request_or_reply_at_the_same_clock() {
         use kaspa_consensus_core::tx::TransactionOutpoint;
