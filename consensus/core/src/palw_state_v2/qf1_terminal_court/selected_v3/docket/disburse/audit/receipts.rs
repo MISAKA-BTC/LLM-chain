@@ -407,6 +407,50 @@ mod tests {
     }
 
     #[test]
+    fn inconclusive_material_release_waits_for_its_selected_lock_and_original_failure() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        use crate::palw_state_v2::qf1_terminal_court::selected_v3::{CLAIM, Failure, Selected, release_hold, split_pending};
+        let h = Hash64::from_u64_word;
+        let (book, part, records) = reserved_filing();
+        let claim = book.times.claim;
+        let source = book.entries[&part.case].start.source;
+        let mut closed = journal(&book, &money::derive(&book).unwrap(), &records);
+        closed.accepted.push(continuation(&records[2], &part));
+        closed.book.append(part).unwrap();
+        let at = Observed { block: h(120), daa: 4, ms: book.times.limits.lock_ms };
+        closed.finish(at).unwrap();
+        assert_eq!(closed.book.times.failure, Some(Failure::Inconclusive));
+        assert_eq!(closed.balances[&source].retained().unwrap(), 5);
+        assert_eq!(closed.balances[&source].refund.unwrap().1, 10);
+        let row = Selected {
+            claim,
+            original: Observed { block: book.times.original, daa: 1, ms: book.times.limits.exec_ms },
+            reservation: h(45),
+            work: h(46),
+            certificate: book.times.certified.map(|(id, p)| (Observed { block: p.block, daa: 2, ms: p.ms }, id)),
+            g14: None,
+            adverse: None,
+            missed: None,
+            locked: Some(at),
+        };
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let raw = borsh::to_vec(&borsh::to_vec(&closed).unwrap()).unwrap();
+        route.aux.insert((TABLE, key(DOCKET, claim)), raw);
+        assert!(release_hold(split_pending(&route, claim)).unwrap());
+        let mut held = |selected: Selected| {
+            route.aux.insert((TABLE, key(CLAIM, claim)), borsh::to_vec(&selected).unwrap());
+            release_hold(split_pending(&route, claim)).unwrap()
+        };
+        assert!(held(Selected { locked: None, ..row }));
+        assert!(held(Selected { locked: Some(Observed { block: h(121), ..at }), ..row }));
+        assert!(held(Selected { original: Observed { block: h(122), ..row.original }, ..row }));
+        assert!(held(Selected { missed: Some((at, Failure::CertifiedUnsettled)), ..row }));
+        assert!(!held(row));
+        assert!(held(Selected { locked: None, ..row }));
+        assert!(!held(row));
+    }
+
+    #[test]
     fn material_unlock_requires_the_selected_provider_handoff_and_keeps_the_reserve() {
         use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
         use crate::palw_state_v2::qf1_terminal_court::selected_v3::{release_hold, split_pending};

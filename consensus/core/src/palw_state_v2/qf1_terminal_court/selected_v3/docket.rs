@@ -382,10 +382,23 @@ pub(super) fn pending(route: &Route, claim: Hash64) -> io::Result<bool> {
     // A freed slot is not sufficient for the material owner to unlock.
     // The same edge must have moved every old generation's balance into
     // the signed refund, service credits and separate custody reserves.
-    // Read the selected docket alone: the early sweep may see a newer
-    // response than the mirrored supplier state.
+    // The early sweep may see a newer response than the mirrored
+    // supplier state. Use the selected docket and its own lock witness.
     if j.balances.len() != j.book.entries.len() || j.book.spent.len() != j.book.entries.len() {
         return Err(invalid());
+    }
+    // A complete upload still unresolved at L can only be discharged on
+    // the branch's selected lock edge. The release clock alone also fits
+    // another block at that time. Preserve any earlier publication miss
+    // and wait for the matching row on reattachment. An abandonment or
+    // judgment before L does not require a future lock.
+    if j.book.times.failure == Some(Failure::Inconclusive) || j.book.releases.values().any(|r| r.status == Status::Inconclusive) {
+        let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
+        if row.claim != claim || row.original.block != j.book.times.original {
+            return Err(invalid());
+        }
+        selected::check_dispositions(&j.book, &row)?;
+        liability::locked_cases(&row, &j.book)?;
     }
     disburse::visit_holds(&j.book, &j.accepted, &j.balances, None, |_| Ok(()))?;
     // Correctly segregated reserves survive material release. They are
