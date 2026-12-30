@@ -244,7 +244,7 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     let reverted = crate::palw_state_v2::revert_delta_v2(&replayed, &delta, &params).unwrap();
     assert_eq!(reverted.state_root(), parent.state_root());
     let check = |prefix: &PalwChainStateV2, d: &PalwStateDeltaV2, b: AssignmentControlBoundaryV2| {
-        b.check_archived_assignment_debit_v2((prefix, &confirmed), d, frame, &tx, &populated, None)
+        b.check_archived_assignment_debit_v2((prefix, &confirmed), d, (frame, None), &tx, &populated, None)
     };
     check(&reverted, &delta, boundary).unwrap();
     boundary.check_archived_poster_debit_v2((&parent, &confirmed), &delta, frame, &tx, &populated, None).unwrap();
@@ -255,12 +255,13 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
     let changed =
         AssignmentControlBoundaryV2::from_actual_data_v2(f.assignment, event, selected, parent.state_root(), 0, &shifted, 10).unwrap();
     changed.check_populated_data(&tx, &shifted, 10).unwrap();
-    assert!(changed.check_archived_assignment_debit_v2((&parent, &confirmed), &delta, frame, &tx, &shifted, None).is_err());
+    assert!(changed.check_archived_assignment_debit_v2((&parent, &confirmed), &delta, (frame, None), &tx, &shifted, None).is_err());
     // The accepted block can remain entirely intact while the selected
     // store has lost one of the two refund rows, either marker, or the
     // exact continuation. A pre-payment or reverted tip is not paid.
-    let retained =
-        |tip: &PalwChainStateV2| boundary.check_archived_assignment_debit_v2((&parent, tip), &delta, frame, &tx, &populated, None);
+    let retained = |tip: &PalwChainStateV2| {
+        boundary.check_archived_assignment_debit_v2((&parent, tip), &delta, (frame, None), &tx, &populated, None)
+    };
     assert!(retained(&reverted).is_err());
     for entry in &delta.entries[..5] {
         let PalwDeltaEntryV2::KernelRouteRow { table, key, old, .. } = entry else { unreachable!() };

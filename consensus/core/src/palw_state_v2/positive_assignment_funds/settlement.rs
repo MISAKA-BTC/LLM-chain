@@ -187,7 +187,7 @@ pub(in crate::palw_state_v2) fn check_replay_tail(
             return handover::check_role(aux, key, new.ok_or_else(mismatch)?);
         }
         (NativeRowKey::FundingRelayCustody { .. }, _) => {
-            return crate::palw_positive_rows_v2::restore::check_replayed_custody_v2(aux, key, old, new.ok_or_else(mismatch)?)
+            return crate::palw_positive_rows_v2::restore::check_replayed_custody_v2(aux, key, old, new.ok_or_else(mismatch)?, None)
                 .map_err(|_| {
                     PalwStateV2Error::DeltaMismatch("funding relay registration or binding disagrees with selected custody")
                 });

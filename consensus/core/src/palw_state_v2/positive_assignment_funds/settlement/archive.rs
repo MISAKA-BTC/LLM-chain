@@ -4,6 +4,7 @@
 //! No payment is authorized by this comparison.
 use super::*;
 use crate::palw_native_settlement_v1::conditional;
+use crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2;
 use misaka_palw_positive_contract::assignment::{funding_relay::RelayFundingPurposeV2, rows::AssignmentJournalFrameRow};
 
 type Aux = BTreeMap<(u8, Vec<u8>), Vec<u8>>;
@@ -193,6 +194,7 @@ pub(super) fn join_image(
     delta: &PalwStateDeltaV2,
     start: u64,
     frame: AssignmentJournalFrameRow,
+    open: Option<AssignmentRelayOpenV2>,
 ) -> Result<misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow, PalwStateV2Error> {
     let before = &prefix.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
     let after = &selected.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
@@ -248,7 +250,10 @@ pub(super) fn join_image(
                     return Err(mismatch());
                 };
                 let NativeRowBody::FundingRelayCustody(mut custody) = native(key, new)? else { return Err(mismatch()) };
-                crate::palw_state_v2::check_bound_join_relay_v2(&a, f, &auth, &custody, None).map_err(|_| mismatch())?;
+                // A cold row scan can only prove coverage past retention.
+                // Here the original Open owns the exact refund deadline.
+                let end = open.filter(|o| o.material() == a.admission_material).ok_or_else(mismatch)?.refund_before;
+                crate::palw_state_v2::check_bound_join_relay_v2(&a, f, &auth, &custody, Some(end)).map_err(|_| mismatch())?;
                 custody.binding = None;
                 if native(key, old.as_deref().ok_or_else(mismatch)?)? != NativeRowBody::FundingRelayCustody(custody) {
                     return Err(mismatch());
@@ -262,6 +267,9 @@ pub(super) fn join_image(
                 }
             }
             NativeRowKey::AssignmentJournalHead(id) if id == frame.header.assignment && i == 5 + usize::from(bound) => {
+                if bound != open.is_some() {
+                    return Err(mismatch());
+                }
                 check_selected_entries(prefix, delta.point, &tail[..=i])?;
                 let (f, _) = account.ok_or_else(mismatch)?;
                 return Ok(f);
@@ -279,7 +287,7 @@ impl AssignmentControlBoundaryV2 {
         &self,
         states: (&PalwChainStateV2, &PalwChainStateV2),
         delta: &PalwStateDeltaV2,
-        frame: AssignmentJournalFrameRow,
+        (frame, open): (AssignmentJournalFrameRow, Option<AssignmentRelayOpenV2>),
         tx: &Transaction,
         populated: &[crate::tx::UtxoEntry],
         floor: u64,
@@ -288,7 +296,7 @@ impl AssignmentControlBoundaryV2 {
         if self.origin != frame.header.origin || self.assignment != frame.header.assignment {
             return Err(mismatch());
         }
-        let funds = join_image(states, delta, self.before_delta_end, frame)?;
+        let funds = join_image(states, delta, self.before_delta_end, frame, open)?;
         if crate::palw_state_v2::positive_assignment::eligible_role_key_v2(states.0, funds.consent.prover, floor)? != &funds.payer_key
         {
             return Err(mismatch());
@@ -316,7 +324,7 @@ impl AssignmentControlBoundaryV2 {
         if row.funding != AssignmentSettlementFundingV2::Poster {
             return Err(mismatch());
         }
-        self.check_archived_assignment_debit_v2(states, delta, frame, tx, populated, result_prefix)
+        self.check_archived_assignment_debit_v2(states, delta, (frame, None), tx, populated, result_prefix)
     }
 
     /// Reopen the actual locked input and outputs of one A or J event.
@@ -326,7 +334,7 @@ impl AssignmentControlBoundaryV2 {
         &self,
         (prefix, selected): (&PalwChainStateV2, &PalwChainStateV2),
         delta: &PalwStateDeltaV2,
-        frame: AssignmentJournalFrameRow,
+        (frame, open): (AssignmentJournalFrameRow, Option<AssignmentRelayOpenV2>),
         tx: &Transaction,
         populated: &[crate::tx::UtxoEntry],
         result_prefix: Option<&PalwChainStateV2>,
@@ -379,8 +387,14 @@ impl AssignmentControlBoundaryV2 {
                     return Err(mismatch());
                 };
                 let aux = &prefix.kernel_route_state_v1().ok_or_else(mismatch)?.aux;
-                crate::palw_positive_rows_v2::restore::check_replayed_custody_v2(aux, key, Some(pending), bound)
-                    .map_err(|_| mismatch())?;
+                crate::palw_positive_rows_v2::restore::check_replayed_custody_v2(
+                    aux,
+                    key,
+                    Some(pending),
+                    bound,
+                    Some(open.ok_or_else(mismatch)?),
+                )
+                .map_err(|_| mismatch())?;
                 (
                     Digest(kaspa_hashes::blake2b_512_address_payload(&before.payer_key).as_bytes()),
                     before.current_outpoint,

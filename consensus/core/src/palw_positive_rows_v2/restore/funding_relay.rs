@@ -16,6 +16,7 @@ pub(crate) fn check_replayed_custody_v2(
     key: &[u8],
     old: Option<&[u8]>,
     new: &[u8],
+    open: Option<crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2>,
 ) -> Result<(), PositiveRowErrorV2> {
     let mut reader = Reader { aux, report: PositiveRestoreReportV2::default() };
     let NativeRowBody::FundingRelayCustody(mut custody) = reader.decode(key, new)? else {
@@ -32,7 +33,7 @@ pub(crate) fn check_replayed_custody_v2(
             if matches!(auth.terms.target, RelayTargetV2::Continuation { .. }) {
                 // R2 binds before the debit moves J. Undo restores J before
                 // unbinding, so both directions see the exact predecessor.
-                reader.check_personal_registration(&auth, PersonalEdge::Bind(&custody))?;
+                reader.check_personal_registration(&auth, PersonalEdge::Bind(&custody, open))?;
             } else {
                 // Initial R binds after the new J has been installed.
                 let account = reader.bound_join(&auth, &custody)?;
@@ -100,7 +101,7 @@ pub(crate) fn check_replayed_case_funding_v2(aux: &PositiveAuxRowsV2, funds: &Fu
 
 enum PersonalEdge<'a> {
     Register,
-    Bind(&'a FundingRelayCustodyRowV2),
+    Bind(&'a FundingRelayCustodyRowV2, Option<crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2>),
     Snapshot,
 }
 
@@ -179,6 +180,11 @@ impl Reader<'_> {
         else {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
+        let end = match edge {
+            PersonalEdge::Bind(_, Some(open)) if open.material() == a.admission_material => Some(open.refund_before),
+            PersonalEdge::Bind(_, Some(_)) => return inconsistent(),
+            _ => None,
+        };
         AssignmentRelayOpenV2::check_join_rotation_at_cursor_v2(
             &a,
             &role,
@@ -187,9 +193,9 @@ impl Reader<'_> {
             next.origin,
             next.policy.rollback_margin_daa,
             (&auth, &custody),
-            None,
+            end,
         )?;
-        if let PersonalEdge::Bind(bound) = edge {
+        if let PersonalEdge::Bind(bound, _) = edge {
             check_personal_debit(
                 bound,
                 account.reservation,

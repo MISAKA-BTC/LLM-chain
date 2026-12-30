@@ -501,22 +501,22 @@ fn join_archive_preserves_the_original_lease_after_retirement_and_rejects_repric
     let Body::AssignmentJournalHead(tip) = read(5) else { panic!() };
     let second = PalwStateDeltaV2 { point: delta.point, entries: handover(&assignment, &prover, tip, 32) };
     let later = apply_delta_v2(&next, &second, &params).unwrap();
-    let original = archive::join_image((&state, &next), &delta, 0, frame).unwrap();
-    assert_eq!(archive::join_image((&state, &later), &delta, 0, frame).unwrap(), original);
-    assert!(archive::join_image((&state, &later), &delta, 1, frame).is_err());
-    assert!(archive::join_image((&next, &later), &delta, 0, frame).is_err());
+    let original = archive::join_image((&state, &next), &delta, 0, frame, None).unwrap();
+    assert_eq!(archive::join_image((&state, &later), &delta, 0, frame, None).unwrap(), original);
+    assert!(archive::join_image((&state, &later), &delta, 1, frame, None).is_err());
+    assert!(archive::join_image((&next, &later), &delta, 0, frame, None).is_err());
     let mut changed = later.clone();
     edit(&mut changed.kernel_route.as_mut().unwrap().aux, Body::AssignmentProverFunding(original.clone()).key(), |body| {
         let Body::AssignmentProverFunding(f) = body else { panic!() };
         f.earned_service_due -= 1;
     });
-    assert!(archive::join_image((&state, &changed), &delta, 0, frame).is_err());
+    assert!(archive::join_image((&state, &changed), &delta, 0, frame, None).is_err());
     let mut repriced = delta.clone();
     mutate(&mut repriced.entries[3], |body| {
         let Body::AssignmentProverFunding(f) = body else { panic!() };
         f.liability_floor -= 1;
     });
-    assert!(archive::join_image((&state, &later), &repriced, 0, frame).is_err());
+    assert!(archive::join_image((&state, &later), &repriced, 0, frame, None).is_err());
 }
 
 #[test]
@@ -798,7 +798,12 @@ fn personal_relay_prefix() -> PersonalRelay {
         assert_eq!(&next.kernel_route.as_ref().unwrap().aux, &rows);
         let PalwDeltaEntryV2::KernelRouteRow { key, new: Some(raw), .. } = &delta.entries[5] else { panic!() };
         let Body::AssignmentJournalFrame(frame) = native(key, raw).unwrap() else { panic!() };
-        assert_eq!(archive::join_image((&state, &next), &delta, 0, frame).unwrap(), f);
+        let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
+        let image = |open| archive::join_image((&state, &next), &delta, 0, frame, open);
+        assert_eq!(image(Some(open)).unwrap(), f);
+        assert!(image(None).is_err());
+        assert!(image(Some(AssignmentRelayOpenV2 { refund_before: 501, ..open })).is_err());
+        assert!(image(Some(AssignmentRelayOpenV2 { material: role.admission, ..open })).is_err());
         for cut in 1..delta.entries.len() {
             assert!(apply_delta_prefix_v2(&state, &delta, cut, &params).is_err());
         }
@@ -809,7 +814,7 @@ fn personal_relay_prefix() -> PersonalRelay {
         omitted.entries.remove(4);
         assert!(apply_delta_v2(&state, &omitted, &params).is_err());
         assert!(revert_delta_v2(&next, &omitted, &params).is_err());
-        assert!(archive::join_image((&state, &next), &omitted, 0, frame).is_err());
+        assert!(archive::join_image((&state, &next), &omitted, 0, frame, Some(open)).is_err());
         let mut altered = delta.clone();
         mutate(&mut altered.entries[4], |r| {
             let Body::FundingRelayCustody(c) = r else { panic!() };
@@ -1256,8 +1261,9 @@ fn personal_service_replay(wrong_recipient: bool) {
     let mut missing_binding = aux.clone();
     missing_binding.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
     assert!(rotation::previous_cursor(&missing_binding, &now.assignment, &now.funding, &following).is_err());
+    let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
     let archived = |delta: &PalwStateDeltaV2, tx: &Transaction| {
-        boundary.check_archived_assignment_debit_v2((&prefix, &tip), delta, frame, tx, &populated, None)
+        boundary.check_archived_assignment_debit_v2((&prefix, &tip), delta, (frame, Some(open)), tx, &populated, None)
     };
     boundary.check_populated_data(&tx, &populated, 0).unwrap();
     if wrong_recipient {
@@ -1265,11 +1271,22 @@ fn personal_service_replay(wrong_recipient: bool) {
         return;
     }
     archived(&delta, &tx).unwrap();
+    for invalid in [
+        None,
+        Some(AssignmentRelayOpenV2 { refund_before: 501, ..open }),
+        Some(AssignmentRelayOpenV2 { material: role.admission, ..open }),
+    ] {
+        assert!(
+            boundary.check_archived_assignment_debit_v2((&prefix, &tip), &delta, (frame, invalid), &tx, &populated, None).is_err()
+        );
+    }
     assert!(boundary.check_archived_poster_debit_v2((&prefix, &tip), &delta, frame, &tx, &populated, None).is_err());
     let mut torn = tip.clone();
     let frame_key = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal: head.next_ordinal };
     torn.kernel_route.as_mut().unwrap().aux.remove(&(KERNEL_AUX_TABLE, frame_key.encode())).unwrap();
-    assert!(boundary.check_archived_assignment_debit_v2((&prefix, &torn), &delta, frame, &tx, &populated, None).is_err());
+    assert!(
+        boundary.check_archived_assignment_debit_v2((&prefix, &torn), &delta, (frame, Some(open)), &tx, &populated, None).is_err()
+    );
     assert!(apply_delta_v2(&tip, &delta, &params).is_err());
     let recovered = revert_delta_v2(&tip, &delta, &params).unwrap();
     assert_eq!(recovered.state_root(), prefix.state_root());

@@ -139,6 +139,7 @@ enum NativeArchiveBoundaryV2<'a> {
         AssignmentJournalFrameRow,
         Option<&'a PalwChainStateV2>,
         &'a AssignmentAdmissionMaterialV2,
+        Option<AssignmentRelayOpenV2>,
     ),
     Case(AssignmentCaseBoundaryV2, CaseJournalRecordView<'a>),
     // A sealed request may retain the very same delta used by this loader.
@@ -310,6 +311,7 @@ fn case_journal_retained_quote_v2(quote: CaseJournalLinkQuoteV2) -> Option<(u64,
 struct OriginalAssignmentOpenArchiveV2 {
     assignment: AssignmentRow,
     frame: AssignmentJournalFrameRow,
+    relay_open: Option<AssignmentRelayOpenV2>,
     material: AssignmentAdmissionMaterialV2,
     rules: NativeAssignmentRulesV2,
     raw: Vec<u8>,
@@ -744,7 +746,7 @@ impl VirtualStateProcessor {
                 .map_err(|_| E::Unavailable("original Result payout prefix"))?;
             let accepted = self.load_positive_assignment_carriage_v2(
                 (parent, state),
-                (record, &open.material),
+                (record, &open.material, open.relay_open),
                 payload,
                 result_prefix,
                 *remaining_heap,
@@ -1126,7 +1128,7 @@ impl VirtualStateProcessor {
         let replay_heap = view.material.custody.heap_bytes.min(view.material.native_preimages.physical.max_heap_bytes);
         let accepted = self.load_positive_assignment_carriage_v2(
             (parent, state),
-            (record, &view.material),
+            (record, &view.material, view.relay_open()),
             max_payload,
             None,
             replay_heap,
@@ -1177,6 +1179,7 @@ impl VirtualStateProcessor {
         Ok(Some(OriginalAssignmentOpenArchiveV2 {
             assignment: row,
             frame,
+            relay_open: view.relay_open(),
             material: view.material,
             rules,
             raw,
@@ -1280,7 +1283,11 @@ impl VirtualStateProcessor {
     fn load_positive_assignment_carriage_v2(
         &self,
         (current_selected_parent, current_state): (BlockHash, &PalwChainStateV2),
-        (record, material): (AssignmentJournalRecordViewV2<'_>, &AssignmentAdmissionMaterialV2),
+        (record, material, relay_open): (
+            AssignmentJournalRecordViewV2<'_>,
+            &AssignmentAdmissionMaterialV2,
+            Option<AssignmentRelayOpenV2>,
+        ),
         maximum_payload: u64,
         result_prefix: Option<&PalwChainStateV2>,
         maximum_heap: u64,
@@ -1295,7 +1302,7 @@ impl VirtualStateProcessor {
         let accepted = self.load_positive_accepted_carriage_v2(
             current_selected_parent,
             current_state,
-            NativeArchiveBoundaryV2::Assignment(boundary, record.frame(), result_prefix, material),
+            NativeArchiveBoundaryV2::Assignment(boundary, record.frame(), result_prefix, material, relay_open),
             maximum_heap,
             maximum_work,
         )?;
@@ -1857,29 +1864,40 @@ impl VirtualStateProcessor {
             charge_archive_work_v2(&mut remaining_work, work)
         };
         match &boundary {
-            NativeArchiveBoundaryV2::Assignment(b, frame, _, material) if frame.header.kind == AssignmentJournalEventKindV2::Open => {
+            NativeArchiveBoundaryV2::Assignment(b, frame, _, material, _)
+                if frame.header.kind == AssignmentJournalEventKindV2::Open =>
+            {
                 charge_debit(4)?;
                 b.check_archived_open_v2((&prefix, current_state), &delta, *frame, tx, material, params.min_collateral_sompi())
                     .map_err(|e| debit_fault_v2(e, "retained Open differs from original nonce, roles or A funding"))?;
             }
-            NativeArchiveBoundaryV2::Assignment(b, frame, ..) if frame.header.kind == AssignmentJournalEventKindV2::JoinProver => {
+            NativeArchiveBoundaryV2::Assignment(b, frame, _, _, relay_open)
+                if frame.header.kind == AssignmentJournalEventKindV2::JoinProver =>
+            {
                 charge_debit(4)?;
                 b.check_archived_join_v2(
                     (&prefix, current_state),
                     &delta,
-                    *frame,
+                    (*frame, *relay_open),
                     tx,
                     &populated.entries,
                     params.min_collateral_sompi(),
                 )
                 .map_err(|e| debit_fault_v2(e, "retained Join differs from original Full carrier"))?;
             }
-            NativeArchiveBoundaryV2::Assignment(b, frame, result_prefix, _)
+            NativeArchiveBoundaryV2::Assignment(b, frame, result_prefix, _, relay_open)
                 if frame.header.kind == AssignmentJournalEventKindV2::Settlement =>
             {
                 charge_debit(4)?;
-                b.check_archived_assignment_debit_v2((&prefix, current_state), &delta, *frame, tx, &populated.entries, *result_prefix)
-                    .map_err(|e| debit_fault_v2(e, "retained A or J debit differs from original Full carrier"))?;
+                b.check_archived_assignment_debit_v2(
+                    (&prefix, current_state),
+                    &delta,
+                    (*frame, *relay_open),
+                    tx,
+                    &populated.entries,
+                    *result_prefix,
+                )
+                .map_err(|e| debit_fault_v2(e, "retained A or J debit differs from original Full carrier"))?;
             }
             NativeArchiveBoundaryV2::Case(b, record)
                 if record.header().kind == misaka_palw_positive_contract::journal::CaseJournalEventKind::NativeTransaction
