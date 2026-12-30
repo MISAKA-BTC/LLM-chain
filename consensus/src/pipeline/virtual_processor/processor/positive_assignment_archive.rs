@@ -610,12 +610,13 @@ impl VirtualStateProcessor {
         let workspace = (8 * size_of::<NativeRowValue>() + 4 * MAX_NATIVE_KEY_BYTES) as u64;
         let _workspace =
             reserve_native_pending_requests_v1(workspace).map_err(E::Resource)?.ok_or(E::Unavailable("committed Case head rows"))?;
-        let Some((assignment, pin)) = state
-            .assigned_case_journal_pin_v2(case, expected_result)
+        let Some(anchor) = state
+            .assigned_case_anchor_v2(case, expected_result)
             .map_err(|_| E::Unavailable("committed Case head and Assignment links"))?
         else {
             return Ok(None);
         };
+        let (assignment, pin) = anchor.subject();
         let Some(open) = self.load_original_assignment_open_v2(parent, state, assignment, None)? else {
             return Err(E::Unavailable("committed Case original Assignment material"));
         };
@@ -660,7 +661,7 @@ impl VirtualStateProcessor {
             .and_then(|heap| heap.checked_sub(retained_open))
             .ok_or(E::Unavailable("original Open exhausts Case archive heap"))?;
         let NativeCaseJournalCarriagesV2 { bind, records, work, heap, mut lease } =
-            self.load_rooted_case_journal_carriages_v2((parent, state), (assignment, pin), limits, available_heap, maximum_work)?;
+            self.load_rooted_case_journal_carriages_v2((parent, state), &anchor, limits, available_heap, maximum_work)?;
         let mut remaining_heap = available_heap.checked_sub(heap).ok_or(E::Unavailable("retained Case archive heap"))?;
         let mut remaining_work = maximum_work.checked_sub(work).ok_or(E::Unavailable("retained Case archive work"))?;
         let assignment_records =
@@ -954,12 +955,13 @@ impl VirtualStateProcessor {
     fn load_rooted_case_journal_carriages_v2(
         &self,
         (parent, state): (BlockHash, &PalwChainStateV2),
-        (assignment, pin): (AssignmentId, CaseJournalPinV2),
+        anchor: &kaspa_consensus_core::palw_state_v2::AssignedCaseAnchorV2,
         limits: CaseJournalChainLimitsV2,
         maximum_heap: u64,
         maximum_work: u64,
     ) -> Result<NativeCaseJournalCarriagesV2, NativeAssignmentArchiveErrorV2> {
         use NativeAssignmentArchiveErrorV2 as E;
+        let (assignment, pin) = anchor.subject();
         let NativeCaseJournalBytesV2 { records: raw_records, work, heap, mut lease } =
             self.load_rooted_case_journal_bytes_v2(pin, limits, maximum_heap, maximum_work)?;
         let count = raw_records.len();
@@ -1015,17 +1017,8 @@ impl VirtualStateProcessor {
                 }
             } else {
                 let prefix = accepted.carriage.prefix_state().map_err(|_| E::Unavailable("archived Case pre-event state"))?;
-                let Some((prior_assignment, prior)) = prefix
-                    .assigned_case_journal_pin_v2(pin.case, Some(pin.result))
-                    .map_err(|_| E::Invalid("archived Case prefix links"))?
-                else {
-                    return Err(E::Invalid("Case predecessor absent at its archived event prefix"));
-                };
-                if prior_assignment != assignment
-                    || prior.scope != pin.scope
-                    || prior.head.sequence != header.sequence - 1
-                    || prior.head.head != header.previous
-                {
+                let prior = anchor.predecessor(prefix).map_err(|_| E::Invalid("archived Case prefix links"))?;
+                if prior.scope != pin.scope || prior.head.sequence != header.sequence - 1 || prior.head.head != header.previous {
                     return Err(E::Invalid("archived Case prefix differs from its predecessor"));
                 }
             }

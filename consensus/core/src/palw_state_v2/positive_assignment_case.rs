@@ -65,6 +65,14 @@ fn rooted_bundle(
     state: &PalwChainStateV2,
     id: AssignmentId,
 ) -> Result<(AssignmentRow, PositiveRowBundleV2, CaseJournalPinV2), PalwStateV2Error> {
+    linked_bundle(state, id, None)
+}
+
+fn linked_bundle(
+    state: &PalwChainStateV2,
+    id: AssignmentId,
+    selected: Option<&PositiveRowBundleV2>,
+) -> Result<(AssignmentRow, PositiveRowBundleV2, CaseJournalPinV2), PalwStateV2Error> {
     let a = assignment(state, id)?;
     let AssignmentStatusV2::Consumed { case, result } = a.status else {
         return Err(refuse("Case requires consumed Assignment"));
@@ -72,7 +80,13 @@ fn rooted_bundle(
     let NativeRowBody::Result(result_row) = required(state, NativeRowKey::Result(result))? else {
         return Err(refuse("Result row"));
     };
-    let bundle = PositiveRowsV2::new(state).bundle(result_row.result.claim_id()).map_err(required_row_error)?;
+    let rows = PositiveRowsV2::new(state);
+    let claim = result_row.result.claim_id();
+    let bundle = match selected {
+        Some(original) => rows.prefix_bundle(claim, original),
+        None => rows.bundle(claim),
+    }
+    .map_err(required_row_error)?;
     let NativeRowBody::AssignmentUse(use_row) = required(state, NativeRowKey::AssignmentUse(id))? else {
         return Err(refuse("Use row"));
     };
@@ -97,6 +111,23 @@ fn rooted_bundle(
     Ok((a, bundle, pin))
 }
 
+/// A single archive walk's authenticated identity. No serialized or
+/// caller-provided rows can stand in for the selected parent's bundle.
+pub struct AssignedCaseAnchorV2 {
+    id: AssignmentId,
+    pin: CaseJournalPinV2,
+    bundle: PositiveRowBundleV2,
+}
+impl AssignedCaseAnchorV2 {
+    pub fn subject(&self) -> (AssignmentId, CaseJournalPinV2) {
+        (self.id, self.pin)
+    }
+
+    pub fn predecessor(&self, prefix: &PalwChainStateV2) -> Result<CaseJournalPinV2, PalwStateV2Error> {
+        linked_bundle(prefix, self.id, Some(&self.bundle)).map(|(_, _, pin)| pin)
+    }
+}
+
 impl PalwChainStateV2 {
     /// Resolve a follow-up against the committed selected parent's actual
     /// Assignment consumption, signed Result, Case and journal head.
@@ -105,6 +136,14 @@ impl PalwChainStateV2 {
         case: CaseId,
         expected_result: Option<ResultId>,
     ) -> Result<Option<(AssignmentId, CaseJournalPinV2)>, PalwStateV2Error> {
+        Ok(self.assigned_case_anchor_v2(case, expected_result)?.map(|a| a.subject()))
+    }
+
+    pub fn assigned_case_anchor_v2(
+        &self,
+        case: CaseId,
+        expected_result: Option<ResultId>,
+    ) -> Result<Option<AssignedCaseAnchorV2>, PalwStateV2Error> {
         use crate::palw_positive_rows_v2::PositiveRowErrorV2;
         let rows = PositiveRowsV2::new(self);
         let case_row = match rows.read(NativeRowKey::Case(case)) {
@@ -125,11 +164,11 @@ impl PalwChainStateV2 {
         if rows.read(NativeRowKey::Assignment(assignment)).map_err(refuse)?.is_none() {
             return Ok(None);
         }
-        let (_, _, pin) = rooted_bundle(self, assignment)?;
+        let (_, bundle, pin) = rooted_bundle(self, assignment)?;
         if pin.case != case || pin.result != case_row.result {
             return Err(refuse("Case and original Assignment refer to different subjects"));
         }
-        Ok(Some((assignment, pin)))
+        Ok(Some(AssignedCaseAnchorV2 { id: assignment, pin, bundle }))
     }
 }
 
@@ -1034,6 +1073,7 @@ impl<'a> NativeAssignedArchiveV2<'a> {
     fn new(
         current: &PalwChainStateV2,
         backing: &'a NativeCommittedAssignedCaseV2,
+        rooted: &PositiveRowBundleV2,
         limits: CaseJournalLimits,
     ) -> Result<Self, PalwStateV2Error> {
         limits.validate().map_err(refuse)?;
@@ -1088,7 +1128,7 @@ impl<'a> NativeAssignedArchiveV2<'a> {
             if index > 0 && record.aux_count() != 1 {
                 return Err(refuse("unexpected auxiliary material after BindResult"));
             }
-            Self::check_carriage(current, backing, record, archived.carriage(), last.as_ref())?;
+            Self::check_carriage(current, backing, rooted, record, archived.carriage(), last.as_ref())?;
             let pin = CaseJournalPinV2::from_record(record);
             records.push((pin.head.head, index));
             last = Some(pin);
@@ -1105,6 +1145,7 @@ impl<'a> NativeAssignedArchiveV2<'a> {
     fn check_carriage(
         current: &PalwChainStateV2,
         backing: &NativeCommittedAssignedCaseV2,
+        rooted: &PositiveRowBundleV2,
         record: CaseJournalRecordView<'_>,
         carriage: &NativeAcceptedCaseCarriageV2,
         previous: Option<&CaseJournalPinV2>,
@@ -1166,7 +1207,7 @@ impl<'a> NativeAssignedArchiveV2<'a> {
                 return Err(refuse("original op9 pre-event Assignment/Case state"));
             }
         } else {
-            let (_, bundle, pin) = rooted_bundle(prefix, backing.assignment().id())?;
+            let (_, bundle, pin) = linked_bundle(prefix, backing.assignment().id(), Some(rooted))?;
             if Some(&pin) != previous
                 || pin.head.head != h.previous
                 || pin.head.sequence.checked_add(1) != Some(h.sequence)
@@ -2271,7 +2312,7 @@ fn replay_assigned_court_and_sources_v2(
     use crate::palw_positive_court_v2::coordinator::native_body::{PositiveNativeOperationV2 as Op, decode_native_body_v2};
     // Every consumer uses the same complete sequence, including the first
     // BindResult, intermediate native carriers and their actual prefixes.
-    closing::check_case_archive(state, backing)?;
+    closing::check_case_archive(state, backing, rooted)?;
     let mut machine = prepare_initial_case_checker_v2(state, backing, rooted)?;
     let mut last_payment = None;
     // BindResult starts with zero usage. Never refresh a reconstructed

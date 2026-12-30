@@ -649,6 +649,37 @@ pub(crate) fn signed_bundle_with_refund(
     (ClaimIndexRow { claim: r.claim_id(), result: r.id(), case: r.case_id() }, result, case, funding, witness, coverage)
 }
 
+#[test]
+fn case_prefix_compares_every_original_signature_and_clock_but_rechecks_live_rows() {
+    let (index, result, case, funding, ..) = signed_bundle();
+    validate_bundle(&index, &result, &case, &funding).unwrap();
+    let selected = PositiveRowBundleV2 { index, result, case, funding };
+    let image = || PositiveRowBundleV2 { index, result: selected.result.clone(), case, funding: selected.funding.clone() };
+    let mut prior = image();
+    prior.case.last_event = origin_at(7);
+    prior.check_original(&selected).unwrap();
+    validate_bundle(&prior.index, &prior.result, &prior.case, &prior.funding).unwrap();
+    for n in 0..10 {
+        let mut changed = image();
+        match n {
+            0 => changed.result.miner_signature[1] ^= 1,
+            1 => changed.funding.payer_signature[1] ^= 1,
+            2 => changed.result.miner_key[1] ^= 1,
+            3 => changed.funding.payer_key[1] ^= 1,
+            4 => {
+                changed.result.origin.accepted_daa += 1;
+                changed.funding.funding_origin = changed.result.origin;
+            }
+            5 => changed.case.service.deadline += 1,
+            6 => changed.funding.original_outpoint.index ^= 1,
+            7 => changed.funding.fee.remaining += 1,
+            8 => changed.case.coverage.plan.0.0[0] ^= 1,
+            _ => changed.funding.consent.funding_output_index ^= 1,
+        }
+        assert!(changed.check_original(&selected).is_err(), "field {n}");
+    }
+}
+
 pub(super) fn row_kind(body: &NativeRowBody) -> u8 {
     match body {
         NativeRowBody::Result(_) => 0,

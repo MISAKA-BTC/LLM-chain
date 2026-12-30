@@ -467,6 +467,28 @@ pub const MAX_NATIVE_KEY_BYTES: usize = 142;
 /// Checks literal signed links at the ORIGINAL admission clock. The result is
 /// still not an accepted-origin, registration, source, coin-lock or credit grant.
 pub fn validate_bundle(index: &ClaimIndexRow, result: &ResultRow, case: &CaseRow, funding: &FundingRow) -> Result<(), ContractError> {
+    validate_bundle_links(index, result, case, funding)?;
+    let r = &result.result;
+    r.authenticate(&result.miner_key, &result.miner_signature)?;
+    funding.consent.authenticate(
+        r,
+        &case.service,
+        &funding.basis,
+        result.origin.accepted_daa,
+        &funding.payer_key,
+        &funding.payer_signature,
+    )?;
+    Ok(())
+}
+
+/// Shape and cross-row links only. This cannot authenticate either signer.
+/// Admission must use validate_bundle with the original signatures.
+pub fn validate_bundle_links(
+    index: &ClaimIndexRow,
+    result: &ResultRow,
+    case: &CaseRow,
+    funding: &FundingRow,
+) -> Result<(), ContractError> {
     NativeRowBody::Result(result.clone()).validate_shape()?;
     NativeRowBody::Case(*case).validate_shape()?;
     NativeRowBody::Funding(funding.clone()).validate_shape()?;
@@ -489,15 +511,6 @@ pub fn validate_bundle(index: &ClaimIndexRow, result: &ResultRow, case: &CaseRow
     {
         return Err(ContractError::Identity);
     }
-    r.authenticate(&result.miner_key, &result.miner_signature)?;
-    funding.consent.authenticate(
-        r,
-        &case.service,
-        &funding.basis,
-        result.origin.accepted_daa,
-        &funding.payer_key,
-        &funding.payer_signature,
-    )?;
     Ok(())
 }
 

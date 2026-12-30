@@ -57,6 +57,24 @@ impl<'a> PositiveRowsV2<'a> {
     /// UTXO/capital, replay and drawn approval remain independently mandatory.
     /// Expiry of new admission does not make an existing funding lock disappear.
     pub fn bundle(&self, claim: ClaimId) -> Result<PositiveRowBundleV2, PositiveRowErrorV2> {
+        let b = self.read_bundle(claim)?;
+        validate_positive_bundle_v2(&b.index, &b.result, &b.case, &b.funding)?;
+        Ok(b)
+    }
+
+    // Replay only. The caller has authenticated the immutable fields in
+    // this walk. Each pre-event image must still supply every literal row.
+    pub(crate) fn prefix_bundle(
+        &self,
+        claim: ClaimId,
+        selected: &PositiveRowBundleV2,
+    ) -> Result<PositiveRowBundleV2, PositiveRowErrorV2> {
+        let b = self.read_bundle(claim)?;
+        b.check_original(selected)?;
+        Ok(b)
+    }
+
+    fn read_bundle(&self, claim: ClaimId) -> Result<PositiveRowBundleV2, PositiveRowErrorV2> {
         let NativeRowBody::ClaimIndex(index) = self.required(NativeRowKey::ClaimIndex(claim))? else {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
@@ -69,7 +87,6 @@ impl<'a> PositiveRowsV2<'a> {
         let NativeRowBody::Funding(funding) = self.required(NativeRowKey::Funding(index.case))? else {
             return Err(PositiveRowErrorV2::WrongRowKind);
         };
-        validate_positive_bundle_v2(&index, &result, &case, &funding)?;
         Ok(PositiveRowBundleV2 { index, result, case, funding })
     }
 }
@@ -81,6 +98,32 @@ pub struct PositiveRowBundleV2 {
     pub result: ResultRow,
     pub case: CaseRow,
     pub funding: FundingRow,
+}
+
+impl PositiveRowBundleV2 {
+    fn check_original(&self, selected: &Self) -> Result<(), PositiveRowErrorV2> {
+        let f = &self.funding;
+        let original = &selected.funding;
+        // Compare every input of both authenticators, including the
+        // original clock and both full signatures. The live cursor, fee
+        // legs and Case progress are checked at their actual positions.
+        if self.index != selected.index
+            || self.result != selected.result
+            || self.case.service != selected.case.service
+            || f.consent != original.consent
+            || f.basis != original.basis
+            || f.payer_key != original.payer_key
+            || f.payer_signature != original.payer_signature
+            || f.funding_origin != original.funding_origin
+            || f.original_outpoint != original.original_outpoint
+            || f.initial_locked != original.initial_locked
+            || f.liability != original.liability
+        {
+            return Err(PositiveRowErrorV2::InconsistentLinks);
+        }
+        validate_bundle_links(&self.index, &self.result, &self.case, f)?;
+        Ok(())
+    }
 }
 
 pub fn validate_positive_bundle_v2(

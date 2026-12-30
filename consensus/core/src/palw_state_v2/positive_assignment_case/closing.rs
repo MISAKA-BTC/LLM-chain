@@ -509,7 +509,11 @@ pub(in crate::palw_state_v2) fn case_at_assignment_close_v2(
     Ok(replay.services.complete(head, replay.worker, f.capital.remaining))
 }
 
-pub(super) fn check_case_archive(state: &PalwChainStateV2, backing: &NativeCommittedAssignedCaseV2) -> Result<(), PalwStateV2Error> {
+pub(super) fn check_case_archive(
+    state: &PalwChainStateV2,
+    backing: &NativeCommittedAssignedCaseV2,
+    rooted: &PositiveRowBundleV2,
+) -> Result<(), PalwStateV2Error> {
     // Even a missing intermediate prefix forbids using absence as evidence of
     // nonperformance. The initial record also authenticates Assignment Bind.
     if (backing.records().len() as u64) < backing.pin().head.sequence {
@@ -519,6 +523,7 @@ pub(super) fn check_case_archive(state: &PalwChainStateV2, backing: &NativeCommi
     drop(NativeAssignedArchiveV2::new(
         state,
         backing,
+        rooted,
         CaseJournalLimits {
             max_record_bytes: p.max_case_journal_bytes,
             max_payload_bytes: p.max_case_journal_bytes,
