@@ -269,14 +269,50 @@ mod tests {
         assert!(missing.receipts.rewind(at.block, Some(&first), &end, &after).is_err());
         let mut audit = setup(&records).unwrap();
         assert_eq!(audit.receipts.reserves.len(), 2);
-        audit.current_block = at.block;
-        audit.receipts.rewind(at.block, Some(&first), &end, &after).unwrap();
-        audit.credits_at(claim, &before, &after, end.times.clock).unwrap();
-        let output = crate::api::CourtDrainV3 { block: h(89), transaction: h(90), index: Some(2), value: 5 };
-        audit.drain_selected(palw_panel_payout_key_v1(&to), to, 5, Some(output));
-        audit.current_block = start;
-        audit.receipts.rewind(start, None, &first, &before).unwrap();
-        audit.credits_at(claim, &Accounts::new(), &before, first.times.clock).unwrap();
+        // Use the real framed docket and adjacent queue rows. A
+        // delivery drain precedes the refund on this very same edge.
+        let framed = |book: &Book, balances: &Accounts| {
+            let Record::Publish(a, _) = &records[0].record else { unreachable!() };
+            let accepted = book.times.g14.unwrap().origin;
+            let g14 = Publication {
+                claim,
+                original: book.times.original,
+                certificate: Hash64::default(),
+                manifest: book.times.manifest,
+                lease: book.times.lease,
+                supply_start: accepted,
+                accepted,
+            };
+            let economic =
+                Publication { certificate: book.times.certified.unwrap().0, accepted: book.times.economic.unwrap().origin, ..g14 };
+            let j = Journal {
+                lease: a.lease.clone(),
+                g14,
+                economic: Some(economic),
+                book: book.clone(),
+                accepted: records.to_vec(),
+                balances: balances.clone(),
+            };
+            borsh::to_vec(&borsh::to_vec(&j).unwrap()).unwrap()
+        };
+        let update = |old, new| Entry::KernelRouteRow { table: TABLE, key: key(DOCKET, claim), old, new: Some(new) };
+        let credit = |payload, amount| Entry::Payout {
+            key: palw_panel_payout_key_v1(&payload),
+            old: None,
+            new: Some(crate::palw_state_v2::PalwPayoutV2 { payload, amount }),
+        };
+        let initial = framed(&first, &before);
+        let close = update(Some(initial.clone()), framed(&end, &after));
+        let drain = Entry::Payout {
+            key: palw_panel_payout_key_v1(&to),
+            old: Some(crate::palw_state_v2::PalwPayoutV2 { payload: to, amount: 5 }),
+            new: None,
+        };
+        let point = Point { block: at.block, daa_score: 3, blue_score: 3, subsidy: 0 };
+        assert!(setup(&records).unwrap().rewind(&point, &[drain.clone(), close.clone()], Some((h(90), Some(3)))).is_err());
+        audit.rewind(&point, &[drain, credit(refund, 15), close], Some((h(90), Some(3)))).unwrap();
+        let opening = Point { block: start, daa_score: 2, blue_score: 2, subsidy: 0 };
+        audit.rewind(&opening, &[credit(to, 5), update(None, initial)], None).unwrap();
         assert_eq!(audit.finish_claim(claim).unwrap(), (1, 5, 15));
     }
 

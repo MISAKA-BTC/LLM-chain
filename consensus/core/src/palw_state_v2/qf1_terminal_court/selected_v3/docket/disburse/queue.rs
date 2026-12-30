@@ -27,6 +27,29 @@ struct Run {
     _lease: Option<NativeDemandLeaseV1>,
 }
 
+fn credited(old: Option<PalwPayoutV2>, recipient: Hash64, amount: u64) -> io::Result<PalwPayoutV2> {
+    if old.is_some_and(|p| p.payload != recipient) || amount == 0 {
+        return Err(invalid());
+    }
+    let amount = old.map_or(0, |p| p.amount).checked_add(amount).ok_or_else(invalid)?;
+    Ok(PalwPayoutV2 { payload: recipient, amount })
+}
+
+// One observed addition, in the same order as the writer. Matching
+// the final amount alone would admit a transfer from an unrelated row.
+pub(super) fn addition(
+    entry: &Entry,
+    key: Hash64,
+    recipient: Hash64,
+    amount: u64,
+) -> io::Result<(Option<PalwPayoutV2>, PalwPayoutV2)> {
+    let Entry::Payout { key: actual, old, new: Some(next) } = entry else { return Err(invalid()) };
+    if *actual != key || credited(*old, recipient, amount)? != *next {
+        return Err(invalid());
+    }
+    Ok((*old, *next))
+}
+
 impl Run {
     fn checked(before: &Accounts, after: &Accounts, basis: Basis<'_>) -> io::Result<Self> {
         let mut count = 0usize;
@@ -61,29 +84,23 @@ impl Run {
         let mut previous: Option<(Hash64, PalwPayoutV2)> = None;
         for a in &additions {
             let prior = previous.filter(|(key, _)| key == &a.key).map(|(_, p)| p);
-            let (old, actual, child) = match &basis {
-                Basis::Live(state) => (prior.or_else(|| state.pending_payout(&a.key).copied()), None, None),
-                Basis::Current(state) => (prior, None, Some(*state)),
+            let (next, child) = match &basis {
                 Basis::Replay(rows, child) => {
-                    let Some(Entry::Payout { key, old, new: Some(next) }) = rows.get(a.index) else {
-                        return Err(invalid());
-                    };
-                    if key != &a.key || prior.is_some() && *old != prior {
+                    let (old, next) = addition(rows.get(a.index).ok_or_else(invalid)?, a.key, a.recipient, a.amount)?;
+                    if prior.is_some() && old != prior {
                         return Err(invalid());
                     }
-                    (*old, Some(*next), *child)
+                    (next, *child)
                 }
+                Basis::Live(state) => {
+                    let old = prior.or_else(|| state.pending_payout(&a.key).copied());
+                    (credited(old, a.recipient, a.amount)?, None)
+                }
+                Basis::Current(state) => (credited(prior, a.recipient, a.amount)?, Some(*state)),
             };
-            if old.is_some_and(|p| p.payload != a.recipient) {
-                return Err(invalid());
-            }
-            let amount = old.map_or(0, |p| p.amount).checked_add(a.amount).ok_or_else(invalid)?;
-            let next = PalwPayoutV2 { payload: a.recipient, amount };
             // Only the parent can drain on this edge. Later credits
             // may increase the row, but never consume these additions.
-            if actual.is_some_and(|p| p != next)
-                || child.is_some_and(|s| s.pending_payout(&a.key).is_none_or(|p| p.payload != a.recipient || p.amount < amount))
-            {
+            if child.is_some_and(|s| s.pending_payout(&a.key).is_none_or(|p| p.payload != a.recipient || p.amount < next.amount)) {
                 return Err(invalid());
             }
             previous = Some((a.key, next));

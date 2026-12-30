@@ -9,6 +9,7 @@ mod closing;
 mod legs;
 mod missed;
 mod receipts;
+mod segments;
 mod unpublished;
 
 #[derive(Default)]
@@ -195,11 +196,23 @@ impl CourtPaymentAuditV3 {
         self.credits_at(claim, before, after, 0)
     }
 
+    #[cfg(test)]
     fn credits_at(&mut self, claim: Hash64, before: &Accounts, after: &Accounts, clock: u64) -> io::Result<()> {
+        self.attribute(claim, before, after, clock, |_, n, remaining| remaining.checked_sub(n).ok_or_else(invalid))
+    }
+
+    fn attribute(
+        &mut self,
+        claim: Hash64,
+        before: &Accounts,
+        after: &Accounts,
+        clock: u64,
+        mut cover: impl FnMut(Hash64, u64, u64) -> io::Result<u64>,
+    ) -> io::Result<()> {
         visit(before, after, invalid, |id, to, n, purpose| {
             let source = self.sources.get_mut(&id).filter(|s| s.claim == claim).ok_or_else(invalid)?;
             let segment = self.recipients.get_mut(&to).ok_or_else(invalid)?;
-            let remaining = segment.remaining.checked_sub(n).ok_or_else(invalid)?;
+            let remaining = cover(to, n, segment.remaining)?;
             if let Some(legs) = &mut self.legs {
                 // Use the actual part position in this selected balance.
                 // A judgment or refund uses the writer's terminal position,
@@ -289,7 +302,7 @@ impl CourtPaymentAuditV3 {
         let block = point.block;
         self.edge = self.edge.checked_add(1).ok_or_else(invalid)?;
         self.closing.cross(point, entries, self.edge, &mut self.sources)?;
-        for entry in entries.iter().rev() {
+        for (index, entry) in entries.iter().enumerate().rev() {
             match entry {
                 Entry::KernelRouteRow { table: TABLE, key, old, new }
                     if key.starts_with(court::TAG) && key.get(8) == Some(&CLAIM) && !self.unpublished.is_empty() =>
@@ -319,15 +332,16 @@ impl CourtPaymentAuditV3 {
                     }
                     self.receipts.rewind(block, previous.as_ref().map(|j| &j.book), &next.book, &next.balances)?;
                     let balances = previous.map(|j| j.balances).unwrap_or_default();
-                    self.credits_at(claim, &balances, &next.balances, next.book.times.clock)?;
+                    self.selected_credits(claim, &balances, &next.balances, next.book.times.clock, preceding(&entries[..index]))?;
                 }
+                Entry::Payout { key, old, new: Some(p) } => self.rewind_addition(*key, *old, *p)?,
                 Entry::Payout { key, old: Some(p), new: None } => {
                     let (transaction, _) = payout.ok_or_else(invalid)?;
                     if let Some(index) = &mut end {
                         *index = index.checked_sub(1).ok_or_else(invalid)?;
                     }
                     let output = crate::api::CourtDrainV3 { block, transaction, index: end, value: p.amount };
-                    self.drain_selected(*key, p.payload, p.amount, Some(output));
+                    self.rewind_drain(*key, *p, output)?;
                 }
                 _ => {}
             }
