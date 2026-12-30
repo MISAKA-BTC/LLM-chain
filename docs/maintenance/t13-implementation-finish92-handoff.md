@@ -3326,3 +3326,14 @@ RFC-0016 §11.9の市場利用者向け経路はM01〜M04、S12、C03、R27の7�
 - b9169dc76d。通常世代の初回更新で復旧時刻をローカル継承記録に保存し、後の更新でも元の期限を維持。旧形式の採用UTCは復元不能。①は `ordinary_updates_cannot_extend_or_predate_the_original_correction_window`、`legacy_successors_never_invent_a_recovery_clock_and_timed_records_reject_truncation` を確認。
 
 4aca8a002aからRust 21ファイル +827/−295、回帰8件追加。Studioは867deaeを維持。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・搬送・最終再提示と全口閉鎖、Full通常受付。R06系5件は全期間履行と失権・全額精算、IssuedSuccessの元UTXOと成熟。R05系2件は配布原本、独立承認、審査済み読取器・再計算器と原因別解除が残る。①は型検査・ビルド、[同一会期の全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds270)、R19独立監査、R63資源実測、R66性能を担当。
+
+<a id="handoff271"></a>
+## 第271回　消費済み原資の返金期限、直接納入と復旧記録
+
+- 99b11e48dc。RetainedCaseFundingV2::visit と Payments::for_history で、履歴の途中で消費されたC・Jの保管中の登録も元Openの返金終端まで照合。既存の構造検査で確認済みの前入力・金額・位置と、より長いAの予約終端を維持。別の履歴索引は追加せず、両行の読取を元予算から控除。①は `spent_relay_checks_the_original_refund_end_for_each_intermediate_case_and_join_coin` を確認。
+- 799e648928。inspect_full_payment_v2 と認可上限見積に、原本再取得、選択不一致、予算不足、読取不能の診断を引き継ぐ。①は `full_and_auth_pricing_distinguish_reacquisition_from_open_mismatch_and_capacity` を確認。新しい支払権限はない。
+- 96bf7c04aa。SDKの PaymentCandidate::plan_from_projection が各支払の選択親でC残高と役務料を戻し、保留R2と実際の拘束、登録支出と署名を順に突合。①は `historical_rotation_debits_only_earlier_literal_service_charges`、`historical_rotation_requires_registration_before_the_binding_block`、`historical_rotation_preserves_every_pending_custody_field_when_bound` を確認。旧登録に内訳がない場合のburn・tip、同一ブロック全体の契約間予約重複、旧任意archiveの照合は残る。
+- 8077cb2f5e。GC2の選択と再生で第三者の期限後納入を、同じ予約・資料・実費に対応付ける。①は `a_late_direct_deposit_reopens_the_original_slot_and_spend_without_supplier_credit` を確認。保存差分の下限より古い支出の帰属は別途原本が必要。
+- 6945e7de13。独立復旧で旧固定点の署名用内部rootを実読取し、選択中と退避済みの両方で支払を再計算。管理ファイルの照合だけではwriterへ渡さない。①は `reviewed_replay_uses_the_old_inner_signing_root_and_rejects_another_root_before_attestation` を確認。
+
+a937061b53からRust 23ファイル +935/−115、回帰7件追加。DB・wire・署名形式は維持。Studioは867deae。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済みの交代目録・最終再提示、全口閉鎖とFull通常受付。R06系5件は全期間履行と個別失権・全額精算、IssuedSuccessの元原資と成熟。R05系2件は実配布原本、独立承認、審査済み読取器と最終再計算器、未採択の原因別解除が残る。市場利用者のnative経路とEVM非搭載での有償PQ起動は[前回](#handoff270)と同じ。①は型検査・ビルド、[全46項目・TB1追加6群](t13-recovery-closure-drill.md#funds271)、R19独立監査、R63資源実測、R66性能を担当。
