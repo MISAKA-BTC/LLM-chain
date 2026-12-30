@@ -72,13 +72,16 @@ async fn populated<const N: usize>(
     Ok(populated)
 }
 
+#[derive(PartialEq, Eq)]
+struct RetainedReturn {
+    status: misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2,
+    payments: Vec<AssignmentSettlementRow>,
+    evidence: poster::close::Evidence,
+}
+
 // Compare the original refund rows with the current committed journal.
 // Later payments may advance the cursor. They cannot change an old row.
-fn receipt_rows(
-    view: &PalwStateCarriageVerifiedV1,
-    assignment: AssignmentId,
-    expected: Hash64,
-) -> io::Result<Vec<AssignmentSettlementRow>> {
+fn receipt_rows(view: &PalwStateCarriageVerifiedV1, assignment: AssignmentId, expected: Hash64) -> io::Result<RetainedReturn> {
     let rows = PositiveRowsV2::new(&view.state);
     let a = rows.assignment(assignment).map_err(|_| missing())?;
     let payer = a.funding.authorization.payer;
@@ -103,7 +106,15 @@ fn receipt_rows(
         }
         payments.push(payment);
     }
-    Ok(payments)
+    let first = payments.first().ok_or_else(missing)?;
+    if payments.iter().any(|r| r.origin != first.origin || r.receipt != first.receipt)
+        || a.use_row.is_some()
+        || a.journal.origin != a.assignment.last_event
+    {
+        return Err(missing());
+    }
+    let evidence = poster::close::selected(view, &a.journal, first.receipt, Some(first.origin))?;
+    Ok(RetainedReturn { status: a.assignment.status, payments, evidence })
 }
 
 /// Inspect a specific historical transaction in the caller's current read
@@ -128,13 +139,17 @@ pub async fn selected_assignment_refund_receipt(
     committed_assignment_clock(params, &latest, tip, assignment)?;
     let id = AssignmentId(Digest(assignment.as_bytes()));
     let retained = receipt_rows(&latest, id, expected)?;
-    let payment = retained.first().ok_or_else(missing)?.origin;
+    let payment = retained.payments.first().ok_or_else(missing)?.origin;
     let accepting = Hash64::from_bytes(payment.accepting_block.0);
     drop(latest);
     let (signed, entries, spend_fee) = populated::<2>(client, params, publication, payment).await?;
     let (before, header) = checkpoint(client, params, accepting).await?;
     let q = committed_assignment_refund_quote(params, &before, &header, assignment)?;
-    if header.daa_score != payment.accepted_daa || entries[0] != expected_refund_entry(&before, assignment, &q)? {
+    if header.daa_score != payment.accepted_daa
+        || q.status != retained.status
+        || q.receipt != retained.evidence.close.payload
+        || entries[0] != expected_refund_entry(&before, assignment, &q)?
+    {
         return Err(invalid());
     }
     let continuation = TransactionOutpoint::new(expected, 1);

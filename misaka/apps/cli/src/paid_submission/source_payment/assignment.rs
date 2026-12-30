@@ -59,6 +59,18 @@ fn observation(coin: &AssignmentRefundCoin) -> (bool, serde_json::Value) {
     (daa.is_some(), value)
 }
 
+fn closure_receipt(quote: &kaspa_consensus_core::palw_state_v2::UnusedAssignmentRefundQuoteV2) -> serde_json::Value {
+    let origin = quote.receipt.origin;
+    json!({
+        "digest":Hash64::from_bytes(quote.receipt.digest.0), "acceptedDaa":origin.accepted_daa.to_string(),
+        "acceptedBlueScore":origin.accepted_blue_score.to_string(),
+        "acceptingBlock":Hash64::from_bytes(origin.accepting_block.0),
+        "carrierBlock":Hash64::from_bytes(origin.carrier_block.0),
+        "transaction":Hash64::from_bytes(origin.carrier_transaction.0),
+        "txOrdinal":origin.accepted_tx_ordinal, "eventOrdinal":origin.event_ordinal
+    })
+}
+
 pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     let node = wallet::connect(ctx).await?;
     let client = &node.client;
@@ -90,6 +102,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
             "registration":Hash64::from_bytes(receipt.registration.carrier_transaction.0),
             "registrationDaa":receipt.registration.accepted_daa.to_string(),
             "closure":Hash64::from_bytes(q.receipt.origin.carrier_transaction.0),
+            "closureReceipt":closure_receipt(&q), "closeBodyChecked":true, "signedControlsReplayed":false,
             "debit":q.debit, "recipient":q.recipient, "continuation":receipt.continuation,
             "sompi":{"worker":q.worker.to_string(),"surplus":q.surplus.to_string(),"returned":q.returned.to_string(),
                 "continued":q.continued.to_string(), "spendFee":receipt.spend_fee.to_string(),
@@ -167,7 +180,6 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
             AssignmentStatusV2::ExpiredUnconsumed => "expiredUnconsumed",
             _ => return Err(error("Assignment has no selected unused closure")),
         };
-        let origin = quote.receipt.origin;
         json!({
             "kind":"unusedAssignmentRefundQuote", "readOnly":true, "account":"A", "assignment":args.assignment,
             "network":params.net.to_string(), "genesis":params.genesis.hash,
@@ -176,14 +188,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
             "committedRoot":view.committed_root, "stateRoot":view.state_root,
             "importEpoch":epoch.map(|e| e.to_string()), "virtualGeneration":cut.virtual_generation().map(|g|g.to_string()),
             "reason":reason, "beforeDaa":quote.before_daa.to_string(),
-            "receipt": {
-                "digest":Hash64::from_bytes(quote.receipt.digest.0), "acceptedDaa":origin.accepted_daa.to_string(),
-                "acceptedBlueScore":origin.accepted_blue_score.to_string(),
-                "acceptingBlock":Hash64::from_bytes(origin.accepting_block.0),
-                "carrierBlock":Hash64::from_bytes(origin.carrier_block.0),
-                "transaction":Hash64::from_bytes(origin.carrier_transaction.0),
-                "txOrdinal":origin.accepted_tx_ordinal, "eventOrdinal":origin.event_ordinal
-            },
+            "receipt":closure_receipt(&quote),
             "debit":quote.debit, "recipient":quote.recipient,
             "sompi":{"worker":quote.worker.to_string(),"surplus":quote.surplus.to_string(),
                      "returned":quote.returned.to_string(),"continued":quote.continued.to_string()},

@@ -1,6 +1,7 @@
 //! Read-only cooperative A return. An op243 parent and a virtual coin
 //! observation can price an R2, but never replace the native Open, close,
 //! registration carrier or fee replay. No signatures are produced here.
+pub(super) mod close;
 use super::*;
 use crate::positive_source::assignment::{
     VirtualCoins, committed_assignment_refund_quote, expected_refund_entry, observed_virtual_coins,
@@ -237,16 +238,7 @@ pub(super) async fn rebuild(
     if open.header.kind != AssignmentJournalEventKindV2::Open || open.header.origin != a.origin || f.funding_origin != a.origin {
         return Err(unavailable());
     }
-    let Some(NativeRowBody::AssignmentJournalFrame(close)) = read(NativeRowKey::AssignmentJournalFrame {
-        assignment: q.assignment,
-        ordinal: rooted.journal.next_ordinal.checked_sub(1).ok_or_else(unavailable)?,
-    })?
-    else {
-        return Err(unavailable());
-    };
-    if close.payload != q.receipt || close.header.origin != q.receipt.origin {
-        return Err(unavailable());
-    }
+    let close = close::selected(view, &rooted.journal, q.receipt, None)?.close;
     reopen(client, params, publication, a.origin, |tx| {
         tx.payload.starts_with(&[1, 0, 176, 2, 0, 1, 0, 8])
             && tx
@@ -257,7 +249,13 @@ pub(super) async fn rebuild(
     .await?;
     reopen(client, params, publication, close.header.origin, |tx| {
         tx.payload.strip_prefix(&[1, 0, 176]).is_some_and(|raw| {
-            kaspa_consensus_core::palw_positive_assignment_funds_v2::authenticated_return_close_v2(&close.header, a, raw, &f.payer_key)
+            close::inner_extent(&close, raw)
+                && kaspa_consensus_core::palw_positive_assignment_funds_v2::authenticated_return_close_v2(
+                    &close.header,
+                    a,
+                    raw,
+                    &f.payer_key,
+                )
         })
     })
     .await?;
