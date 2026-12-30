@@ -9652,3 +9652,5 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 - [統合記録](docs/maintenance/t12-devnet-succession-progress.md)の12月30日P0を優先。公開RC7は保全停止。新世代用取込は別枝 codex/t12-succession-p1-integration に保存し、通常Minerの初回と後続Jobの確認を先に行う。
 - 登録前に選択台帳で確定した初代Assignmentと後継の元権限、2 Job、8台、SmolLM2、通常時計、準備3,000秒込み7,200秒、全46行と6群を固定。旧会期の鍵、残高、承認、時間を持ち込まない。独立受賞、支払、再投資、長期、全体CIは別判定。
 - mine-paid-series で初回の署名済みOriginalと選択Finalを確認後に次の新規登録を許可。2件それぞれの原本と4台の同一Claim Final、両者の選択順と再編後の一致を観測。既署名の復元は旧契約を維持。自動実動に先立ち、専用リポジトリ外 ../evidence/t12-devnet-succession/ の resume05 に版と再開点を記録し、check05 → node05 の順でCLIとFinal readerを検証する。
+
+- P0の初回回帰は984fec7e19。読取ツールの版照合と間接原本の固定後に resume06 の固定候補で再検証し、通常の隔離用6実行物を build06 へ記録する。実動用は既定の tb1-paired-test.toml の最適化を維持し、回帰用の最適化変更を持ち込まない。

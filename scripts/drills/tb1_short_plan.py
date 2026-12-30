@@ -69,7 +69,7 @@ def _pinned(entry):
 
 def _scope(plan):
     from paid_autonomous_four import checked_file, sha256_file
-    require(not any(k in plan for k in ("firstPaidFinal", "longRunLimits", "fleetRegistry"))
+    require(not any(k in plan for k in ("firstPaidFinal", "longRunLimits", "fleetRegistry", "selectedInputsSha256"))
             and plan["clock"] == {"mode": "wall"}, "expected unconfigured short wall-clock manifest")
     require(plan.get("network", "devnet-1") == "devnet-1" and hash64(plan["genesis"]) != GENESIS,
             "isolated paid Devnet only")
@@ -128,8 +128,8 @@ def init(base, out, reader, *, session=None):
     plan["firstPaidFinal"] = dict(selectedSeries=True, preparationSeconds=3000, sessionSeconds=7200,
                                   dedicatedEstimateSompi=5_554_025, reader=dict(path=str(reader), sha256=sha256_file(reader)))
     durations(plan)
-    from tb1_selected_series import targets
-    targets(plan, fresh=True)
+    from tb1_selected_series import targets, target_digest
+    plan["selectedInputsSha256"] = target_digest(targets(plan, fresh=True, planning=True))
     launch = _encode(plan)
     ledger["launchSha256"] = sha256(launch).hexdigest()
     ledger["sourceManifestSha256"] = sha256(original).hexdigest()

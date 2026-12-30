@@ -439,6 +439,14 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
             and (inspection_workers == 1 or preparation_deadline is not None),
             'parallel inspection requires a deadline and at most two workers')
     long_run = 'longRunLimits' in manifest
+    ordered = manifest.get('firstPaidFinal', {}).get('selectedSeries') is True
+    if ordered:
+        from tb1_selected_series import targets
+        targets(manifest, fresh=True)
+        reader = checked_file(manifest['firstPaidFinal']['reader'])
+        version = _preflight_output([reader, '--version'], 30, preparation_deadline, text=True).split()
+        require(len(version) == 3 and version[0] == 'tb1-ready-fixture' and version[-1] == manifest['sourceCommit'],
+                'Final reader build commit differs')
     if long_run:
         from tb1_paid_limits import durations, authority_digest
         require(not single and 'firstPaidFinal' in manifest and 'fleetRegistry' in manifest,
@@ -611,9 +619,9 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
             series, output, expected = series_workers[i]
             worker_jobs.append(expected)
             command += ['mine-paid-series', '--manifest', series, '--outbox', output]
-            if long_run or manifest.get('firstPaidFinal', {}).get('selectedSeries') is True:
+            if long_run or ordered:
                 command += ['--manifest-sha256', worker['manifest']['sha256']]
-            if manifest.get('firstPaidFinal', {}).get('selectedSeries') is True:
+            if ordered:
                 command += ['--after-selected-final']
         else:
             require(worker['command'] == 'follow-paid-claim', 'expected a normal paid worker')
@@ -706,7 +714,7 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
                     require(len(eligible[job]) == len(record['eligibleReplayActors'])
                             and eligible[job].isdisjoint([record['producerActor'], record['executorActor']]),
                             'ineligible paid reviewer')
-                if single:
+                if single or ordered:
                     require(len(eligible[job]) == len(record['eligibleReplayActors']) == 3
                             and eligible[job].isdisjoint([record['producerActor'],record['executorActor']]),
                             'ineligible first Job reviewer')
@@ -722,12 +730,12 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
                     'worker job opening differs from registered job')
         by_actor = {actor: [] for actor in eligible[job]}
         for actor, points in stages_for_job['replay']:
-            if long_run:
+            if long_run or ordered:
                 require(actor in by_actor, 'unexpected paid replay authority')
             if actor in by_actor:
                 by_actor[actor].append(points)
         require(all(by_actor.values()), 'missing replay authority for an eligible G14 actor')
-        if single:
+        if single or ordered:
             require(len(stages_for_job['replay']) == len(by_actor)
                     and all(len(choices) == 1 for choices in by_actor.values()), 'unexpected first Job replay authority')
         stages_for_job['replay'] = by_actor
@@ -1247,7 +1255,11 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             volume = store
             while not volume.exists():
                 volume = volume.parent
-            require(shutil.disk_usage(volume).free >= 12 * 1024**3, 'node volume reached 12 GiB reserve')
+            room = shutil.disk_usage(volume)
+            require(room.free > (12 << 30) + (300 << 20), 'node volume approaching 12 GiB reserve')
+            if getattr(first_final, 'series', None) and not roles:
+                require(room.free >= max(8 << 30, (room.total // 1000) * 50) + 9_770_922,
+                        'insufficient paid source retention space')
 
     def interrupt(*_):
         raise KeyboardInterrupt

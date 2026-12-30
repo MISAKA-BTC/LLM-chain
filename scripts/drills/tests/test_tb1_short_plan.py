@@ -78,7 +78,8 @@ class ShortPlan(unittest.TestCase):
         launch = json.loads(self.launch.read_bytes())
         spec = dict(selectedSeries=True, preparationSeconds=3000, sessionSeconds=7200,
                     dedicatedEstimateSompi=5554025, reader=pin(self.reader))
-        self.assertEqual(launch, dict(self.plan, firstPaidFinal=spec))
+        from tb1_selected_series import targets, target_digest
+        self.assertEqual(launch, dict(self.plan, firstPaidFinal=spec, selectedInputsSha256=target_digest(targets(launch))))
         ledger = json.loads(self.ledger.read_bytes())
         self.assertEqual(ledger["sourceManifestSha256"], pin(self.base)["sha256"])
         digest = pin(self.launch)["sha256"]
@@ -92,6 +93,14 @@ class ShortPlan(unittest.TestCase):
         self.assertEqual(tb1_session.ready_for_launch(self.ledger, launch, launch_digest=digest), report)
         with self.assertRaises(FileExistsError):
             self.init()
+
+    def test_changed_indirect_miner_authority_rejected(self):
+        from tb1_selected_series import targets
+        self.init()
+        plan = json.loads(self.launch.read_bytes())
+        write(self.root/"miner1"/"mine", dict(slot=0, operation=dict(stage="mine", changed=True)))
+        with self.assertRaisesRegex(ValueError, "changed short series inputs"):
+            targets(plan, fresh=True)
 
     def test_session_binding(self):
         with self.assertRaises(ValueError):

@@ -690,6 +690,10 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().skip(1).eq([std::ffi::OsString::from("--version")]) {
+        println!("tb1-ready-fixture {}", kaspa_utils::git::version_with_commit());
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("--t12-prepare-common-keys") {
         let args: Vec<_> = std::env::args_os().skip(2).collect();
         let [custody] = args.as_slice() else { return Err("expected CUSTODY_DIRECTORY".into()) };

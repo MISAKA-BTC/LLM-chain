@@ -94,3 +94,11 @@ RC7の旧契約 `db4f2a9bfc` の common_role.rs と rebootstrap.rs は通常ROLE
 - 通常CLIの `mine-paid-series --after-selected-final` は初代の確定Assignment、2件目の親権限と署名済みOriginalを照合する。前のClaimの選択Finalがなければ新規署名を待機し、元の期限と既署名の再開を維持する。運転中に新たな登録IDや支払予約を手入力しない。
 - `tb1_selected_series.py` は2件の通常workerの原本、選択EXECの登録、Joint Ready、PANEL、G14の全再実行、Final、4台の選択状態を照合する。初回と後続の report.json は個別保存し、最終照合を selected-pair.json に保存する。自然受賞や無人合格をこの記録のみで判定しない。
 - 前回 week102/paid-w1d は別候補・加速時計でモデル提案前に停止。初代から2 Jobの通常時計で、復旧・認可・資本・供給者・後続割当を束ねる新規起動入力、原資と容量検査、実台帳の署名・推論・再編・IBDは未完了。P1の6交代と第7世代、P2の全6モデル・24時間・7日間、P3の公開4台同一Finalは未判定。
+
+### P0候補の検査と起動資材の再固定
+
+`984fec7e193e9d46118c373c9a09223b90ea1f77` の check05・node05 は終了0。Rustの対象回帰はCLI 110件とreader 4件、Pythonはpython05.logの268件とpython05-ops.logの22件が成功。実空き最小20.83 GiB。テスト実行物のSHA256は各2回一致。CLIは埋め込みも一致、readerのテスト実行物にはコミット原文なし。RC7読取 `rc7-monitor-1798609467451230000.json` は4台DAA 38,152・Blue 143,229、選択先とrootと旧失効点が一致。以前のpeer IDからは変更あり。
+
+space5～7に実空き・内容ハッシュ・対象パスを保存。旧テスト実行物11点と中間物12点を透過圧縮、再生成可能な旧rlibとrmeta計4点を削除。実空き22,755,094,528から26,699,948,032 bytes。停止下限12 GiBと独立に、資料保管予約は24,719,239,750 bytesと試行分が必要。実行時の再検査を維持。
+
+次の固定版では読取用の --version、選択対象の間接入力digest、3人の適格な再実行者、起動前の保管容量照合を追加。check06、node06、build06を直列に実施する。CLI・ノード・Genesis検査・分割・Job検査・Final読取の実行物を同じ固定版から生成する。旧44d0ecf7a5の鍵・試験成績は引き継がない。現行公開網への適用・有効化なし。

@@ -13,7 +13,7 @@ from t12_paid_replay import CANDIDATE, CANDIDATE_SHA, journal_pin, read_journal
 from tb1_session import unique
 
 
-def targets(plan, *, fresh=False):
+def targets(plan, *, fresh=False, planning=False):
     from paid_autonomous_four import job_selector, checked_file, series_selectors
     spec = plan['firstPaidFinal']
     require(spec.get('selectedSeries') is True and set(spec) == {
@@ -74,13 +74,21 @@ def targets(plan, *, fresh=False):
             require(not os.path.lexists(job_dir) and not any(directory.glob('original-*.jsonl'))
                     and not any(next(p.glob(pattern), None) for p in panels for pattern in ('panel-*.jsonl','g14-*.jsonl')),
                     'previous paid assignment or worker journals')
-        rows.append(dict(miner=str(directory), panels=sorted(map(str, panels)), slot=slot,
+        signer_pins = []
+        if entry.get('panel_signers'):
+            raw_signers = _file(manifest.parent / entry['panel_signers'], 1 << 20)
+            signer_pins.append(sha256(raw_signers).hexdigest())
+            for signer in json.loads(raw_signers, object_pairs_hook=unique):
+                signer_pins.append(sha256(_file(signer['funding'], 64 << 10)).hexdigest())
+        rows.append(dict(signerPins=signer_pins, miner=str(directory), panels=sorted(map(str, panels)), slot=slot,
                          decision=hash64(opening['accepted']), binding=str(binding) if binding else None, selector=selector,
                          predecessor=selector.split(':')[1] if binding else None,
                          firstAuthority=selectors[1].split(':')[1] if not binding else None, journal=str(journal),
                          mineDigest=sha256(raw).hexdigest(), requestDigest=sha256(registration).hexdigest()))
     require(rows[0]['miner'] != rows[1]['miner'] and rows[0]['decision'] == rows[1]['decision'],
             'use independent Original directories for the same approved decision')
+    if not planning:
+        require(plan.get('selectedInputsSha256') == target_digest(rows), 'changed short series inputs')
     return rows
 
 
