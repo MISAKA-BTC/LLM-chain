@@ -478,7 +478,8 @@ fn selected_payment_verification_requires_replayed_edges_and_the_same_publicatio
             generation_sha256: "b",
             commitment: h(12),
         },
-        verifier: Some(|old, corrected, export, rows, _, _, suffix| {
+        verifier: Some(|old, corrected, export, history, _, _, suffix| {
+            let rows = history.edges;
             assert_eq!(rows.len(), 2);
             assert_eq!((rows[0].parent, rows[0].block, rows[1].block), (old.block, corrected.block, export.block));
             assert!(rows[0].drain.is_empty());

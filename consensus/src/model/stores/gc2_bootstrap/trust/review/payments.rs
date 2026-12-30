@@ -4,6 +4,7 @@ use super::*;
 mod continuity;
 mod live;
 mod protected;
+mod recompute;
 mod replay;
 use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwPayoutV2};
 pub(super) use live::Live;
@@ -107,7 +108,7 @@ type Recompute = fn(
     ManifestV1,
     ManifestV1,
     PaymentCut,
-    &[Edge<'_>],
+    &recompute::History<'_>,
     External<'_>,
     External<'_>,
     Option<(Hash64, External<'_>)>,
@@ -207,6 +208,15 @@ impl<'a> Opening<'a> {
     // Return the number of direct edges which must remain selected even
     // after a reorg displaces the separately approved physical export.
     fn inventory(self, old: ManifestV1, corrected: ManifestV1, export: PaymentCut) -> io::Result<usize> {
+        self.payment_path(old, corrected, export).map(|(paid, _, _)| paid)
+    }
+
+    fn payment_path(
+        self,
+        old: ManifestV1,
+        corrected: ManifestV1,
+        export: PaymentCut,
+    ) -> io::Result<(usize, BTreeMap<Hash64, usize>, External<'a>)> {
         if (old.digest()?, corrected.digest()?) != (self.key.old, self.key.corrected) {
             return Err(invalid("paid commitment belongs to another reviewed generation"));
         }
@@ -217,16 +227,25 @@ impl<'a> Opening<'a> {
         export.confirm(corrected.block, &path)?;
         let boundary = *path.get(&corrected.block).ok_or_else(|| invalid("missing protected payment position"))?;
         self.prior_external.paid_suffix(self.corrected_external, &path, 0, boundary)?;
-        self.corrected_external.paid_suffix(installed, &path, boundary, self.payments.len())
+        let paid = self.corrected_external.paid_suffix(installed, &path, boundary, self.payments.len())?;
+        Ok((paid, path, installed))
     }
 
     fn recompute(self, old: ManifestV1, corrected: ManifestV1, export: PaymentCut) -> io::Result<usize> {
         // The final inventory is reconstructed from the selected reader.
         // Do not reuse a preflight result from the independent originals.
-        let paid = self.inventory(old, corrected, export)?;
+        let (paid, path, installed) = self.payment_path(old, corrected, export)?;
         let compute = self.require_verifier()?;
+        let history = recompute::History::reconstruct(
+            self.payments,
+            &path,
+            corrected.block,
+            self.prior_external,
+            self.corrected_external,
+            installed,
+        )?;
         let observed =
-            compute(old, corrected, export, self.payments, self.prior_external, self.corrected_external, self.exported_external)?;
+            compute(old, corrected, export, &history, self.prior_external, self.corrected_external, self.exported_external)?;
         if observed == Hash64::default() || observed != self.key.commitment {
             return Err(invalid("recomputed independent paid commitment differs"));
         }
@@ -536,8 +555,8 @@ fn matching_record_pins_do_not_replace_recomputation_on_the_corrected_reader() {
     let different = Opening { verifier: Some(|_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(11))), ..opening };
     assert!(different.recompute(old, later, PaymentCut::at(later.block, later.block)).is_err());
     let same = Opening {
-        verifier: Some(|_, _, at, edges, _, _, suffix| {
-            assert!(edges.is_empty() && suffix.is_none() && at.block != Hash64::default());
+        verifier: Some(|_, _, at, history, _, _, suffix| {
+            assert!(history.edges.is_empty() && history.changes.is_empty() && suffix.is_none() && at.block != Hash64::default());
             Ok(Hash64::from_u64_word(10))
         }),
         ..opening
