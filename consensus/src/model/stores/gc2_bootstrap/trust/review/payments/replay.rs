@@ -129,8 +129,9 @@ fn check_continuation(drain: &[(Hash64, PalwPayoutV2)], rows: impl Iterator<Item
 
 // The selected state walk validates only the shared rows. The independently
 // retained suffix can contain unpaid reservations which have since vanished.
-// Recheck them with the selected policy, or the exact original policy at
-// their DAA if no row of that version existed at the join.
+// The common parent's terms constrain new reservations but cannot authorize
+// them. Reopen the exact original terms at acceptance and at the old export,
+// as in check_external_settlement_v1, without re-admitting shared rows.
 struct Joined {
     drain: Vec<(Hash64, PalwPayoutV2)>,
     rows: Observed,
@@ -140,36 +141,63 @@ struct Joined {
 }
 
 impl Joined {
+    fn detached_policy<P: Copy + Eq>(
+        &self,
+        selected: &BTreeSet<Hash64>,
+        export: PaymentCut,
+        rows: impl Iterator<Item = (Hash64, u64, Hash64)>,
+        parent: Option<P>,
+        mut read: impl FnMut(u64) -> Option<P>,
+        id: impl Fn(&P) -> Hash64,
+        missing: &'static str,
+    ) -> io::Result<Option<P>> {
+        let mut points = BTreeSet::new();
+        let mut original = None;
+        for (block, daa, policy) in rows {
+            if selected.contains(&block) {
+                continue;
+            }
+            if daa < self.daa || daa > export.daa || (block == export.block && daa != export.daa) {
+                return Err(invalid("detached reservation outside the reviewed continuation"));
+            }
+            if original.replace(policy).is_some_and(|known| known != policy) {
+                return Err(invalid("different policies for detached reservations of the same version"));
+            }
+            points.insert(daa);
+        }
+        let Some(original) = original else { return Ok(None) };
+        if parent.as_ref().is_some_and(|known| id(known) != original) {
+            return Err(invalid("detached reservation contradicts its common parent policy"));
+        }
+        let policy = read(export.daa)
+            .filter(|p| id(p) == original && parent.is_none_or(|known| known == *p))
+            .ok_or_else(|| super::super::super::unavailable(missing))?;
+        points.remove(&export.daa);
+        if points.into_iter().any(|daa| read(daa) != Some(policy)) {
+            return Err(super::super::super::unavailable(missing));
+        }
+        Ok(Some(policy))
+    }
+
     fn check_detached(
         &self,
         selected: &BTreeSet<Hash64>,
         export: PaymentCut,
-        lock_policy: impl FnOnce(u64) -> Option<v1::LockPolicy>,
-        payout_policy: impl FnOnce(u64) -> Option<v2::PayoutPolicy>,
+        lock_policy: impl FnMut(u64) -> Option<v1::LockPolicy>,
+        payout_policy: impl FnMut(u64) -> Option<v2::PayoutPolicy>,
     ) -> io::Result<Balances> {
         use kaspa_consensus_core::palw_state_v2::{external_lock, external_payout};
         let mut totals = self.rows.totals;
-        let first_detached = |rows: &mut dyn Iterator<Item = (Hash64, u64, Hash64)>| -> io::Result<Option<(u64, Hash64)>> {
-            let mut first = None;
-            for (block, daa, policy) in rows {
-                if selected.contains(&block) {
-                    continue;
-                }
-                if daa < self.daa || daa > export.daa || (block == export.block && daa != export.daa) {
-                    return Err(invalid("detached reservation outside the reviewed continuation"));
-                }
-                if first.is_none_or(|(at, _)| daa < at) {
-                    first = Some((daa, policy));
-                }
-            }
-            Ok(first)
-        };
-        let mut locks = self.rows.locks.iter().map(|r| (r.block, r.daa, r.request.policy));
-        if let Some((at, id)) = first_detached(&mut locks)? {
-            let policy = self
-                .locks
-                .or_else(|| lock_policy(at).filter(|p| p.id() == id))
-                .ok_or_else(|| super::super::super::unavailable("missing original V1 recovery lock policy"))?;
+        let locks = self.rows.locks.iter().map(|r| (r.block, r.daa, r.request.policy));
+        if let Some(policy) = self.detached_policy(
+            selected,
+            export,
+            locks,
+            self.locks,
+            lock_policy,
+            v1::LockPolicy::id,
+            "missing original V1 recovery lock policy",
+        )? {
             let archive = external_lock::retained_holds(&policy, &self.rows.locks)?;
             totals.legacy =
                 self.rows.locks.iter().filter(|row| !selected.contains(&row.block)).try_fold(totals.legacy, ReplayHolds::with_lock)?;
@@ -177,12 +205,16 @@ impl Joined {
                 return Err(invalid("detached V1 holds disagree with selected parent totals"));
             }
         }
-        let mut payouts = self.rows.payouts.iter().filter(|r| r.paid.is_none()).map(|r| (r.block, r.daa, r.request.policy));
-        if let Some((at, id)) = first_detached(&mut payouts)? {
-            let policy = self
-                .payouts
-                .or_else(|| payout_policy(at).filter(|p| p.id() == id))
-                .ok_or_else(|| super::super::super::unavailable("missing original V2 recovery payout policy"))?;
+        let payouts = self.rows.payouts.iter().filter(|r| r.paid.is_none()).map(|r| (r.block, r.daa, r.request.policy));
+        if let Some(policy) = self.detached_policy(
+            selected,
+            export,
+            payouts,
+            self.payouts,
+            payout_policy,
+            v2::PayoutPolicy::id,
+            "missing original V2 recovery payout policy",
+        )? {
             let archive = external_payout::retained_totals(&policy, &self.rows.payouts)?;
             // The last common state already includes every payment.
             // Only unpaid reservations can extend its balance here.
@@ -1063,7 +1095,12 @@ fn detached_reservations_recheck_shared_fee_inputs_and_wait_for_the_exact_origin
             totals: Balances { payouts: ReplayTotals::default().with_event(&shared).unwrap(), ..Balances::default() },
         },
     };
-    let inspect = |join: &Joined| join.check_detached(&selected, cut, |_| panic!(), |_| panic!());
+    let inspect = |join: &Joined| join.check_detached(&selected, cut, |_| panic!(), |_| Some(policy));
+    let missing = join.check_detached(&selected, cut, |_| panic!(), |_| None).unwrap_err();
+    assert_eq!(missing.kind(), io::ErrorKind::WouldBlock);
+    join.payouts = Some(v2::PayoutPolicy { max_amount: 101, ..policy });
+    assert_eq!(inspect(&join).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    join.payouts = Some(policy);
     let restored = inspect(&join).unwrap().payouts;
     assert_eq!((restored.pending(), restored.held(), restored.paid(), restored.fees()), (2, 200, 0, 4));
     for changed in [
@@ -1085,25 +1122,25 @@ fn detached_reservations_recheck_shared_fee_inputs_and_wait_for_the_exact_origin
         let err = join.check_detached(&BTreeSet::new(), cut, |_| panic!(), |_| missing).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
     }
+    let mut reads = Vec::new();
     join.check_detached(
         &BTreeSet::new(),
         cut,
         |_| panic!(),
         |at| {
-            assert_eq!(at, shared.daa);
+            reads.push(at);
             Some(policy)
         },
     )
     .unwrap();
+    reads.sort_unstable();
+    assert_eq!(reads, [shared.daa, cut.daa]);
 }
 
 #[cfg(test)]
-#[test]
-fn detached_legacy_source_uses_the_retained_commitment_without_guessing_an_index() {
-    use kaspa_consensus_core::tx::TransactionOutpoint;
+fn legacy_terms() -> v1::LockPolicy {
     let h = Hash64::from_u64_word;
-    let cut = PaymentCut::at(h(20), h(30));
-    let policy = v1::LockPolicy {
+    v1::LockPolicy {
         network: h(1),
         genesis: h(2),
         asset: h(4),
@@ -1116,7 +1153,61 @@ fn detached_legacy_source_uses_the_retained_commitment_without_guessing_an_index
         max_pending: 2,
         max_rows: 2,
         max_bytes: 8192,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn detached_holds_require_active_terms_at_each_acceptance_and_the_original_export() {
+    let h = Hash64::from_u64_word;
+    let cut = PaymentCut::at(h(20), h(30));
+    let policy = legacy_terms();
+    let mut first = legacy_fixture(payout_fixture().0);
+    first.request.policy = policy.id();
+    let next = v1::LockRow {
+        request: v1::Request { nonce: 2, source: h(81), ..first.request },
+        source_tx: h(82),
+        intent_tx: h(83),
+        block: h(29),
+        daa: first.daa + 1,
     };
+    let mut join = Joined {
+        drain: vec![],
+        daa: first.daa - 1,
+        locks: None,
+        payouts: None,
+        rows: Observed { locks: vec![next, first], payouts: vec![], totals: Balances::default() },
+    };
+    let selected = BTreeSet::new();
+    for missing in [first.daa, next.daa, cut.daa] {
+        let err = join.check_detached(&selected, cut, |at| (at != missing).then_some(policy), |_| panic!()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    }
+    let totals = join.check_detached(&selected, cut, |_| Some(policy), |_| panic!()).unwrap();
+    assert_eq!((totals.legacy.pending(), totals.legacy.held()), (2, 200));
+    join.rows.locks[0].daa = first.daa;
+    let mut reads = Vec::new();
+    join.check_detached(
+        &selected,
+        cut,
+        |at| {
+            reads.push(at);
+            Some(policy)
+        },
+        |_| panic!(),
+    )
+    .unwrap();
+    reads.sort_unstable();
+    assert_eq!(reads, [first.daa, cut.daa]);
+}
+
+#[cfg(test)]
+#[test]
+fn detached_legacy_source_uses_the_retained_commitment_without_guessing_an_index() {
+    use kaspa_consensus_core::tx::TransactionOutpoint;
+    let h = Hash64::from_u64_word;
+    let cut = PaymentCut::at(h(20), h(30));
+    let policy = legacy_terms();
     let mut shared = legacy_fixture(payout_fixture().0);
     shared.request.policy = policy.id();
     let mut later = v1::LockRow {
@@ -1140,9 +1231,11 @@ fn detached_legacy_source_uses_the_retained_commitment_without_guessing_an_index
                 totals: Balances { legacy: ReplayHolds::default().with_lock(&shared).unwrap(), ..Balances::default() },
             },
         };
-        let check = |join: &Joined| join.check_detached(&selected, cut, |_| panic!(), |_| panic!());
+        let check = |join: &Joined| join.check_detached(&selected, cut, |_| Some(policy), |_| panic!());
         assert_eq!(check(&join).is_ok(), index == 1);
         if index == 1 {
+            let err = join.check_detached(&selected, cut, |_| None, |_| panic!()).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
             let received = check(&join).unwrap();
             assert_eq!((received.legacy.pending(), received.legacy.held()), (2, 200));
             join.rows.totals.legacy = ReplayHolds::default();
