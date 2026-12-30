@@ -205,12 +205,26 @@ fn payment_target(
     destination(route, claim, receipt).map_err(PalwStateV2Error::DeltaMismatch)
 }
 
+// A prior sale can still be on the book when the next Bond matures.
+// Include its reservation in the backing check, never in the balance
+// written by this fill. Use the market at this exact transition.
+fn fill_account(
+    state: &PalwChainStateV2, receipt: &AwardReceipt, wallet: Option<WalletCredit>, live: &MarketAmounts,
+) -> Result<(Vec<u8>, u128), PalwStateV2Error> {
+    let key = account(receipt, wallet);
+    let held = match wallet {
+        Some(w) => state.checked_holdings(receipt.model, &key, Some(w.recipient), Some(live))?,
+        None => state.position_value(&key)?,
+    };
+    Ok((key, held))
+}
+
 pub(super) fn check_capacity(
-    state: &PalwChainStateV2, claim: Hash64, receipt: &AwardReceipt, holders: u128, atoms: u128,
+    state: &PalwChainStateV2, claim: Hash64, receipt: &AwardReceipt, live: &MarketAmounts, atoms: u128,
 ) -> Result<(), PalwStateV2Error> {
     let target = payment_target(state, claim, receipt)?;
-    let held = state.position_value::<u128>(&account(receipt, target))?;
-    miner_balance_after(held, holders, atoms).map_err(PalwStateV2Error::DeltaMismatch)?;
+    let (_, held) = fill_account(state, receipt, target, live)?;
+    miner_balance_after(held, live.holders, atoms).map_err(PalwStateV2Error::DeltaMismatch)?;
     Ok(())
 }
 
@@ -233,9 +247,8 @@ fn commit_fill(
     if wallet.is_some() && !builder.extras.record_permanent_lp {
         return Err(bad("direct Wallet credit requires permanent LP history"));
     }
-    let account = account(receipt, wallet);
-    let held = builder.state.position_value(&account)?;
     let live = builder.state.read_moe3_market(receipt.model)?.ok_or(bad("MOE3 missing market at settlement"))?;
+    let (account, held) = fill_account(&builder.state, receipt, wallet, &live)?;
     let (filled, atoms) = receipt.checked_fill(block, live, held, &quote).map_err(bad)?;
     if builder.extras.record_permanent_lp {
         permanent::record(builder, &filled, live, quote.after, wallet)?;
@@ -312,7 +325,7 @@ mod tests {
         let quote = price(&award, live);
         let mut state = PalwChainStateV2::genesis();
         state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default()));
-        let check = |state: &PalwChainStateV2| check_capacity(state, h(90), &award, live.holders, quote.miner_atoms);
+        let check = |state: &PalwChainStateV2| check_capacity(state, h(90), &award, &live, quote.miner_atoms);
         check(&state).unwrap();
         for held in [live.holders, live.holders + 1, u128::MAX] {
             state.kernel_route.as_mut().unwrap().aux.insert((TABLE, account(&award, None)), borsh::to_vec(&held).unwrap());
@@ -575,7 +588,41 @@ mod tests {
         assert_eq!(b.state.moe3_position_atoms(model, base.miner), 7);
         b.state.check_position_supply().unwrap();
         // Reuse the replayed Wallet row with no transfer or synthetic balance.
-        let sold = b.state.check_direct_award_sale_fixture(model, seller);
+        let sold = b.state.check_direct_award_sale_fixture(model, seller, |open, reserved| {
+            use crate::palw_state_v2::moe3_order::batch::reserved_wallet_atoms;
+            let market = open.read_moe3_market(model).unwrap().unwrap();
+            let next = WalletCredit { contract: h(11), offer: h(63), claim: h(73), ticket: [4; 32], recipient: seller };
+            let mut other = AwardReceipt { source: h(33), work: h(43), reservation: h(53), ..base.clone() };
+            other.miner.0.index += 3;
+            let mut unpaid = other.clone();
+            let (key, released) = fill_account(open, &other, Some(next), &market).unwrap();
+            assert_eq!(released, 1);
+            let mut fork = TransitionBuilder::new(open, &params, false, false, false, false, &extras);
+            let quote = price(&other, market);
+            let increment = quote.miner_atoms;
+            commit_fill(&mut fork, h(99), &mut other, quote, Some(next)).unwrap();
+            assert_eq!(fork.state.moe3_wallet_atoms(model, seller), released + increment);
+            assert_eq!(reserved_wallet_atoms(&fork.state, model, seller).unwrap(), reserved);
+            assert_eq!(fork.state.moe3_next_nonce(model, seller).unwrap(), 1);
+            fork.state.check_position_supply().unwrap();
+            let paid = fork.state.state_root();
+            for e in fork.entries.iter().rev() { apply_delta_entry(&mut fork.state, e, true).unwrap(); }
+            assert_eq!(fork.state.state_root(), open.state_root());
+            for e in &fork.entries { apply_delta_entry(&mut fork.state, e, false).unwrap(); }
+            assert_eq!(fork.state.state_root(), paid);
+            assert_eq!(reserved_wallet_atoms(&fork.state, model, seller).unwrap(), reserved);
+
+            // Free units alone fit, but together with the live ask exceed
+            // the holder supply. Refuse before recording any permanent LP.
+            let mut damaged = open.clone();
+            damaged.kernel_route.as_mut().unwrap().aux.insert((TABLE, key), borsh::to_vec(&market.holders).unwrap());
+            let mut fork = TransitionBuilder::new(&damaged, &params, false, false, false, false, &extras);
+            let quote = price(&unpaid, market);
+            assert!(fill_account(&damaged, &unpaid, Some(next), &market).is_err());
+            assert!(commit_fill(&mut fork, h(99), &mut unpaid, quote, Some(next)).is_err());
+            assert!(fork.entries.is_empty());
+            assert_eq!(fork.state.state_root(), damaged.state_root());
+        });
         let (credit, filled, mut retry) = sold_credit.unwrap();
         let route = sold.kernel_route.as_ref().unwrap();
         permanent::check_wallet_award(route, &filled, credit).unwrap();

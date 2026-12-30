@@ -787,7 +787,7 @@ impl PalwChainStateV2 {
         Ok((market.is_some(), self.checked_holdings(model, source, wallet, market.as_ref())?))
     }
 
-    fn checked_holdings(
+    pub(super) fn checked_holdings(
         &self, model: Hash64, source: &[u8], wallet: Option<Hash64>,
         market: Option<&crate::palw_model_market_v1::moe3::MarketAmounts>,
     ) -> Result<u128, PalwStateV2Error> {

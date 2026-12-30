@@ -369,7 +369,7 @@ pub(in crate::palw_state_v2) fn advance_deferred_maturity_with_gc2(
                 if live.real_cash.checked_add(u128::from(market_cash))!=Some(priced.after.real_cash) {
                     return Err(bad("maturity quote reserve differs from source debit"));
                 }
-                position_fill::check_capacity(&builder.state, claim, &updated, live.holders, priced.miner_atoms)?;
+                position_fill::check_capacity(&builder.state, claim, &updated, &live, priced.miner_atoms)?;
                 let (outpoint,amount)=current.ok_or(bad("missing mature market allocation"))?;
                 let debit=DebitReceipt::new(1,claim,&maturity,candidate,point.daa_score,outpoint,amount,market_cash).map_err(bad)?;
                 current=debit.remainder;
