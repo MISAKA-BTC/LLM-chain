@@ -2490,3 +2490,24 @@ M01〜04・S12・C03・R27は静的確認。moe3_orderのaccepted_for_marketが�
 ### ①への引継ぎ
 
 `f76f02f786` からRust 13ファイル +465/−71、新規回帰6件。Studioは6ファイル +179/−9。新規残高台帳、DB、署名形式、取引・RPC wire変更なし。累積構文検査はLLMarket Rust 925、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先はLLMarket `6172117cb8`、Studio `44faee8`。AGENTS.mdは既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。型検査、ビルド、回帰実行、実動検証、R19独立監査、R63資源実測、R66性能は①。公開操作・実資金操作・配備・pushなし。
+
+<a id="handoff216"></a>
+## 第216回　J口の一括保存と役務料、旧報奨と再開後の支払
+
+[99行](t13-implementation-finish92.md)は静的な実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。今回の変更で親課題を完了扱いにはしていない。市場のEVM非依存とノードのEVM非搭載は[第215回](#handoff215)の条件を維持。既定Devnetでの結果を非搭載の実証に流用しない。
+
+### R01系9件
+
+`768821a6bb`。JoinProverを既存の資金操作検査に含め、署名した取引の出力とJ口の鍵・金額・scriptを照合。Handover::finishでAssignment・退任・後任・原資の連続した更新、初回Rの有無、frame・headを正逆両方向で確認する。別の支出権を作らない。回帰 `join_batch_binds_the_signed_carrier_retirement_and_personal_lock_without_a_debit` は6行と7行、出力相違、欠落と割込みを区別する。
+
+`fed2eb0dba`。service_lockを現拘束、支払再生と終端の既払照合で共用。受付・保管の既得額、既払、元本と余剰の継続拘束を照合する。復元時は原取引と結び付いたR2の同じ一口に限り、受付料の再請求と複数提示分の保管料を拒否する。回帰 `a_live_join_cannot_pay_two_presentations_or_reopen_admission_on_a_new_cursor`、拡張 `second_join_payment_uses_only_the_remaining_earned_service_and_keeps_the_original_lease` と `personal_relay_restore_links_the_signed_join_and_exact_partial_successor`。旧契約の署名範囲は不変。新版の旧席・交代順・累積資料を拘束する署名原本、交代・終了予約、役務原本の生成、J口実支払から全額精算と両IBDの照合が残る。
+
+### R06系5件とR05・R17
+
+`d8a0823966`。立証者の旧報奨で元の拘束と受取予約、同一の現物支払キュー、paid_daaを再照合。原資のない確定を拒否し、証票失効時は未確認。選択・撤回・再適用後のgc2_court_recoveries_v3も確認する。回帰 `old_award_requires_fresh_cash_and_only_its_quarantined_queue_can_confirm_a_drain` と `old_pending_winner_uses_the_original_bond_hold_and_single_native_queue`。保管の全期間履行・失権の原本が不足する間は対価を留保。
+
+`6751900662`。独立承認時の未払予約が再開後に支払われた場合も直前の確定世代とPALW状態を再読。選択中の受理に対する既払消失・変更でwriterを停止。破棄候補は履歴を変えず、受理ブロック離脱時は現行枝で再判定。回帰 `writer_continuity_uses_only_the_immediate_committed_confirmation`、`payment_made_after_restart_survives_while_its_actual_accepting_block_is_selected`、`an_abandoned_writer_candidate_never_publishes_or_revokes_a_post_restart_receipt`。再開後の新規予約は既存の受付・履歴検査を使用。独立承認原本、検査器、発効表、原因別解除と全writer復帰は未完。
+
+### ①への引継ぎ
+
+`ea5bcf5ed5` からRust 16ファイル +770/−53、新規回帰7件。新規残高台帳・DB・署名形式・wire変更なし。累積構文検査はLLMarket Rust 927、Python 44、TOML 7、lock 1、JSON 3、復旧枝Rust 26、Studio Rust 30、TS/TSX 30。統合先LLMarket `6172117cb8`、Studio `44faee8`。Studio作業枝は `867deae` のまま。AGENTS.mdの既存変更を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予算不足でプレビューのみ。①は型検査・ビルド・対象回帰・[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds216)、R19独立監査、R63資源実測、R66性能を担当。公開操作・資金操作・配備・pushなし。
