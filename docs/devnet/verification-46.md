@@ -4,6 +4,8 @@
 `resume9/public-final55/devnet-verification-gaps.md`（SHA256 `a743c593b24d1c58bc8215cb87b55fefae6eab1b4ae13590b60aac166925a1fd`）。
 下表は原資料のIDと測定条件を保存した。過去の合否は新しい会期に転記しない。
 
+[初代の直接起動と連続Final](../rfc/0020-devnet-release-and-migration.md#genesis-service)を採用する新版では、A01に直接起動の開始原本と旧復旧の互換検査、A02〜A05に同一任期の2件、A09に通常6交代、C05・D05に共通の開始観測と各時計の終端を紐付ける。旧会期の判定文と記録は保持する。
+
 ## Testnet12.1の新規Genesisに進む条件（2026-12-28）
 
 [最優先目標](../../GOALS.md)に従い、同一会期の全46行と追加必須条件の合格・証跡照合を新規Genesisの前提とする。D11では[網ごとの設定差と判定](network-parity.md)を照合する。異なる会期、手動介入、短縮時計、模擬応答による不足の補完は認めない。先行する短窓の起動・復元試験の記録も全46行で閉じる。既存Testnet12の切替、公開操作やMainnet公開を自動承認しない。

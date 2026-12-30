@@ -9687,3 +9687,9 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 
 - 初代の専用枠を再使用せず、通常の mine-paid-series --after-selected-final が2件の同一採択、親の元権限、最大1～64辺、初回Originalと選択Final、通常配賦・Joint Ready・現在の受付窓を照合。eligible_after、accepted、max_hops の明示時に使用。従来の successor_of は直後継に限定。署名済みは元の契約と出力を維持し、選択枝から外れた場合も別の世代へ割り当て直さない。
 - assignment/eligible.rs、miner_series/selected_final.rs、各保有者と復元処理、paid_ancestry.rs、tb1_selected_series.py を照合。選択された後継の履歴を同じ4台で検査。追加した候補は運転中の g1-07 とは別worktree。合格の加算なし。Python対象274件成功。../evidence/t12-devnet-succession/resume08 に固定版・検査・再開手順。型検査・回帰と8台の実走は別判定。
+
+## 2026-12-30　新規GenesisからのTB1直接起動（設計採択・未発効）
+
+基点 `f66ca4e632`。[初代の開始と同一任期の独立回](docs/rfc/0006-tb1-randomness-and-release.md#genesis-service)、[日程・容量の事前検査](docs/rfc/0014-exec-schedule-and-capacity.md#genesis-service)、[受入条件](docs/rfc/0020-devnet-release-and-migration.md#genesis-service)を採択した。次の実装ではGenesis設定、開始取引と選択台帳、通常Holder・worker、再編・両IBD、RPC、起動前検査を同じ版に結ぶ。旧日程の換算結果を新版の実測や起動許可にしない。任期の比較候補は未確定で、公開T12の規則・発効点は変更しない。
+
+合成例によるGPT API review（入力SHA256 `b2da15a9a18eb9f9d1e1ce3683aa3a25a58000bda4eaa319c64a659a82566892`）は共通予算の予約枠不足で送信前停止。入出力0、採用なし。手元の照合で直接起動と失効復旧の排他、選択起点、独立Jobの並行性を明記した。
