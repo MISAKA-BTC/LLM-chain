@@ -392,7 +392,11 @@ impl NativeAssignmentRulesV2 {
                 self.positive_policy().max_attempts,
                 case.as_ref(),
                 at,
-                |key| Ok(before.read(key).map_err(refusal)?.ok_or_else(missing_assignment_history)?.body),
+                |key| {
+                    // Only an admitted attempt needs its original record width.
+                    charge(remaining, 0, 1, 0)?;
+                    Ok(before.read(key).map_err(refusal)?.ok_or_else(missing_assignment_history)?.body)
+                },
             )?;
             if before.read(key(id, consent.prover)).map_err(refusal)?.is_some()
                 || next.origin != at

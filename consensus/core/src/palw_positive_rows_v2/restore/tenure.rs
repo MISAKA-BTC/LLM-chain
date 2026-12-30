@@ -1,14 +1,14 @@
 //! Rejoin every assigned Witness to the prover at opening. Later packet
 //! acceptance belongs to the same attempt, even after that prover retires.
 use super::*;
-use crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2 as precedes;
+use crate::palw_positive_assignment_funds_v2::{assignment_submission_window_v2, assignment_tx_precedes_v2 as precedes};
 use misaka_palw_positive_contract::record::wire_size;
 
 #[derive(Clone, Copy)]
 enum Event {
     Prover(NativeOutpoint),
     Bind,
-    Start(WitnessId, u64),
+    Start { witness: WitnessId, signed: u64, record: u64 },
 }
 
 // Key order is by bond or witness hash. Merge the three disjoint row sets
@@ -52,8 +52,13 @@ impl Tenures {
         // validate_witness_bundle already linked this Coverage and Result.
         // Use the opening as the accounting position even when the last
         // packet was charged after another prover took over.
-        let submitted = submitted_bytes(result.result.decode, coverage)?;
-        self.push(id, row.origin, Event::Start(row.witness.id(), submitted))
+        let signed = coverage
+            .signatures
+            .checked_mul(SIGNATURE_BYTES as u64)
+            .and_then(|n| n.checked_add(coverage.frame_bytes))
+            .ok_or(ContractError::Budget)?;
+        let record = wire_size(result.result.decode)?;
+        self.push(id, row.origin, Event::Start { witness: row.witness.id(), signed, record })
     }
 
     pub(super) fn check(&mut self, reader: &mut Reader<'_>) -> Result<(), PositiveRowErrorV2> {
@@ -65,19 +70,6 @@ impl Tenures {
         }
         Ok(())
     }
-}
-
-// The record codec fixes the length from the signed Result. Coverage
-// includes every charged frame, including a rejected final submission
-// without a PacketReceipt. The retained journal checks the literal bytes.
-fn submitted_bytes(decode: u32, coverage: &CoverageRow) -> Result<u64, ContractError> {
-    let record = wire_size(decode)?;
-    coverage
-        .signatures
-        .checked_mul(SIGNATURE_BYTES as u64)
-        .and_then(|n| n.checked_add(coverage.frame_bytes))
-        .and_then(|n| n.checked_add(record))
-        .ok_or(ContractError::Budget)
 }
 
 fn limits(a: &AssignmentRow, role: &AssignmentRoleRow, case: &CaseRow) -> (u64, u32, u64) {
@@ -167,7 +159,10 @@ pub(crate) fn check_replayed_witness_v2(aux: &PositiveAuxRowsV2, row: &WitnessRo
             opening(row, &used, &role, case.usage.witness_attempts, deadline)?;
             // The delta precedes Coverage. Check the opening charge here;
             // the ordered row pass accounts for retries and signed frames.
-            if wire_size(result.result.decode)? > bytes {
+            let record = wire_size(result.result.decode)?;
+            let (frames, limit) = assignment_submission_window_v2(&a, &case).ok_or(ContractError::Budget)?;
+            let attempts = u64::from(case.usage.witness_attempts.checked_add(1).ok_or(ContractError::Budget)?);
+            if record > bytes || record.checked_mul(attempts).and_then(|n| n.checked_add(frames)).is_none_or(|n| n > limit) {
                 return inconsistent();
             }
         }
@@ -185,6 +180,9 @@ impl Reader<'_> {
         if a.status != (AssignmentStatusV2::Consumed { case: used.case, result: used.result }) || case.result != used.result {
             return inconsistent();
         }
+        // The global counter is never reset at a Join. Coverage charges
+        // even a rejected packet, whether or not there is a receipt.
+        let (mut frames, mut room) = assignment_submission_window_v2(&a, &case).ok_or(ContractError::Budget)?;
         let mut previous = None;
         let mut active = None;
         let mut bound = false;
@@ -207,7 +205,10 @@ impl Reader<'_> {
                     bound = true;
                     used.origin
                 }
-                Event::Start(witness, submitted) => {
+                Event::Start { witness, signed, record } => {
+                    let submitted = signed.checked_add(record).ok_or(ContractError::Budget)?;
+                    frames = frames.checked_sub(signed).ok_or(PositiveRowErrorV2::InconsistentLinks)?;
+                    room = room.checked_sub(submitted).ok_or(ContractError::Budget)?;
                     let row = self.witness(witness)?;
                     let Some((role, deadline, remaining, bytes)) = &mut active else { return inconsistent() };
                     if !bound || (row.origin != case.last_event && !precedes(row.origin, case.last_event)) {
@@ -243,6 +244,7 @@ impl Reader<'_> {
             previous = Some(at);
         }
         if !bound
+            || frames != 0
             || attempts != case.usage.witness_attempts
             || (case.status == ClaimStatus::PositivePassed && case.positive_witness != latest.map(|(id, _)| id))
         {

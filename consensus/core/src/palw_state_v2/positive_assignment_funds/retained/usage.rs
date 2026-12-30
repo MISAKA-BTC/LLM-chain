@@ -12,13 +12,15 @@ pub(super) struct Usage {
 }
 
 impl Usage {
-    pub(super) fn new(usage: &AggregateUsage, limit: u64) -> io::Result<Self> {
+    pub(super) fn new(usage: &AggregateUsage, transport: u64, prover: u64) -> io::Result<Self> {
+        let (frames, limit) =
+            crate::palw_positive_assignment_funds_v2::prover_submission_window_v2(usage, transport, prover).ok_or_else(different)?;
         Ok(Self {
             transmitted: usage.transmitted_bytes,
             retained: usage.retained_bytes,
             // AssignedSourceJournalReserveV2::protect includes all opened
             // records in the transport limit without persisting them twice.
-            record_room: limit.checked_sub(usage.transmitted_bytes).ok_or_else(different)?,
+            record_room: limit.checked_sub(frames).ok_or_else(different)?,
         })
     }
 
@@ -97,7 +99,7 @@ mod tests {
         let saved =
             AggregateUsage { transmitted_bytes: retained_bytes + frame.signed_wire_bytes(), retained_bytes, ..Default::default() };
         let replay = |row: AggregateUsage| -> io::Result<()> {
-            let mut usage = Usage::new(&row, u64::MAX)?;
+            let mut usage = Usage::new(&row, u64::MAX, frame.signed_wire_bytes())?;
             for body in events {
                 usage.observe(body)?;
             }
@@ -113,12 +115,34 @@ mod tests {
     }
 
     #[test]
+    fn restored_records_and_frames_share_only_their_own_prover_allowance() {
+        let source = NativeBodySummaryV2 { kind: 4, canonical_bytes: 1000, ..Default::default() };
+        let frame = NativeBodySummaryV2 { kind: 2, opaque_bytes: 120, ..Default::default() };
+        let record = NativeBodySummaryV2 { kind: 1, opaque_bytes: 300, ..Default::default() };
+        let signed = 120 + SIGNATURE_BYTES as u64;
+        let saved = AggregateUsage { transmitted_bytes: 1000 + signed, retained_bytes: 1000, ..Default::default() };
+        let replay = |transport, prover| -> io::Result<()> {
+            let mut usage = Usage::new(&saved, transport, prover)?;
+            for body in [source, record, frame] {
+                usage.observe(body)?;
+            }
+            usage.finish()
+        };
+        assert!(replay(1300 + signed, 300 + signed).is_ok());
+        assert!(replay(1299 + signed, u64::MAX).is_err());
+        assert!(replay(u64::MAX, 299 + signed).is_err());
+        assert!(Usage::new(&saved, u64::MAX, signed - 1).is_err());
+        let invalid = AggregateUsage { transmitted_bytes: 999, ..saved };
+        assert!(Usage::new(&invalid, u64::MAX, u64::MAX).is_err());
+    }
+
+    #[test]
     fn retained_usage_preserves_record_room_across_charged_rejection_and_retry() {
         let opened = NativeBodySummaryV2 { kind: 1, opaque_bytes: 300, ..Default::default() };
         let rejected = NativeBodySummaryV2 { kind: 2, opaque_bytes: 400, ..Default::default() };
         let transmitted_bytes = 400 + SIGNATURE_BYTES as u64;
         let saved = AggregateUsage { transmitted_bytes, ..Default::default() };
-        let mut usage = Usage::new(&saved, transmitted_bytes + 600).unwrap();
+        let mut usage = Usage::new(&saved, transmitted_bytes + 600, u64::MAX).unwrap();
         usage.observe(opened).unwrap();
         assert!(usage.finish().is_err());
         usage.observe(rejected).unwrap();
@@ -128,8 +152,8 @@ mod tests {
             usage.observe(NativeBodySummaryV2 { kind, canonical_bytes: 300, ..Default::default() }).unwrap();
         }
         usage.finish().unwrap();
-        assert!(Usage::new(&saved, transmitted_bytes - 1).is_err());
-        let mut full = Usage::new(&AggregateUsage::default(), u64::MAX).unwrap();
+        assert!(Usage::new(&saved, transmitted_bytes - 1, u64::MAX).is_err());
+        let mut full = Usage::new(&AggregateUsage::default(), u64::MAX, u64::MAX).unwrap();
         assert!(full.observe(NativeBodySummaryV2 { opaque_bytes: u64::MAX, ..rejected }).is_err());
     }
 }

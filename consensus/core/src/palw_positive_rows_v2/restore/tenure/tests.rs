@@ -32,12 +32,16 @@ fn history(service_before_daa: u64) -> History {
 }
 
 fn history_with_retry(service_before_daa: u64, same_prover: bool) -> History {
+    history_with_shortfall(service_before_daa, same_prover, 0)
+}
+
+fn history_with_shortfall(service_before_daa: u64, same_prover: bool, shortfall: u64) -> History {
     let (_, mut result, mut case, _, mut first, mut prior) = crate::palw_positive_rows_v2::tests::signed_bundle_for_relations(1);
     let signed = prior.frame_bytes + SIGNATURE_BYTES as u64;
     let submitted = signed + wire_size(result.result.decode).unwrap();
     let (mut a, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
     // Bind the actual record and packet allowances into both signatures.
-    a.prover_consent.max_submitted_bytes = if same_prover { submitted * 2 } else { submitted };
+    a.prover_consent.max_submitted_bytes = submitted * 2 - shortfall;
     a.bundle.prover_consent = a.prover_consent.id();
     a.source_consent.budget.transmitted_bytes = case.service.budget.transmitted_bytes;
     a.bundle.source_consent = a.source_consent.id();
@@ -250,13 +254,33 @@ fn assigned_retries_require_a_failed_attempt_between_distinct_start_carriers() {
 fn assigned_submission_bytes_stay_with_the_opening_even_after_retirement() {
     let mut h = history(45);
     h.check(&[&h.first, &h.second]).unwrap();
-    // Same public key, unchanged total. Neither allowance can cover
-    // even one byte of the other admission's signed packet.
+    // Same public key, unchanged total. The original allowance covers
+    // both attempts but the new admission only covers its own packet.
     h.prior.as_mut().unwrap().frame_bytes += 1;
     h.completed.frame_bytes -= 1;
-    assert!(h.check(&[&h.first, &h.second]).is_err());
+    h.check(&[&h.first, &h.second]).unwrap();
     h.prior.as_mut().unwrap().frame_bytes -= 2;
     h.completed.frame_bytes += 2;
+    assert!(h.check(&[&h.first, &h.second]).is_err());
+}
+
+#[test]
+fn assigned_handover_reconciles_both_record_charges_and_source_traffic_against_the_original_caps() {
+    // Both single attempts fit their personal allowances. The original
+    // signed total after the late rejection is nevertheless one byte short.
+    let short = history_with_shortfall(45, false, 1);
+    assert!(short.check(&[&short.first, &short.second]).is_err());
+    let mut h = history(45);
+    let actual = h.assignment.prover_consent.max_submitted_bytes;
+    let source = h.case.service.budget.transmitted_bytes - actual;
+    assert!(source > 0 && source < h.case.service.budget.retained_bytes);
+    h.case.usage.retained_bytes = source;
+    h.case.usage.transmitted_bytes += source;
+    h.check(&[&h.first, &h.second]).unwrap();
+    h.case.usage.transmitted_bytes -= 1;
+    assert!(h.check(&[&h.first, &h.second]).is_err());
+    h.case.usage.transmitted_bytes += 2;
+    h.case.usage.retained_bytes += 1;
     assert!(h.check(&[&h.first, &h.second]).is_err());
 }
 
@@ -324,6 +348,15 @@ fn replay_uses_the_witness_predecessor_on_both_sides_of_a_role_change() {
     put(&mut aux, NativeRowBody::AssignmentRole(h.initial.clone()));
     put(&mut aux, NativeRowBody::AssignmentRole(h.replacement.clone()));
     check_replayed_witness_v2(&aux, &h.second).unwrap();
+    // The new record fits the replacement in isolation. All old frames
+    // and records still count when undo or redo reaches this Witness.
+    let mut exhausted = case;
+    exhausted.usage.transmitted_bytes = h.assignment.prover_consent.max_submitted_bytes
+        - 2 * wire_size(h.result.result.decode).unwrap()
+        + 1;
+    put(&mut aux, NativeRowBody::Case(exhausted));
+    assert!(check_replayed_witness_v2(&aux, &h.second).is_err());
+    put(&mut aux, NativeRowBody::Case(case));
     // The Witness delta precedes Coverage. Even the record alone must
     // fit under the actual admission's signed limit at this point.
     let mut narrow = h.replacement.clone();

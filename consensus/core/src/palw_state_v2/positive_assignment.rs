@@ -334,10 +334,10 @@ fn native_bond(outpoint: NativeOutpoint) -> PalwBondKeyV2 {
 }
 
 impl PalwChainStateV2 {
-    // Input zero has a separate exact cursor, value and script check.
-    // No other lock may finance fees, change, or the next reservation.
-    // Use the executed prefix, including debits earlier in this block.
-    pub(super) fn check_assignment_debit_points_v2(
+    /// Check sponsor inputs and the continuation against the selected locks.
+    /// Use the executed prefix, including debits earlier in this block.
+    /// Callers must still verify input zero's exact cursor, value and script.
+    pub fn check_assignment_debit_points_v2(
         &self,
         tx: &crate::tx::Transaction,
         next: Option<NativeOutpoint>,

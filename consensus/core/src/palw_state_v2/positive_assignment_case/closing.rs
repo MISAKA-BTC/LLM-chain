@@ -78,6 +78,11 @@ impl NativeAssignedCourtV2 {
         totals: &SourceTotals,
     ) -> Result<(), PalwStateV2Error> {
         self.services.check_attempts(&rooted.case, rooted.result.result.decode)?;
+        let (frames, limit) = crate::palw_positive_assignment_funds_v2::assignment_submission_window_v2(assignment, &rooted.case)
+            .ok_or_else(|| refuse("Case transport differs from original submission limits"))?;
+        if frames != self.court.charged_wire_bytes() || add(frames, self.services.record_bytes)? > limit {
+            return Err(refuse("replayed frames or records differ from the Case transport allowance"));
+        }
         let (_, costs) = self.checked_service_costs(assignment, material)?;
         let catalog = SourceQuantityV2 { units: material.source.units, opening_bytes: material.source.opening_bytes };
         totals.check_cover(catalog, costs, &rooted.funding)

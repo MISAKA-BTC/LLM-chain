@@ -40,6 +40,28 @@ fn hash<T: BorshSerialize>(domain: &[u8], value: &T) -> Digest {
     Digest(writer.0.finalize().as_bytes().try_into().expect("64-byte purpose digest"))
 }
 
+/// Return signed frame bytes and the ceiling for frames plus records.
+/// In assigned Cases each source request/response adds its entire body
+/// to both counters (zero outer charge). Only frames add transport alone.
+/// Records are metered separately and must fit under both original caps.
+pub(crate) fn prover_submission_window_v2(
+    usage: &misaka_palw_positive_contract::rows::AggregateUsage,
+    transport: u64,
+    prover: u64,
+) -> Option<(u64, u64)> {
+    let frames = usage.transmitted_bytes.checked_sub(usage.retained_bytes)?;
+    let limit = prover.min(transport.checked_sub(usage.retained_bytes)?);
+    (frames <= limit).then_some((frames, limit))
+}
+
+pub(crate) fn assignment_submission_window_v2(
+    a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    case: &misaka_palw_positive_contract::rows::CaseRow,
+) -> Option<(u64, u64)> {
+    let transport = a.source_consent.budget.transmitted_bytes.min(case.service.budget.transmitted_bytes);
+    prover_submission_window_v2(&case.usage, transport, a.prover_consent.max_submitted_bytes)
+}
+
 pub(crate) fn case_relay_rotation_reservation_v2(
     origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
     case_reservation: AcceptedMaterial,

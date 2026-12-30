@@ -128,11 +128,12 @@ pub(crate) fn check_retained_join_work_v2(
 // Reopen the selected commitment without consulting a later Case tip.
 fn submitted_at_join(
     case: &misaka_palw_positive_contract::rows::CaseRow,
+    frames: u64,
     read: impl FnOnce(NativeRowKey) -> Result<NativeRowBody, PalwStateV2Error>,
 ) -> Result<u64, PalwStateV2Error> {
     let attempts = u64::from(case.usage.witness_attempts);
     if attempts == 0 {
-        return Ok(case.usage.transmitted_bytes);
+        return (frames == 0).then_some(0).ok_or_else(bad);
     }
     let NativeRowBody::Result(original) = read(NativeRowKey::Result(case.result))? else { return Err(bad()) };
     if original.result.id() != case.result || original.result.case_id() != case.case {
@@ -141,7 +142,7 @@ fn submitted_at_join(
     misaka_palw_positive_contract::record::wire_size(original.result.decode)
         .map_err(refused)?
         .checked_mul(attempts)
-        .and_then(|bytes| bytes.checked_add(case.usage.transmitted_bytes))
+        .and_then(|bytes| bytes.checked_add(frames))
         .ok_or_else(|| refused(ContractError::Budget))
 }
 
@@ -158,15 +159,18 @@ pub(in crate::palw_state_v2) fn selected_work(
         return Err(refused(ContractError::Identity));
     }
     let now = at.accepted_daa;
-    let (cap, personal) = contract_work(row, join, max_attempts, case).map_err(refused)?;
+    let (mut cap, personal) = contract_work(row, join, max_attempts, case).map_err(refused)?;
     let used = match (row.status, case) {
         (AssignmentStatusV2::Open, None) if now < row.bundle.terms.result_before_daa => Work::default(),
         (AssignmentStatusV2::Consumed { .. }, Some(c)) if prior(c.last_event) && case_accepts(c.status, now, c.service.deadline) => {
             c.usage.validate(&c.service.budget).map_err(refused)?;
+            let (frames, limit) = crate::palw_positive_assignment_funds_v2::assignment_submission_window_v2(row, c)
+                .ok_or_else(|| refused(ContractError::Budget))?;
+            cap.submitted = limit;
             Work {
                 attempts: c.usage.witness_attempts,
                 build: c.usage.additional_work,
-                submitted: submitted_at_join(c, read)?,
+                submitted: submitted_at_join(c, frames, read)?,
                 retained: c.usage.retained_bytes,
             }
         }
@@ -1483,19 +1487,18 @@ mod tests {
     fn join_counts_all_prior_record_bodies_once_and_requires_the_bound_result() {
         let (_, result, mut case, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
         let bytes = misaka_palw_positive_contract::record::wire_size(result.result.decode).unwrap();
-        case.usage.transmitted_bytes = 7;
         case.usage.witness_attempts = 0;
-        assert_eq!(submitted_at_join(&case, |_| panic!("no prior records")).unwrap(), 7);
+        assert_eq!(submitted_at_join(&case, 0, |_| panic!("no prior records")).unwrap(), 0);
+        assert!(submitted_at_join(&case, 1, |_| panic!("no prior records")).is_err());
         case.usage.witness_attempts = 2;
         let read = |_| Ok(NativeRowBody::Result(result.clone()));
-        assert_eq!(submitted_at_join(&case, read).unwrap(), 7 + 2 * bytes);
+        assert_eq!(submitted_at_join(&case, 7, read).unwrap(), 7 + 2 * bytes);
         let mut wrong = result.clone();
         wrong.result.decode += 1;
-        assert!(submitted_at_join(&case, |_| Ok(NativeRowBody::Result(wrong))).is_err());
-        case.usage.transmitted_bytes = u64::MAX - 2 * bytes;
-        assert_eq!(submitted_at_join(&case, read).unwrap(), u64::MAX);
-        case.usage.transmitted_bytes += 1;
-        assert!(submitted_at_join(&case, read).is_err());
+        assert!(submitted_at_join(&case, 7, |_| Ok(NativeRowBody::Result(wrong))).is_err());
+        let exact = u64::MAX - 2 * bytes;
+        assert_eq!(submitted_at_join(&case, exact, read).unwrap(), u64::MAX);
+        assert!(submitted_at_join(&case, exact + 1, read).is_err());
     }
 
     #[test]
@@ -1512,7 +1515,7 @@ mod tests {
         assert!(selected_work(&row, &join, 2, None, row.origin, absent).is_err());
         let (_, result, mut case, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
         let bytes = misaka_palw_positive_contract::record::wire_size(result.result.decode).unwrap();
-        row.source_consent.budget.transmitted_bytes = bytes + 10;
+        row.source_consent.budget.transmitted_bytes = bytes + 15;
         row.prover_consent.max_submitted_bytes = bytes + 10;
         let read = |key| {
             assert_eq!(key, NativeRowKey::Result(result.result.id()));
@@ -1532,6 +1535,17 @@ mod tests {
         let selected = check(&case, handover).unwrap();
         assert_eq!(selected.used.attempts, 1);
         assert_eq!(selected.used.submitted, bytes + 9);
+        // Five bytes of source traffic fit the larger aggregate envelope.
+        // The next byte cannot be borrowed from the prover or vice versa.
+        let mut mixed = case.clone();
+        mixed.usage.transmitted_bytes += 5;
+        mixed.usage.retained_bytes = 5;
+        assert_eq!(check(&mixed, handover).unwrap().used.submitted, bytes + 9);
+        mixed.usage.transmitted_bytes += 1;
+        mixed.usage.retained_bytes += 1;
+        assert!(check(&mixed, handover).is_err());
+        mixed.usage.retained_bytes = mixed.usage.transmitted_bytes + 1;
+        assert!(check(&mixed, handover).is_err());
         assert!(selected_work(&row, &join, 2, Some(&case), handover, absent).is_err());
         // Restore sees the later immutable contract, not a replacement's
         // start-time allowance. Only native prefix replay deducts its usage.

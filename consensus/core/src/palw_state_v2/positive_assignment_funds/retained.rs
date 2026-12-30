@@ -291,7 +291,11 @@ impl<'a> RetainedCaseFundingV2<'a> {
                 decided: projection.fixed.outcome.map(|(_, at)| at),
             },
             openings: witness::Openings::new(attempts),
-            usage: usage::Usage::new(&c.usage, c.service.budget.transmitted_bytes)?,
+            usage: usage::Usage::new(
+                &c.usage,
+                c.service.budget.transmitted_bytes.min(a.source_consent.budget.transmitted_bytes),
+                a.prover_consent.max_submitted_bytes,
+            )?,
             packets: packets::Packets::new(deadline),
             selected: (
                 crate::palw_state_v2::positive_assignment_case::assignment_claim_status_v2(&c),

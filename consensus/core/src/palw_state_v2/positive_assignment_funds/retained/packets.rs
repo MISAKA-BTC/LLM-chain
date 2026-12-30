@@ -57,10 +57,10 @@ impl Packets {
         }
         *work = work.checked_sub(size_of::<PanelWitnessCommit>() as u64).ok_or_else(unavailable)?;
         let id = w.id();
-        let key = (KERNEL_AUX_TABLE, NativeRowKey::Coverage(id).encode());
-        let raw = aux.get(&key).ok_or_else(different)?;
+        let coverage_key = (KERNEL_AUX_TABLE, NativeRowKey::Coverage(id).encode());
+        let raw = aux.get(&coverage_key).ok_or_else(different)?;
         *work = work.checked_sub(raw.len() as u64).ok_or_else(unavailable)?;
-        let NativeRowBody::Coverage(c) = NativeRowValue::decode(&key.1, raw).map_err(|_| different())?.body else {
+        let NativeRowBody::Coverage(c) = NativeRowValue::decode(&coverage_key.1, raw).map_err(|_| different())?.body else {
             return Err(different());
         };
         if c.witness != id || (c.case, c.result, c.plan) != (w.case, w.result, w.plan) {
