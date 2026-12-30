@@ -606,9 +606,16 @@ mod tests {
             assert_eq!(fork.state.moe3_next_nonce(model, seller).unwrap(), 1);
             fork.state.check_position_supply().unwrap();
             let paid = fork.state.state_root();
-            for e in fork.entries.iter().rev() { apply_delta_entry(&mut fork.state, e, true).unwrap(); }
+            assert_eq!(fork.entries.len(), 3);
+            for (i, e) in fork.entries.iter().enumerate().rev() {
+                permanent::check_fill_backing(&fork.state, &fork.entries[i..]).unwrap();
+                apply_delta_entry(&mut fork.state, e, true).unwrap();
+            }
             assert_eq!(fork.state.state_root(), open.state_root());
-            for e in &fork.entries { apply_delta_entry(&mut fork.state, e, false).unwrap(); }
+            for (i, e) in fork.entries.iter().enumerate() {
+                permanent::check_fill_backing(&fork.state, &fork.entries[i..]).unwrap();
+                apply_delta_entry(&mut fork.state, e, false).unwrap();
+            }
             assert_eq!(fork.state.state_root(), paid);
             assert_eq!(reserved_wallet_atoms(&fork.state, model, seller).unwrap(), reserved);
 
@@ -616,6 +623,17 @@ mod tests {
             // the holder supply. Refuse before recording any permanent LP.
             let mut damaged = open.clone();
             damaged.kernel_route.as_mut().unwrap().aux.insert((TABLE, key), borsh::to_vec(&market.holders).unwrap());
+            // Equal credit differences can still hide a pre-purchase
+            // overcommitment. A prefix must not look ahead to a later row.
+            let mut excessive = fork.entries.clone();
+            let after = fork.state.moe3_market(model).unwrap();
+            if let PalwDeltaEntryV2::KernelRouteRow { old, new, .. } = &mut excessive[2] {
+                *old = Some(borsh::to_vec(&market.holders).unwrap());
+                *new = Some(borsh::to_vec(&after.holders).unwrap());
+            }
+            permanent::check_credit(&excessive, 0, &other, market, after, Some(next)).unwrap();
+            permanent::check_fill_backing(&damaged, &excessive[..2]).unwrap();
+            assert!(permanent::check_fill_backing(&damaged, &excessive).is_err());
             let mut fork = TransitionBuilder::new(&damaged, &params, false, false, false, false, &extras);
             let quote = price(&unpaid, market);
             assert!(fill_account(&damaged, &unpaid, Some(next), &market).is_err());

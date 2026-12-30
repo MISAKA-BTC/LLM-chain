@@ -24685,6 +24685,7 @@ pub(crate) fn apply_delta_prefix_v2(
     let mut state = parent.clone();
     for (index, entry) in entries.iter().enumerate() {
         private_moe2_settlement::check_exec_settlement_debit_v1(entry, delta.point, &entries[..index])?;
+        moe3_award::permanent::check_fill_backing(&state, &entries[index..])?;
         apply_delta_entry(&mut state, entry, false)?;
     }
     // A booking is one atomic kernel row. Do not expose an unchecked
@@ -24821,6 +24822,7 @@ pub(crate) fn replay_delta_owned_v1(
         if !revert && let Some(edge)=&loss {edge.before_row(&state,i)?}
         if !revert && let Some(edge)=&release {edge.before_row(&state,i)?}
         owner_schedule_changed |= matches!(entry, PalwDeltaEntryV2::StagedCourtSeed { key: CourtKey::TirOwnerSchedule(_), .. });
+        moe3_award::permanent::check_fill_backing(&state, &delta.entries[i..])?;
         apply_delta_entry(&mut state, entry, revert)?;
         if revert && let Some(edge)=&release {edge.before_row(&state,i)?}
         if revert && let Some(edge)=&loss {edge.before_row(&state,i)?}

@@ -218,6 +218,30 @@ pub(super) fn check_history(route: &Route, required: bool) -> io::Result<()> {
     Ok(())
 }
 
+// At the LP row both directions see the pre-purchase market and Wallet:
+// redo has yet to write the two following rows, undo has restored both.
+// Use only the supplied prefix. The child-level check_credit separately
+// authenticates this account against the accepted contract and Final.
+#[inline]
+pub(in crate::palw_state_v2) fn check_fill_backing(
+    state: &PalwChainStateV2,
+    tail: &[PalwDeltaEntryV2],
+) -> Result<(), PalwStateV2Error> {
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, .. }) = tail.first() else { return Ok(()) };
+    if !key.starts_with(PREFIX) {
+        return Ok(());
+    }
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, .. }) = tail.get(2) else { return Ok(()) };
+    let Some(data) = key.strip_prefix(b"MOE3h") else { return Ok(()) };
+    if data.len() != 128 {
+        return Err(BAD);
+    }
+    let model = Hash64::from_bytes(data[..64].try_into().map_err(|_| BAD)?);
+    let recipient = Hash64::from_bytes(data[64..].try_into().map_err(|_| BAD)?);
+    let (present, _) = state.moe3_wallet_status(model, recipient)?;
+    present.then_some(()).ok_or(BAD)
+}
+
 // The same forward entries are available before undo and after redo. Check
 // the *intermediate* balances, even when another swap touches this pool in
 // the same block. No traversal of earlier awards or balances.
