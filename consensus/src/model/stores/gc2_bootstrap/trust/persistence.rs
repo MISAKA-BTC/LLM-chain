@@ -253,8 +253,13 @@ pub(super) fn staged_conflict(dir: &Path, prior: super::ManifestV1, rejected: su
         // must be observed again after the factory verifies its database.
         let file = File::open(&retry)?;
         private(&file, &retry)?;
-        compare(&file, &[&pair], false)?;
-        return private(&file, &retry);
+        let complete = conflict::compare_retry(&file, &pair)?;
+        private(&file, &retry)?;
+        if complete {
+            return Ok(());
+        }
+        // A short retry cannot identify the old reader. Fall through
+        // to the complete staged original and its existing intent.
     }
     if regular(&pending.original)? || !regular(&pending.intent)? || !regular(&pending.data)? {
         return Err(unavailable("missing complete interrupted distribution conflict"));
