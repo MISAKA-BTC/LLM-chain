@@ -20,6 +20,7 @@ use misaka_palw_positive_contract::{
 use rocksdb::WriteBatch;
 
 pub(crate) mod retire;
+mod snapshot;
 
 const RELAY_MATERIAL_SUFFIX: u8 = 0x4c;
 
@@ -65,6 +66,16 @@ impl StoredRelayValue<'_> {
 }
 
 impl DbPalwStateV2Store {
+    fn ensure_relay_batch_room_v2(&self, added: u64) -> StoreResult<()> {
+        let db_path = self.db.native_single_directory_quota_path_v1().ok_or_else(|| capacity("database quota provenance missing"))?;
+        let quota = actual_hard_database_quota_v1(db_path).map_err(|why| capacity(&why.to_string()))?;
+        let growth = added.checked_mul(2).ok_or_else(|| capacity("WAL and batch extent overflow"))?;
+        if growth > quota.headroom_bytes() {
+            return Err(capacity("insufficient actual database quota headroom"));
+        }
+        Ok(())
+    }
+
     /// Verify the archived fee partition against the rooted authorization.
     /// The caller must separately establish accepted ancestry and custody.
     fn read_funding_relay_charge_v2(&self, auth: &FundingRelayAuthorizationRowV2) -> StoreResult<Option<FundingRelayCarrierFeesV2>> {
@@ -235,12 +246,7 @@ impl DbPalwStateV2Store {
         if pending.windows(2).any(|pair| pair[0].0 == pair[1].0) {
             return Err(invalid("duplicate material put in one native batch"));
         }
-        let db_path = self.db.native_single_directory_quota_path_v1().ok_or_else(|| capacity("database quota provenance missing"))?;
-        let quota = actual_hard_database_quota_v1(db_path).map_err(|why| capacity(&why.to_string()))?;
-        let growth = added.checked_mul(2).ok_or_else(|| capacity("WAL and batch extent overflow"))?;
-        if growth > quota.headroom_bytes() {
-            return Err(capacity("insufficient actual database quota headroom"));
-        }
+        self.ensure_relay_batch_room_v2(added)?;
         // Keep the batch's coexisting old/new buffer allocation owned until
         // commit or abandonment, like the other native archive writers.
         let before = batch.size_in_bytes() as u64;

@@ -233,6 +233,23 @@ impl VirtualStateProcessor {
         let observed = self.check_retained_gc2_court_v1(&state)?;
         self.check_maturity_checkpoint_profile_v1(&state).map_err(bmr1_restore::state_error)?;
         self.check_selected_payouts_v1(sink, Some(&state), &virtual_read.utxo_set, &virtual_state)?;
+        if let Some(route) = state.kernel_route_state_v1()
+            && crate::model::stores::palw_state_v2::DbPalwStateV2Store::has_snapshot_relays_v2(&route.aux)
+        {
+            use crate::consensus::reader_store_io_error;
+            use crate::model::stores::pruning::PruningStoreReader;
+            // Cold open only. Do not wait on a writer under the virtual
+            // view. An interrupted pruning move cannot attest a GC cutoff.
+            let pruning = self.pruning_point_store.try_read().ok_or(ErrorKind::WouldBlock)?;
+            let completed_cut = pruning.retention_checkpoint().map_err(reader_store_io_error)?;
+            if completed_cut != pruning.retention_period_root().map_err(reader_store_io_error)? {
+                self.palw_state_v2_store
+                    .try_write()
+                    .ok_or(ErrorKind::WouldBlock)?
+                    .reopen_interrupted_relay_archive_v2(&route.aux)
+                    .map_err(reader_store_io_error)?;
+            }
+        }
         self.check_restored_custody_v1(&state, &virtual_read.utxo_set, Some(&virtual_state))?;
         gc2_court_restore::report("cold", observed);
         Ok(())

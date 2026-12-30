@@ -8015,7 +8015,7 @@ impl VirtualStateProcessor {
         pruning_point: BlockHash,
         carriage: kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2,
     ) -> PruningImportResult<()> {
-        self.import_pruning_point_palw_snapshot(pruning_point, carriage, None)
+        self.import_pruning_point_palw_snapshot(pruning_point, carriage, None, None)
     }
 
     /// Install state and its execution declarations as one recovery generation.
@@ -8025,6 +8025,7 @@ impl VirtualStateProcessor {
         pruning_point: BlockHash,
         carriage: kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2,
         declarations: Option<(Vec<(kaspa_hashes::Hash64, Vec<u8>)>, bool)>,
+        charges: Option<kaspa_consensus_core::api::relay_charges::RelayChargesV2>,
     ) -> PruningImportResult<()> {
         let Some(params) = self.palw_state_params_v2.as_ref() else {
             return Ok(()); // not a ConsensusV2 network — nothing reads this store.
@@ -8264,6 +8265,11 @@ impl VirtualStateProcessor {
         // hop, and a young network would have exactly one node able to serve.
         let _native_snapshot_write =
             store.set_pruning_snapshot_batch_tracked_v1(&mut batch, pruning_point, &state).map_err(context_error)?;
+        // Only the witness-checked state can select fee preimages and
+        // registration bytes. Abandon the entire batch on any mismatch.
+        let _relay_write = store
+            .stage_snapshot_relays_v2(&mut batch, state.kernel_route_state_v1().map(|route| &route.aux), charges.as_ref())
+            .map_err(context_error)?;
         // The PALW sidecar is installed before IBD replaces the UTXO set. An OS
         // crash between those steps must leave a durable incomplete-import flag.
         let mut pruning_meta_write = self.pruning_meta_stores.write();

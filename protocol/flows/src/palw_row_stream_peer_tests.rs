@@ -122,7 +122,11 @@ async fn real_peer_transfer(wrong_preimage: bool) {
     let mut receiving_spill = Some(spill);
     let mut serving_spill = SnapshotSpill::new().unwrap();
     serving_spill.storage = Some(serving_disk.reserve(category, 0).unwrap());
-    let sender = SnapshotSender::encode_row_snapshot(serving_spill, point, &carriage, &[], nonce, &source).unwrap();
+    let mut sender = SnapshotSender::encode_row_snapshot(serving_spill, point, &carriage, &[], nonce, &source).unwrap();
+    // Wire fixture only. A page not matching real authorization rows must
+    // still fail at import, independently of stream and packet validation.
+    let charge_wire = vec![7; 32];
+    sender.charges = Some(kaspa_consensus_core::api::relay_charges::RelayChargesV2::receive(charge_wire.clone()).unwrap());
     assert!(sender.count >= 2, "fixture must cross real4MiB packet boundaries");
     let wire_bytes = sender.total;
     assert_eq!(serving_disk.snapshot().reserved[category.index()], wire_bytes);
@@ -161,6 +165,11 @@ async fn real_peer_transfer(wrong_preimage: bool) {
         let message = tokio::time::timeout(Duration::from_secs(20), incoming.recv()).await.unwrap().unwrap();
         let Some(Payload::PruningPointPalwState(reply)) = message.payload else { panic!("wrong reply") };
         assert!(reply.palw_state.len() <= CHUNK_BYTES);
+        if index + 1 == reply.chunk_count {
+            assert_eq!(reply.relay_charges, charge_wire);
+        } else {
+            assert!(reply.relay_charges.is_empty());
+        }
         let next_root = Hash64::from_bytes(reply.snapshot_root.try_into().unwrap());
         let profile =
             SnapshotCompressionV1::from_wire(reply.snapshot_codec, &reply.snapshot_nonce, reply.decoded_bytes).unwrap().unwrap();

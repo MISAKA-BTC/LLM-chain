@@ -5,7 +5,7 @@ use crate::palw_snapshot_chunks::{
     NativeSnapshotDecodeErrorV1, SNAPSHOT_CODEC_ROWS_V1, SNAPSHOT_CODEC_ZLIB_V1, Snapshot, SnapshotCompressionV1, SnapshotReceiver,
     SnapshotSpill, park_interrupted_snapshot, take_interrupted_snapshot,
 };
-use kaspa_consensus_core::{BlockHash, Hash64};
+use kaspa_consensus_core::{BlockHash, Hash64, api::relay_charges::RelayChargesV2};
 use kaspa_consensusmanager::ConsensusProxy;
 use kaspa_p2p_lib::{
     common::ProtocolError,
@@ -13,6 +13,8 @@ use kaspa_p2p_lib::{
     pb::{RequestPruningPointPalwStateMessage, kaspad_message::Payload},
 };
 use std::time::Duration;
+
+pub(super) type ReceivedSnapshotV2 = (Snapshot, Option<RelayChargesV2>);
 
 fn hash(bytes: &[u8]) -> Result<Hash64, ProtocolError> {
     Ok(Hash64::from_bytes(bytes.try_into().map_err(|_| ProtocolError::Other("invalid PALW snapshot hash width"))?))
@@ -39,6 +41,7 @@ fn explicit_chunk_unavailable_v1(msg: &kaspa_p2p_lib::pb::PruningPointPalwStateM
         && msg.chunked
         && msg.palw_state.is_empty()
         && msg.class_carriages.is_empty()
+        && msg.relay_charges.is_empty()
         && msg.pruning_point_hash.is_none()
         && msg.snapshot_root.is_empty()
         && msg.chunk_index == 0
@@ -50,7 +53,7 @@ fn explicit_chunk_unavailable_v1(msg: &kaspa_p2p_lib::pb::PruningPointPalwStateM
         && msg.decoded_bytes == 0
 }
 
-fn row_fallback_allowed_v1(codec: u32, result: &Result<Option<Snapshot>, ProtocolError>) -> bool {
+fn row_fallback_allowed_v1(codec: u32, result: &Result<Option<ReceivedSnapshotV2>, ProtocolError>) -> bool {
     codec == SNAPSHOT_CODEC_ROWS_V1 && matches!(result, Err(ProtocolError::PruningSidecarUnavailable("PALW chunked state", _)))
 }
 fn fallback_nonce_v1(previous: &[u8]) -> Vec<u8> {
@@ -67,7 +70,7 @@ impl IbdFlow {
         &mut self,
         consensus: &ConsensusProxy,
         point: BlockHash,
-    ) -> Result<Option<Snapshot>, ProtocolError> {
+    ) -> Result<Option<ReceivedSnapshotV2>, ProtocolError> {
         if self.router.properties().protocol_version < crate::flow_context::PROTOCOL_VERSION_PALW_SNAPSHOT_CHUNKS {
             return Err(ProtocolError::Other("PALW snapshot chunks were not negotiated"));
         }
@@ -161,9 +164,12 @@ impl IbdFlow {
         }
         let mut spill = Some(SnapshotSpill::new().map_err(|why| ProtocolError::LocalNativeResourceUnavailable(why.to_string()))?);
         let nonce = fallback_nonce_v1(&[]);
-        let (carriage, _) = self.receive_pruning_point_palw_chunks(
+        let ((carriage, _), charges) = self.receive_pruning_point_palw_chunks(
             consensus, parent, &mut None, &mut spill, &nonce, SNAPSHOT_CODEC_ZLIB_V1, None,
         ).await?.ok_or(ProtocolError::PruningSidecarUnavailable("PQ predecessor", parent.to_string()))?;
+        if charges.is_some() {
+            return Err(ProtocolError::Other("PQ predecessor carries unrelated relay fees"));
+        }
         Ok(carriage)
     }
 
@@ -176,10 +182,11 @@ impl IbdFlow {
         nonce: &[u8],
         codec: u32,
         expected_row_root: Option<Hash64>,
-    ) -> Result<Option<Snapshot>, ProtocolError> {
+    ) -> Result<Option<ReceivedSnapshotV2>, ProtocolError> {
         let mut root = receiver.as_ref().map(SnapshotReceiver::root);
         let start_index = receiver.as_ref().map_or(0, SnapshotReceiver::next_index);
         let max_chunks = crate::palw_gossip::PALW_PRUNING_STATE_MAX_BYTES.div_ceil(crate::palw_snapshot_chunks::CHUNK_BYTES);
+        let mut charges = None;
         for index in start_index..max_chunks as u32 {
             self.checkpoint.ready(consensus)?;
             self.router
@@ -262,6 +269,17 @@ impl IbdFlow {
             if receiver.as_ref().unwrap().profile() != profile {
                 return Err(ProtocolError::Other("PALW snapshot compression profile changed during stream"));
             }
+            if !msg.relay_charges.is_empty() {
+                if index + 1 != msg.chunk_count {
+                    return Err(ProtocolError::Other("relay fees before final pruning chunk"));
+                }
+                crate::palw_snapshot_chunks::charge_extent_v2(msg.total_bytes, profile, msg.relay_charges.len())
+                    .map_err(|_| ProtocolError::Other("invalid pruning relay fee envelope"))?;
+                charges = Some(RelayChargesV2::receive(msg.relay_charges).map_err(|e| match e.kind() {
+                    std::io::ErrorKind::InvalidData => ProtocolError::Other("invalid pruning relay charge width"),
+                    _ => ProtocolError::LocalNativeResourceUnavailable(e.to_string()),
+                })?);
+            }
             let mut state = receiver.take().unwrap();
             let bytes = msg.palw_state;
             let state = kaspa_consensusmanager::spawn_blocking(move || {
@@ -321,7 +339,7 @@ impl IbdFlow {
         self.native_palw_receive_lease_v1 = native_lease;
         // Declarations were length checked and filtered during streaming decode. Native
         // import/adoption still validates the consensus state and each declaration's profile.
-        Ok(Some(snapshot))
+        Ok(Some((snapshot, charges)))
     }
 }
 
@@ -339,6 +357,9 @@ mod row_fallback_tests {
         malformed.push(reply);
         let mut reply = unavailable();
         reply.found = true;
+        malformed.push(reply);
+        let mut reply = unavailable();
+        reply.relay_charges = vec![0; 32];
         malformed.push(reply);
         let mut reply = unavailable();
         reply.palw_state = vec![1];

@@ -510,14 +510,19 @@ impl RequestPruningPointPalwStateFlow {
                     let declarations = c
                         .palw_class_carriages_for_snapshot_v1(&carriage, nonce.is_some())
                         .map_err(|error| ServeFailure::declaration(&error))?;
-                    match nonce {
+                    let mut sender = match nonce {
                         Some(nonce) if codec == SNAPSHOT_CODEC_ROWS_V1 => {
                             SnapshotSender::encode_row_snapshot(spill, pp, &carriage, &declarations, nonce, c)
                         }
                         Some(nonce) => SnapshotSender::encode_snapshot_compressed(spill, pp, &carriage, &declarations, nonce),
                         None => SnapshotSender::encode_snapshot(spill, pp, &carriage, &declarations),
                     }
-                    .map_err(|error| ServeFailure::encoding(&error))
+                    .map_err(|error| ServeFailure::encoding(&error))?;
+                    if nonce.is_some() {
+                        sender.charges = c.palw_snapshot_relay_charges_v2(&carriage)
+                            .map_err(|e| ServeFailure::io("snapshot relay fees", &e))?;
+                    }
+                    Ok(sender)
                 })
                 .await;
             let mut sender = match sender {
@@ -532,7 +537,14 @@ impl RequestPruningPointPalwStateFlow {
             // Continuations may spend that traversal, but cannot rewind or duplicate a chunk.
             // Compression must not make a large reconstruction cheap to repeat.
             // Charge the larger canonical traversal/wire size before continuation.
-            let traversed = sender.total.max(sender.profile.map_or(0, |p| p.decoded));
+            let extra = sender.charges.as_ref().map_or(0, |rows| rows.bytes().len());
+            let Ok(traversed) = crate::palw_snapshot_chunks::charge_extent_v2(sender.total, sender.profile, extra) else {
+                let traversed = sender.total.max(sender.profile.map_or(0, |p| p.decoded));
+                self.ctx.palw_gossip().charge_sidecar_serve(peer, traversed + extra as u64);
+                report_palw_refusal(pp, "chunked", ServeFailure::new("canonical_size", "relay_charges"));
+                self.router.enqueue(make_message!(Payload::PruningPointPalwState, refused)).await?;
+                return Ok(());
+            };
             self.ctx.palw_gossip().charge_sidecar_serve(peer, traversed);
             if let Some(root) = root
                 && let Err(error) = sender.resume(pp, root, msg.chunk_index)

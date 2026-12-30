@@ -3057,8 +3057,8 @@ impl IbdFlow {
             // the donor's per-peer allowance for the rest of the window.
             self.sync_pruning_point_overlay_snapshot(consensus, import_session).await?;
             self.sync_pruning_point_evm_state(consensus, import_session).await?;
-            if let Some((carriage, declarations)) = self.request_pruning_point_palw_state(consensus, pruning_point).await? {
-                self.import_pruning_point_palw_state(consensus, import_session, carriage, declarations).await?;
+            if let Some(snapshot) = self.request_pruning_point_palw_state(consensus, pruning_point).await? {
+                self.import_pruning_point_palw_state(consensus, import_session, snapshot).await?;
             }
         }
         Ok(import_session)
@@ -3350,7 +3350,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         consensus: &ConsensusProxy,
         pruning_point: BlockHash,
     ) -> Result<
-        Option<(kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2, Vec<(kaspa_consensus_core::Hash64, Vec<u8>)>)>,
+        Option<super::palw_snapshot_chunks::ReceivedSnapshotV2>,
         ProtocolError,
     > {
         let palw_active = matches!(
@@ -3398,6 +3398,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             return Err(ProtocolError::PruningSidecarUnavailable("PALW state", pruning_point.to_string()));
         }
         if msg.chunked
+            || !msg.relay_charges.is_empty()
             || !msg.snapshot_root.is_empty()
             || msg.chunk_count != 0
             || msg.total_bytes != 0
@@ -3451,7 +3452,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 declarations.len()
             );
         }
-        Ok(Some((carriage, declarations)))
+        Ok(Some(((carriage, declarations), None)))
     }
 
     /// Install a carriage fetched earlier by [`Self::request_pruning_point_palw_state`].
@@ -3459,8 +3460,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         &mut self,
         consensus: &ConsensusProxy,
         import_session: PruningImportSessionV1,
-        carriage: kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2,
-        declarations: Vec<(kaspa_consensus_core::Hash64, Vec<u8>)>,
+        ((carriage, declarations), charges): super::palw_snapshot_chunks::ReceivedSnapshotV2,
     ) -> Result<(), ProtocolError> {
         let pruning_point = import_session.point;
         let complete = self.router.properties().protocol_version >= crate::flow_context::PROTOCOL_VERSION_PALW_SNAPSHOT_COMPRESSED;
@@ -3469,7 +3469,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             // Keep the decoded snapshot charged while the blocking importer
             // owns it, including when its async waiter is cancelled.
             let _receive_lease = receive_lease;
-            api.import_pruning_point_palw_snapshot_for_session(import_session, carriage, declarations, complete)
+            api.import_pruning_point_palw_with_charges_v2(import_session, carriage, declarations, complete, charges)
         }).await?;
         info!("imported PALW state and validated class material for pruning point {}", pruning_point);
         Ok(())

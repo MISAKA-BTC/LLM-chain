@@ -529,6 +529,10 @@ message PruningPointPalwStateMessage{
   uint32 snapshotCodec = 11;
   uint64 decodedBytes = 12;
   bytes snapshotNonce = 13;
+  // Optional on the final compressed pruning chunk only. One original
+  // 32-byte fee partition per selected op14 authorization in native key
+  // order. Independently authenticated by the restored metadata charges.
+  bytes relayCharges = 14;
 }
 
 // One class's declaration, as the accept path would have indexed it.

@@ -338,6 +338,7 @@ pub struct CourtCreditsV3 {
 pub mod args;
 pub mod counters;
 pub mod gc2_fetch;
+pub mod relay_charges;
 pub mod stats;
 
 pub type BlockValidationFuture = BoxFuture<'static, BlockProcessResult<BlockStatus>>;
@@ -2826,6 +2827,30 @@ pub trait ConsensusApi: Send + Sync {
         complete: bool,
     ) -> PruningImportResult<()> {
         unimplemented!()
+    }
+
+    /// Only the charge preimages belonging to this served pruning snapshot.
+    fn palw_snapshot_relay_charges_v2(
+        &self,
+        _carriage: &crate::palw_state_v2::PalwStateCarriageV2,
+    ) -> std::io::Result<Option<relay_charges::RelayChargesV2>> {
+        Ok(None)
+    }
+
+    fn import_pruning_point_palw_with_charges_v2(
+        &self,
+        session: PruningImportSessionV1,
+        carriage: crate::palw_state_v2::PalwStateCarriageV2,
+        declarations: Vec<(kaspa_hashes::Hash64, Vec<u8>)>,
+        complete: bool,
+        charges: Option<relay_charges::RelayChargesV2>,
+    ) -> PruningImportResult<()> {
+        if charges.is_some() {
+            return Err(crate::errors::pruning::PruningImportError::PruningPointImportContextUnavailable(
+                session.point, "native relay archive import unavailable".into(),
+            ));
+        }
+        self.import_pruning_point_palw_snapshot_for_session(session, carriage, declarations, complete)
     }
 
     fn import_pruning_point_overlay_snapshot_for_session(

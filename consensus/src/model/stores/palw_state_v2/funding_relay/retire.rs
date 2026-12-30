@@ -27,7 +27,7 @@ pub(crate) struct Page {
     _scratch: NativeDemandLeaseV1,
 }
 
-fn required(aux: &PositiveAuxRowsV2, row: NativeRowKey) -> StoreResult<NativeRowBody> {
+pub(super) fn required(aux: &PositiveAuxRowsV2, row: NativeRowKey) -> StoreResult<NativeRowBody> {
     let k = row.encode();
     let value = aux.get(&(KERNEL_AUX_TABLE, k.clone())).ok_or_else(|| capacity("missing retirement link"))?;
     Ok(NativeRowValue::decode(&k, value).map_err(|_| invalid("corrupt retirement link"))?.body)
