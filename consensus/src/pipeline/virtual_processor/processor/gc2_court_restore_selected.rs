@@ -59,14 +59,19 @@ fn service_history_retained(
     floor: (Hash64, u64, u64),
     blue: impl FnOnce() -> io::Result<u64>,
 ) -> io::Result<bool> {
-    if point.block == floor.0 {
-        if point.daa != floor.1 {
+    after_floor(point.block, point.daa, floor, blue)
+}
+
+// An observed empty turn has a block and DAA, but no separate RateClock.
+fn after_floor(block: Hash64, daa: u64, floor: (Hash64, u64, u64), blue: impl FnOnce() -> io::Result<u64>) -> io::Result<bool> {
+    if block == floor.0 {
+        if daa != floor.1 {
             return Err(invalid("Court event disagrees with the payment history boundary"));
         }
         return Ok(false);
     }
-    if point.daa != floor.1 {
-        return Ok(point.daa > floor.1);
+    if daa != floor.1 {
+        return Ok(daa > floor.1);
     }
     let score = blue()?;
     if score == floor.2 {
@@ -497,6 +502,36 @@ fn charge_failure(balances: &mut [u64; 2], cut: (u64, Hash64), block: (u64, Hash
     Ok(())
 }
 
+fn empty_supplier_body(body: &Block) -> bool {
+    body.transactions.len() == 1
+        && body.transactions[0].is_coinbase()
+        && kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&body.transactions[0].payload)
+            .is_some_and(|extra| extra.is_empty())
+}
+
+// The original assignment starts strictly after the request DAA.
+// Only an answer sharing the turn DAA needs its precise order. A
+// missing pre-floor header cannot attest to that order.
+fn check_released_turn(
+    request: CourtPointV3,
+    end: u64,
+    turn: (Hash64, u64, u64),
+    reply: Option<CourtPointV3>,
+    free: bool,
+    tied_score: impl FnOnce(Hash64) -> io::Result<Option<u64>>,
+) -> io::Result<()> {
+    let (block, daa, blue) = turn;
+    if !free || request.block == block || request.daa >= daa || daa >= end {
+        return Err(invalid("released Court observation is not an empty original turn"));
+    }
+    if let Some(at) = reply
+        && (at.block == block || at.daa < daa || at.daa == daa && tied_score(at.block)?.is_some_and(|score| score <= blue))
+    {
+        return Err(invalid("released Court answer does not follow its empty turn"));
+    }
+    Ok(())
+}
+
 // A retained empty service observation describes the original turn only.
 // Both the request and a later answer can be in the same clock plateau.
 fn check_empty_turn(request: u64, empty: u64, reply: Option<u64>, free: bool) -> io::Result<()> {
@@ -916,15 +951,11 @@ impl<'a> History<'a> {
         let mut last_funded = None;
         for (&actor, duty) in &account.duties {
             let Some((block, daa)) = state.qf1_material_empty_block(row.claim, actor) else { continue };
-            let body = self.vp.restored_body_v1(block)?;
+            let body = self.vp.restored_court_body_v3(state, block)?;
             let blue = self.selected.court_event(block, daa, None)?;
             check_event(row.original.daa, through, daa, Some(blue), body.header.daa_score, body.header.blue_score)?;
             let score = |p: CourtPointV3| self.vp.headers_store.get_blue_score(p.block).map_err(reader_store_io_error);
-            let free = body.transactions.len() == 1
-                && body.transactions[0].is_coinbase()
-                && kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&body.transactions[0].payload)
-                    .is_some_and(|extra| extra.is_empty());
-            check_empty_turn(score(duty.requested)?, blue, duty.reply.map(score).transpose()?, free)?;
+            check_empty_turn(score(duty.requested)?, blue, duty.reply.map(score).transpose()?, empty_supplier_body(&body))?;
             if let Some((observed, _, _)) = state.qf1_material_turn_funding(row.claim, actor) {
                 if observed != block {
                     return Err(invalid("Court funded turn refers to another observation"));
@@ -1240,6 +1271,43 @@ impl<'a> History<'a> {
             let blue = self.position(decision, row.original.daa, through)?;
             self.selected.court_debit_parent_v3(decision.block, blue)?;
             self.include_ruling(state, row.claim, decision, blue)?;
+        }
+        // Keep the observation separate from the later fee. Even an
+        // unfunded empty turn has an original body; an assignment or
+        // payment alone cannot establish that the slot was free.
+        for (&actor, duty) in &account.duties {
+            let Some((block, daa)) = state.qf1_material_empty_block(row.claim, actor) else { continue };
+            let retained = after_floor(block, daa, floor, || {
+                let (actual, score) = header(block)?;
+                if actual != daa {
+                    return Err(invalid("supplier turn disagrees with the history boundary DAA"));
+                }
+                Ok(score)
+            })?;
+            let body = if retained {
+                vp.restored_court_body_v3(state, block)?
+            } else {
+                let Some(body) = vp.archived_court_body_v3(state, block)? else { continue };
+                body
+            };
+            check_history_header_v1(&body.header, block)?;
+            let blue =
+                released_turn_score(floor, block, daa, || Ok(body.header.blue_score), || self.selected.court_event(block, daa, None))?;
+            check_event(row.original.daa, through, daa, Some(blue), body.header.daa_score, body.header.blue_score)?;
+            check_released_turn(
+                duty.requested,
+                duty.deadline_exclusive_daa,
+                (block, daa, blue),
+                duty.reply,
+                empty_supplier_body(&body),
+                |id| {
+                    let Some((actual, score)) = publication_header(id, header(id), || Ok(daa < floor.1))? else { return Ok(None) };
+                    if actual != daa {
+                        return Err(invalid("supplier answer changed its tied DAA"));
+                    }
+                    Ok(Some(score))
+                },
+            )?;
         }
         if let Some((block, daa)) = account.released_funded_tie_v3(state, row.claim)? {
             let grant = state.qf1_supplier_funding(row.claim).ok_or_else(|| invalid("Court funded turn lost its fee grant"))?;
@@ -2141,6 +2209,32 @@ mod tests {
         assert!(check_empty_turn(30, 32, Some(31), true).is_err());
         assert!(check_empty_turn(30, 32, Some(32), true).is_err());
         assert!(check_empty_turn(30, 32, Some(33), false).is_err());
+    }
+
+    #[test]
+    fn released_empty_turn_requires_the_original_slot_and_a_later_same_daa_reply() {
+        let h = Hash64::from_u64_word;
+        let at = |n, daa| CourtPointV3 { block: h(n), daa, ms: 80 };
+        let request = at(1, 7);
+        let turn = (h(2), 9, 42);
+        let check = |reply, score| {
+            check_released_turn(request, 10, turn, Some(reply), true, |id| {
+                assert_eq!(id, h(3));
+                score
+            })
+        };
+        check(at(3, 9), Ok(Some(43))).unwrap();
+        assert!(check(at(3, 9), Ok(Some(42))).is_err());
+        assert!(check(at(3, 9), Ok(Some(41))).is_err());
+        let busy = check(at(3, 9), Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(busy.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(check(at(2, 9), Ok(Some(43))).is_err());
+        assert!(check(at(3, 8), Ok(Some(43))).is_err());
+        check_released_turn(request, 12, turn, Some(at(3, 10)), true, |_| unreachable!()).unwrap();
+        check_released_turn(request, 10, turn, None, true, |_| unreachable!()).unwrap();
+        assert!(check_released_turn(request, 10, turn, None, false, |_| unreachable!()).is_err());
+        assert!(check_released_turn(request, 9, turn, None, true, |_| unreachable!()).is_err());
+        assert!(check_released_turn(at(1, 9), 10, turn, None, true, |_| unreachable!()).is_err());
     }
 
     #[test]
