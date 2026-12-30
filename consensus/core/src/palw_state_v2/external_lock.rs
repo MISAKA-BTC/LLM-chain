@@ -145,6 +145,35 @@ impl LockUses {
     }
 }
 
+/// Read-only check of a complete retained inventory, including rows that
+/// no longer exist on the selected branch. V1 did not retain a source
+/// index, so only known carriers can be checked for owner change.
+pub fn check_retained_rows(policy: &LockPolicy, rows: &[LockRow]) -> io::Result<()> {
+    if rows.len() > policy.max_pending as usize || !policy.valid() {
+        return Err(InvalidData.into());
+    }
+    let mut uses = LockUses::new(rows.len())?;
+    for row in rows {
+        if !valid_row(row.request.id()?, policy, row) {
+            return Err(InvalidData.into());
+        }
+        uses.record(row)?;
+    }
+    uses.validate()?;
+    drop(uses);
+    // The policy is common to all rows. Reconstruct the two unique keys
+    // which the normal walk checks against the original auxiliary table.
+    let mut keys = Scratch::new(rows.len().checked_mul(2).ok_or(InvalidData)?)?;
+    for row in rows {
+        keys.push((false, row.request.source, 0u64))?;
+        keys.push((true, row.request.owner, row.request.nonce))?;
+    }
+    if keys.sorted().windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(InvalidData.into());
+    }
+    Ok(())
+}
+
 pub(super) fn fold(
     builder: &mut TransitionBuilder<'_>,
     ctx: &PalwBlockContextV2,
@@ -385,10 +414,12 @@ mod tests {
             (2, h(9), 11, false), (1, h(9), 10, false), (1, h(99), 11, false)] {
             let source = Request::source_id(&crate::tx::TransactionOutpoint::new(row.intent_tx, index));
             let mut trace = LockUses::new(2).unwrap();
-            trace.record(&LockRow { request: Request { source, owner, ..second }, source_tx: row.intent_tx,
-                intent_tx: h(90), block: h(91), daa: at }).unwrap();
+            let next = LockRow { request: Request { source, owner, ..second }, source_tx: row.intent_tx,
+                intent_tx: h(90), block: h(91), daa: at };
+            trace.record(&next).unwrap();
             trace.record(&row).unwrap();
             assert_eq!(trace.validate().is_ok(), ok);
+            assert_eq!(check_retained_rows(&policy, &[next, row]).is_ok(), ok);
         }
         let mut fork = state.clone();
         for entry in &duplicate.entries {

@@ -374,6 +374,42 @@ impl PayoutUses {
     }
 }
 
+/// Read-only replay of all retained V2 reservations and receipts. The
+/// caller supplies the original policy and both sides of the branch join.
+/// This does not authenticate a transaction or authorize a payment.
+pub fn check_retained_rows(policy: &PayoutPolicy, rows: &[LockRow]) -> io::Result<()> {
+    if rows.len() > policy.max_rows as usize || !policy.valid() {
+        return Err(InvalidData.into());
+    }
+    let mut uses = PayoutUses::new(rows.len())?;
+    let mut totals = Totals::default();
+    for row in rows {
+        if !valid(policy, row) {
+            return Err(InvalidData.into());
+        }
+        uses.record(row)?;
+        totals.apply(&LockRow { paid: None, ..*row })?;
+        if row.paid.is_some() {
+            totals.apply(row)?;
+        }
+    }
+    if !totals.valid(policy) {
+        return Err(InvalidData.into());
+    }
+    uses.validate()?;
+    drop(uses);
+    // valid() binds the source to the exact outpoint and the owner to
+    // the policy. PayoutUses already checks source and escrow uniqueness.
+    let mut nonces = Scratch::new(rows.len())?;
+    for row in rows {
+        nonces.push(row.request.nonce)?;
+    }
+    if nonces.sorted().windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(InvalidData.into());
+    }
+    Ok(())
+}
+
 impl PalwChainStateV2 {
     /// Cold-start / import only. Read the retained rows in primary-key order.
     /// The caller discards all observations if any row or the final totals fail.
@@ -638,6 +674,8 @@ mod tests {
                 new: Some(end),
             });
             let point = PalwBlockContextV2 { block: h(15), daa_score: 15, blue_score: 15, subsidy: 0 };
+            let retained = [LockRow { paid: Some(first), ..one }, LockRow { paid: Some(payment), ..two }];
+            assert_eq!(check_retained_rows(&p, &retained).is_ok(), independent);
             assert_eq!(check_snapshot(&route).is_ok(), independent);
             assert_eq!(check_delta(&PalwStateDeltaV2 { point, entries }, Some(p.network)).is_ok(), independent);
         }

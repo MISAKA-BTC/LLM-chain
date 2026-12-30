@@ -121,27 +121,100 @@ fn check_continuation(drain: &[(Hash64, PalwPayoutV2)], rows: impl Iterator<Item
     Ok(())
 }
 
+// The selected state walk validates only the shared rows. The independently
+// retained suffix can contain unpaid reservations which have since vanished.
+// Recheck them with the selected policy, or the exact original policy at
+// their DAA if no row of that version existed at the join.
+struct Joined {
+    drain: Vec<(Hash64, PalwPayoutV2)>,
+    rows: Observed,
+    daa: u64,
+    locks: Option<v1::LockPolicy>,
+    payouts: Option<v2::PayoutPolicy>,
+}
+
+impl Joined {
+    fn check_detached(
+        &self,
+        selected: &BTreeSet<Hash64>,
+        export: PaymentCut,
+        lock_policy: impl FnOnce(u64) -> Option<v1::LockPolicy>,
+        payout_policy: impl FnOnce(u64) -> Option<v2::PayoutPolicy>,
+    ) -> io::Result<()> {
+        use kaspa_consensus_core::palw_state_v2::{external_lock, external_payout};
+        let first_detached = |rows: &mut dyn Iterator<Item = (Hash64, u64, Hash64)>| -> io::Result<Option<(u64, Hash64)>> {
+            let mut first = None;
+            for (block, daa, policy) in rows {
+                if selected.contains(&block) {
+                    continue;
+                }
+                if daa < self.daa || daa > export.daa || (block == export.block && daa != export.daa) {
+                    return Err(invalid("detached reservation outside the reviewed continuation"));
+                }
+                if first.is_none_or(|(at, _)| daa < at) {
+                    first = Some((daa, policy));
+                }
+            }
+            Ok(first)
+        };
+        let mut locks = self.rows.locks.iter().map(|r| (r.block, r.daa, r.request.policy));
+        if let Some((at, id)) = first_detached(&mut locks)? {
+            let policy = self
+                .locks
+                .or_else(|| lock_policy(at).filter(|p| p.id() == id))
+                .ok_or_else(|| super::super::super::unavailable("missing original V1 recovery lock policy"))?;
+            external_lock::check_retained_rows(&policy, &self.rows.locks)?;
+        }
+        let mut payouts = self.rows.payouts.iter().filter(|r| r.paid.is_none()).map(|r| (r.block, r.daa, r.request.policy));
+        if let Some((at, id)) = first_detached(&mut payouts)? {
+            let policy = self
+                .payouts
+                .or_else(|| payout_policy(at).filter(|p| p.id() == id))
+                .ok_or_else(|| super::super::super::unavailable("missing original V2 recovery payout policy"))?;
+            external_payout::check_retained_rows(&policy, &self.rows.payouts)?;
+        }
+        Ok(())
+    }
+}
+
 fn selected_parent(
     reader: Reader<'_>,
     cut: Publication,
     parent: Hash64,
     archive: External<'_>,
     selected: &BTreeSet<Hash64>,
-) -> io::Result<(Vec<(Hash64, PalwPayoutV2)>, Observed)> {
+) -> io::Result<Joined> {
     reader.read_route(|native| {
         let mut visited = false;
         let mut prefix = None;
         native.palw_tb1_read_schedule_state(cut.tip, parent, &mut |state| {
             prefix = None;
-            if std::mem::replace(&mut visited, true) || state.last_point().map(|p| p.block) != Some(parent) {
-                return Err(invalid("wrong or repeated common parent for displaced payments"));
+            let point = state
+                .last_point()
+                .filter(|p| p.block == parent)
+                .ok_or_else(|| invalid("wrong common parent for displaced payments"))?;
+            if std::mem::replace(&mut visited, true) {
+                return Err(invalid("repeated common parent for displaced payments"));
             }
+            let mut locks = None;
+            let mut payouts = None;
             let rows = archive.observe_prefix(
                 Some(selected),
-                |visit| state.visit_external_locks_v1(|_, row| visit(row)),
-                |visit| state.visit_external_payouts_v2(|_, row| visit(row)),
+                |visit| {
+                    state.visit_external_locks_v1(|policy, row| {
+                        locks = Some(*policy);
+                        visit(row)
+                    })
+                },
+                |visit| {
+                    state.visit_external_payouts_v2(|policy, row| {
+                        payouts = Some(*policy);
+                        visit(row)
+                    })
+                },
             )?;
-            prefix = Some((next_drain(state.pending_payouts_iter().map(|(&id, &row)| (id, row)))?, rows));
+            let drain = next_drain(state.pending_payouts_iter().map(|(&id, &row)| (id, row)))?;
+            prefix = Some(Joined { drain, rows, daa: point.daa_score, locks, payouts });
             Ok(())
         })?;
         prefix.ok_or_else(|| super::super::super::unavailable("missing common payment parent queue"))
@@ -385,7 +458,14 @@ impl<'a> Opening<'a> {
             return Err(invalid("expected a displaced recovery payment export"));
         };
         guard.reviewing(Progress::ExternalPayments);
-        let (drain, observed_rows) = selected_parent(reader, cut, *through, *archived, selected)?;
+        let join = selected_parent(reader, cut, *through, *archived, selected)?;
+        join.check_detached(
+            selected,
+            export,
+            |daa| params.market_lock_policy_at(daa),
+            |daa| params.market_external_payout_policy(daa),
+        )?;
+        let Joined { drain, rows: observed_rows, .. } = join;
         guard.reviewing(Progress::Payments);
         if let Some(expected) = self.continuation(INDEPENDENT, target.block, *through, native.len())? {
             check_continuation(expected, drain.iter().copied())?;
@@ -878,6 +958,128 @@ fn displaced_recomputation_reopens_paid_and_pending_rows_at_the_join_and_retains
     assert!(inspect(&pending, &payouts).is_err());
     assert!(inspect(&pending, &[v2::LockRow { paid: None, ..current[0] }, current[1]]).is_err());
     assert!(inspect(&pending, &[current[0], v2::LockRow { fee: lock.fee + 1, ..current[1] }]).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn detached_reservations_recheck_shared_fee_inputs_and_wait_for_the_exact_original_policy() {
+    use kaspa_consensus_core::tx::TransactionOutpoint;
+    let h = Hash64::from_u64_word;
+    let cut = PaymentCut::at(h(20), h(30));
+    let policy = v2::PayoutPolicy {
+        network: h(1),
+        genesis: h(2),
+        owner: h(3),
+        asset: h(4),
+        destination: h(5),
+        tx_profile: h(33),
+        service: h(32),
+        escrow: h(31),
+        activation_daa: 1,
+        max_amount: 100,
+        max_lock_fee: 4,
+        max_payout_fee: 5,
+        max_pending: 2,
+        max_rows: 2,
+        max_bytes: 8192,
+    };
+    let mut shared = payout_fixture().0;
+    shared.request.policy = policy.id();
+    shared.request.source = v2::Request::source_id(&TransactionOutpoint::new(shared.source_tx, shared.source_index));
+    let later = v2::LockRow {
+        request: v2::Request {
+            nonce: 2,
+            source: v2::Request::source_id(&TransactionOutpoint::new(shared.intent_tx, 1)),
+            ..shared.request
+        },
+        source_tx: shared.intent_tx,
+        source_index: 1,
+        fee_tx: h(41),
+        intent_tx: h(40),
+        block: cut.block,
+        daa: cut.daa,
+        ..shared
+    };
+    let selected = BTreeSet::from([shared.block]);
+    let mut join = Joined {
+        drain: vec![],
+        daa: shared.daa,
+        locks: None,
+        payouts: Some(policy),
+        rows: Observed { locks: vec![], payouts: vec![later, shared] },
+    };
+    let inspect = |join: &Joined| join.check_detached(&selected, cut, |_| panic!(), |_| panic!());
+    inspect(&join).unwrap();
+    for changed in [
+        v2::LockRow { fee_tx: shared.fee_tx, ..later },
+        v2::LockRow { intent_tx: shared.intent_tx, ..later },
+        v2::LockRow { request: v2::Request { nonce: shared.request.nonce, ..later.request }, ..later },
+        v2::LockRow { source_index: 0, ..later },
+        v2::LockRow { daa: cut.daa - 1, ..later },
+    ] {
+        join.rows.payouts[0] = changed;
+        assert!(inspect(&join).is_err());
+    }
+    join.rows.payouts[0] = later;
+    join.payouts = None;
+    join.daa -= 1;
+    for missing in [None, Some(v2::PayoutPolicy { max_amount: 101, ..policy })] {
+        let err = join.check_detached(&BTreeSet::new(), cut, |_| panic!(), |_| missing).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    }
+    join.check_detached(
+        &BTreeSet::new(),
+        cut,
+        |_| panic!(),
+        |at| {
+            assert_eq!(at, shared.daa);
+            Some(policy)
+        },
+    )
+    .unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn detached_legacy_source_uses_the_retained_commitment_without_guessing_an_index() {
+    use kaspa_consensus_core::tx::TransactionOutpoint;
+    let h = Hash64::from_u64_word;
+    let cut = PaymentCut::at(h(20), h(30));
+    let policy = v1::LockPolicy {
+        network: h(1),
+        genesis: h(2),
+        asset: h(4),
+        destination: h(5),
+        tx_profile: h(33),
+        service: h(32),
+        escrow: h(31),
+        activation_daa: 1,
+        max_amount: 100,
+        max_pending: 2,
+        max_rows: 2,
+        max_bytes: 8192,
+    };
+    let mut shared = legacy_fixture(payout_fixture().0);
+    shared.request.policy = policy.id();
+    let mut later = v1::LockRow {
+        request: v1::Request { nonce: 2, ..shared.request },
+        source_tx: shared.intent_tx,
+        intent_tx: h(40),
+        block: cut.block,
+        daa: cut.daa,
+    };
+    let selected = BTreeSet::from([shared.block]);
+    for index in [0, 1, 2] {
+        later.request.source = v1::Request::source_id(&TransactionOutpoint::new(shared.intent_tx, index));
+        let join = Joined {
+            drain: vec![],
+            daa: shared.daa,
+            locks: Some(policy),
+            payouts: None,
+            rows: Observed { locks: vec![later, shared], payouts: vec![] },
+        };
+        assert_eq!(join.check_detached(&selected, cut, |_| panic!(), |_| panic!()).is_ok(), index == 1);
+    }
 }
 
 #[cfg(test)]
