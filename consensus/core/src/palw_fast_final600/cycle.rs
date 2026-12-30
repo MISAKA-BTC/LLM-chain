@@ -129,6 +129,11 @@ impl CycleLeaseV1 {
         matches!(version, Self::RESIDENT | Self::CERTIFIED_SUCCESSOR)
     }
     pub const fn resident(&self) -> bool { Self::resident_version(self.version) }
+    /// G1 has no predecessor certificate. The new consent covers its own
+    /// independent pair, not the named recovery plan's original releases.
+    pub const fn initial_resident(&self) -> bool {
+        self.version == Self::RESIDENT && self.role_epoch == 1
+    }
     pub fn independent(&self) -> bool { self.version == Self::INDEPENDENT || self.resident() }
 
     pub fn owner_domain(&self) -> &'static [u8] {
@@ -318,6 +323,11 @@ pub(crate) fn check_selected_duty(
     } else {
         let epoch = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(state)?
             .ok_or_else(|| invalid("cycle lease lacks authorized ROLE epoch"))?;
+        // Standalone consent verification has no network, so it can only
+        // verify the message. Native preflight and admission always pass Params.
+        if lease.initial_resident() && let Some(params) = params {
+            crate::palw_tb1::publication::initial::source_block(state, params, &epoch)?;
+        }
         if epoch.assignment != lease.role_assignment || epoch.epoch_number != lease.role_epoch {
             return Err(invalid("cycle lease scope differs from selected ROLE"));
         }

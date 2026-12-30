@@ -370,13 +370,21 @@ pub fn preflight_unsigned(
 ) -> io::Result<()> {
     let placeholder = state.last_point().ok_or_else(|| invalid("cycle lease needs selected native parent"))?.block;
     let projected = project_admission(params, native, state, placeholder, (candidate_blue, candidate_daa), lease, None, unspent)?;
+    if projected.receipt.lease.initial_resident() {
+        // Already checked by the shared projection, including the market floor.
+        return Ok(());
+    }
     check_preparation_headroom(state, &projected.receipt)
 }
 
-/// Signing policy only. Existing signed obligations and historical transitions
-/// retain their admission rules. Every actual start rechecks live availability.
+fn initial_pair_fits(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> io::Result<bool> {
+    Ok(row.lease.resources.0[5] >= stock::first_preparation_stock(state, row)?)
+}
+
+/// Existing signed obligations and historical transitions retain their
+/// rules. An initial resident pair also needs this floor at native admission.
 fn check_preparation_headroom(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> io::Result<()> {
-    if row.lease.independent() && row.lease.resources.0[5] < stock::first_preparation_stock(state, row)? {
+    if row.lease.independent() && !initial_pair_fits(state, row)? {
         return Err(LeaseCapacityHold::Preparation.refusal());
     }
     Ok(())
@@ -518,6 +526,13 @@ fn project_admission(
                 invalid("market lease lacks its dedicated preparation and publication stock")
             });
         }
+    } else if receipt.lease.initial_resident() && !initial_pair_fits(state, &receipt)? {
+        // Refuse a signed but unfundable pair before creating any service lot.
+        return Err(if payload.is_none() {
+            LeaseCapacityHold::Preparation.refusal()
+        } else {
+            invalid("initial resident lease lacks stock for both unpublished rounds")
+        });
     }
     Ok(VerifiedLeaseAdmission { expected_parent: point.block, receipt, available, max_live })
 }

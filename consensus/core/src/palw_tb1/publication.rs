@@ -1,6 +1,7 @@
 //! TB1 release verification from branch-pinned native history.
 pub mod gc2;
 pub mod gc2_conflict;
+pub mod initial;
 
 pub use crate::palw_tb1::release_batch_carrier::PublishedRelease;
 use crate::{
@@ -671,6 +672,8 @@ impl BranchPublicationGate {
         })
     }
 
+    // This is the original common round only. An initial resident lease
+    // authorizes separate fast_vss rounds, never early access to this seed.
     fn check_window(&self, daa: u64) -> io::Result<()> {
         if daa >= self.deadline_exclusive_daa {
             return Err(Error::new(ErrorKind::TimedOut, "TB1 original release deadline elapsed"));

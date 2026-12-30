@@ -36,6 +36,10 @@ fn activated_at_source(block: Hash64, blue: u64, daa: u64, source: &PalwBlockCon
 impl PalwChainStateV2 {
     /// Fresh intake only. Older lease versions retain their original checks.
     pub fn fast_job_authority_active(&self, lease: &CycleLeaseV1) -> io::Result<bool> {
+        if lease.initial_resident() {
+            let Some(point) = self.last_point() else { return Ok(false) };
+            return crate::palw_tb1::publication::initial::accepts_job(self, lease, point.daa_score);
+        }
         if lease.version != CycleLeaseV1::CERTIFIED_SUCCESSOR {
             return Ok(true);
         }
@@ -112,6 +116,9 @@ mod tests {
             lease.version = version;
             assert!(state.fast_job_authority_active(&lease).unwrap());
         }
+        lease.role_epoch = 1;
+        assert!(!state.fast_job_authority_active(&lease).unwrap());
+        lease.role_epoch = 2;
         lease.version = CycleLeaseV1::CERTIFIED_SUCCESSOR;
         assert!(!state.fast_job_authority_active(&lease).unwrap());
     }
