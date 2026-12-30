@@ -3001,3 +3001,25 @@ EVM非搭載の有償一巡は未達。kaspad/src/daemon.rsは非搭載時に発
 047b3f69f8からRust 15ファイル +451/−75。LLMarket Rust 1093・Python 116・TOML 8・lock 1・JSON 3、messages.proto、旧復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30の構文確認済み。合成入力8件は予約額不足で未送信、採用なし。型検査・ビルド・実行、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds249)は①。R19独立監査・R63資源実測・R66性能検証を保留。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付、R06系5件は保存下限前の実入金・既払額、提供者別全期間履行・失権・全額精算、R05系2件は実配布・審査済み読取器と再計算器・独立承認・原因別解除が残る。r1の空要求を新しい全額精算の認可として扱わない。
+
+<a id="handoff250"></a>
+## 第250回　未使用A口の返金額と継続拘束額
+
+- R01系　ca0342839d・22347b25fb。poster_return_dues_v2を見積と実支出で共有。OpenからCancel又はExpireまでの全frameを既存の履歴検査で読み、本人の未使用A口と一回消費印を照合。check_populated_debit_v2をUTXO受理、native書込と未使用返金の履歴再生で共有する。新たな台帳、署名、wire、発効条件は追加していない。
+- R01系　34e070b001。SDKのcommitted_assignment_refund_quoteとUnix CLIの `misaka palw assignment-refund-quote --assignment <ID>` がop243の選択親と確定ヘッダーを照合。親の状態と先端の時計を別掲する。現在の未使用UTXO、先端自身の支出、署名原本をこの見積だけで確認できない。署名、送信、全額精算の権限はない。
+- R06系　9f8846d8d8。retained_suppliersでOriginalが下限以前でも、下限後の要求・応答と参照料の実入力を次の選択位置で照合する。
+- R05・R17　f0e51577d7。初回adoptで旧OBSERVEDの有効性を当時の原期限で確認する。切替時UTCの逆転・不明で旧記録を上書きしない。
+
+①が実行する新規回帰6件と拡張1件は[全46項目・TB1追加6群の手順](t13-recovery-closure-drill.md#funds250)と併用する。
+
+- `unused_refund_reopens_the_exact_populated_coin_and_external_fee_before_posting`
+- `unused_quote_cannot_skip_an_earlier_join_or_payment_before_the_close`
+- `assignment_refund_clock_uses_the_header_that_committed_the_selected_parent`
+- `assignment_refund_quote_requires_one_exact_id_and_has_no_payment_controls`
+- `released_material_reopens_only_the_retained_reply_and_its_charged_reference`
+- `first_handoff_cannot_erase_a_missing_expired_or_future_predecessor_observation`
+- 拡張 `expired_poster_refund_replays_both_legs_and_the_same_selected_cursor`
+
+0ba9836a22からRust 16ファイル +623/−32。LLMarket Rust 1095・Python 116・TOML 8・lock 1・JSON 3、messages.proto、旧復旧枝Rust 26、Studio 867deae Rust 30・TS/TSX 30の構文を確認。合成入力8件は共通予約額不足で未送信・採用なし。型検査、ビルド、回帰実行は①。公開操作なし。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。R01系9件は署名済み交代目録・再提示・閉鎖・Full通常受付、R06系5件は下限以前の実入金・既払額と各提供者の全期間履行・失権・全額精算、R05系2件は実配布原本・審査済み読取器と再計算器・独立承認・原因別解除を残す。R19独立監査・R63資源実測・R66性能検証は①の別判定。EVM非搭載での有償起動は[第249回](#handoff249)の制約を維持。
