@@ -323,7 +323,7 @@ impl ReleaseEdge {
         let award = s.moe3_award_receipt(self.claim).ok_or(bad("missing GC2 maturity award"))?;
         let funding = s.moe3_issued_funding(self.claim).ok_or(bad("missing GC2 maturity funding"))?;
         let opening = super::maturity_receipt::custody_opening(route, self.claim, &locked, &award, &funding).map_err(bad)?;
-        if !opening.maturity.is_some_and(|r| r.version == 2) {
+        if opening.maturity.is_none_or(|r| r.version != 2) {
             return Err(bad("GC2 release journal has no native receipt"));
         }
         Ok(())

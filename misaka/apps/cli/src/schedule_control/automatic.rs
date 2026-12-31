@@ -281,7 +281,7 @@ fn prepare(
         }
         let name = format!("reservation-{}.packet", plan.reservation_intent);
         check_fees(output, assignment, node.params.genesis.hash, &name)?;
-        let max = policy.flow_cap.wire_bytes.min(node.params.max_block_mass as u64);
+        let max = policy.flow_cap.wire_bytes.min(node.params.max_block_mass);
         if let Some(raw) = read_bounded(&output.join(&name), usize::try_from(max).map_err(error)?)? {
             let old = ReserveOpening::decode(&raw, policy).map_err(error)?;
             let mut expected = f.clone();

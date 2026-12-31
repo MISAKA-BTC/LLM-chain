@@ -635,15 +635,14 @@ impl Row {
         unchanged_fee(&self.funding, self.funding_digest)?;
         let packet_path = self.directory.join("packet.json");
         let signed_path = self.directory.join("assignments.borsh");
-        if let Some(plan) = read_json::<SigningPlan>(&self.directory.join("signing-plan.json"), 64 << 10)? {
-            if plan.version != 1
+        if let Some(plan) = read_json::<SigningPlan>(&self.directory.join("signing-plan.json"), 64 << 10)?
+            && (plan.version != 1
                 || plan.params != node.params.consensus_params_id()
                 || plan.consensus_schedule != node.params.consensus_schedule_id()
                 || plan.isolated_profile != node.params.isolated_gc2_profile().map(|profile| profile.id())
-                || self.binding.as_ref().is_some_and(|binding| *binding != plan.binding)
-            {
-                return Err(error("saved PANEL signing plan differs from its original binding or consensus profile"));
-            }
+                || self.binding.as_ref().is_some_and(|binding| *binding != plan.binding))
+        {
+            return Err(error("saved PANEL signing plan differs from its original binding or consensus profile"));
         }
         if let Some(binding) = self.binding.clone() {
             let signed = sealed(&signed_path, 128 << 10)?;

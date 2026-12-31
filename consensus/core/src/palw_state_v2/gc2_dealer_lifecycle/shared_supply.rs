@@ -288,7 +288,7 @@ fn stage_load(s: &ConditionalStage) -> PhaseLoad {
 /// Retained R12 terms are exact historical contracts. The prospective capacity
 /// descriptor may add stock, while every other supply axis and old demand stays
 /// unchanged. Arbitrary smaller supplies are never treated as predecessors.
-
+///
 /// Planning an existing signed policy uses its original phase codec. Actual
 /// candidate dispatch below uses the active grid and all immutable Court rows.
 fn calendar_for_policy(state: &PalwChainStateV2, policy: &FundingPolicy) -> io::Result<(u8, u64)> {
@@ -601,10 +601,10 @@ impl SuccessorProtection {
         };
         let freeze = state.tb1_common_role_freeze(round)?;
         let selected = state.tb1_common_role_assignment(round)?;
-        if let Some(s) = &selected {
-            if freeze.as_ref().is_none_or(|f| f.id() != s.freeze || f.round != round) || s.round != round {
-                return Err(invalid("selected successor differs from the signed ROLE freeze"));
-            }
+        if let Some(s) = &selected
+            && (freeze.as_ref().is_none_or(|f| f.id() != s.freeze || f.round != round) || s.round != round)
+        {
+            return Err(invalid("selected successor differs from the signed ROLE freeze"));
         }
         let mut pending_keys = selected.is_none();
         if let Some(s) = &selected {

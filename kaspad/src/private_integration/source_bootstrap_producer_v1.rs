@@ -232,10 +232,10 @@ impl PreparedSourceBootstrapProducerV1 {
             if state.bond(&self.actor).is_none_or(|b| b.pubkey.as_slice() != self.key.public_key()) {
                 return Err("source producer key differs from own registered bond".into());
             }
-            if let Some(production) = &self.spec.production {
-                if !self.drive_plain_program(production, &observation).await? {
-                    continue;
-                }
+            if let Some(production) = &self.spec.production
+                && !self.drive_plain_program(production, &observation).await?
+            {
+                continue;
             }
             let work = match state.source_bootstrap_prepare_work_v1(claim) {
                 Ok(work) => work,

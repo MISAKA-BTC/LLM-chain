@@ -102,12 +102,8 @@ pub(super) async fn consent(
     let bytes = retain(&dir, binding, request, || {
         let sig = ml_dsa_87::sign(&key.signing_key, digest, panel_payee::DOMAIN, randomness().map_err(error)?)
             .map_err(|_| error("PANEL payee signature failed"))?;
-        Ok([
-            signing_journal::digest(request)?.as_byte_slice().as_slice(),
-            if actor { &public.as_slice()[..] } else { &[] },
-            sig.as_slice(),
-        ]
-        .concat())
+        Ok([signing_journal::digest(request)?.as_byte_slice().as_slice(), if actor { public.as_slice() } else { &[] }, sig.as_slice()]
+            .concat())
     })?;
     let signature = extract(&bytes, signing_journal::digest(request)?, actor.then_some(public))?;
     ml_dsa_87::portable::verify(public, digest, panel_payee::DOMAIN, &signature)
@@ -118,7 +114,7 @@ pub(super) async fn consent(
 fn extract(bytes: &[u8], pin: Hash64, actor: Option<&MLDSA87VerificationKey>) -> Result<MLDSA87Signature, CliError> {
     let bytes = bytes.strip_prefix(pin.as_byte_slice().as_slice()).ok_or_else(|| error("different PANEL request"))?;
     let sig = match actor {
-        Some(public) => bytes.strip_prefix(&public.as_slice()[..]).ok_or_else(|| error("different PANEL actor"))?,
+        Some(public) => bytes.strip_prefix(public.as_slice()).ok_or_else(|| error("different PANEL actor"))?,
         None => bytes,
     };
     Ok(MLDSA87Signature::new(sig.try_into().map_err(|_| error("invalid PANEL fragment length"))?))

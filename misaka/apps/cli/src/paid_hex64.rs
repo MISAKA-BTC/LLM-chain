@@ -487,7 +487,7 @@ fn infer(
             continue;
         }
         let (_, logits) = exec.logits();
-        if logits.len() == 0 {
+        if logits.is_empty() {
             return Err("empty HEX64 logits".into());
         }
         let mut best = 0;
@@ -1824,6 +1824,7 @@ impl InclusionClock {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 async fn prepare_with_tip(
     params: &Params,
     state: &PalwChainStateV2,
@@ -2329,10 +2330,10 @@ async fn prepare_with_tip(
     let open_execution = || -> Result<_, Box<dyn std::error::Error>> {
         let (layout, base, frame) = kaspa_consensus_core::palw_qf1::certified_hex64_program(&close, descriptor)?;
         for (path, expected) in [(request.base.as_deref(), base), (request.frame.as_deref(), frame)] {
-            if let Some(path) = path {
-                if read(path, expected.len())?.as_slice() != expected {
-                    return Err("local HEX64 preimage differs from the certified EXEC disclosure".into());
-                }
+            if let Some(path) = path
+                && read(path, expected.len())?.as_slice() != expected
+            {
+                return Err("local HEX64 preimage differs from the certified EXEC disclosure".into());
             }
         }
         let (artifact, acquired) = registered_artifact::open(
@@ -2480,7 +2481,7 @@ async fn prepare_with_tip(
                     }
                 }
                 let signer = ml_dsa_87::generate_key_pair(seed(&offer.signer_seed)?);
-                if !state.bond(&terms.bond).is_some_and(|b| b.pubkey.as_slice() == signer.verification_key.as_slice())
+                if state.bond(&terms.bond).is_none_or(|b| b.pubkey.as_slice() != signer.verification_key.as_slice())
                     || !terms.covers_liability(clocks.liability_until)
                     || funding.total_fee().is_none_or(|fee| fee > terms.maximum_total_fee)
                 {
@@ -2880,7 +2881,7 @@ async fn prepare_with_tip(
                     Err(e) => return Err(e.into()),
                 }
             }
-            if let Some(clock) = timing.as_deref_mut() {
+            if let Some(clock) = timing {
                 clock.execution_finished();
             }
             // A mismatch must be actionable even before the approval slot.
@@ -3416,6 +3417,7 @@ pub fn prepare_tb1_key_binding_from_proofs_for(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 pub fn prepare_tb1_key_binding_from_proofs_with_proposal(
     params: &Params,
     state: &PalwChainStateV2,

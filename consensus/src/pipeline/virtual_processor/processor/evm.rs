@@ -73,7 +73,7 @@ impl VirtualStateProcessor {
         let settlements = market_context.as_ref().map(|c| c.settlements.as_slice()).unwrap_or(&[]);
         // Settlements depend only on the immutable selected parent, unlike
         // deposit-lock availability and the final round gas limit.
-        crate::processes::evm::validate_evm_market_settlements(&payload, settlements)?;
+        crate::processes::evm::validate_evm_market_settlements(payload, settlements)?;
         let market = kaspa_evm::EvmMarketInput {
             pq: self.pq_execution_authority(Some(palw_state), parent, header.daa_score)?,
             palw_view: None,
@@ -111,7 +111,7 @@ impl VirtualStateProcessor {
             parent,
             &ordered,
             header,
-            &payload,
+            payload,
             seed,
             self.evm_gas_pool_v2_activation_daa_score,
             self.evm_f002_withdraw_cap_activation_daa_score,

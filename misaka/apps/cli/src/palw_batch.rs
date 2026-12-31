@@ -212,7 +212,7 @@ pub(crate) async fn open(
         || doc["claimId"] != request.claim_hex
         || doc["noticeId"] != notice.to_string()
         || doc["ordinal"] != request.batch_ordinal
-        || leaf.is_some_and(|leaf| doc["leaf"] != leaf.to_string())
+        || leaf.is_some_and(|leaf| doc["leaf"] != leaf)
         || doc["nowDaa"] != now
         || doc["tipBlock"].as_str().and_then(|tip| tip.parse::<Hash64>().ok()).is_none()
     {
@@ -474,7 +474,7 @@ fn checked_numerical_verification_quote(
     let quote = &view["verify"];
     if quote["wireVersion"] != 1
         || quote["noticeId"] != notice.to_string()
-        || quote["leaf"] != leaf.to_string()
+        || quote["leaf"] != leaf
         || quote["signer"] != bond_text(filer)
         || quote["networkDomain"] != network.to_string()
     {

@@ -685,7 +685,7 @@ pub(super) fn registration_exposure(
         // A profile-wide flag does not name the reservation block. Keep the
         // previous exemption there. A public fence does: a class registered
         // after it must still have its lot.
-        if !bmr1_reservation_required_v1(&builder.extras, registered)
+        if !bmr1_reservation_required_v1(builder.extras, registered)
             || (builder.extras.common_admission_from_daa.is_none() && builder.state.effective_common_admission(model).is_none())
         {
             return Ok(());

@@ -169,7 +169,7 @@ fn replay_live_original_inner(
             continue;
         }
         let (_, logits) = exec.logits();
-        if logits.len() == 0 {
+        if logits.is_empty() {
             return Err(invalid("empty registered decoder logits"));
         }
         let mut best = 0;
@@ -269,7 +269,7 @@ fn changed_lane(position: u32, actual: &[u8], expected: &[u8]) -> io::Result<Lan
     }
     let count = usize::from(expected[header - 1]);
     let bytes = expected.len() - header;
-    if !(1..=64).contains(&count) || bytes == 0 || bytes % count != 0 {
+    if !(1..=64).contains(&count) || bytes == 0 || !bytes.is_multiple_of(count) {
         return Err(invalid("invalid local tile extent"));
     }
     let offset =

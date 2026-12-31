@@ -180,7 +180,7 @@ impl FreezeConsentStatement {
         self.validate()?;
         if frame.len() != FREEZE_CONSENT_BYTES
             || !frame.starts_with(FREEZE_CONSENT_TAG)
-            || keys.iter().any(|k| *k == [0; 2592])
+            || keys.contains(&[0; 2592])
             || keys.iter().enumerate().any(|(i, k)| keys[..i].contains(k))
         {
             return Err(invalid("invalid GC2 freeze packet shape or roster"));

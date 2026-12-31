@@ -136,6 +136,7 @@ pub(super) async fn confirm_common(
 }
 
 /// Validate the actual unspent fee entry against the local index before funding this carrier.
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 pub async fn review_common_recovery_funding(
     port: u16,
     params: &kaspa_consensus_core::config::params::Params,
@@ -154,6 +155,7 @@ pub async fn review_common_recovery_funding(
 }
 
 /// Return the exact inclusion view for the payer to recheck on its own connection.
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 pub async fn reviewed_recovery_funding(
     port: u16,
     params: &kaspa_consensus_core::config::params::Params,

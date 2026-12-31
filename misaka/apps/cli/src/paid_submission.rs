@@ -2243,6 +2243,7 @@ pub async fn prove_tb1_keys(
     Ok(())
 }
 
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 pub async fn prepare_tb1_binding(
     ctx: &Ctx,
     pinned: Option<Hash64>,
@@ -2932,10 +2933,10 @@ async fn mine_authorized_assignment(
             // A lost successor must not retire a previously saved outcome.
             check_new_miner_output(registration_output)?;
             registration_resume::check_empty_outcome(original_output)?;
-            if let Some(guard) = guard {
-                if guard.at_parent(&node, &view, &head, None, true).await? == follow_on::Decision::Stop {
-                    return Ok(());
-                }
+            if let Some(guard) = guard
+                && guard.at_parent(&node, &view, &head, None, true).await? == follow_on::Decision::Stop
+            {
+                return Ok(());
             }
             if head.daa_score >= intent.deadline() {
                 if worker_sink(&node).await? != tip {
@@ -3964,6 +3965,7 @@ fn paused_original_producer(
 
 // The selected receipt and current tip body were checked by the follower.
 // A negative result still needs the full submission review.
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 fn paused_original(
     params: &kaspa_consensus_core::config::params::Params,
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
@@ -4724,7 +4726,7 @@ async fn submit_connected(
     if stage.genesis != node.params.genesis.hash {
         return Err(error("signed stage belongs to another genesis"));
     }
-    let (view, head) = selected_carriage(&node, stage.pinned_block).await?;
+    let (view, head) = selected_carriage(node, stage.pinned_block).await?;
     if view.parent != stage.source_parent {
         return Err(error("signed stage differs from its pinned parent"));
     }
@@ -4752,10 +4754,10 @@ async fn submit_connected(
     {
         return Err(error("canonical model stage is missing its typed scope or conflicts with another stage"));
     }
-    if native.iter().any(|tx| capital::is_assignment_payload(&tx.payload)) {
-        if native.len() != 1 || worker_sink(&node).await? != stage.pinned_block {
-            return Err(error("capital assignment requires its reviewed sink and a single carrier"));
-        }
+    if native.iter().any(|tx| capital::is_assignment_payload(&tx.payload))
+        && (native.len() != 1 || worker_sink(node).await? != stage.pinned_block)
+    {
+        return Err(error("capital assignment requires its reviewed sink and a single carrier"));
     }
     let mut reviewed_tb1 = None;
     use kaspa_consensus_core::palw_tb1::common_keys;
@@ -4768,7 +4770,7 @@ async fn submit_connected(
         if native.len() != 1 || tx.payload.len() != expected_len {
             return Err(error("TB1 key registration requires one complete binding carrier"));
         }
-        let tip = worker_sink(&node).await?;
+        let tip = worker_sink(node).await?;
         let header = node.client.get_block(tip, false).await.map_err(error)?.header;
         if header.hash != tip {
             return Err(error("wrong TB1 binding review header"));
@@ -4790,7 +4792,7 @@ async fn submit_connected(
             || review["point"] != tip.to_string()
             || review["candidateDaa"].as_u64() != Some(daa)
             || review["committedRoot"] != block.header.palw_state_root.to_string()
-            || worker_sink(&node).await? != tip
+            || worker_sink(node).await? != tip
         {
             return Err(error("signed TB1 key registration differs from the current template state"));
         }
@@ -4803,14 +4805,14 @@ async fn submit_connected(
         if !tx.payload.starts_with(PANEL_CLOSE_TAG) {
             return Err(error("missing signed PANEL close"));
         }
-        let tip = worker_sink(&node).await?;
-        let (view, header) = selected_carriage(&node, tip).await?;
+        let tip = worker_sink(node).await?;
+        let (view, header) = selected_carriage(node, tip).await?;
         let (candidate, checked) = reviewed_tb1_template(node, &header, tx).await?;
         reviewed_tb1 = Some((checked, header.clone()));
         let review =
-            selected_panel_intake(&node, &view.state, &header, expected_close, candidate.header.daa_score, Some(&tx.payload)).await?;
+            selected_panel_intake(node, &view.state, &header, expected_close, candidate.header.daa_score, Some(&tx.payload)).await?;
         review.check_close_template(&candidate.header).map_err(error)?;
-        if worker_sink(&node).await? != tip {
+        if worker_sink(node).await? != tip {
             return Err(error("selected tip changed during PANEL close review"));
         }
     }
@@ -4819,7 +4821,7 @@ async fn submit_connected(
         if native.len() != 1 {
             return Err(error("initial recovery submission requires one certificate transaction"));
         }
-        let tip = worker_sink(&node).await?;
+        let tip = worker_sink(node).await?;
         let header = node.client.get_block(tip, false).await.map_err(error)?.header;
         if header.hash != tip {
             return Err(error("recovery review header differs from the selected tip"));
@@ -4847,7 +4849,7 @@ async fn submit_connected(
             || review["committedRoot"] != block.header.palw_state_root.to_string()
             || review["candidateClock"] != serde_json::json!([daa, blue])
             || review["commonRecoveryRuleset"] != ruleset.to_string()
-            || worker_sink(&node).await? != tip
+            || worker_sink(node).await? != tip
         {
             return Err(error("signed recovery is no longer eligible at the selected tip"));
         }
@@ -4870,7 +4872,7 @@ async fn submit_connected(
         let close = ExecCloseCarrier::decode(&tx.payload, usize::from(u16::MAX), node.params.max_block_mass as usize)
             .map_err(|e| error(format!("invalid EXEC close: {e:?}")))?;
         let round = &close.closure.round;
-        let (blue, daa) = lifecycle_inclusion_clock(&node, &head, tx).await?;
+        let (blue, daa) = lifecycle_inclusion_clock(node, &head, tx).await?;
         first_exec::review_saved(node, &view.state, &head, &close, blue, daa).await?;
         if first_exec::configured(&node.params)
             || view.state.tb1_common_prepared_epoch(close.preparation).map_err(error)?.is_some_and(|e| e.has_selected_joint())
@@ -4879,7 +4881,7 @@ async fn submit_connected(
         }
         let freeze = close.closure.commitment(stage.pinned_block);
         panel_payee::read_close(&view.state, &round.chain_id, &freeze, daa, &native).map_err(error)?;
-        if worker_sink(&node).await? != stage.pinned_block {
+        if worker_sink(node).await? != stage.pinned_block {
             return Err(error("EXEC close parent changed; review the new freeze before submitting"));
         }
     }
@@ -4891,20 +4893,20 @@ async fn submit_connected(
         return Err(error("canonical model packet must open exactly its reviewed proposal"));
     }
     if let Some(tx) = enrollment {
-        let (_, intake_daa) = lifecycle_inclusion_clock(&node, &head, tx).await?;
-        check_enrollment_at_sink(&node, &view.state, stage.pinned_block, intake_daa, &native).await?;
-        if worker_sink(&node).await? != stage.pinned_block {
+        let (_, intake_daa) = lifecycle_inclusion_clock(node, &head, tx).await?;
+        check_enrollment_at_sink(node, &view.state, stage.pinned_block, intake_daa, &native).await?;
+        if worker_sink(node).await? != stage.pinned_block {
             return Err(error("committee enrollment requires its reviewed sink"));
         }
     }
     if let Some(tx) = quorum.or(proposal) {
-        let tip = worker_sink(&node).await?;
-        let (live, header) = selected_carriage(&node, tip).await?;
+        let tip = worker_sink(node).await?;
+        let (live, header) = selected_carriage(node, tip).await?;
         let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
             node.params.net.to_string().as_bytes(),
             Some(node.params.genesis.hash),
         );
-        let (_, intake_daa) = lifecycle_inclusion_clock(&node, &header, tx).await?;
+        let (_, intake_daa) = lifecycle_inclusion_clock(node, &header, tx).await?;
         if let Some(terms) = stage.model_admission {
             terms.check_group(&node.params, &native, intake_daa).map_err(error)?;
         }
@@ -4918,15 +4920,14 @@ async fn submit_connected(
                     .is_ok()
             })
             .ok_or_else(|| error("MAD2 packet no longer admissible"))?;
-        if let Some(expected) = stage.fresh_commitment {
-            if expected.as_bytes() != marker
+        if let Some(expected) = stage.fresh_commitment
+            && (expected.as_bytes() != marker
                 || !matches!(
                     &update,
                     Qf1TerminalUpdate::CommonOpening(_, mad2_admission::registration::RegistrationOpening::NewRegistration)
-                )
-            {
-                return Err(error("fresh TIR marker or registration changed at the actual native intake parent"));
-            }
+                ))
+        {
+            return Err(error("fresh TIR marker or registration changed at the actual native intake parent"));
         }
         if stage.model_admission.is_some_and(|terms| terms.commitment.as_bytes() != marker) {
             return Err(error("canonical model marker changed at the actual native intake parent"));
@@ -4943,7 +4944,7 @@ async fn submit_connected(
             }
             _ => return Err(error("packet no longer opens a proposal or records its first decision")),
         }
-        if worker_sink(&node).await? != tip {
+        if worker_sink(node).await? != tip {
             return Err(error("selected tip changed during MAD2 packet review; retry the signed packet"));
         }
     }
@@ -4951,10 +4952,10 @@ async fn submit_connected(
     let original_review = if let Some(original_tx) = native.iter().find(|tx| tx.payload.starts_with(qf1_original_carrier::TAG)) {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
         let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
-        let tip = worker_sink(&node).await?;
-        let (live, header) = selected_carriage(&node, tip).await?;
-        let close = qf1_source_body(&node, &live.state, reference.close).await?;
-        let (blue, daa) = lifecycle_inclusion_clock(&node, &header, original_tx).await?;
+        let tip = worker_sink(node).await?;
+        let (live, header) = selected_carriage(node, tip).await?;
+        let close = qf1_source_body(node, &live.state, reference.close).await?;
+        let (blue, daa) = lifecycle_inclusion_clock(node, &header, original_tx).await?;
         if panel_close.is_some() && tip != stage.pinned_block {
             return Err(error("selected tip changed before Original review; recheck the signed packet"));
         }
@@ -5050,7 +5051,7 @@ async fn submit_connected(
         {
             return Err(error("selected tip already carries an Original for this EXEC slot; check its receipt before retrying"));
         }
-        if worker_sink(&node).await? != tip {
+        if worker_sink(node).await? != tip {
             return Err(error("selected tip changed during Original review; retry the signed packet"));
         }
         Some((header, original_tx, (blue, daa), last_final))
@@ -5070,8 +5071,8 @@ async fn submit_connected(
         }
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_state_v2::Qf1CourtOutcome};
         let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
-        let tip = worker_sink(&node).await?;
-        let (live, header) = selected_carriage(&node, tip).await?;
+        let tip = worker_sink(node).await?;
+        let (live, header) = selected_carriage(node, tip).await?;
         let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
             node.params.net.to_string().as_bytes(),
             Some(node.params.genesis.hash),
@@ -5087,7 +5088,7 @@ async fn submit_connected(
         {
             return Err(error("G14 reply requires a pending selected Original without approval"));
         }
-        let (blue, daa) = lifecycle_inclusion_clock(&node, &header, carrier).await?;
+        let (blue, daa) = lifecycle_inclusion_clock(node, &header, carrier).await?;
         let mut booked_blue = None;
         if mismatch.is_some() {
             if live.state.qf1_filing_end(reference.claim).is_none_or(|end| daa >= end) {
@@ -5138,7 +5139,7 @@ async fn submit_connected(
                 booked_blue = Some(blue);
             }
         }
-        if worker_sink(&node).await? != tip {
+        if worker_sink(node).await? != tip {
             return Err(error("selected tip changed during G14 reply review; retry the signed packet"));
         }
         claim_review = Some((header, carrier, daa, booked_blue));
@@ -5158,9 +5159,9 @@ async fn submit_connected(
             {
                 return Err(error("signed Court group differs from its carrier and Original reference"));
             }
-            let tip = worker_sink(&node).await?;
-            let (live, header) = selected_carriage(&node, tip).await?;
-            let (_, daa) = lifecycle_inclusion_clock(&node, &header, carrier).await?;
+            let tip = worker_sink(node).await?;
+            let (live, header) = selected_carriage(node, tip).await?;
+            let (_, daa) = lifecycle_inclusion_clock(node, &header, carrier).await?;
             let receipt = live.state.qf1_original_receipt(reference.claim).ok_or_else(|| error("missing selected Court Original"))?;
             let clock = live.state.qf1_deadlines(reference.claim);
             if clock != view.state.qf1_deadlines(reference.claim)
@@ -5171,7 +5172,7 @@ async fn submit_connected(
             {
                 return Err(error("signed filing differs from the live Court contract"));
             }
-            let original = qf1_source_body(&node, &live.state, receipt.0).await?;
+            let original = qf1_source_body(node, &live.state, receipt.0).await?;
             let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                 node.params.net.to_string().as_bytes(),
                 Some(node.params.genesis.hash),
@@ -5183,11 +5184,11 @@ async fn submit_connected(
             }
             let eligible = match kind {
                 CourtFilingKind::PaidSplit => {
-                    let close = qf1_source_body(&node, &live.state, reference.close).await?;
+                    let close = qf1_source_body(node, &live.state, reference.close).await?;
                     let change = carrier.outputs.first().ok_or_else(|| error("missing paid filing change"))?;
                     let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix())
                         .map_err(error)?;
-                    let entries = wallet::page_all(&node, &address).await?;
+                    let entries = wallet::page_all(node, &address).await?;
                     kaspa_consensus_core::palw_tb1::split_filing::can_submit_pair(
                         &node.params,
                         domain,
@@ -5208,11 +5209,11 @@ async fn submit_connected(
                     material.supplied_opening_pair_eligible(&live.state, &terms, daa, pair)
                 }
                 CourtFilingKind::Parameter => {
-                    let close = qf1_source_body(&node, &live.state, reference.close).await?;
+                    let close = qf1_source_body(node, &live.state, reference.close).await?;
                     ParameterPiece::can_submit(domain, &live.state, reference, live.parent, daa, &original, &close, &carrier.payload)
                 }
                 CourtFilingKind::VerdictEvidence => {
-                    let close = qf1_source_body(&node, &live.state, reference.close).await?;
+                    let close = qf1_source_body(node, &live.state, reference.close).await?;
                     Qf1TerminalCarrier::checked_history_filing(
                         domain,
                         &live.state,
@@ -5245,8 +5246,8 @@ async fn submit_connected(
     }) {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
         let (source, reference_tx) = Moe2AwardSource::from_transactions_with_carrier(&native).map_err(|e| error(e.reason()))?;
-        let tip = worker_sink(&node).await?;
-        let (live, _) = selected_carriage(&node, tip).await?;
+        let tip = worker_sink(node).await?;
+        let (live, _) = selected_carriage(node, tip).await?;
         Qf1TerminalCarrier::check_signed_filing_capacity(&node.params, &live.state, source.reference.claim, request, reference_tx)
             .map_err(error)?;
     }
@@ -5267,11 +5268,11 @@ async fn submit_connected(
             .qf1_pending_material_case_at(reference.claim, actor, head.daa_score)
             .map_err(error)?
             .ok_or_else(|| error("material request was not pending at the signed stage"))?;
-        let tip = worker_sink(&node).await?;
-        let (live, header) = selected_carriage(&node, tip).await?;
+        let tip = worker_sink(node).await?;
+        let (live, header) = selected_carriage(node, tip).await?;
         Qf1TerminalCarrier::check_signed_filing_capacity(&node.params, &live.state, reference.claim, reply, reference_tx)
             .map_err(error)?;
-        let (_, daa) = lifecycle_inclusion_clock(&node, &header, reply).await?;
+        let (_, daa) = lifecycle_inclusion_clock(node, &header, reply).await?;
         let current = live
             .state
             .qf1_pending_material_case_at(reference.claim, actor, daa)
@@ -5286,7 +5287,7 @@ async fn submit_connected(
         if !live.state.qf1_check_material_reply_payload(reference.claim, actor, daa, &reply.payload).map_err(error)? {
             return Err(error("signed material opening differs from the selected Trace request"));
         }
-        if worker_sink(&node).await? != tip {
+        if worker_sink(node).await? != tip {
             return Err(error("selected tip changed during material reply review; retry the signed packet"));
         }
     }
@@ -5296,9 +5297,9 @@ async fn submit_connected(
     }
     if let Some(marker) = native.iter().find(|tx| tx.payload.starts_with(FINAL_TAG)) {
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_tb1::candidate_carriage};
-        let tip = worker_sink(&node).await?;
-        let (live, header) = selected_carriage(&node, tip).await?;
-        let (blue, daa) = lifecycle_inclusion_clock(&node, &header, marker).await?;
+        let tip = worker_sink(node).await?;
+        let (live, header) = selected_carriage(node, tip).await?;
+        let (blue, daa) = lifecycle_inclusion_clock(node, &header, marker).await?;
         if !node.params.palw_fow1_public_final_active_at(daa)
             || marker.payload.as_slice() != FINAL_TAG
             || candidate_carriage::profile_transition_tag(&native, true, true, node.params.palw_final_material_validation_at(daa)).ok()
@@ -5310,7 +5311,7 @@ async fn submit_connected(
         let (original, _) = live.state.qf1_original_receipt(source.reference.claim).ok_or_else(|| error("missing Final Original"))?;
         let disclosure = work_disclosure(&native).map_err(error)?;
         let (close, original) =
-            tokio::join!(qf1_source_body(&node, &live.state, source.reference.close), qf1_source_body(&node, &live.state, original),);
+            tokio::join!(qf1_source_body(node, &live.state, source.reference.close), qf1_source_body(node, &live.state, original),);
         let (close, original) = (close?, original?);
         let reviewed_marker =
             misaka_cli::paid_hex64::review_final(&node.params, &live.state, live.parent, daa, source, &close, &original, disclosure)
@@ -5327,7 +5328,7 @@ async fn submit_connected(
                 return Err(error("Final packet differs from the current Court decision or reservation"));
             }
         }
-        if worker_sink(&node).await? != tip {
+        if worker_sink(node).await? != tip {
             return Err(error("selected tip changed during Final review; retry the signed packet"));
         }
         if claim_review.is_some() {
@@ -5356,32 +5357,32 @@ async fn submit_connected(
         let disclosure = work_disclosure(&native).map_err(error)?;
         let (original_hash, _) = view.state.qf1_original_receipt(job.reference.claim).ok_or_else(|| error("missing MOE3 Original"))?;
         let source = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, stage.pinned_block).await.map_err(error)?;
-        let (_, award_daa) = lifecycle_inclusion_clock(&node, &head, marker).await?;
+        let (_, award_daa) = lifecycle_inclusion_clock(node, &head, marker).await?;
         misaka_cli::paid_hex64::check_moe3_award_window(&node.params, &view.state, &source, job.reference, original_hash, award_daa)
             .map_err(error)?;
-        let close = qf1_source_body(&node, &view.state, job.reference.close).await?;
-        let original = qf1_source_body(&node, &view.state, original_hash).await?;
+        let close = qf1_source_body(node, &view.state, job.reference.close).await?;
+        let original = qf1_source_body(node, &view.state, original_hash).await?;
         let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
             node.params.net.to_string().as_bytes(),
             Some(node.params.genesis.hash),
         );
         resolve_moe3_award_work(&chain.as_bytes(), &view.state, job, &close, &original, disclosure)
             .map_err(|why| error(format!("MOE3 disclosure differs from the accepted work: {why:?}")))?;
-        if worker_sink(&node).await? != stage.pinned_block {
+        if worker_sink(node).await? != stage.pinned_block {
             return Err(error("MOE3 subsidy source is no longer the selected tip"));
         }
     }
-    let tip = worker_sink(&node).await?;
+    let tip = worker_sink(node).await?;
     if original_review.as_ref().is_some_and(|(header, ..)| header.hash != tip) {
         return Err(error("selected tip changed between Original and fee review; recheck the signed packet"));
     }
     if tip == stage.pinned_block {
         check_reserved_supplier_spends(&view.state, &native)?;
     } else {
-        let (current, _) = selected_carriage(&node, tip).await?;
+        let (current, _) = selected_carriage(node, tip).await?;
         check_reserved_supplier_spends(&current.state, &native)?;
     }
-    if worker_sink(&node).await? != tip {
+    if worker_sink(node).await? != tip {
         return Err(error("selected tip changed during fee reservation review; retry the signed packet"));
     }
     for tx in &native {
@@ -5398,7 +5399,7 @@ async fn submit_connected(
             return Err(error("new public P2 V2 admission requires PLAN6"));
         }
         if let Some(parent) = view.state.gc2_admission_source_parent(&tx.payload).map_err(error)? {
-            let template = lifecycle_template(&node, tip, tx).await?;
+            let template = lifecycle_template(node, tip, tx).await?;
             if !selected_history::recognizes(&node.params, &view.state, template.header.daa_score, &tx.payload).map_err(error)? {
                 return Err(error("signed selected calendar is outside the active rule at its source template"));
             }
@@ -5406,7 +5407,7 @@ async fn submit_connected(
                 || parent != stage.pinned_block
                 || tip != parent
                 || template.header.gc2_extension.security_parent != parent
-                || worker_sink(&node).await? != parent
+                || worker_sink(node).await? != parent
             {
                 return Err(error("GC2 signed admission parent changed before submission"));
             }
@@ -5429,7 +5430,7 @@ async fn submit_connected(
             if native.iter().flat_map(|other| &other.inputs).any(|input| input.previous_outpoint == bond) {
                 return Err(error("P2 carrier group spends its responsibility Bond"));
             }
-            gc2_panel::check_native_backing_at_sink(&node, &view.state, stage.pinned_block, head.daa_score, bond).await?;
+            gc2_panel::check_native_backing_at_sink(node, &view.state, stage.pinned_block, head.daa_score, bond).await?;
         }
     }
     if require_pinned_tip && tip != stage.pinned_block {

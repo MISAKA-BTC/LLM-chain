@@ -20,7 +20,6 @@ pub trait CirculatingSupplyStoreReader {
 }
 
 pub trait CirculatingSupplyStore: CirculatingSupplyStoreReader {
-    fn update_circulating_supply(&mut self, supply_delta: CirculatingSupplyDiff) -> StoreResult<u64>;
     fn insert(&mut self, circulating_supply: u64) -> StoreResult<()>;
     fn remove(&mut self) -> StoreResult<()>;
 }
@@ -53,16 +52,6 @@ impl CirculatingSupplyStoreReader for DbCirculatingSupplyStore {
 }
 
 impl CirculatingSupplyStore for DbCirculatingSupplyStore {
-    fn update_circulating_supply(&mut self, supply_delta: CirculatingSupplyDiff) -> StoreResult<u64> {
-        if supply_delta == 0 {
-            return self.get();
-        }
-
-        let next = apply_delta(self.get()?, supply_delta)?;
-        self.insert(next)?;
-        Ok(next)
-    }
-
     fn insert(&mut self, circulating_supply: CirculatingSupply) -> StoreResult<()> {
         self.access.write(DirectDbWriter::new(&self.db), &circulating_supply)
     }

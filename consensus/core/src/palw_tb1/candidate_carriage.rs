@@ -121,14 +121,14 @@ pub fn is_primary_transition_tag(
 }
 
 /// The primary marker of one lifecycle transaction, using the same tag set as block admission.
-pub fn transaction_primary_tag<'a>(
-    tx: &'a Transaction,
+pub fn transaction_primary_tag(
+    tx: &Transaction,
     mad2_assigned: bool,
     common: bool,
     public_material: bool,
     scoped_safety: bool,
     split: bool,
-) -> Option<&'a [u8; 8]> {
+) -> Option<&[u8; 8]> {
     if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
         return None;
     }

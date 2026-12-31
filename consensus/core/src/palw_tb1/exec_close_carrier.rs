@@ -125,7 +125,7 @@ pub struct ExecCloseCarrier<'a> {
     records: Vec<Record<'a>>,
 }
 
-fn take<'a, const N: usize>(bytes: &mut &'a [u8]) -> Result<[u8; N], ExecCloseCarrierError> {
+fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], ExecCloseCarrierError> {
     take_ref(bytes).copied()
 }
 

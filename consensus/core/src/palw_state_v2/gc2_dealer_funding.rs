@@ -250,13 +250,12 @@ pub fn verify_dealer_funding(
         return Err(invalid("GC2 funding is duplicate or differs from the pinned grant"));
     }
 
-    if let Some(opening) = plan_opening {
-        if full_profile != Some(opening.protocol_profile)
+    if let Some(opening) = plan_opening
+        && (full_profile != Some(opening.protocol_profile)
             || opening.accepted_daa > context.daa_score
-            || opening.grant != grant.round.authorization
-        {
-            return Err(invalid("PLAN2 requires its own full-profile DEAL2 funding consent"));
-        }
+            || opening.grant != grant.round.authorization)
+    {
+        return Err(invalid("PLAN2 requires its own full-profile DEAL2 funding consent"));
     }
     check_admission_fee(carrier, route, &terms.bonds, &[], full_profile.is_some(), policy.minimum_admission_fee)?;
     let mass = NativeCarriageMassParamsV22::from_consensus_params(params);

@@ -165,7 +165,7 @@ impl NativeRelayer<'_> {
             return Ok(Observation::Pending);
         }
         self.observed = Some((p, row));
-        Ok(Observation::Protected(lock))
+        Ok(Observation::Protected(Box::new(lock)))
     }
 
     fn recheck(&self, key: Hash64) -> io::Result<()> {

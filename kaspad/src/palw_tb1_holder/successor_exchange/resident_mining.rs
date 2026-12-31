@@ -650,13 +650,12 @@ impl Worker {
     }
     pub(super) fn saved_members(&self, plan: &Plan) -> io::Result<Option<&[Transaction]>> {
         let saved = self.groups.iter().find(|g| g.group == plan.id);
-        if let Some(row) = saved {
-            if (row.subject, row.kind, row.lease) != (plan.subject, plan.kind, plan.lease)
+        if let Some(row) = saved
+            && ((row.subject, row.kind, row.lease) != (plan.subject, plan.kind, plan.lease)
                 || row.payloads != plan.payloads
-                || row.transactions.len() != plan.payloads.len()
-            {
-                return Err(invalid("SigningStateUncertain: resident replay changed its group"));
-            }
+                || row.transactions.len() != plan.payloads.len())
+        {
+            return Err(invalid("SigningStateUncertain: resident replay changed its group"));
         }
         Ok(saved.map(|row| row.transactions.as_slice()))
     }
@@ -738,17 +737,17 @@ impl Worker {
                 self.fault_checks.remove(&claim);
                 return Ok(None);
             };
-            if !self.fault_checks.contains_key(&claim) && self.fault_checks.len() >= self.settings.maximum_tracked_claims as usize {
-                if !reap_probe(&mut self.fault_checks, &mut self.reap_after, Cursor::complete, |id| Ok(selected_work(id)?.is_some()))?
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        format!(
-                            "objective probe claim={claim} tip={tip} used={} missing=1 retry after completed or retired probe",
-                            self.fault_checks.len()
-                        ),
-                    ));
-                }
+            if !self.fault_checks.contains_key(&claim)
+                && self.fault_checks.len() >= self.settings.maximum_tracked_claims as usize
+                && !reap_probe(&mut self.fault_checks, &mut self.reap_after, Cursor::complete, |id| Ok(selected_work(id)?.is_some()))?
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    format!(
+                        "objective probe claim={claim} tip={tip} used={} missing=1 retry after completed or retired probe",
+                        self.fault_checks.len()
+                    ),
+                ));
             }
             let result = poll_probe(
                 &mut self.fault_checks,

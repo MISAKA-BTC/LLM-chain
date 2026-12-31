@@ -397,14 +397,12 @@ fn update_deferred_award_window_scoped(
                 prefix = MINIMAL_DEFERRED_AWARD_DUE;
             }
         }
-        if pending.is_none() {
-            if let Some(route) = builder.state.kernel_route.as_ref() {
-                if minimal_expiry::snapshot_is_minimal(route, claim, owner, old)
-                    .map_err(|_| bad("invalid deferred award contract source"))?
-                {
-                    return Err(bad("minimal deferred award lost its due index"));
-                }
-            }
+        if pending.is_none()
+            && let Some(route) = builder.state.kernel_route.as_ref()
+            && minimal_expiry::snapshot_is_minimal(route, claim, owner, old)
+                .map_err(|_| bad("invalid deferred award contract source"))?
+        {
+            return Err(bad("minimal deferred award lost its due index"));
         }
         if expires_at == old {
             return Ok(());
@@ -1485,7 +1483,7 @@ impl Qf1TerminalUpdate {
         subject.source.check_parent_unspent(state).ok()?;
         if !matches!(bond.status, PalwBondStatusV2::Active)
             || crate::palw_tb1::exec_registration::bonded_beneficiary(&producer, bond.payout_payload) != subject.beneficiary
-            || !reservation.model.is_some_and(|(model, _)| model == subject.class)
+            || reservation.model.is_none_or(|(model, _)| model != subject.class)
             || u64::try_from(reservation.liability_sompi).ok()? == 0
         {
             return None;
@@ -4365,10 +4363,9 @@ impl PalwChainStateV2 {
         receipt.check_conservation().map_err(PalwStateV2Error::DeltaMismatch)?;
         if let Some(liability_until) =
             super::moe3_award::award_permit_horizon(route, claim, receipt.reservation).map_err(PalwStateV2Error::DeltaMismatch)?
+            && now <= liability_until
         {
-            if now <= liability_until {
-                return Ok(true);
-            }
+            return Ok(true);
         }
         // Once the award and evidence windows close, immutable source, service and
         // award rows retain protected balances. No later plan can create a service right.
@@ -4538,10 +4535,10 @@ impl PalwChainStateV2 {
             }
         }
         for relation in [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End, Qf1TerminalRelation::EarlyEos] {
-            if let Some(raw) = rows.get(&(TABLE, mismatch_key(claim, relation))) {
-                if borsh::from_slice::<bool>(raw).map_err(|_| "invalid v5 mismatch status")? {
-                    return Ok(false);
-                }
+            if let Some(raw) = rows.get(&(TABLE, mismatch_key(claim, relation)))
+                && borsh::from_slice::<bool>(raw).map_err(|_| "invalid v5 mismatch status")?
+            {
+                return Ok(false);
             }
         }
         Ok(self.qf1_g14_anchor_economically_valid(claim, daa))
@@ -5006,7 +5003,7 @@ pub(super) fn retain_source_body(b: &mut TransitionBuilder<'_>, hash: Hash64, by
     for (i, part) in bytes.chunks(SOURCE_PART_BYTES).enumerate() {
         let key = source_part_key(hash, i as u64);
         if prior.is_some() {
-            if !b.state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key))).is_some_and(|v| v.as_slice() == part) {
+            if b.state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key))).is_none_or(|v| v.as_slice() != part) {
                 return Err(bad);
             }
         } else {
@@ -5386,13 +5383,12 @@ pub(super) fn fold_terminal_court(
     {
         return Err(mismatch("QF1 terminal update outside its active profile"));
     }
-    if let Qf1TerminalUpdate::PanelApproval(reply) = &update {
-        if (builder.state.qf1_deadlines(reply.original()).is_some()
+    if let Qf1TerminalUpdate::PanelApproval(reply) = &update
+        && ((builder.state.qf1_deadlines(reply.original()).is_some()
             && !builder.state.qf1_hard_open_at(reply.original(), point.daa_score))
-            || (builder.state.qf1_deadlines(reply.original()).is_some() && builder.state.qf1_court_status(reply.original()).refuted)
-        {
-            return Err(mismatch("G14 reply outside active winner contract"));
-        }
+            || (builder.state.qf1_deadlines(reply.original()).is_some() && builder.state.qf1_court_status(reply.original()).refuted))
+    {
+        return Err(mismatch("G14 reply outside active winner contract"));
     }
     let transport_claim = match &update {
         Qf1TerminalUpdate::SplitFiling(part) => Some(part.manifest.claim),
@@ -5404,13 +5400,12 @@ pub(super) fn fold_terminal_court(
         Qf1TerminalUpdate::Verdict { .. } => fast_court_target.map(|(claim, _)| claim),
         _ => None,
     };
-    if let Some(claim) = transport_claim {
-        if !super::court6h::reserve_court_turn(builder, point, claim)?
-            && (!builder.state.qf1_marker_turn_at(claim, point.daa_score)
-                || builder.state.court_marker_held_by_other(claim, point.daa_score))
-        {
-            return Err(mismatch("Court transport is outside its reserved marker turn"));
-        }
+    if let Some(claim) = transport_claim
+        && !super::court6h::reserve_court_turn(builder, point, claim)?
+        && (!builder.state.qf1_marker_turn_at(claim, point.daa_score)
+            || builder.state.court_marker_held_by_other(claim, point.daa_score))
+    {
+        return Err(mismatch("Court transport is outside its reserved marker turn"));
     }
     let notice = match &update {
         Qf1TerminalUpdate::MaterialOpened(open) if !minimal_startup => Some(open.original),
@@ -5778,19 +5773,18 @@ pub(super) fn fold_terminal_court(
                 {
                     return Err(mismatch("stale or retrospective TB1 split consent"));
                 }
-                if let Some(proposal) = verified.proposal() {
-                    if builder
+                if let Some(proposal) = verified.proposal()
+                    && builder
                         .state
                         .tb1_successor_proposal(binding.assignment)
                         .map_err(|_| mismatch("invalid successor proposal"))?
                         .is_none()
-                    {
-                        builder.write_kernel_row(
-                            TABLE,
-                            split_duties::schedule_key(binding.assignment),
-                            Some(borsh::to_vec(proposal).map_err(|_| mismatch("invalid successor proposal encoding"))?),
-                        )?;
-                    }
+                {
+                    builder.write_kernel_row(
+                        TABLE,
+                        split_duties::schedule_key(binding.assignment),
+                        Some(borsh::to_vec(proposal).map_err(|_| mismatch("invalid successor proposal encoding"))?),
+                    )?;
                 }
                 builder.write_kernel_row_encoded_v1(TABLE, &split_duties::key(binding.assignment, binding.seat), Some(&id))?;
             }
@@ -6458,7 +6452,7 @@ pub(super) fn fold_terminal_court(
                     .fow1_public_final_cut(subject, point.daa_score)
                     .ok_or(mismatch("FOW1 Final lacks selected one-seat replay or its registered Court conditions"))?;
                 let row = subject.source.parent_reservation(&builder.state, point.daa_score).map_err(mismatch)?;
-                if !row.model.is_some_and(|(model, _)| model == subject.class)
+                if row.model.is_none_or(|(model, _)| model != subject.class)
                     || row.liability_sompi == 0
                     || !builder.state.paid_work_authorized(subject, point.daa_score, builder.extras.current_protocol_cut)
                     || !builder.state.bond(&receipt.miner).is_some_and(|bond| matches!(bond.status, PalwBondStatusV2::Active))

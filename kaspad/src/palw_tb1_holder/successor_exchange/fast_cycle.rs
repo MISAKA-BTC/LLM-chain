@@ -131,7 +131,7 @@ impl ActiveWorker {
     fn channels(&self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1, purpose: usize) -> io::Result<[[u8; 2592]; 4]> {
         let mut keys = [[0; 2592]; 4];
         let legacy_purpose = RecoveryPurpose::ORDERED[purpose];
-        for seat in 0..4 {
+        for (seat, output) in keys.iter_mut().enumerate() {
             let commitment = snapshot.channel_commitments[seat][purpose];
             let cache = format!("channel-{commitment}.pub");
             let bytes = match read_configuration(&self.root.join(&cache)) {
@@ -163,7 +163,7 @@ impl ActiveWorker {
             if channel_commitment(&bytes) != commitment {
                 return Err(bad("new cycle channel differs from native consent"));
             }
-            keys[seat] = bytes;
+            *output = bytes;
         }
         view::current(native, snapshot.tip, snapshot.import_epoch)?;
         Ok(keys)

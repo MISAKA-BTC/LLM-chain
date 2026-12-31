@@ -1,9 +1,6 @@
 //! RFC-0013 §3/§10: checked structural CCU and immutable model work terms.
 //! Native model/Original issuers keep arithmetic and authorization separate.
-use crate::{
-    Hash64,
-    palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1},
-};
+use crate::Hash64;
 use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_512};

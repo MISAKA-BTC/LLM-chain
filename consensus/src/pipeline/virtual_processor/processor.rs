@@ -2452,8 +2452,8 @@ impl VirtualStateProcessor {
                             &store,
                             params,
                             tip_state,
-                            &removed,
-                            &added,
+                            removed,
+                            added,
                             || self.is_consensus_exiting.load(Ordering::Acquire),
                         ) {
                             Ok(crate::processes::palw_state_walk::PalwStateWalkOutcomeV1::Complete(state)) => {
@@ -2502,8 +2502,8 @@ impl VirtualStateProcessor {
                                             &store,
                                             params,
                                             snap_state,
-                                            &snap_removed,
-                                            &snap_added,
+                                            snap_removed,
+                                            snap_added,
                                             || self.is_consensus_exiting.load(Ordering::Acquire),
                                         ) {
                                             Ok(crate::processes::palw_state_walk::PalwStateWalkOutcomeV1::Complete(state)) => {
@@ -6495,7 +6495,7 @@ impl VirtualStateProcessor {
                 _ => Err(refused()),
             };
         }
-        if !self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some_and(|p| p.manifest().version == 2)
+        if self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_none_or(|p| p.manifest().version != 2)
             || !publication::may_contain_gc2_stage(&tx.payload)
         {
             return Err(refused());
@@ -6568,7 +6568,7 @@ impl VirtualStateProcessor {
         }
         let case_source = bond_gate.as_ref().and_then(|gate| gate.case_source_parent.as_ref());
         if self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| virtual_daa_score >= p.activation_daa)
-            && !case_source.is_some_and(|(hash, _)| *hash == selected_parent)
+            && case_source.is_none_or(|(hash, _)| *hash != selected_parent)
         {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(
                 kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(

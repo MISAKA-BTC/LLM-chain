@@ -286,6 +286,7 @@ pub fn matches_key02_request(proofs: &[u8], packet: &[u8]) -> bool {
         == Some(channels)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 fn authorize_proofs(
     params: &Params,
     state: &PalwChainStateV2,
@@ -375,10 +376,10 @@ pub fn prepare_common_role_keys(custody: &Path) -> Result<serde_json::Value, Box
                 file.sync_all()?;
             }
             fs::File::open(staging.path())?.sync_all()?;
-            if let Err(e) = fs::rename(staging.path(), &directory) {
-                if !matches!(e.raw_os_error(), Some(libc::EEXIST) | Some(libc::ENOTEMPTY)) {
-                    return Err(e.into());
-                }
+            if let Err(e) = fs::rename(staging.path(), &directory)
+                && !matches!(e.raw_os_error(), Some(libc::EEXIST) | Some(libc::ENOTEMPTY))
+            {
+                return Err(e.into());
             }
         }
         Err(e) => return Err(e.into()),

@@ -214,7 +214,7 @@ pub fn quote(
         input,
         amount: row.fee_source_amount,
         maximum_fee: row.offer.original_fee.maximum_fee,
-        envelope: row.offer.original_fee.envelope.clone(),
+        envelope: row.offer.original_fee.envelope,
     }))
 }
 

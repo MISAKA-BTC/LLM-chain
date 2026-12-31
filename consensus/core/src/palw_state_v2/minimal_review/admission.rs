@@ -451,7 +451,7 @@ fn bounded_position(start: u64, position: u16, timeout: u64, maximum: u16, now: 
     }
     let skipped = (now - start).checked_div(timeout).ok_or_else(|| invalid("zero review response timeout"))?;
     let next = u64::from(position).checked_add(skipped).ok_or_else(|| invalid("review replacement position overflow"))?;
-    Ok((next <= u64::from(maximum)).then(|| next as u16))
+    Ok((next <= u64::from(maximum)).then_some(next as u16))
 }
 #[cfg(test)]
 mod scheduling_tests {

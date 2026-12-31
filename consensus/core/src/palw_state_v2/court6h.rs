@@ -603,7 +603,7 @@ impl PalwChainStateV2 {
             .range((TABLE, ACTIVE_SERVICE.to_vec())..)
             .take_while(|((table, k), _)| *table == TABLE && k.starts_with(ACTIVE_SERVICE))
         {
-            if k.len() != ACTIVE_SERVICE.len() + 64 || borsh::from_slice::<bool>(raw)? != true {
+            if k.len() != ACTIVE_SERVICE.len() + 64 || !borsh::from_slice::<bool>(raw)? {
                 return Err(invalid());
             }
             let claim = Hash64::from_bytes(k[ACTIVE_SERVICE.len()..].try_into().map_err(|_| invalid())?);
@@ -1181,30 +1181,32 @@ fn validate_claim_snapshot(route: &PalwKernelRouteStateV1, claim: Hash64) -> io:
         return Err(invalid());
     }
     let window = authenticated_public_window(route, claim)?;
-    if let Some(w) = window {
-        if !w.valid() || w.claim != claim || w.profile != c.terms.profile || w.original_block != c.original_block || w.opened_ms > now
-        {
-            return Err(invalid());
-        }
+    if let Some(w) = window
+        && (!w.valid()
+            || w.claim != claim
+            || w.profile != c.terms.profile
+            || w.original_block != c.original_block
+            || w.opened_ms > now)
+    {
+        return Err(invalid());
     }
-    if let Some((block, accepted)) = read::<(Hash64, u64)>(route, NOTICE, claim)? {
-        if block == Hash64::default() || accepted > now || window.is_none_or(|w| !w.contains(accepted)) {
-            return Err(invalid());
-        }
+    if let Some((block, accepted)) = read::<(Hash64, u64)>(route, NOTICE, claim)?
+        && (block == Hash64::default() || accepted > now || window.is_none_or(|w| !w.contains(accepted)))
+    {
+        return Err(invalid());
     }
     let terminal = read::<CourtTerminalReceiptV1>(route, TERMINAL, claim)?;
-    if let Some(t) = terminal {
-        if t.version != 2
+    if let Some(t) = terminal
+        && (t.version != 2
             || t.claim != claim
             || t.profile != c.terms.profile
             || t.block == Hash64::default()
             || t.closed_ms > now
             || window.is_none_or(|w| t.closed_ms < w.closed_ms)
             || t.kind == CourtTerminalKindV1::ClosedUnresolved
-            || (t.kind == CourtTerminalKindV1::ClosedVerified && finality.is_none())
-        {
-            return Err(invalid());
-        }
+            || (t.kind == CourtTerminalKindV1::ClosedVerified && finality.is_none()))
+    {
+        return Err(invalid());
     }
     let release = read::<PayloadReleaseReceiptV1>(route, RELEASE, claim)?;
     let failed = super::minimal_review::failure_from_route(route, claim)?;

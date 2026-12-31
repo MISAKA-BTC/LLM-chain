@@ -8,7 +8,6 @@ use crate::{
     palw_gc2::runtime::Runtime,
     palw_tb1::{exec_registration::ExecRegistration, moe2_exec_close::BALLOT_PROGRAM_TAG},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
-    tx::Transaction,
 };
 pub const TAG: &[u8; 8] = b"FFEXE002";
 const CLOSE: &[u8] = b"FastJob/v1/exec-close-v2/";

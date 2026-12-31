@@ -147,7 +147,7 @@ fn slot(index: usize) -> String {
 }
 const LIMIT: usize = 128 * 1024;
 fn original(value: &str) -> ResultOf<Vec<u8>> {
-    if value.is_empty() || value.len() > LIMIT || value.len() % 2 != 0 {
+    if value.is_empty() || value.len() > LIMIT || !value.len().is_multiple_of(2) {
         return Err(error("invalid T12 payment record"));
     }
     let mut bytes = vec![0; value.len() / 2];

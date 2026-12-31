@@ -20,6 +20,7 @@ pub fn prepare_packets(
     prepare_packets_checked(native, tip, blue, root, epoch, purpose, dealer, seat, key, storage, || Ok(()))
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 pub fn prepare_packets_checked(
     native: &dyn ConsensusApi,
     tip: Hash64,

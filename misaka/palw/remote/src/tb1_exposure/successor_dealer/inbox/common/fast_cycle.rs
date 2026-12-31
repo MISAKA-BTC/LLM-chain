@@ -55,7 +55,7 @@ impl<'a> DealerCustody<'a> {
         if plan.lease == Hash64::default()
             || !purpose_and_time
             || !plan.phases_ms.windows(2).all(|w| w[0] < w[1])
-            || plan.channel_keys.iter().any(|key| *key == [0; 2592])
+            || plan.channel_keys.contains(&[0; 2592])
             || plan.channel_keys.iter().collect::<std::collections::BTreeSet<_>>().len() != 4
         {
             return Err(invalid("invalid original repeated-cycle dealer plan"));
@@ -355,6 +355,7 @@ fn pair(dir: &Path, round: Hash64, dealer: usize, holder: usize, storage: &[u8; 
         Ok(([a, b], [c, d]))
     }
 }
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 fn transfer_bound_in_scope(
     dir: &Path,
     round: Hash64,

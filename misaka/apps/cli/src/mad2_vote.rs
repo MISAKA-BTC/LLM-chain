@@ -223,7 +223,7 @@ fn check_collected_votes(
     mad2_quorum::verify_ordered_signatures(
         roster.keys.len() / key_bytes,
         |slot| roster.keys.get(slot.checked_mul(key_bytes)?..)?.first_chunk(),
-        votes.iter().zip(&signatures).map(|(vote, sig)| (vote.slot, &sig.as_slice()[..])),
+        votes.iter().zip(&signatures).map(|(vote, sig)| (vote.slot, sig.as_slice())),
         ballot,
         mad2_admission::SIGN_DOMAIN,
         mad2_admission::QUORUM_DOMAIN,

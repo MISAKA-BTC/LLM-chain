@@ -148,14 +148,14 @@ fn check_cycle(state: &PalwChainStateV2, row: &CycleVssStateV1) -> io::Result<()
             }
             if row.reclaimed_at.is_none() {
                 let keys = role_keys(state, row.plan.lease)?;
-                for purpose in 0..2 {
+                for (purpose, round) in refs.iter().enumerate() {
                     let ends =
                         ends(state, row, purpose as u8, false)?.ok_or_else(|| invalid("joint Ready lost terminal public cut"))?;
-                    let packets = state.fast_vss_packets(refs[purpose].id(), true)?;
+                    let packets = state.fast_vss_packets(round.id(), true)?;
                     let records: Vec<_> = packets.iter().map(|p| (p.accepted.blue_score, p.payload.as_slice())).collect();
                     let expected = crypto::qualify_retained(
                         &keys,
-                        refs[purpose].id(),
+                        round.id(),
                         lease.lease.capacity_reservation,
                         cut.block,
                         cut.blue_score,
@@ -314,10 +314,11 @@ pub(in crate::palw_state_v2) fn check_delta(
             {
                 return Err(INVALID);
             }
-            if let Some(PreparationOutcomeV1::Ready(r)) = next.outcome {
-                if old.is_none() && r.accepted.block != delta.point.block {
-                    return Err(INVALID);
-                }
+            if let Some(PreparationOutcomeV1::Ready(r)) = next.outcome
+                && old.is_none()
+                && r.accepted.block != delta.point.block
+            {
+                return Err(INVALID);
             }
         } else if k.starts_with(review::SCOPE) {
             let scope: crate::palw_minimal_randomness_v1::ReviewRandomnessScopeV1 =

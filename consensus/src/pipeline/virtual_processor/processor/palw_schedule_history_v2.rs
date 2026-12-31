@@ -35,10 +35,8 @@ impl VirtualStateProcessor {
                         continue;
                     }
                     let link = self.gc2_accepted_link_inner_checked_v1(accepted)?;
-                    if link.parent() == block {
-                        if child.replace(link).is_some() {
-                            return Err(io::Error::new(io::ErrorKind::InvalidData, "scheduling source has two selected successors"));
-                        }
+                    if link.parent() == block && child.replace(link).is_some() {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "scheduling source has two selected successors"));
                     }
                 }
                 if let Some(child) = child {

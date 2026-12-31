@@ -9,7 +9,6 @@ use crate::{
     Hash64,
     config::params::Params,
     palw_fast_final600::FastFinalProfileV1,
-    palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1},
     palw_state_v2::PalwChainStateV2,
     palw_unified_carrier_and_eligibility_v1::schedule::{NativeRateClockPolicy, SchedulePolicy},
 };
@@ -274,7 +273,7 @@ impl Params {
     ) -> Result<(IsolatedMinimalActivationV1, Option<TxProfile>), String> {
         let bytes = crate::config::gc2_input::read_pinned_bytes(path, pin, MAX_BYTES)?;
         let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if !matches!(raw.get("version").and_then(|v| v.as_u64()), Some(4 | 5 | 6)) {
+        if !matches!(raw.get("version").and_then(|v| v.as_u64()), Some(4..=6)) {
             let (value, tx) = parse_policy(&bytes).map_err(|e| e.to_string())?;
             if self.palw_batch_auction.is_some() {
                 return Err("cannot replace installed batch rules with a legacy policy".into());
@@ -324,7 +323,9 @@ impl Params {
     /// Removing these exact additions preserves every existing P2/capacity byte;
     /// the complete prior fingerprints are checked again before startup.
     pub(crate) fn without_isolated_minimal_activation(&self) -> Self {
-        let mut prior = self.clone();
+        let prior = self.clone();
+        #[cfg(feature = "private-integration-config")]
+        let mut prior = prior;
         #[cfg(feature = "private-integration-config")]
         if let Some(profile) = prior.isolated_gc2.filter(|p| p.minimal_activation().is_some()) {
             prior.isolated_gc2 = Some(profile.without_minimal_activation());

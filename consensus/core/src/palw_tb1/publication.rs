@@ -7,7 +7,6 @@ use crate::{
     Hash64,
     api::ConsensusApi,
     block::Block,
-    coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
     header::Header,
     palw_native_settlement_v1::NativeSettlementSnapshotV1,
     palw_state_v2::PalwChainStateV2,

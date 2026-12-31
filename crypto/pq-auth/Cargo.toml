@@ -17,5 +17,6 @@ fips205 = { version = "=0.5.0", default-features = false, features = ["slh-dsa-s
 [dev-dependencies]
 rand_chacha.workspace = true
 rand_core.workspace = true
-pqcrypto-falcon = { version = "=0.4.1", default-features = false, features = ["std"] }
-pqcrypto-traits = "=0.3.5"
+# Independent verifier for the existing Falcon-padded-512 interoperability test.
+# 0.3 exposes the original Falcon hash convention, removed in 0.4.
+fn-dsa-vrfy = "=0.3.0"

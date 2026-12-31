@@ -154,20 +154,21 @@ fn run_call(
     let gas_limit = effective_gas(call.gas_limit, env.gas_limit);
 
     // Build the tx env separately, then assign it (mirrors the executor pattern).
-    let mut txenv = TxEnv::default();
-    txenv.caller = to_address(&call.from);
-    txenv.transact_to = match &call.to {
-        Some(a) => TxKind::Call(to_address(a)),
-        None => TxKind::Create,
+    let txenv = TxEnv {
+        caller: to_address(&call.from),
+        transact_to: match &call.to {
+            Some(a) => TxKind::Call(to_address(a)),
+            None => TxKind::Create,
+        },
+        value: U256::from_be_bytes(call.value.to_be_bytes()),
+        data: call.data.clone().into(),
+        gas_limit,
+        // eth_call pays no fee; a zero basefee makes a zero gas price valid.
+        gas_price: U256::ZERO,
+        nonce: None, // read-only, no nonce check
+        chain_id: Some(env.chain_id),
+        ..Default::default()
     };
-    txenv.value = U256::from_be_bytes(call.value.to_be_bytes());
-    txenv.data = call.data.clone().into();
-    txenv.gas_limit = gas_limit;
-    // eth_call pays no fee; a zero basefee (below) makes a zero gas price valid.
-    txenv.gas_price = U256::ZERO;
-    // `None` nonce ⇒ revm skips the nonce check (read-only semantics).
-    txenv.nonce = None;
-    txenv.chain_id = Some(env.chain_id);
 
     let mut evm = Evm::builder()
         .with_external_context(pq)

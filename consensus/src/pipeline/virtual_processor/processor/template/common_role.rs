@@ -43,10 +43,10 @@ impl PaidAction {
                 let Some(source) = RoleSource::selected(parent)? else { return Ok(false) };
                 let Some(authority) = parent.tb1_cohort_authority(source.plan_id())? else { return Ok(false) };
                 let Some(next) = parent.tb1_common_role_assignment(source.round())? else { return Ok(false) };
-                if let Some(decision) = parent.tb1_generation_decision(next.freeze)? {
-                    if decision.opening()?.commitment() != opening {
-                        return Ok(false);
-                    }
+                if let Some(decision) = parent.tb1_generation_decision(next.freeze)?
+                    && decision.opening()?.commitment() != opening
+                {
+                    return Ok(false);
                 }
                 parent.tb1_cohort_successor(authority)?.is_none() && parent.tb1_cohort_authority(next.freeze)?.is_none()
             }
@@ -279,7 +279,7 @@ impl RoleSelection {
         if let Some(id) = payload.strip_prefix(
             kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::observed_joint::TAG,
         ) {
-            return !self.selected_joint.is_some_and(|digest| id == digest.as_byte_slice());
+            return self.selected_joint.is_none_or(|digest| id != digest.as_byte_slice());
         }
         if let Some(id) = payload.strip_prefix(COMMON_JOINT_TAG) {
             let Ok(id) = id.try_into() else { return true };

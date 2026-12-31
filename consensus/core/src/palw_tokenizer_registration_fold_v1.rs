@@ -354,19 +354,18 @@ impl TransitionBuilder<'_> {
                             &Key::TokenizerRegistrationSession(Hash64::default()),
                             &Key::TokenizerRegistrationSession(Hash64::from_bytes([255; 64])),
                         ) {
-                            if let Row::TokenizerRegistrationSession(other) = row {
-                                if *other_key != key
-                                    && matches!(other.status, Status::Pending)
-                                    && (other.open.body.pins.class_id, other.open.body.pins.semantics_id)
-                                        == (pins.class_id, pins.semantics_id)
-                                {
-                                    let mut other = other.as_ref().clone();
-                                    other.status = Status::Superseded { point: at };
-                                    next_book
-                                        .release(other.id().map_err(refusal)?, at)
-                                        .map_err(|_| PalwStateV2Error::DeltaMismatch("native tokenizer superseded release failed"))?;
-                                    changes.push((*other_key, Some(Row::TokenizerRegistrationSession(Box::new(other)))));
-                                }
+                            if let Row::TokenizerRegistrationSession(other) = row
+                                && *other_key != key
+                                && matches!(other.status, Status::Pending)
+                                && (other.open.body.pins.class_id, other.open.body.pins.semantics_id)
+                                    == (pins.class_id, pins.semantics_id)
+                            {
+                                let mut other = other.as_ref().clone();
+                                other.status = Status::Superseded { point: at };
+                                next_book
+                                    .release(other.id().map_err(refusal)?, at)
+                                    .map_err(|_| PalwStateV2Error::DeltaMismatch("native tokenizer superseded release failed"))?;
+                                changes.push((*other_key, Some(Row::TokenizerRegistrationSession(Box::new(other)))));
                             }
                         }
                         None

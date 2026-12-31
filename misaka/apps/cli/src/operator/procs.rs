@@ -41,8 +41,6 @@ pub(crate) enum Component {
     Kaspad,
     Gateway,
     Rail,
-    /// The DNS-finality validator sidecar (`kaspa-pq-validator run`).
-    Validator,
 }
 
 impl Component {
@@ -51,7 +49,6 @@ impl Component {
             Component::Kaspad => basename == "kaspad",
             Component::Gateway => basename == "misaka-palw-gateway",
             Component::Rail => basename == "misaka-palw-fp-rail",
-            Component::Validator => basename == "kaspa-pq-validator",
         }
     }
 }

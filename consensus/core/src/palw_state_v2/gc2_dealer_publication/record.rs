@@ -6,7 +6,7 @@ use crate::{
     palw_gc2::draw::SeedMaterial,
     palw_native_resource_v1::reserve_native_pending_requests_v1,
     palw_state_v2::{PalwBlockContextV2, PalwChainStateV2, PalwStateV2Error, TransitionBuilder, qf1_terminal_court::TABLE},
-    palw_tb1::publication::gc2::{GateCHistory, VerifiedGateCRelease},
+    palw_tb1::publication::gc2::VerifiedGateCRelease,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use sha3::{Digest, Sha3_512};

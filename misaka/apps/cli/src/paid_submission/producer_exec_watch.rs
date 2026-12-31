@@ -89,12 +89,11 @@ fn optional_json<T: DeserializeOwned>(path: &Path, cap: usize) -> Result<Option<
 /// Existing journals are compared, never overwritten or treated as a fresh grant.
 fn pin_json(path: &Path, expected: &impl Serialize) -> CliResult {
     let expected = serde_json::to_value(expected).map_err(error)?;
-    if optional_json::<serde_json::Value>(path, 1 << 20)?.is_none() {
-        if let Err(e) = write_new_json(path, &expected) {
-            if !path.try_exists().map_err(error)? {
-                return Err(e);
-            }
-        }
+    if optional_json::<serde_json::Value>(path, 1 << 20)?.is_none()
+        && let Err(e) = write_new_json(path, &expected)
+        && !path.try_exists().map_err(error)?
+    {
+        return Err(e);
     }
     if optional_json::<serde_json::Value>(path, 1 << 20)?.as_ref() != Some(&expected) {
         return Err(error(format!("EXEC outbox authorization or selected binding changed: {}", path.display())));
@@ -280,6 +279,7 @@ impl AssemblyGrant<'_> {
         Ok(current)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub(super) fn reserve(
         &self,
         params: &kaspa_consensus_core::config::params::Params,
@@ -598,10 +598,10 @@ async fn run_grant(
         pin_json(&directory.join("packet-seal.json"), &digest(&serde_json::to_vec(stage).map_err(error)?))?;
     }
     let mut registered = schedule.as_ref().map(|schedule| schedule.assignment);
-    if let Some(assignment) = registered {
-        if !resolved.insert(assignment) {
-            return Err(error("two EXEC grants resolve to the same saved assignment"));
-        }
+    if let Some(assignment) = registered
+        && !resolved.insert(assignment)
+    {
+        return Err(error("two EXEC grants resolve to the same saved assignment"));
     }
     let mut cached = None;
     let mut last_status = None;

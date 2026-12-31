@@ -222,7 +222,7 @@ impl Draft {
                 operator: seat.operator,
                 bond: seat.bond,
                 signing_key: *input.signing,
-                channels: input.channels.map(|k| channel_commitment(k)),
+                channels: input.channels.map(channel_commitment),
             };
             audit.exclude_selected_keys(i, &borsh::to_vec(&binding)?)?;
         }

@@ -207,7 +207,7 @@ pub(crate) fn turn_conflict(
     }
     let target = bucket + delta;
     let head = target.checked_mul(width).ok_or_else(|| invalid("shared phase start overflow"))?;
-    let tail = head.checked_add(width - 1).unwrap_or(u64::MAX).min(held_through);
+    let tail = head.saturating_add(width - 1).min(held_through);
     Ok(Some(tail))
 }
 

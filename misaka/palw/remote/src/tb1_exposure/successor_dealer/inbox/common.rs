@@ -171,6 +171,7 @@ fn pair(dir: &Path, round: Hash64, dealer: usize, holder: usize, storage: &[u8; 
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 pub fn transfer(
     root: &Path,
     epoch: &CommonVssEpoch,
@@ -227,6 +228,7 @@ fn transfer_bound(
     transfer_bound_in_scope(dir, round, round, cross_dealer, sender, recipient, local, keys, own, storage, stream)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 fn transfer_bound_in_scope(
     dir: &Path,
     round: Hash64,
@@ -243,6 +245,7 @@ fn transfer_bound_in_scope(
     transfer_checked(dir, round, wire_scope, cross_dealer, sender, recipient, local, keys, own, storage, stream, None)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 fn transfer_checked(
     dir: &Path,
     round: Hash64,
@@ -277,7 +280,7 @@ fn transfer_checked(
     if local == sender {
         let mut body = Zeroizing::new(Vec::new());
         if cross {
-            for v in cross_values(pair(&dir, round, dealer, sender, storage)?, recipient) {
+            for v in cross_values(pair(dir, round, dealer, sender, storage)?, recipient) {
                 body.extend(v.to_bytes());
             }
         } else {
@@ -292,7 +295,7 @@ fn transfer_checked(
         }
         record.send_common(stream, own, &keys[1], &body)
     } else {
-        let out = entry(&dir, round, if cross { b"cross" } else { b"row" }, dealer, recipient, sender);
+        let out = entry(dir, round, if cross { b"cross" } else { b"row" }, dealer, recipient, sender);
         record.receive_common(stream, own, &keys[0], |body| {
             if let Some(current) = common_view {
                 return receipt::accept(&out, storage, body, cross, current);

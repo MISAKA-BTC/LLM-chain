@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/tonic"]
+exclude = ["vendor/tonic", "vendor/faster-hex"]
 members = [
     "daemon",
     "cli",
@@ -330,7 +330,7 @@ kaspad = { version = "1.1.0", path = "kaspad" }
 kaspa-pq-validator-core = { version = "1.1.0", path = "misaka/pq/validator-core" }
 misaka-palw-base0 = { version = "1.0.1", path = "misaka/palw/base0" }
 misaka-palw-sdk = { version = "1.1.0", path = "misaka/palw/sdk" }
-misaka-palw-derive = { version = "1.1.0", path = "misaka/palw/derive" }
+misaka-palw-derive = { version = "1.1.0", path = "misaka/palw/derive", default-features = false }
 misaka-palw-extension = { version = "1.1.0", path = "misaka/palw/extension" }
 misaka-palw-fp-submit = { version = "1.1.0", path = "misaka/palw/fp-submit" }
 misaka-palw-remote = { version = "1.1.0", path = "misaka/palw/remote" }
@@ -396,8 +396,6 @@ futures-util = { version = "0.3.29", default-features = false, features = ["allo
 getrandom = { version = "0.2.10", features = ["js"] }
 h2 = "0.4.6"
 # h2 = "0.3.21"
-heapless = "0.8.0"
-# heapless = "0.7.16"
 hex = { version = "0.4.3", features = ["serde"] }
 hex-literal = "0.4.1"
 hexplay = "0.3.0"
@@ -638,6 +636,9 @@ assertions_on_constants = "allow"
 
 # tonic 0.14.5: release oversized per-stream encode buffers after each frame.
 [patch.crates-io]
+# The newer faster-hex releases require Rust 1.95. Keep the 0.10.1 sources and
+# update their no-alloc dependency to the fixed heapless on the pinned toolchain.
+faster-hex = { path = "vendor/faster-hex" }
 tonic = { path = "vendor/tonic" }
 # Preserve libcrux-platform 0.0.4 with explicit CPUID unsafe blocks for Rust 1.93.
 libcrux-platform = { path = "vendor/libcrux-platform" }

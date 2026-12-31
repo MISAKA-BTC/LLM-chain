@@ -145,7 +145,7 @@ pub(crate) async fn quote(ctx: &Ctx, a: QuoteArgs) -> CliResult {
     .await?;
     if d["offer"] != a.offer.to_string()
         || d["allocation"] != a.allocation.to_string()
-        || d["transactionFeeSompi"] != a.transaction_fee.to_string()
+        || d["transactionFeeSompi"] != a.transaction_fee
         || d["paid"] != false
     {
         return Err(fail("fee response changes the requested contract or claims payment"));
@@ -160,8 +160,8 @@ pub(crate) async fn quote(ctx: &Ctx, a: QuoteArgs) -> CliResult {
             || q.service_sompi == 0
             || q.change_sompi == 0
             || q.service_sompi.checked_add(q.change_sompi).and_then(|n| n.checked_add(q.transaction_fee_sompi)) != Some(q.input_amount)
-            || d["payment"]["serviceSompi"] != q.service_sompi.to_string()
-            || d["payment"]["changeSompi"] != q.change_sompi.to_string()
+            || d["payment"]["serviceSompi"] != q.service_sompi
+            || d["payment"]["changeSompi"] != q.change_sompi
             || d["payment"]["recipient"] != q.recipient.to_string()
             || d["payment"]["input"] != format!("{}:{}", q.input.transaction_id, q.input.index)
             || d["payment"]["payerKeyHex"] != faster_hex::hex_string(&q.payer_key)

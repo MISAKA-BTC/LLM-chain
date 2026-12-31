@@ -1,5 +1,9 @@
 # 開発目標
 
+## main の CI 復旧（2026-12-31）
+
+対象は [Tests #52637683131](https://github.com/MISAKA-BTC/LLM-chain/actions/runs/52637683131) を起点とする main。既存の対象を維持し、4 分割のテスト、Linux・Windows、WASM、セキュリティ、リリースビルドを含む全必須ジョブと集計 `CI passed` の成功を完了条件とする。公開配備やネットワークの発効は含まない。
+
 **12月20日 文書の役割整理**　公開参加手順、仕様・採否、開発・運用、検証・履歴の4用途に集約。旧Testnet手順と重複引き継ぎを削除し、[全554件の所在](docs/maintenance/markdown-inventory.md)を確認する。
 
 **12月20日 文書整理**　ルート直下とコンポーネントを含む全Markdownを[用途別一覧](docs/maintenance/markdown-inventory.md)でたどれること、公開参加手順が現行配布版を指すこと、文書検査でRFC・ADR各20本とdocs内参照が通ることを完了条件とする。

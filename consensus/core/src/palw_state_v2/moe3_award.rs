@@ -68,7 +68,7 @@ impl DeferredMaturityBudget {
         Ok(())
     }
 }
-pub(in crate::palw_state_v2) use maturity::{DeferredSourceDebit, advance_deferred_maturity_with_gc2};
+pub(in crate::palw_state_v2) use maturity::advance_deferred_maturity_with_gc2;
 pub use maturity_candidate::{DeferredAccountingPlan, DeferredCashPlan, DeferredMarketPlan, DeferredSettlementCandidate};
 #[cfg(test)]
 pub(super) use maturity_progress::{MaturitySearch, advance_search};

@@ -1241,11 +1241,11 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let tx = &block_template.block.transactions[COINBASE_TRANSACTION_INDEX];
             // A template with no declared subsidy cannot fund a MOE3 source.
             if !tx.is_coinbase()
-                || !tx
+                || tx
                     .payload
                     .get(8..16)
                     .and_then(|b| <[u8; 8]>::try_from(b).ok())
-                    .is_some_and(|encoded| u64::from_le_bytes(encoded) > 0)
+                    .is_none_or(|encoded| u64::from_le_bytes(encoded) == 0)
             {
                 let mut diagnostic = RpcDiagnostic::new(
                     DiagnosticCode::FundingMismatch,
@@ -4665,7 +4665,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let mut parts = request.key.split('/');
             let tip = parts.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
             let decode = |raw: &str| -> RpcResult<Vec<u8>> {
-                if raw.len() % 2 != 0 || raw.len() > 2 * MAX_SUCCESSOR_PACKET_BYTES {
+                if !raw.len().is_multiple_of(2) || raw.len() > 2 * MAX_SUCCESSOR_PACKET_BYTES {
                     return Err(invalid());
                 }
                 let mut packet = vec![0; raw.len() / 2];

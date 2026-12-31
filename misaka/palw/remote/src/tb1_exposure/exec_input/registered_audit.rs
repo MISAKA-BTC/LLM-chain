@@ -287,25 +287,24 @@ fn next_pair(
         return Ok(None);
     }
     let Some(work) = native.palw_qf1_history_work(tip, claim)? else { return Ok(None) };
-    if let Some(replay) = cache.as_mut() {
-        if let Some(wait) = replay.pending_operand.take()
-            && replay.claim == claim
-            && replay.original_block == work.original_block
-            && wait.applies(tip, epoch, |prior, current| {
-                use kaspa_consensus_core::errors::consensus::ConsensusError;
-                match native.is_chain_ancestor_of(prior, current) {
-                    Ok(value) => Ok(value),
-                    Err(ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_)) => Ok(false),
-                    Err(error) => Err(io::Error::other(error)),
-                }
-            })?
-            && acquire(native, tip, claim, &work, directory, wait.opening)?.is_none()
-        {
-            // Re-quote on each view: a nested coordinate may first need its
-            // parent, and available funding, stock and service windows can move.
-            replay.pending_operand = Some(PendingOperand { tip, ..wait });
-            return native.palw_qf1_public_opening_request(tip, claim, &[wait.opening]);
-        }
+    if let Some(replay) = cache.as_mut()
+        && let Some(wait) = replay.pending_operand.take()
+        && replay.claim == claim
+        && replay.original_block == work.original_block
+        && wait.applies(tip, epoch, |prior, current| {
+            use kaspa_consensus_core::errors::consensus::ConsensusError;
+            match native.is_chain_ancestor_of(prior, current) {
+                Ok(value) => Ok(value),
+                Err(ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_)) => Ok(false),
+                Err(error) => Err(io::Error::other(error)),
+            }
+        })?
+        && acquire(native, tip, claim, &work, directory, wait.opening)?.is_none()
+    {
+        // Re-quote on each view: a nested coordinate may first need its
+        // parent, and available funding, stock and service windows can move.
+        replay.pending_operand = Some(PendingOperand { tip, ..wait });
+        return native.palw_qf1_public_opening_request(tip, claim, &[wait.opening]);
     }
     let lane = match discovery::discover(native, tip, claim, model, &work, directory, cache)? {
         discovery::Finding::Filing(wire) => return native.palw_qf1_history_filing_for(tip, claim, &wire, payer),

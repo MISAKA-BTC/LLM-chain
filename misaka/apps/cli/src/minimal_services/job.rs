@@ -42,7 +42,7 @@ pub(super) async fn reward_owner(nv: &NodeView, offer: &JobOfferV1) -> Result<[u
         .get_palw_producer_facts(lookup.clone(), bond.transaction_id.to_string(), bond.index, true)
         .await
         .map_err(|e| CliError::connection(e.to_string()))?;
-    crate::bond::bond_facts_answered(facts.available, &lookup, &format!("{}:{}", bond.transaction_id, bond.index))?;
+    crate::bond::bond_facts_answered(facts.available, &lookup, format!("{}:{}", bond.transaction_id, bond.index))?;
     if !facts.bond_known {
         return Err(fail("native reward responsibility Bond is unavailable"));
     }

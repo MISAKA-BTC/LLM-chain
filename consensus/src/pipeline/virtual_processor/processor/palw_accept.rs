@@ -282,7 +282,7 @@ impl NativeManifestSelectedRequestsV3 {
         &self,
         fees: &kaspa_consensus_core::palw_state_v2::PalwManifestRequestFeeProjectionV3,
     ) -> Result<(), PalwLocalTransitionFaultV1> {
-        if &self.fees != &**fees {
+        if self.fees != **fees {
             return Err(NativeAcceptedObjectOrderV1::inconsistent("complete prefix changed selected Manifest fees").into());
         }
         Ok(())
@@ -1155,20 +1155,20 @@ impl VirtualStateProcessor {
         }
         // A lead reserves a whole block against its artifact's allocation. A locally
         // valid work ticket can otherwise be merged and refused by the accepting fold.
-        if facts.class_admission_refusal.is_none() {
-            if let Err(refusal) = kaspa_consensus_core::palw_producer_v2::palw_lead_model_opportunity_v1(
+        if facts.class_admission_refusal.is_none()
+            && let Err(refusal) = kaspa_consensus_core::palw_producer_v2::palw_lead_model_opportunity_v1(
                 &state,
                 state_params,
                 &class_id,
                 &facts.artifact_root,
                 extras.artifact_root_ownership_active,
                 candidate_daa,
-            ) {
-                if refusal == kaspa_consensus_core::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity {
-                    facts.class_hold = Some(PalwProducerClassHoldV1::ModelBlockOpportunity);
-                }
-                facts.class_admission_refusal = Some(refusal.to_string());
+            )
+        {
+            if refusal == kaspa_consensus_core::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity {
+                facts.class_hold = Some(PalwProducerClassHoldV1::ModelBlockOpportunity);
             }
+            facts.class_admission_refusal = Some(refusal.to_string());
         }
         // **RFC-0002 Part II Proposal A (`palw_class_seating`): and the class is seated for the named bond**, the fold's
         // seating door asked before an inference is spent (`Ok` below the fence).
@@ -2055,7 +2055,7 @@ impl VirtualStateProcessor {
         accepted_batch: &mut IndexedBatchHandoffsV1,
         tokenizer: &mut TokenizerRegistrationAcceptanceV1,
         mut native_order: Option<&mut NativeAcceptedObjectOrderV1>,
-        mut manifest: Option<&mut NativeManifestRequestSelectionV3<'_>>,
+        manifest: Option<&mut NativeManifestRequestSelectionV3<'_>>,
     ) -> Result<
         (
             Vec<kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2>,
@@ -2255,7 +2255,7 @@ impl VirtualStateProcessor {
         };
         let tokenizer_parent_root = (!tokenizer.candidates.is_empty()).then(|| state.state_root());
         let manifest_parent_root = manifest.as_ref().map(|_| state.state_root());
-        let mut manifest_parts = manifest.as_deref_mut().map(|selection| {
+        let mut manifest_parts = manifest.map(|selection| {
             (
                 selection.candidates.as_slice(),
                 &mut selection.accepted,
@@ -2355,7 +2355,7 @@ impl VirtualStateProcessor {
                             candidate,
                             *maximum_heap,
                             *maximum_work,
-                            |cost, retained, work| quote(cost, retained, work),
+                            quote,
                         )
                         .map_err(|error| match error {
                             positive_assignment_archive::NativeAssignmentArchiveErrorV2::Resource(why) => {

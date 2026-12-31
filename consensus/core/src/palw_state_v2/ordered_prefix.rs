@@ -992,7 +992,7 @@ fn apply_raw_located_v1(
         }
         result
     })
-    .map_err(|error| {
+    .inspect_err(|_| {
         *location = PalwOrderedReplayLocationV1::RawAssignment {
             action_index: *cursor,
             accepted_tx_ordinal: builder
@@ -1001,6 +1001,5 @@ fn apply_raw_located_v1(
                 .get(*cursor)
                 .map(|scheduled| scheduled.action.origin().accepted_tx_ordinal),
         };
-        error
     })
 }

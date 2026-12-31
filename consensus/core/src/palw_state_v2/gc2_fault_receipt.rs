@@ -20,7 +20,7 @@ pub(super) const PREFIX: &[u8] = b"gc2/court-fault/v1/";
 // This is a codec extent, not a new consensus or original-contract allowance.
 const MAX_BYTES: usize = 1103;
 use super::palw_court_capacity_fold_v1::public_material_key;
-use crate::palw_gc2::registration::{FAULT_STOCK_BYTES, FAULT_STOCK_VERSION};
+use crate::palw_gc2::registration::FAULT_STOCK_BYTES;
 const _: () = assert!(FAULT_STOCK_BYTES as usize == 1 + 4 + PREFIX.len() + 64 + 4 + MAX_BYTES);
 
 pub(super) fn permanent_stock(route: &PalwKernelRouteStateV1) -> io::Result<u64> {

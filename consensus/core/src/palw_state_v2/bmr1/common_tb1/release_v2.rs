@@ -153,14 +153,13 @@ fn verify_seat(route: &Route, b: &Binding, seat: u8, now: Option<u64>) -> Checke
     let conflict: Option<Hash64> = read(route, [b"TB1/common-release-conflict/v1/".as_slice(), &suffix].concat())?;
     let filing: Option<(Hash64, Vec<u8>)> = read(route, [COMMON_CONFLICT_FILING, &suffix].concat())?;
     let receipt = super::super::qf1::recovery_from_route(route, offence_id(id, seat)).map_err(|_| INVALID)?;
-    if let Some((_, payload)) = &filing {
-        if conflict.is_none()
+    if let Some((_, payload)) = &filing
+        && (conflict.is_none()
             || (lot.held && (!payload.starts_with(TAG) || payload.len() > MAX_PAYLOAD))
             || (!lot.held && !payload.is_empty())
-            || (receipt.is_none() && !open)
-        {
-            return Err(INVALID);
-        }
+            || (receipt.is_none() && !open))
+    {
+        return Err(INVALID);
     }
     // Legacy conflict records without an adjudication must never prove release.
     let unadjudicated = conflict.is_some() && receipt.is_none();

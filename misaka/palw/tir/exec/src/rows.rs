@@ -63,6 +63,7 @@ pub trait TirRowSourceV1: Send + Sync {
 }
 
 /// Apply the existing numeric kernel to successive complete output rows.
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 pub(crate) fn project(
     source: &dyn TirRowSourceV1,
     j: u16,
@@ -114,10 +115,8 @@ pub(crate) fn project(
     };
     #[cfg(not(all(feature = "metal", target_os = "macos")))]
     let streamed = run()?;
-    if streamed {
-        if first != out_shape[0] {
-            return Err(TirError::new(TirErrorKind::Shape, "missing projection rows"));
-        }
+    if streamed && first != out_shape[0] {
+        return Err(TirError::new(TirErrorKind::Shape, "missing projection rows"));
     }
     Ok(streamed)
 }

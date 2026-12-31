@@ -185,10 +185,10 @@ impl CommonDutyKeyBinding {
     pub fn check_selection(&self, state: &PalwChainStateV2, network: Hash64, daa: u64) -> Result<(), &'static str> {
         let duty =
             state.tb1_common_service_duty(self.assignment).map_err(|_| "invalid common duty state")?.ok_or("missing selected duty")?;
-        if let Some(committed) = state.tb1_initial_successor_keys(self.assignment).map_err(|_| "invalid recovered key commitments")? {
-            if committed.get(usize::from(self.seat)) != Some(&self.successor_key_commitment()) {
-                return Err("successor key material differs from the authorized recovery");
-            }
+        if let Some(committed) = state.tb1_initial_successor_keys(self.assignment).map_err(|_| "invalid recovered key commitments")?
+            && committed.get(usize::from(self.seat)) != Some(&self.successor_key_commitment())
+        {
+            return Err("successor key material differs from the authorized recovery");
         }
         if network != self.network
             || daa >= duty.service_until_exclusive
@@ -203,15 +203,14 @@ impl CommonDutyKeyBinding {
             return Err("invalid TB1 duty identity, keys or window");
         }
         for seat in 0..4 {
-            if let Some(other) = state.tb1_common_duty_keys(self.assignment, seat).map_err(|_| "invalid selected key state")? {
-                if seat == self.seat
+            if let Some(other) = state.tb1_common_duty_keys(self.assignment, seat).map_err(|_| "invalid selected key state")?
+                && (seat == self.seat
                     || other.signing_key == self.signing_key
                     || other.channels.contains(&channel_commitment(&self.signing_key))
                     || self.channels.contains(&channel_commitment(&other.signing_key))
-                    || self.channels.iter().any(|channel| other.channels.contains(channel))
-                {
-                    return Err("duplicate TB1 seat binding or key reuse");
-                }
+                    || self.channels.iter().any(|channel| other.channels.contains(channel)))
+            {
+                return Err("duplicate TB1 seat binding or key reuse");
             }
         }
         Ok(())

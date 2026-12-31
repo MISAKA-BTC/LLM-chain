@@ -11,21 +11,22 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::io::{self, ErrorKind};
 
 mod consumed_owner;
+pub(super) use consumed_owner::retain_attempt_consumption;
 mod final_owner;
 mod g14;
+pub(super) use g14::retain_g14;
 mod source;
-pub(crate) use consumed_owner::{
-    CONSUMED_ATTEMPT, matches_source as consumption_matches_source, read as read_attempt_consumption, retain_attempt_consumption,
-};
+pub(crate) use consumed_owner::{CONSUMED_ATTEMPT, matches_source as consumption_matches_source, read as read_attempt_consumption};
 pub(crate) use final_owner::{FINAL_ATTEMPT, final_attempt_key};
-pub(crate) use g14::{g14_approval, retain_g14};
+pub(crate) use g14::g14_approval;
 pub use source::Gc2ForfeitureAuthorization;
-#[cfg(test)]
-pub(crate) use source::tests;
+pub(super) use source::retain_source;
 pub(crate) use source::{
-    MAX_AUTHORIZATION_READ_BYTES, OriginalSource, SOURCE_PREFIX, authorization_read_bound, forfeiture_authorization,
-    forfeiture_authorization_preflight, forfeiture_contract, forfeiture_sweep_preflight, read_source, retain_source,
+    MAX_AUTHORIZATION_READ_BYTES, OriginalSource, SOURCE_PREFIX, authorization_read_bound, forfeiture_contract,
+    forfeiture_sweep_preflight, read_source,
 };
+#[cfg(test)]
+pub(crate) use source::{forfeiture_authorization_preflight, tests};
 
 pub(super) const PREFIX: &[u8] = b"gc2/selected-original/v1/";
 

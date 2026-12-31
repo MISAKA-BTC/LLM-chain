@@ -92,7 +92,7 @@ impl Packet {
     fn transaction(&self, request: &Request, params: &Params, object: &PalwConsensusObjectV2) -> Result<Transaction, CliError> {
         request.require_same(params, object)?;
         let encoded = self.native_transaction_hex.as_bytes();
-        if encoded.len() > LIMIT || encoded.len() % 2 != 0 {
+        if encoded.len() > LIMIT || !encoded.len().is_multiple_of(2) {
             return Err(error("invalid retained lifecycle transaction length"));
         }
         let mut bytes = vec![0; encoded.len() / 2];

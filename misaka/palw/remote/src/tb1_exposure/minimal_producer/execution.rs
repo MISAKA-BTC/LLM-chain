@@ -155,7 +155,7 @@ pub(super) fn run(
             continue;
         }
         let (_, logits) = exec.logits();
-        if logits.len() == 0 {
+        if logits.is_empty() {
             return Err(invalid("empty decoder logits"));
         }
         let mut best = 0;

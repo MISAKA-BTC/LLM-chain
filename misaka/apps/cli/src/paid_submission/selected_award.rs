@@ -238,13 +238,12 @@ pub(super) fn verify_receipt(
     receipt.check_conservation().map_err(error)?;
     let permit = state.moe3_consumed_slot(job.reservation).map_err(error)?;
     let funding = state.moe3_issued_funding(claim);
-    if let Some(funded) = funding.as_ref() {
-        if funded.attempt != job.attempt
+    if let Some(funded) = funding.as_ref()
+        && (funded.attempt != job.attempt
             || funded.output_value < receipt.coinbase
-            || funded.expiry_close_slot.is_some_and(|pair| pair != (job.close, job.slot))
-        {
-            return Err(error("award receipt differs from issued source funding"));
-        }
+            || funded.expiry_close_slot.is_some_and(|pair| pair != (job.close, job.slot)))
+    {
+        return Err(error("award receipt differs from issued source funding"));
     }
 
     if receipt.reservation != job.reservation
@@ -278,6 +277,7 @@ fn reconcile_submission(retry: &mut SignedRetry, tip: Hash64, result: CliResult,
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 pub(super) async fn follow_tip(
     ctx: &Ctx,
     node: &wallet::NodeView,
@@ -405,10 +405,10 @@ pub(super) async fn follow_tip(
     let submission = saved.as_ref().ok_or_else(|| error("missing funded award packet"))?;
     check_saved_peer(submission, peer)?;
     let result = submit_selected_claim(ctx, submission, head.hash, view.parent).await;
-    if let Err(e) = reconcile_submission(retry, head.hash, result, std::time::Instant::now()) {
-        if worker_sink(node).await? == head.hash {
-            return Err(e);
-        }
+    if let Err(e) = reconcile_submission(retry, head.hash, result, std::time::Instant::now())
+        && worker_sink(node).await? == head.hash
+    {
+        return Err(e);
     }
     Ok(false)
 }

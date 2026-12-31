@@ -2,7 +2,6 @@
 //! winning Original. The signer and the node paying to publish a reply may differ.
 use super::{qf1_original_carrier::QF1_ORIGINAL_BODY_BYTES, winner_clock::Policy};
 use crate::{
-    Hash64,
     palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
     palw_state_v2::{PalwBondKeyV2, PalwChainStateV2},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
@@ -193,10 +192,9 @@ pub(crate) fn consent(
         let payload = super::fast_court_consent::legacy_payload(&tx.payload)?;
         if let Some(row) =
             payload.strip_prefix(TAG).map(|wire| (wire, false)).or_else(|| payload.strip_prefix(FUNDED_TAG).map(|wire| (wire, true)))
+            && found.replace(row).is_some()
         {
-            if found.replace(row).is_some() {
-                return Err("duplicate QF1 material supplier");
-            }
+            return Err("duplicate QF1 material supplier");
         }
     }
     let Some((mut wire, funded)) = found else { return Ok(None) };
@@ -227,7 +225,7 @@ pub(crate) fn consent(
 #[test]
 fn supplier_consent_covers_the_last_liability_score() {
     let terms = SupplierTerms {
-        bond: PalwBondKeyV2(TransactionOutpoint::new(Hash64::default(), 0)),
+        bond: PalwBondKeyV2(TransactionOutpoint::new(crate::Hash64::default(), 0)),
         lot: 1,
         principal: 1,
         maximum_total_fee: 1,
@@ -243,7 +241,7 @@ fn local_supplier_funds_each_opening_and_preserves_payer_change() {
     let params = &crate::config::params::TESTNET_PARAMS;
     let attribution =
         AttributionPolicy { from_daa: 0, inclusion_delay_daa: 1, protected_pair_mass: params.max_block_mass, relay_sompi_per_kg: 1 };
-    let point = |index| TransactionOutpoint::new(Hash64::default(), index);
+    let point = |index| TransactionOutpoint::new(crate::Hash64::default(), index);
     let local = super::winner_capacity::LocalEvidencePolicy {
         from_daa: 0,
         concurrent_cases: 2,

@@ -143,18 +143,6 @@ impl Store {
         self.circulating_supply_store.get()
     }
 
-    pub fn update_circulating_supply(
-        &mut self,
-        circulating_supply_diff: crate::model::CirculatingSupplyDiff,
-        try_reset_on_err: bool,
-    ) -> StoreResult<u64> {
-        let res = self.circulating_supply_store.update_circulating_supply(circulating_supply_diff);
-        if try_reset_on_err && res.is_err() {
-            self.delete_all()?;
-        }
-        res
-    }
-
     pub fn insert_circulating_supply(&mut self, circulating_supply: u64, try_reset_on_err: bool) -> StoreResult<()> {
         let res = self.circulating_supply_store.insert(circulating_supply);
         if try_reset_on_err && res.is_err() {

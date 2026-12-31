@@ -229,9 +229,8 @@ pub(crate) fn validate_shape_for_capacity(
         return Err(invalid("unknown default rule or missing source"));
     }
     let o = &proposal.opening;
-    for purpose in 0..3 {
-        if o.rounds[purpose].release_from_daa != sub(original.rounds[purpose].deadline_exclusive_daa, RELEASE_BEFORE_END_DAA[purpose])?
-        {
+    for (purpose, lead) in RELEASE_BEFORE_END_DAA.into_iter().enumerate() {
+        if o.rounds[purpose].release_from_daa != sub(original.rounds[purpose].deadline_exclusive_daa, lead)? {
             return Err(invalid("retained schedule changes the independent DAA rule"));
         }
     }

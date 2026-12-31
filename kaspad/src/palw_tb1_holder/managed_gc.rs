@@ -3,6 +3,8 @@
 use super::successor_exchange::{funding::bounded_packet, retain_once};
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, config::params::Params, palw_user_views_v1::PalwCourtTargetV1};
 use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::managed_archive::{Archive, ArchivePaths};
+#[cfg(test)]
+use misaka_palw_remote::tb1_exposure::resident_authority::legacy::ManagedArchivePairV1 as Pair;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{ManagedArchivePairV1 as Pair, ManagedArchivePlanV1 as Plan};
+use misaka_palw_remote::tb1_exposure::resident_authority::legacy::ManagedArchivePlanV1 as Plan;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ManagedClaim {

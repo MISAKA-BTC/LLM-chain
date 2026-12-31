@@ -124,10 +124,10 @@ fn ordinary_tfp1_rules_material_v1(
         return Err(ContractError::UnsupportedProfile);
     }
     let graph = class_program_v1(class, job, header.artifact_root)?;
-    if let Some(program) = program {
-        if stream_digest(PALW_TIR_GRAPH_IR_ROOT_DOMAIN_V1, program).map_err(|_| ContractError::NonCanonical)? != graph {
-            return Err(ContractError::Scope);
-        }
+    if let Some(program) = program
+        && stream_digest(PALW_TIR_GRAPH_IR_ROOT_DOMAIN_V1, program).map_err(|_| ContractError::NonCanonical)? != graph
+    {
+        return Err(ContractError::Scope);
     }
     let mut bytes = [0; 512];
     for (part, field) in bytes.chunks_exact_mut(64).zip([

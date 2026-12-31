@@ -9,7 +9,6 @@ use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::resident_authority::SignedPaymentSuccessorsV3 as SignedSuccessors;
 use std::{collections::BTreeMap, io, path::Path};
 const DOMAIN: &[u8] = b"MISAKA/autonomous-minimal-review-payment-policy/v2";
-const MAX_ACTIONS: usize = 4096;
 const SUCCESSOR_DOMAIN: &[u8] = b"MISAKA/autonomous-minimal-review-payment-successors/v3";
 use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{
     MinimalPaymentTermsV2 as Terms, SignedMinimalPaymentPolicyV2 as Signed,
@@ -184,6 +183,7 @@ impl Policy {
         self.bytes += r.signed_bytes;
         self.rows.insert(r.action, r);
     }
+    #[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
     pub(super) fn reserve(
         &mut self,
         root: &Path,

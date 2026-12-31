@@ -166,7 +166,7 @@ pub mod exit {
 /// A CLI error that carries the process exit code to surface.
 #[derive(Debug)]
 pub struct CliError {
-    pub diagnostic: Option<kaspa_rpc_core::error::RpcDiagnostic>,
+    pub diagnostic: Option<Box<kaspa_rpc_core::error::RpcDiagnostic>>,
     pub code: i32,
     pub msg: String,
 }
@@ -176,7 +176,7 @@ impl CliError {
     }
     pub fn rpc(error: &kaspa_rpc_core::error::RpcError, fallback: Self) -> Self {
         let Some(detail) = error.diagnostic() else { return fallback };
-        Self { code: fallback.code, msg: detail.to_string(), diagnostic: Some(detail) }
+        Self { code: fallback.code, msg: detail.to_string(), diagnostic: Some(Box::new(detail)) }
     }
 
     pub fn generic(msg: impl Into<String>) -> Self {

@@ -58,7 +58,7 @@ pub(super) fn check_opening(opening: &OriginalOpening, route: &PalwKernelRouteSt
 /// Native QF1 already verified the actual owner, signature, reserved single
 /// attestor, Original, deadline, selected parent and accepting block. Bind that
 /// exact approved duty to the GC2 source in the same state transaction.
-pub(crate) fn retain_g14(
+pub(in crate::palw_state_v2) fn retain_g14(
     builder: &mut TransitionBuilder<'_>,
     point: &PalwBlockContextV2,
     claim: Hash64,

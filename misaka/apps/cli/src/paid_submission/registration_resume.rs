@@ -272,10 +272,10 @@ pub(super) async fn drive(
                 send_exec_draft(node, &producer, &stage, &transactions, tx, &header, &view.state, &close, miner.slot()).await
             }
         };
-        if let Err(e) = result {
-            if worker_sink(node).await? == tip {
-                return Err(e);
-            }
+        if let Err(e) = result
+            && worker_sink(node).await? == tip
+        {
+            return Err(e);
         }
     }
     follow_registration_stage(ctx, stage, registration, miner, output, checkpoint, route.shared()).await

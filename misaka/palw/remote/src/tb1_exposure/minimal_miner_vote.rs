@@ -208,10 +208,10 @@ pub fn poll_local_miner_admission(
         if selected(native, tip, epoch, claim)?.as_ref() != Some(&scope) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        if let Some(permission) = &successor_permission {
-            if !permission.permits(native, tip, epoch, &scope)? {
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
+        if let Some(permission) = &successor_permission
+            && !permission.permits(native, tip, epoch, &scope)?
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(())
     };

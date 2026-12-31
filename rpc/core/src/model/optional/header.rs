@@ -1,4 +1,3 @@
-use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{
     BlockHash, BlueWorkType,
     header::{GC2_HEADER_VERSION, Gc2HeaderExtension, Header},

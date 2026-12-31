@@ -180,11 +180,9 @@ pub(super) fn retain(
             Err(invalid)
         };
     }
-    let raw = b.extras.schedule_acceptance.as_ref().ok_or_else(|| {
-        PalwStateV2Error::NativeContextUnavailable(
-            crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
-        )
-    })?;
+    let raw = b.extras.schedule_acceptance.as_ref().ok_or(PalwStateV2Error::NativeContextUnavailable(
+        crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+    ))?;
     if policy.history_stock_bytes().is_none() || raw.len() > policy.history_bytes_per_block as usize {
         return Err(invalid);
     }

@@ -212,7 +212,7 @@ pub fn token_position(inputs: u64, pos: u32) -> crate::palw_tb1::panel_material:
 }
 
 pub fn token_operand(counts: &[u64; 4], roots: &[Hash64; 4], record: &[u8], path: &[u8]) -> Result<Vec<u8>, String> {
-    if record.len() != 4 || path.len() > 64 * 64 || path.len() % 64 != 0 {
+    if record.len() != 4 || path.len() > 64 * 64 || !path.len().is_multiple_of(64) {
         return Err("invalid work token fragment".into());
     }
     let mut wire = Vec::with_capacity(288 + 4 + path.len());

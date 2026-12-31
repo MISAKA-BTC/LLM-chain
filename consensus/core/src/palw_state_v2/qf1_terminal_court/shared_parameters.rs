@@ -34,7 +34,7 @@ fn digest(bytes: &[u8]) -> Hash64 {
     Hash64::from_bytes(*blake2b_simd::blake2b(bytes).as_array())
 }
 
-fn rows<'a>(route: &'a PalwKernelRouteStateV1, prefix: Vec<u8>) -> impl Iterator<Item = (&'a Vec<u8>, &'a Vec<u8>)> {
+fn rows(route: &PalwKernelRouteStateV1, prefix: Vec<u8>) -> impl Iterator<Item = (&Vec<u8>, &Vec<u8>)> {
     route
         .aux
         .range((TABLE, prefix.clone())..)
@@ -42,7 +42,7 @@ fn rows<'a>(route: &'a PalwKernelRouteStateV1, prefix: Vec<u8>) -> impl Iterator
         .map(|((_, key), raw)| (key, raw))
 }
 
-fn entry<'a>(route: &'a PalwKernelRouteStateV1, root: Hash64, index: u32) -> IoResult<Option<(&'a [u8], u64, Hash64)>> {
+fn entry(route: &PalwKernelRouteStateV1, root: Hash64, index: u32) -> IoResult<Option<(&[u8], u64, Hash64)>> {
     match (route.aux.get(&(TABLE, key_for(BODY, root, index))), route.aux.get(&(TABLE, key_for(META, root, index)))) {
         (None, None) => Ok(None),
         (Some(bytes), Some(raw)) => {
@@ -82,7 +82,7 @@ impl PalwChainStateV2 {
     }
 }
 
-pub(super) fn owned<'a>(route: &'a PalwKernelRouteStateV1, claim: Hash64, root: Hash64, index: u32) -> Option<&'a [u8]> {
+pub(super) fn owned(route: &PalwKernelRouteStateV1, claim: Hash64, root: Hash64, index: u32) -> Option<&[u8]> {
     let linked = route.aux_row::<Hash64>(TABLE, &key_for(LINK, claim, index))?;
     if linked != root {
         return None;

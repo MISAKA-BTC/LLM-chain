@@ -144,6 +144,7 @@ impl PalwChainStateV2 {
         )
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub(super) fn settlement_candidate_with_evidence(
         &self,
         parent: &Self,
@@ -189,8 +190,7 @@ impl PalwChainStateV2 {
             }
             if issued_gc2 {
                 let terms = deferred_award_contract(opening, claim).ok_or("missing issued GC2 maturity terms")?;
-                if !super::maturity_receipt::MaturityReceipt::read(opening, claim, terms.economic_depth)?
-                    .is_some_and(|r| r.version == 2)
+                if super::maturity_receipt::MaturityReceipt::read(opening, claim, terms.economic_depth)?.is_none_or(|r| r.version != 2)
                 {
                     return Err("missing previously issued GC2 maturity receipt");
                 }
@@ -466,6 +466,7 @@ impl LockedAward {
 }
 
 impl PalwChainStateV2 {
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub(in crate::palw_state_v2) fn plan_deferred_settlement(
         &self,
         parent: &Self,

@@ -995,10 +995,12 @@ fn exclude_inactive_batch_route_v1(
     };
     let numerical_open = batch_open_packet_v1(claim, scope, 0).map_err(|_| InvalidState)?.as_bytes();
     let plain_control = plain_output::batch_plain_output_control_id_v2(claim, scope).map_err(|_| InvalidState)?;
-    if plain && stop != plain_control
-        || matches!(target, BatchNoticeTargetV1::PlainOutputFullIds) && !plain
-        || matches!(target, BatchNoticeTargetV1::StopFullIds) && plain
-    {
+    let invalid_target = if plain {
+        stop != plain_control || matches!(target, BatchNoticeTargetV1::StopFullIds)
+    } else {
+        matches!(target, BatchNoticeTargetV1::PlainOutputFullIds)
+    };
+    if invalid_target {
         return Err(InvalidState);
     }
     let ids_ordinal = if plain { plain_output::BATCH_PLAIN_OUTPUT_ORDINAL_V2 } else { constraint_stop::BATCH_STOP_ORDINAL_V1 };

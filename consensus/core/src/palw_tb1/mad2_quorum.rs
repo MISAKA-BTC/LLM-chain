@@ -193,7 +193,7 @@ pub fn verify_ordered_signatures<'key, 'sig>(
     sign_domain: &[u8],
     quorum_domain: &[u8],
 ) -> Option<[u8; 64]> {
-    if seats < 4 || (seats - 1) % 3 != 0 || rows.len() > seats || !strict_two_thirds(rows.len() as u128, seats as u128) {
+    if seats < 4 || !(seats - 1).is_multiple_of(3) || rows.len() > seats || !strict_two_thirds(rows.len() as u128, seats as u128) {
         return None;
     }
     let mut hash = Sha3_512::new().chain_update(quorum_domain).chain_update(ballot);

@@ -266,7 +266,7 @@ pub(super) async fn prepare(
         .iter()
         .flat_map(|group| group.sending.iter().chain(&group.receiving))
         .flat_map(|entry| &entry.transaction.inputs)
-        .map(|input| input.previous_outpoint.clone().into())
+        .map(|input| input.previous_outpoint.into())
         .collect();
     let available = available.into_iter().filter(|u| !spent.contains(&u.outpoint)).collect();
     let (funding, fee, total, amount, exact_outpoint) = match payment {

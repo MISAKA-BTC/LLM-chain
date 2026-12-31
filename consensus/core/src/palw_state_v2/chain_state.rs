@@ -4037,8 +4037,8 @@ impl PalwChainStateV2 {
         if self.private_moe2_settled_reservations.len() != self.private_moe2_exec_settlements.len() {
             return Err(PalwStateV2Error::CarriageInconsistent("duplicate private MOE2 EXEC reservation".into()));
         }
-        if !self.private_moe2_exec_settlements.is_empty() {
-            if self.bond_budget.is_none()
+        if !self.private_moe2_exec_settlements.is_empty()
+            && (self.bond_budget.is_none()
                 || self.private_moe2_exec_settlements.iter().any(|(claim, row)| {
                     *claim != row.claim
                         || !row.has_matching_reservation_key()
@@ -4050,10 +4050,9 @@ impl PalwChainStateV2 {
                         || self.bond_budget.as_ref().and_then(|budget| budget.claim_row(&row.reservation))
                             .is_some_and(|reservation| !row.matches_consumed_reservation(reservation))
                         || !row.has_consistent_reward()
-                })
-            {
-                return Err(PalwStateV2Error::CarriageInconsistent("inconsistent private MOE2 EXEC settlement".into()));
-            }
+                }))
+        {
+            return Err(PalwStateV2Error::CarriageInconsistent("inconsistent private MOE2 EXEC settlement".into()));
         }
         let mut work_claims = BTreeSet::new();
         if self

@@ -121,6 +121,7 @@ impl ScheduleRound {
     /// Result order is selected-chain order, then native acceptance order.
     /// A caller reading an existing certificate must still obtain its seed
     /// with published_seed(), which authenticates the actual coinbase marker.
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub fn find_certificate_batch(
         &self,
         native: &dyn ConsensusApi,

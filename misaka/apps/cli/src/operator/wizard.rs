@@ -1277,9 +1277,7 @@ impl<'a> Wizard<'a> {
                 self.spawn_own(None)?;
                 let pid = self.own.as_ref().map(|o| o.pid).unwrap_or_default();
                 self.row(Severity::Ok, "node", format!("started kaspad for setup: pid {pid} · {}", host::tilde(&self.appdir)));
-                let after = match self.purpose {
-                    other => format!("{} runs the node after that", other.start()),
-                };
+                let after = format!("{} runs the node after that", self.purpose.start());
                 self.ui.sub(&paint::dim(&format!(
                     "output {} · setup stops it when it ends; {after}",
                     host::tilde(&supervisor::run_dir(&self.network).join("setup-kaspad.out")),

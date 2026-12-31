@@ -137,7 +137,7 @@ pub(super) fn bind(
         block: receipt.block,
         work: receipt.work,
         reservation: receipt.reservation,
-        quote: q.clone(),
+        quote: *q,
     };
     let start = b.entries.len();
     b.write_kernel_row(TABLE, old, None)?;

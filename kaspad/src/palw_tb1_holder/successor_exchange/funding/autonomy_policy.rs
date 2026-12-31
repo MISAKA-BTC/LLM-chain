@@ -11,9 +11,10 @@ mod reservation_limits;
 use super::{bounded_packet, invalid};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{Hash64, config::Config, tx::TransactionOutpoint};
-use kaspa_hashes::Hash;
 use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::resident_authority::g14_transition;
+#[cfg(test)]
+use misaka_palw_remote::tb1_exposure::resident_authority::legacy::ConfirmedChangeAuthorityV1;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -22,13 +23,11 @@ use std::{
 };
 
 const DOMAIN: &[u8] = b"MISAKA/autonomous-operation-policy/v1";
-const MAX_ACTIONS: usize = 131072;
 const MAX_POLICY_BYTES: usize = 1 << 20;
 const MAX_RESERVATION_BYTES: usize = 16 << 10;
 
 pub(in crate::palw_tb1_holder) use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{
-    AutonomousOperationPolicyV1, ConfirmedChangeAuthorityV1, ServiceIncomeAuthorityV1,
-    SignedAutonomousOperationPolicyV1 as SignedPolicy,
+    AutonomousOperationPolicyV1, SignedAutonomousOperationPolicyV1 as SignedPolicy,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
@@ -354,11 +353,11 @@ impl Policy {
         if restored && old.is_none() {
             return Err(invalid("SigningStateUncertain: saved group lost its original fee reservation"));
         }
-        if let Some(deadline) = deadline {
-            if !old.is_some_and(|record| record.binding == digest(&binding)) {
-                binding.extend_from_slice(b"MISAKA/resident-final-deadline/v1");
-                binding.extend_from_slice(&deadline.to_le_bytes());
-            }
+        if let Some(deadline) = deadline
+            && old.is_none_or(|record| record.binding != digest(&binding))
+        {
+            binding.extend_from_slice(b"MISAKA/resident-final-deadline/v1");
+            binding.extend_from_slice(&deadline.to_le_bytes());
         }
         if old.is_some_and(|record| record.binding != digest(&binding)) {
             return Err(invalid("SigningStateUncertain: resident source, deadline or contract changed"));
@@ -488,7 +487,7 @@ impl Policy {
                 continue;
             }
             if let Some(individual) = cost.seat_source
-                && self.from_seat_source(point)? != individual
+                && self.is_from_seat_source(point)? != individual
             {
                 continue;
             }
@@ -1281,9 +1280,9 @@ mod tests {
         let live = ledger.0.remove(&1).unwrap();
         assert!(policy.selected_payments(&ledger).unwrap().is_empty());
         ledger.0.insert(1, live);
-        assert!(!policy.from_seat_source(change).unwrap());
-        assert!(policy.from_seat_source(seat).unwrap());
-        assert!(policy.from_seat_source(point(99)).is_err());
+        assert!(!policy.is_from_seat_source(change).unwrap());
+        assert!(policy.is_from_seat_source(seat).unwrap());
+        assert!(policy.is_from_seat_source(point(99)).is_err());
         ledger.0.remove(&0);
         assert_eq!(select(&mut policy, &ledger, true, next), None);
         policy.terms.authorized_sources.reverse();

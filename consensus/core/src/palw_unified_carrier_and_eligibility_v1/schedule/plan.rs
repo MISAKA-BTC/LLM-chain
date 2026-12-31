@@ -318,7 +318,7 @@ impl SchedulePlan {
                     .checked_add(tx.payload.len() as u64)
                     .filter(|&bytes| bytes <= policy.schedule_partition.0[5])
                     .ok_or_else(|| invalid("SCHEDULE plan packets exceed reserved stock"))?;
-                let plan = Self::decode(&tx.payload, anchor_blue, policy)?;
+                let plan = Self::decode(tx.payload, anchor_blue, policy)?;
                 match plans.entry((plan.body.generation, plan.body.round)) {
                     std::collections::btree_map::Entry::Vacant(entry) => {
                         entry.insert(plan);

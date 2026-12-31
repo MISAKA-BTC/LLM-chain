@@ -596,17 +596,17 @@ impl Factory {
         if !fs::symlink_metadata(&active_dir)?.is_dir() {
             return Err("active consensus directory unavailable".into());
         }
-        if let Some(staging) = metadata.staging_consensus_key {
-            if !keys.contains(&staging) {
-                // Older versions could persist the row deletion before clearing its pointer.
-                // Recover only when the named directory has already disappeared.
-                let path = self.db_root_dir.join(format!("consensus-{staging:03}"));
-                match fs::symlink_metadata(path) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                    _ => return Err("staging directory lacks its management entry".into()),
-                }
-                store.finish_generation_removal(staging, metadata.clone())?;
+        if let Some(staging) = metadata.staging_consensus_key
+            && !keys.contains(&staging)
+        {
+            // Older versions could persist the row deletion before clearing its pointer.
+            // Recover only when the named directory has already disappeared.
+            let path = self.db_root_dir.join(format!("consensus-{staging:03}"));
+            match fs::symlink_metadata(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                _ => return Err("staging directory lacks its management entry".into()),
             }
+            store.finish_generation_removal(staging, metadata.clone())?;
         }
         for key in keys {
             if key == active || !(include_inactive || metadata.staging_consensus_key == Some(key)) {

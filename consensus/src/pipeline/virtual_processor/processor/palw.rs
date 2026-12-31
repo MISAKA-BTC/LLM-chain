@@ -5916,8 +5916,8 @@ impl VirtualStateProcessor {
             &store,
             params,
             tip_state.try_clone_v1().ok()?,
-            &removed,
-            &added,
+            removed,
+            added,
         ) {
             Ok(state) => {
                 warn!(
@@ -5938,8 +5938,8 @@ impl VirtualStateProcessor {
                         &store,
                         params,
                         snap_state,
-                        &snap_removed,
-                        &snap_added,
+                        snap_removed,
+                        snap_added,
                     ) {
                         Ok(state) => {
                             warn!(
@@ -9857,7 +9857,7 @@ impl VirtualStateProcessor {
                     .map_err(|_| Refusal::PayoutMismatch)?;
                 if let Some((receipt, _)) = verified {
                     let binding = receipt.spend().and_then(|spend| spend.tx_binding()).ok_or(Refusal::PermitNotGranted)?;
-                    if kaspa_consensus_core::coinbase::palw_coinbase_marker(coinbase.miner_data.extra_data.as_ref())
+                    if kaspa_consensus_core::coinbase::palw_coinbase_marker(coinbase.miner_data.extra_data)
                         != Some(binding.marker()) {
                         return Err(Refusal::PermitNotGranted);
                     }

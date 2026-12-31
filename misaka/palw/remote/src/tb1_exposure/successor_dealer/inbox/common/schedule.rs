@@ -96,6 +96,7 @@ pub fn transfer(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 pub fn public_packets(
     root: &Path,
     native: &dyn ConsensusApi,

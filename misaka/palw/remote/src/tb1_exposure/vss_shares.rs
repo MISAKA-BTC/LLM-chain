@@ -221,6 +221,7 @@ impl Tb1ExposureJournal {
     }
 
     /// Produce a SCHEDULE Ready packet only after a durable, authenticated local share exists.
+    #[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
     pub fn publish_schedule_ready(
         &mut self,
         native: &dyn ConsensusApi,

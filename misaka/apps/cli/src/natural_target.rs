@@ -121,8 +121,8 @@ fn checked_quote(
         || doc["referenceCcu"] != terms.w_ref.to_string()
         || doc["modelMaximumCcu"] != terms.w_max.to_string()
         || doc["workUnit"] != terms.work_unit.to_string()
-        || doc["baseRewardSompi"] != terms.r_base.to_string()
-        || doc["reservedRewardSompi"] != terms.reserved_reward.to_string()
+        || doc["baseRewardSompi"] != terms.r_base
+        || doc["reservedRewardSompi"] != terms.reserved_reward
         || doc["globalTarget"] != faster_hex::hex_string(&terms.global_target)
         || doc["targetCap"] != faster_hex::hex_string(&terms.target_cap)
         || doc["modelTarget"] != faster_hex::hex_string(&terms.model_target)

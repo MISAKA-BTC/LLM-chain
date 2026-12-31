@@ -826,10 +826,7 @@ impl CreditHold {
             None => return false,
             Some(RoundPublication::InventoryPending(_)) => (),
             Some(RoundPublication::InventoryPublished(bytes, root, round, freeze, _))
-                if bytes == *seed && root == allocation_root && round_ref == round && freeze_id == freeze =>
-            {
-                ()
-            }
+                if bytes == *seed && root == allocation_root && round_ref == round && freeze_id == freeze => {}
             Some(RoundPublication::InventoryPublished(..)) => return false,
             // Pre-inventory seal encodings retain the contract under which the credit was reserved.
             Some(RoundPublication::Published(bytes, root)) => return bytes == *seed && root == allocation_root,

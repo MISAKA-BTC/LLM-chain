@@ -84,10 +84,10 @@ impl Series {
         }
         let mut seen = HashSet::new();
         for (index, job) in self.assignments.iter().enumerate() {
-            if let SeriesAssignment::Prior { successor_of_job } = job.assignment {
-                if self.follow_on.is_none() || successor_of_job >= index {
-                    return Err(error("relative successor requires a bounded follow-on goal and a strictly earlier job"));
-                }
+            if let SeriesAssignment::Prior { successor_of_job } = job.assignment
+                && (self.follow_on.is_none() || successor_of_job >= index)
+            {
+                return Err(error("relative successor requires a bounded follow-on goal and a strictly earlier job"));
             }
             if self.follow_on.is_some() {
                 if job.shared_exec {

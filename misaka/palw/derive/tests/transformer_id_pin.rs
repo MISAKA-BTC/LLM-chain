@@ -74,45 +74,49 @@ use misaka_palw_derive::{SOURCE_TREE_SHA256_HEX, ids::transformer_id, registry};
 /// **Moved 2026-10-28, from `4ada6cd1…`.** rustfmt of `src/` moved the source-tree hash and
 /// therefore every transformer id. The corpus goldens (`dsl_hash`, `artifact_hash`) did not move,
 /// and no manifest field but the tree did.
-const SOURCE_TREE: &str = "f4fff57719e5be81ef4f198a7429f1d78b87d56cdd5c316c0ed0246e2078a950";
+///
+/// The isolated runner still executes the same Shanghai bytecode. Splitting
+/// its dependencies from the client changed the source hash for all nine
+/// manifests. RC7 ids are checked separately in transformer_id_prior_tree.
+const SOURCE_TREE: &str = "847ed7dd65d7783b34e125652b75f204c01dc8aec1f67188a2a82eb663aa86d3";
 
 /// `(transformer name, transformer_id)` for every transformer this build registers.
 const PINNED: &[(&str, &str)] = &[
     (
         "cad/stl/v1",
-        "817a2d0ae3c5f6c4f037f544f1cbc5332997a4427043e8eb4a63b3a0a1c63b7a91e7d19ab588ecca01bd36ff94acd0c2ceb95e07aeda6c82d0fd17a7072dab3e",
+        "ddb62c0490c54dc0572d6462b3fc15b6a20fe320dff62a4b70426805cc9ff62b9b7bcde29ded84dbb1b04ac023704d6b1dd7f07121583cf53557adfce1ed24b3",
     ),
     (
         "code/evm/v1",
-        "90fb0270f3066fd8c2b8dc44ba0e1a810982344882ea5e52d4082fc0d1a2a97ffbe42194a84d72e60f265b8f984a29c3c07129ef496c9f0933d572eebd3e18ae",
+        "62dee5d758915e0bc9980dd3433b96aa54c68ed914c8933d66e8229f877adecd5f8ea8c4b8f752a78673ee5f193b162d9215c84905cc53c23e86f4627afe5f32",
     ),
     (
         "contract/evm/v1",
-        "a17d720ee90f0c7b7716b6c0639520dfdc4c4185b2268d2d453070fe2a6d576bd2b432441ecd2c8be96063265cfe66576ba997df58fa798b741ebecc86c55845",
+        "b56ac4ba7509b6ae7570c29833beebaf4c84961384672717d695cee8789176f3e71a6d6ffa7c4dd1d82e58d1225c0216117d0b04c75b603dceeb631a868c3f43",
     ),
     (
         "image/png/v1",
-        "ca87e714454208da53af9fff9ea9bc855df3649fa7f0bcfa74c8d8b13d585c4c1bc9dcc3d8e594f7a40f364208bdb1a205c8632a41eb1622ad96f233ea7edf00",
+        "3480461350a15363cd182ba05a66ce5b2b6fcc5744570178d0d37c9e7164ed098ff1771197cd2aa5c91bd6e061985113f374b3c76175163c6b8e91c8a9d2ff00",
     ),
     (
         "json/canonical/v1",
-        "c6aeaf81e7b1a6b833688f2af65ebd478156ff83a7ceec3401b83a7c54fa6a80d4b90c392a8ec798c33a0b502aacc2fae0e621a0a222cafa81f0fe88f98cde8b",
+        "a0fec3bcb04a30f3595e3e9893d114435c1da2bd762e7b262101f7f3d761ef4f64fc053f9008e85ae51d13a51dbe2f74ca18ef06e90da6ad4726f8ff9b624b1f",
     ),
     (
         "map/mmap/v1",
-        "f84a4d287165948826bfb14e8ec4d982f2a5572fb5e75de0d23f9a3cc240ef0603e47abe29c2148ac2256baffb8d655e72738274e417a0173b0de1257d7b0355",
+        "003587fa05985c09dfe42e3e26d37c3395dbb756559ef4a28043d1e2c9c9cf1c72fc25e84946f59da8e4346b843d422b8dab0960a7bade4da1d64910de615e23",
     ),
     (
         "music/smf/v1",
-        "199290f09692c7831e6b2e17a0b97ba355d3dcf96c904b90ede6f23e83232eeab2d46afa6025506aea054584c8d2931091133d1371b563bdd27acdd52d61fb46",
+        "274332739669277e66696301b37e048fdf58489267905ee0a7d519c2038209b365ccfdb935c824f8aa5e4acb7b964d190a0c7b20210a2bd61b526146c7c52b8b",
     ),
     (
         "scene/glb/v1",
-        "bab816eb1d1552c8d9c7e50b3d3e42c9f7c92dbb2aae1dbcd023ae85deaa9fbf5bb161cefed48e0eaffd842026dbb865ad26084ce9f5a44675075e2fa2c342e9",
+        "0d4e2545754df5b283034ccb01750f2973cb13f4a662061d00dfdbc9ef9e7163e159e24a199e244a7970d41f2f9b96daeac2eab0280d42cc974458596a004429",
     ),
     (
         "simulation/trace/v1",
-        "cbd711cbe07a7877843a1c6652a24df14c62aad7e0a1c26d7742173d6a2c642751cb6c9f0f480dfc6fecd0bee2303e754c8c7c06df293303f7f554b9d49340c0",
+        "0ff6b665685a59fafda884dd00237922e48ce1f4d0b053a2cec571f00baabe3f38082928887276e544cbdb18fe475a6e6c273ea8b3b31360b9258dbc87faba87",
     ),
 ];
 

@@ -103,10 +103,10 @@ impl PalwChainStateV2 {
         proposal: &DefaultScheduleProposal,
         digest: Hash64,
     ) -> io::Result<()> {
-        if let Some(enrolled) = self.tb1_successor_proposal(assignment)? {
-            if borsh::to_vec(&enrolled)? != borsh::to_vec(proposal)? {
-                return Err(invalid());
-            }
+        if let Some(enrolled) = self.tb1_successor_proposal(assignment)?
+            && borsh::to_vec(&enrolled)? != borsh::to_vec(proposal)?
+        {
+            return Err(invalid());
         }
         self.tb1_check_event_enrollment(assignment, digest)
     }

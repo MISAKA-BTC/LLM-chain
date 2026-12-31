@@ -40,7 +40,7 @@ pub(super) fn start(ctx: &PalwNativeCustodyContextV3, bases: &[Hash64]) -> Resul
     let extent = (ctx.data_dir.as_os_str().len() as u64)
         .checked_add(1024)
         .and_then(|n| n.checked_mul(8))
-        .and_then(|n| n.checked_add((bases.len() * std::mem::size_of::<Hash64>()) as u64 + 16384))
+        .and_then(|n| n.checked_add(std::mem::size_of_val(bases) as u64 + 16384))
         .ok_or("private V6 observation path/list extent overflow")?;
     let workspace = reserve_native_requests_v1(extent).map_err(|why| why.to_string())?;
     let mut claims = Vec::new();

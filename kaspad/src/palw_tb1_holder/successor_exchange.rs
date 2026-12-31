@@ -878,11 +878,11 @@ impl Exchange {
         let mut incoming = None;
         if self.schedule.enabled() {
             PollTiming::mark(timing, "schedule-poll");
-            if let Err(e) = self.schedule.poll(native, tip, status.epoch, &self.root, &self.settings) {
-                if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
-                    kaspa_core::warn!("[palw-tb1] SCHEDULE round: {e}");
-                    self.last_warning = Some(Instant::now());
-                }
+            if let Err(e) = self.schedule.poll(native, tip, status.epoch, &self.root, &self.settings)
+                && self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+            {
+                kaspa_core::warn!("[palw-tb1] SCHEDULE round: {e}");
+                self.last_warning = Some(Instant::now());
             }
         }
         PollTiming::mark(timing, "gc2-poll");
@@ -898,50 +898,47 @@ impl Exchange {
         }
         if ingress_turn == IngressTurn::Early {
             PollTiming::mark(timing, "early-ingress");
-            match self.ingress_turns.accept_early(ingress::accept(&self.listener))? {
-                Some((socket, _)) => {
-                    let mut stream = TimedStream::new(socket, dealer_routes::SOCKET_TIMEOUT)?;
-                    let mut header = [0; 4];
-                    stream.read_exact(&mut header)?;
-                    let handled = if &header == minimal_review::TAG || &header == minimal_review::MINER_TAG {
-                        PollTiming::mark(timing, "review-ingress");
-                        Some(
-                            self.minimal_review
-                                .as_mut()
-                                .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "minimal collector is not configured"))?
-                                .receive(native, tip, status.epoch, &header, &mut stream),
-                        )
-                    } else if &header == fast_cycle::LEASE_TAG {
-                        PollTiming::mark(timing, "lease-ingress");
-                        Some(
-                            self.fast_cycle
-                                .as_mut()
-                                .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "resident lease worker is not configured"))?
-                                .receive_lease(native, tip, status.epoch, &mut stream),
-                        )
-                    } else if &header == fast_cycle::TAG {
-                        PollTiming::mark(timing, "cycle-ingress");
-                        Some(
-                            self.fast_cycle
-                                .as_mut()
-                                .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "resident cycle is not configured"))?
-                                .receive(native, tip, status.epoch, &self.settings, &mut stream),
-                        )
-                    } else if self.schedule.enabled() && &header == schedule::TAG {
-                        PollTiming::mark(timing, "schedule-ingress");
-                        Some(self.schedule.receive(native, tip, status.epoch, &self.root, &mut stream))
-                    } else if gc2::handles(&header) {
-                        PollTiming::mark(timing, "gc2-ingress");
-                        Some(self.gc2.receive(native, (tip, status.epoch), &self.root, &self.settings, &header, &mut stream))
-                    } else {
-                        None
-                    };
-                    if let Some(result) = handled {
-                        return result;
-                    }
-                    incoming = Some((stream, header));
+            if let Some((socket, _)) = self.ingress_turns.accept_early(ingress::accept(&self.listener))? {
+                let mut stream = TimedStream::new(socket, dealer_routes::SOCKET_TIMEOUT)?;
+                let mut header = [0; 4];
+                stream.read_exact(&mut header)?;
+                let handled = if &header == minimal_review::TAG || &header == minimal_review::MINER_TAG {
+                    PollTiming::mark(timing, "review-ingress");
+                    Some(
+                        self.minimal_review
+                            .as_mut()
+                            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "minimal collector is not configured"))?
+                            .receive(native, tip, status.epoch, &header, &mut stream),
+                    )
+                } else if &header == fast_cycle::LEASE_TAG {
+                    PollTiming::mark(timing, "lease-ingress");
+                    Some(
+                        self.fast_cycle
+                            .as_mut()
+                            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "resident lease worker is not configured"))?
+                            .receive_lease(native, tip, status.epoch, &mut stream),
+                    )
+                } else if &header == fast_cycle::TAG {
+                    PollTiming::mark(timing, "cycle-ingress");
+                    Some(
+                        self.fast_cycle
+                            .as_mut()
+                            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "resident cycle is not configured"))?
+                            .receive(native, tip, status.epoch, &self.settings, &mut stream),
+                    )
+                } else if self.schedule.enabled() && &header == schedule::TAG {
+                    PollTiming::mark(timing, "schedule-ingress");
+                    Some(self.schedule.receive(native, tip, status.epoch, &self.root, &mut stream))
+                } else if gc2::handles(&header) {
+                    PollTiming::mark(timing, "gc2-ingress");
+                    Some(self.gc2.receive(native, (tip, status.epoch), &self.root, &self.settings, &header, &mut stream))
+                } else {
+                    None
+                };
+                if let Some(result) = handled {
+                    return result;
                 }
-                None => (),
+                incoming = Some((stream, header));
             }
         }
         PollTiming::mark(timing, "retained-mining-duty");
@@ -963,11 +960,11 @@ impl Exchange {
         }
         // Service accepted mining closes even when this node has no seat in the new cohort.
         // A stale request must not interrupt the current epoch's VSS or ROLE work.
-        if let Err(e) = self.serve_mining_requests(native) {
-            if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
-                kaspa_core::warn!("[palw-tb1-holder] original common mining duty: {e}");
-                self.last_warning = Some(Instant::now());
-            }
+        if let Err(e) = self.serve_mining_requests(native)
+            && self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+        {
+            kaspa_core::warn!("[palw-tb1-holder] original common mining duty: {e}");
+            self.last_warning = Some(Instant::now());
         }
         use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
         let active = native.palw_tb1_role_source(tip)?;
@@ -981,11 +978,11 @@ impl Exchange {
             _ => None,
         };
         let head = native.get_header(tip).map_err(io::Error::other)?;
-        if let Err(e) = self.relay_original_release(native, (tip, status.epoch), head.daa_score, current) {
-            if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
-                kaspa_core::warn!("[palw-tb1-holder] original mining share relay: {e}");
-                self.last_warning = Some(Instant::now());
-            }
+        if let Err(e) = self.relay_original_release(native, (tip, status.epoch), head.daa_score, current)
+            && self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+        {
+            kaspa_core::warn!("[palw-tb1-holder] original mining share relay: {e}");
+            self.last_warning = Some(Instant::now());
         }
         PollTiming::mark(timing, "selected-common-duty");
         let Some(RoleSource::Common(ref epoch)) = active else { return Ok(()) };
@@ -1317,7 +1314,7 @@ impl Exchange {
             return result;
         };
         if let Some(stream) = inbound.as_mut() {
-            if (&header == minimal_review::TAG || &header == minimal_review::MINER_TAG) {
+            if &header == minimal_review::TAG || &header == minimal_review::MINER_TAG {
                 return self
                     .minimal_review
                     .as_mut()

@@ -406,7 +406,7 @@ fn project_admission(
         return Err(invalid("cycle lease weakens the original per-seat responsibility"));
     }
     let mut lot_indices = [0u64; 4];
-    for seat in 0..4 {
+    for (seat, output) in lot_indices.iter_mut().enumerate() {
         if !state.tb1_mining_duty_backed(lease.role_assignment, seat, accepted_daa, &mut unspent).map_err(io::Error::other)? {
             return Err(invalid("original cycle owner duty lacks its real unspent collateral"));
         }
@@ -423,7 +423,7 @@ fn project_admission(
                 return Err(invalid("cycle lease preflight lacks current native work headroom"));
             }
         }
-        lot_indices[seat] = source.sequence.checked_add(1).ok_or_else(|| invalid("cycle lot index overflow"))?;
+        *output = source.sequence.checked_add(1).ok_or_else(|| invalid("cycle lot index overflow"))?;
         if backing.operator_id != owner
             || source.owner != owner
             || source.funding != bond

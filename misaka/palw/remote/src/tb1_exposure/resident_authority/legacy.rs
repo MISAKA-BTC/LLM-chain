@@ -256,7 +256,7 @@ impl WorkerPolicyTermsV1 {
             params.net.to_string().as_bytes(),
             Some(params.genesis.hash),
         );
-        if !matches!(self.version, 1 | 2 | 3)
+        if !matches!(self.version, 1..=3)
             || self.version >= 2 && self.fast_final_profile.is_none()
             || self.version == 3
                 && params.palw_fast_final600.and_then(|p| p.meter).is_none_or(|m| {
@@ -321,7 +321,7 @@ pub struct ManagedArchivePlanV1 {
 impl WorkerPolicyTermsV1 {
     /// Structural signer review without replacing the runtime native check.
     pub fn validate_limits(&self) -> io::Result<()> {
-        if !matches!(self.version, 1 | 2 | 3)
+        if !matches!(self.version, 1..=3)
             || self.version >= 2 && self.fast_final_profile.is_none()
             || [self.network, self.genesis, self.gc2_profile, self.worker, self.worker_configuration].contains(&Hash64::default())
             || self.not_before_daa >= self.expires_daa

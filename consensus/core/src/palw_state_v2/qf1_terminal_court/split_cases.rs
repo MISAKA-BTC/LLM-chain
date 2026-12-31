@@ -76,7 +76,7 @@ fn shape(m: &Manifest, p: SplitFilingPolicy) -> bool {
 }
 fn part_size(m: &Manifest, p: SplitFilingPolicy, index: u32) -> Option<usize> {
     (index < m.parts).then_some(())?;
-    Some(usize::try_from(m.bytes.checked_sub(index.checked_mul(p.chunk_bytes)?)?.min(p.chunk_bytes)).ok()?)
+    usize::try_from(m.bytes.checked_sub(index.checked_mul(p.chunk_bytes)?)?.min(p.chunk_bytes)).ok()
 }
 fn part<'a>(route: &'a PalwKernelRouteStateV1, m: &Manifest, case: Hash64, index: u32) -> Result<(Payment, &'a [u8]), &'static str> {
     let raw = route.aux.get(&(TABLE, piece_key(m.claim, case, index))).ok_or("missing split evidence part")?;
@@ -230,7 +230,7 @@ pub(super) fn fold(
             used = used.checked_add(1).ok_or(bad("split case count overflow"))?;
             active = active.checked_add(1).ok_or(bad("split case count overflow"))?;
             Header {
-                manifest: m.clone(),
+                manifest: *m,
                 chain: u.chain,
                 opened: point.block,
                 last: point.block,

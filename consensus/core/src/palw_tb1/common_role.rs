@@ -186,8 +186,7 @@ impl CommonRoleFreeze {
 
         if let Some(rules) =
             handover::generation::Rules::selected(params, state, source, &terms, daa).map_err(|_| "invalid generation origin")?
-        {
-            if terms.next_suite != source.plan().suite
+            && (terms.next_suite != source.plan().suite
                 || !rules.fits(&terms)
                 || !params.palw_tb1_stage_capacity_policy().is_some_and(|p| {
                     p.reserves_generation_with_restart(
@@ -195,10 +194,9 @@ impl CommonRoleFreeze {
                         params.palw_common_role_release_v2.is_some(),
                         rules.restart.is_some(),
                     )
-                })
-            {
-                return Err("generation rule outside signed service, activation or storage bounds");
-            }
+                }))
+        {
+            return Err("generation rule outside signed service, activation or storage bounds");
         }
         terms.check_candidate_storage(params)?;
         terms.check_release_storage_at(params, daa)?;

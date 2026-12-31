@@ -93,12 +93,12 @@ impl NativeRulesets {
         if let Some(stage) = params.palw_public_court {
             cuts.push(stage.activation_daa);
         }
-        if params.palw_public_court.is_some() || params.palw_mad2_first.is_some() {
-            if let Some(profile) = params.palw_public_gc2 {
-                cuts.push(profile.manifest().activation_daa);
-                if let Some(minimal) = profile.public_minimal_activation() {
-                    cuts.push(minimal.activation_daa);
-                }
+        if (params.palw_public_court.is_some() || params.palw_mad2_first.is_some())
+            && let Some(profile) = params.palw_public_gc2
+        {
+            cuts.push(profile.manifest().activation_daa);
+            if let Some(minimal) = profile.public_minimal_activation() {
+                cuts.push(minimal.activation_daa);
             }
         }
         if let Some(release) = params.palw_common_role_release_v2 {

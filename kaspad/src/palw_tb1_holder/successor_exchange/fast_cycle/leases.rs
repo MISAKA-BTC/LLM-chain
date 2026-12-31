@@ -2,13 +2,7 @@
 //! This is part of the ordinary holder; native ROLE and the existing eight
 //! CycleLeaseV1 signatures remain the only authority for a new lease.
 use super::*;
-use kaspa_consensus_core::{
-    palw_fast_final600::{
-        PREPARED_CYCLES_AHEAD,
-        cycle::{self, CycleLeaseV1, PreparationPhasesV1},
-    },
-    palw_tb1::stage_capacity::Resources,
-};
+use kaspa_consensus_core::palw_fast_final600::cycle::{self, CycleLeaseV1};
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 use misaka_palw_remote::tb1_exposure::resident_authority::{
     CycleLeasePolicyTermsV1 as Terms, SignedCycleLeasePolicyV1 as SignedPolicy,

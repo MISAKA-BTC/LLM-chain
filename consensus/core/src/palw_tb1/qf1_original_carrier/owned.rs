@@ -44,7 +44,7 @@ fn source_len(block: &Block) -> Result<usize, PreparationError> {
     let header = borsh::object_length(block.header.as_ref()).map_err(|_| PreparationError::Invalid("invalid Court source header"))?;
     block.transactions.iter().try_fold(header.checked_add(4).ok_or("source header length overflow")?, |n, tx| {
         let size = borsh::object_length(tx).map_err(|_| PreparationError::Invalid("invalid Court source transaction"))?;
-        n.checked_add(size).ok_or_else(|| PreparationError::Invalid("source transaction length overflow"))
+        n.checked_add(size).ok_or(PreparationError::Invalid("source transaction length overflow"))
     })
 }
 pub(super) fn pack_sources(block: &Block, close: &Block, cap: u64) -> Result<OwnedSourcesV1, PreparationError> {
@@ -60,7 +60,7 @@ pub(super) fn pack_sources(block: &Block, close: &Block, cap: u64) -> Result<Own
     let mut clone_peak = 0;
     for tx in block.transactions.iter().chain(close.transactions.iter()) {
         let heap = tx.native_heap_v1("Original source finalized transaction");
-        let heap = heap.bytes().ok_or_else(|| PreparationError::Capacity(heap))?;
+        let heap = heap.bytes().ok_or(PreparationError::Capacity(heap))?;
         clone_peak = clone_peak.max(add(heap, std::mem::size_of::<crate::tx::Transaction>() as u64)?);
     }
     requests = add(requests, clone_peak)?;

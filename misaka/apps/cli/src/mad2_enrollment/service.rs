@@ -40,7 +40,7 @@ pub struct SignedConsent {
 }
 
 fn hex(encoded: &str) -> Result<Vec<u8>> {
-    if encoded.len() % 2 != 0 {
+    if !encoded.len().is_multiple_of(2) {
         return Err("odd MAD2 field length".into());
     }
     let mut bytes = vec![0; encoded.len() / 2];

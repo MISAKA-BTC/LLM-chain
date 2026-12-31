@@ -115,10 +115,10 @@ pub(in crate::palw_state_v2) fn validate_state(state: &PalwChainStateV2) -> Resu
                 return Err(INVALID);
             }
         }
-        if let Some(claim) = a.claim.value {
-            if state.minimal_review_original_offer(claim).map_err(|_| INVALID)?.is_none_or(|r| r.id() != a.offer) {
-                return Err(INVALID);
-            }
+        if let Some(claim) = a.claim.value
+            && state.minimal_review_original_offer(claim).map_err(|_| INVALID)?.is_none_or(|r| r.id() != a.offer)
+        {
+            return Err(INVALID);
         }
         let mut receipts = Vec::new();
         for (allocation, tx) in &a.paid {

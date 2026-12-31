@@ -212,10 +212,10 @@ impl PalwChainStateV2 {
             {
                 return Ok(Some(false));
             }
-            if let Some(candidate) = work.set.candidates.iter().find(|c| c.operator_id == actor.operator) {
-                if who.pubkey.as_slice() == candidate.signing_key || who.payout_payload == candidate.payout_payload {
-                    return Ok(Some(false));
-                }
+            if let Some(candidate) = work.set.candidates.iter().find(|c| c.operator_id == actor.operator)
+                && (who.pubkey.as_slice() == candidate.signing_key || who.payout_payload == candidate.payout_payload)
+            {
+                return Ok(Some(false));
             }
         }
         Ok(Some(true))

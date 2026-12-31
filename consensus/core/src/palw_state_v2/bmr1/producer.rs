@@ -181,7 +181,7 @@ pub(in crate::palw_state_v2) fn principal(
         principal = principal.checked_add(claim.rights_reserved).ok_or(PalwStateV2Error::Overflow("mining principal and rights"))?;
     } else if claim.rights_reserved != 0 {
         let pointer_present = super::duty_pointer_present(&builder.state, Duty::ReceiptRights, id, claim.bond);
-        let required = super::bmr1_reservation_required_v1(&builder.extras, Some(claim.accepted_daa));
+        let required = super::bmr1_reservation_required_v1(builder.extras, Some(claim.accepted_daa));
         if take || pointer_present {
             duty_exposure(builder, Duty::ReceiptRights, id, claim.class_id, claim.bond, claim.rights_reserved, take)?;
         } else if required {
@@ -199,7 +199,7 @@ pub(in crate::palw_state_v2) fn principal(
     // A producer lot is opened at claim acceptance. One accepted before common
     // admission completes on the ordinary ledger. One accepted after it must still name its lot.
     let Some(row) = lot(&builder.state, id, claim.bond)? else {
-        if !super::bmr1_reservation_required_v1(&builder.extras, Some(claim.accepted_daa))
+        if !super::bmr1_reservation_required_v1(builder.extras, Some(claim.accepted_daa))
             || (principal == 0 && indexed_contract(&builder.state, id))
         {
             return Ok(());

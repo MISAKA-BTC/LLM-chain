@@ -571,11 +571,11 @@ impl SignedJobTemplateV1 {
         if borsh::to_vec(&t)? != self.body || self.keys[0] != t.base.job.owner || self.keys[2] != t.base.original_fee.payer_key {
             return Err(bad("Job template changes canonical body or explicit input/fee owner"));
         }
-        for i in 0..3 {
+        for (i, domain) in JOB_DOMAINS_V2.into_iter().enumerate() {
             ml_dsa_87::portable::verify(
                 &MLDSA87VerificationKey::new(self.keys[i]),
                 &self.body,
-                JOB_DOMAINS_V2[i],
+                domain,
                 &MLDSA87Signature::new(self.signatures[i]),
             )
             .map_err(|_| bad("invalid three-owner minimal Job template signature"))?;

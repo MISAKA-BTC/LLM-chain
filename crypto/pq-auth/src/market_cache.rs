@@ -41,12 +41,12 @@ fn check(
     signature: &[u8],
     verify: impl FnOnce() -> bool,
 ) -> Verification {
-    if let Ok(guard) = slot.try_lock() {
-        if guard.as_ref().is_some_and(|e| {
+    if let Ok(guard) = slot.try_lock()
+        && guard.as_ref().is_some_and(|e| {
             e.scope == scope && e.domain == domain && e.digest == digest && e.key.as_ref() == key && e.signature.as_ref() == signature
-        }) {
-            return Verification::Reused;
-        }
+        })
+    {
+        return Verification::Reused;
     }
     if !verify() {
         return Verification::Invalid;

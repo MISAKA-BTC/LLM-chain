@@ -14,7 +14,7 @@ use crate::{
     palw_model_market_v1::moe2::settlement::Moe2ExecSlot,
     palw_state_proof_v1::{PalwProofErrorV1, state_root_of_pinned_header_v1},
     palw_state_v2::PalwChainStateV2,
-    palw_tb1::exec_close_carrier::{ExecCloseCarrier, carrier_transaction},
+    palw_tb1::exec_close_carrier::ExecCloseCarrier,
 };
 
 pub struct ExecutionAnchorOpening {

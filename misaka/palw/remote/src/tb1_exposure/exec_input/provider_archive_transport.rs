@@ -55,7 +55,7 @@ impl ArchiveChunk {
             ArchivePart::Tiles => manifest.tiles.as_ref().ok_or_else(|| invalid("manifest has no tiles"))?.bytes,
         };
         let len = self.bytes.len();
-        if len == 0 || len > CHUNK_BYTES || self.offset % CHUNK_BYTES as u64 != 0 {
+        if len == 0 || len > CHUNK_BYTES || !self.offset.is_multiple_of(CHUNK_BYTES as u64) {
             return Err(invalid("invalid archive chunk geometry"));
         }
         let end = self

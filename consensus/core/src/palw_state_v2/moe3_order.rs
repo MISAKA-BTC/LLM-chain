@@ -213,7 +213,7 @@ pub fn funded_buy_in_view_for_market(
 ) -> bool {
     let mode = mode.into();
     let batch_active = mode != MarketMode::Pool;
-    if !buy_candidate(tx, genesis) && !(batch_active && tx.payload.starts_with(batch::TAG)) {
+    if !(buy_candidate(tx, genesis) || batch_active && tx.payload.starts_with(batch::TAG)) {
         return false;
     }
     let Some(entries) = tx.inputs.iter().map(|input| view.get(&input.previous_outpoint)).collect::<Option<Vec<_>>>() else {
@@ -467,7 +467,7 @@ impl PalwChainStateV2 {
     /// This also applies to small orders whose creator fee would round to zero.
     pub(super) fn moe3_registered_payees_known(&self, model: Hash64) -> bool {
         let Some(line) = self.model_line_or_founding(&model) else { return false };
-        if !line.owner.is_some_and(|key| self.bond(&key).is_some()) {
+        if line.owner.is_none_or(|key| self.bond(&key).is_none()) {
             return false;
         }
         if line.contributor_permille_of_leg == 0 {
@@ -484,7 +484,7 @@ impl PalwChainStateV2 {
 
     pub(crate) fn moe3_trade_payees_admitted(&self, model: Hash64, creator: Creator, daa: u64, cut: Option<u64>) -> bool {
         creator != Creator::LegacyRegistered
-            || !cut.is_some_and(|activation| daa >= activation)
+            || cut.is_none_or(|activation| daa < activation)
             || self.moe3_registered_payees_known(model)
     }
 

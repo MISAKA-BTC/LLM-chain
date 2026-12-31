@@ -196,10 +196,10 @@ impl TransactionValidator {
         if mass == 0 || mass > params.max_block_mass.min(PALW_MIRRORED_STANDARD_TX_MASS) {
             return Err(TxRuleError::MassIncomputable);
         }
-        if let Some((expected, threshold)) = mass_and_feerate_threshold {
-            if mass != expected || !threshold.is_finite() {
-                return Err(TxRuleError::FeerateTooLow);
-            }
+        if let Some((expected, threshold)) = mass_and_feerate_threshold
+            && (mass != expected || !threshold.is_finite())
+        {
+            return Err(TxRuleError::FeerateTooLow);
         }
         Ok(())
     }

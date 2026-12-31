@@ -778,10 +778,10 @@ impl super::PalwHeartbeatMinerService {
         ordinary: &BlockTemplate,
         miner_data: kaspa_consensus_core::coinbase::MinerData,
     ) -> Result<Option<(BlockTemplate, u64, Option<Publication>)>, String> {
-        if let Some(path) = self.local_resident_path.as_deref() {
-            if let Some(candidate) = self.local_packet_at(session, ordinary, miner_data.clone(), path, Some(true)).await? {
-                return Ok(Some(candidate));
-            }
+        if let Some(path) = self.local_resident_path.as_deref()
+            && let Some(candidate) = self.local_packet_at(session, ordinary, miner_data.clone(), path, Some(true)).await?
+        {
+            return Ok(Some(candidate));
         }
         let Some(path) = self.local_mad2_path.as_deref() else { return Ok(None) };
         self.local_packet_at(session, ordinary, miner_data, path, self.local_resident_path.as_ref().map(|_| false)).await

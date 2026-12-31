@@ -296,7 +296,7 @@ impl ReleaseOutbox {
         let prefix = policy.carrier(close, &[]);
         let width = 64 + std::mem::size_of::<libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature>();
         match Self::read_file(self.panel_path(close), prefix.len() + width * usize::from(policy.max_originals)) {
-            Ok(packet) if packet.starts_with(&prefix) && (packet.len() - prefix.len()) % width == 0 => Ok(packet),
+            Ok(packet) if packet.starts_with(&prefix) && (packet.len() - prefix.len()).is_multiple_of(width) => Ok(packet),
             Ok(_) => Err(invalid("invalid PANEL assignment envelope")),
             // Only the native candidate check can authorize an empty intake.
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(prefix),

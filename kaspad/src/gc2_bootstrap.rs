@@ -215,7 +215,7 @@ pub fn audit(configured: &Params, profile: Gc2Profile, path: &Path, pin: &str, a
             })
         },
         |index, dir, genesis, close, slot, claim, work| {
-            let mut record = |class, status, source, observed| {
+            let record = |class, status, source, observed| {
                 output.borrow_mut().emit(&InventoryEvent {
                     version: 1,
                     database: index + 1,

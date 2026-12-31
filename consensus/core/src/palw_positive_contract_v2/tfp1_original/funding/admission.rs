@@ -303,10 +303,10 @@ fn with_candidate_book_v2<T>(
     let unused = requests.checked_sub(retained).ok_or_else(|| {
         LocalResource(NativeCoverageV1::unsupported::<ServiceReservations>(path, "candidate exceeded its reserved bound"))
     })?;
-    if unused != 0 {
-        if let Some(lease) = &mut lease {
-            drop(lease.split_memory_v1(unused).map_err(LocalResource)?);
-        }
+    if unused != 0
+        && let Some(lease) = &mut lease
+    {
+        drop(lease.split_memory_v1(unused).map_err(LocalResource)?);
     }
     *book = NativeRetainedV1::from_owner_reserved_v1(candidate, lease);
     Ok(result)

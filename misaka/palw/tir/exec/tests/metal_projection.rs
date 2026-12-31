@@ -141,7 +141,7 @@ fn tiled_fast64_projection_matches_cpu() {
     assert_eq!(outer.logits().1.to_i128s(), cpu);
     assert_eq!(metal_buffer_stats().retained_gemv_heap_bytes, 0);
     std::thread::scope(|threads| {
-        let first = threads.spawn(&run);
+        let first = threads.spawn(run);
         let second = threads.spawn(|| execute(&other_plan, &other_params));
         assert_eq!(first.join().unwrap(), cpu);
         assert_eq!(second.join().unwrap(), other_cpu);

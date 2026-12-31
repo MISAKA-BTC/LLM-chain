@@ -313,10 +313,10 @@ impl Pending {
             self.restore(&bundle)?;
             return Ok(true);
         }
-        if let Some(original) = load::<Cut>(&self.activation_journal, INTENT)? {
-            if original != cut {
-                return Err(invalid("selected successor conflicts with the reserved activation"));
-            }
+        if let Some(original) = load::<Cut>(&self.activation_journal, INTENT)?
+            && original != cut
+        {
+            return Err(invalid("selected successor conflicts with the reserved activation"));
         }
         let key = |path: &str| super::super::read_key(&root.join(path)).map(ml_dsa_87::generate_key_pair);
         let owner = key("resident-duty-owner-87.seed")?;

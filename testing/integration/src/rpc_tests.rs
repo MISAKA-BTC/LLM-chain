@@ -1887,6 +1887,22 @@ async fn sanity_test() {
                     }
                 })
             }
+            KaspadPayloadOps::GetMoe3Position => {
+                let rpc_client = client.clone();
+                tst!(op, {
+                    // A bond index without its transaction id is invalid even with valid identities.
+                    let request = GetMoe3PositionRequest {
+                        parent: SIMNET_GENESIS.hash.to_string(),
+                        model: "11".repeat(64),
+                        owner: "22".repeat(64),
+                        spender: "33".repeat(64),
+                        bond_txid: String::new(),
+                        bond_index: 1,
+                    };
+                    let err = rpc_client.get_moe3_position_call(None, request).await.unwrap_err();
+                    assert!(err.to_string().contains("missing bond transaction id"), "{err}");
+                })
+            }
             KaspadPayloadOps::GetPrecommitDuty => {
                 let rpc_client = client.clone();
                 tst!(op, {

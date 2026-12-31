@@ -1,6 +1,8 @@
 //! An operator may dedicate one existing fee input to each Ready row. This
 //! bounds each row to one spend on the selected chain, including after restart.
 use super::*;
+#[cfg(test)]
+use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
 #[path = "public_scan.rs"]
 mod public_scan;
 use kaspa_consensus_core::{
@@ -9,7 +11,6 @@ use kaspa_consensus_core::{
     palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL,
     palw_state_v2::PalwBondKeyV2,
     palw_tb1::panel_material::PublicOpening,
-    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::{Transaction, TransactionOutpoint, UtxoEntry},
 };
 use libcrux_ml_dsa::ml_dsa_87;

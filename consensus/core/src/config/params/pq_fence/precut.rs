@@ -297,17 +297,16 @@ impl PrecutInventoryV1 {
             let old_owner = p2pkh_mldsa87_payload(&original.script_public_key).ok_or("non-P2PKH precut outpoint")?;
             let unencumbered = rights.source_unencumbered(parent, outpoint, old_owner).ok_or(RIGHTS_UNAVAILABLE)?;
             let mut migration_consent = None;
-            if let Some((consent, inclusion)) = self.accepted.get(&index) {
-                if unencumbered
-                    && policy_matches
-                    && inclusion.daa_score <= parent.daa_score
-                    && parent.daa_score <= consent.expires_daa
-                    && is_selected_ancestor(*inclusion)
-                    && old_utxo_commitment(&original) == consent.old_utxo
-                    && rights.successor_available(parent, consent.new_owner, consent.new_keys).ok_or(RIGHTS_UNAVAILABLE)?
-                {
-                    migration_consent = Some(*consent);
-                }
+            if let Some((consent, inclusion)) = self.accepted.get(&index)
+                && unencumbered
+                && policy_matches
+                && inclusion.daa_score <= parent.daa_score
+                && parent.daa_score <= consent.expires_daa
+                && is_selected_ancestor(*inclusion)
+                && old_utxo_commitment(&original) == consent.old_utxo
+                && rights.successor_available(parent, consent.new_owner, consent.new_keys).ok_or(RIGHTS_UNAVAILABLE)?
+            {
+                migration_consent = Some(*consent);
             }
             let amount = u128::from(original.amount);
             let row = PrecutRowV1 { outpoint, original, migration: migration_consent };

@@ -284,6 +284,7 @@ impl ScheduleRound {
     /// Read canonical acceptance positions from this instance (active or IBD
     /// staging). A Ready carried in a merge block counts at its accepting
     /// selected block, and a body entry without acceptance does not count.
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub fn prepare_on_branch<'a>(
         &self,
         native: &dyn crate::api::ConsensusApi,
@@ -300,6 +301,7 @@ impl ScheduleRound {
         self.prepare_cut(native, freeze_block, state, roster, round_ref, timing, Some(dealers), max_span, max_entries, max_ready)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     fn prepare_cut<'a>(
         &self,
         native: &dyn crate::api::ConsensusApi,
@@ -357,7 +359,7 @@ impl ScheduleRound {
         while header.blue_score > after {
             if header.blue_score <= deadline {
                 visit_schedule_carriers(native, header.hash, &mut remaining, |tx| {
-                    if let Some(row) = ready_carrier::decode_ready(&tx.payload, header.blue_score)
+                    if let Some(row) = ready_carrier::decode_ready(tx.payload, header.blue_score)
                         && row.round_ref == round_ref
                     {
                         if records.len() >= max_ready {

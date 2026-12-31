@@ -231,7 +231,7 @@ impl SeriesCapacity {
             let opening = inputs
                 .intent
                 .opening_path()
-                .map(|path| optional_record(path))
+                .map(optional_record)
                 .transpose()?
                 .flatten()
                 .map(|raw| serde_json::from_slice::<misaka_cli::paid_registration::p2_opening::SignedOpening>(&raw).map_err(error))
@@ -281,13 +281,13 @@ impl SeriesCapacity {
         let requested = sum_stock(&demands)?;
         let (unassigned, assigned) = view.state.winner_work_material_totals(daa).map_err(error)?;
         let stock_limit = node.params.palw_winner_material_stock_at(daa);
-        if !demands.is_empty() {
-            if let Err(reason) = view.state.check_winner_material_stock(daa, demands.iter().map(|d| d.stock_bytes), stock_limit) {
-                if capacity_refusal(reason) {
-                    refused = Some(reason.to_owned());
-                } else {
-                    return Err(error(reason));
-                }
+        if !demands.is_empty()
+            && let Err(reason) = view.state.check_winner_material_stock(daa, demands.iter().map(|d| d.stock_bytes), stock_limit)
+        {
+            if capacity_refusal(reason) {
+                refused = Some(reason.to_owned());
+            } else {
+                return Err(error(reason));
             }
         }
         let mut phases = None;

@@ -38,33 +38,31 @@ impl Params {
             return self.before_t12_pq().consensus_params_id_at_role_cut(write_daa);
         }
         // Rows keep the actual writer's exact preimage across all staged cuts.
-        if let Some(stage) = self.palw_mad2_first {
-            if write_daa < stage.activation_daa
-                && let Some(prior) = self.mad2_first_predecessor()
-            {
-                return prior.consensus_params_id_at_role_cut(write_daa);
-            }
+        if let Some(stage) = self.palw_mad2_first
+            && write_daa < stage.activation_daa
+            && let Some(prior) = self.mad2_first_predecessor()
+        {
+            return prior.consensus_params_id_at_role_cut(write_daa);
         }
-        if let Some(stage) = self.palw_public_court {
-            if write_daa < stage.activation_daa
-                && let Some(prior) = self.public_court_predecessor()
+        if let Some(stage) = self.palw_public_court
+            && write_daa < stage.activation_daa
+            && let Some(prior) = self.public_court_predecessor()
+        {
+            return prior.consensus_params_id();
+        }
+        if (self.palw_public_court.is_some() || self.palw_mad2_first.is_some())
+            && let Some(p) = self.palw_public_gc2
+        {
+            if write_daa < p.manifest().activation_daa
+                && let Some(prior) = self.public_gc2_predecessor()
             {
                 return prior.consensus_params_id();
             }
-        }
-        if self.palw_public_court.is_some() || self.palw_mad2_first.is_some() {
-            if let Some(p) = self.palw_public_gc2 {
-                if write_daa < p.manifest().activation_daa
-                    && let Some(prior) = self.public_gc2_predecessor()
-                {
-                    return prior.consensus_params_id();
-                }
-                if p.public_minimal_activation().is_some_and(|a| write_daa < a.activation_daa)
-                    && let Some(mut prior) = self.public_minimal_predecessor()
-                {
-                    prior.palw_common_role_release_v2 = None;
-                    return prior.consensus_params_id();
-                }
+            if p.public_minimal_activation().is_some_and(|a| write_daa < a.activation_daa)
+                && let Some(mut prior) = self.public_minimal_predecessor()
+            {
+                prior.palw_common_role_release_v2 = None;
+                return prior.consensus_params_id();
             }
         }
         if self.palw_common_role_release_v2_cut().is_some_and(|at| write_daa < at) {

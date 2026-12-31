@@ -65,7 +65,7 @@ impl PalwChainStateV2 {
 
 /// Called only by a successful ordinary award writer in the same journal.
 /// Returns false for a legacy source so its existing 32-byte maps are untouched.
-pub(crate) fn retain_attempt_consumption(
+pub(in crate::palw_state_v2) fn retain_attempt_consumption(
     builder: &mut TransitionBuilder<'_>,
     reference: Moe2AwardReference,
     work: Hash64,

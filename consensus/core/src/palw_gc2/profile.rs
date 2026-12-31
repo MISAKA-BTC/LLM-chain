@@ -255,18 +255,17 @@ impl IsolatedGc2Manifest {
         {
             return Err(ProfileError::Bootstrap);
         }
-        if let Some(annex) = self.exec_annex {
-            if self.version != 2
+        if let Some(annex) = self.exec_annex
+            && (self.version != 2
                 || annex.version != 1
                 || self.genesis == crate::config::genesis::PALW_T12_GENESIS.hash
                 || annex.activation_daa <= self.activation_daa
                 || annex.activation_daa >= self.dealer.enroll_until_daa
                 || annex.tx_profile == Hash64::default()
                 || annex.schedule_id == Hash64::default()
-                || self.history.max_merge_groups < 2
-            {
-                return Err(ProfileError::Boundary);
-            }
+                || self.history.max_merge_groups < 2)
+        {
+            return Err(ProfileError::Boundary);
         }
         let bounds = self.history;
         if bounds.max_merge_groups == 0

@@ -109,10 +109,10 @@ pub(super) fn work_with_point(
 ) -> io::Result<Option<(SelectedCertificationReceipt, Option<AcceptedPoint>)>> {
     let Some(raw) = route.aux.get(&(TABLE, key(WORK, work))) else { return Ok(None) };
     let stored = StoredReceipt::decode(raw)?;
-    if let StoredReceipt::Dated(row) = &stored {
-        if row.version == MINIMAL_RECEIPT_VERSION {
-            return minimal::read_receipt(route, work, row).map(|receipt| Some((receipt, Some((row.accepted, row.daa)))));
-        }
+    if let StoredReceipt::Dated(row) = &stored
+        && row.version == MINIMAL_RECEIPT_VERSION
+    {
+        return minimal::read_receipt(route, work, row).map(|receipt| Some((receipt, Some((row.accepted, row.daa)))));
     }
     let (original, _) = stored.owners();
     if super::court6h::cycle_terms_from_route(route, original)?.is_some() {
@@ -168,7 +168,7 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
                 checked_work(route, id)?.ok_or_else(invalid)?;
             } else {
                 let work: Hash64 = borsh::from_slice(raw)?;
-                if !checked_work(route, work)?.is_some_and(|receipt| receipt.attempt == id) {
+                if checked_work(route, work)?.is_none_or(|receipt| receipt.attempt != id) {
                     return Err(invalid());
                 }
             }

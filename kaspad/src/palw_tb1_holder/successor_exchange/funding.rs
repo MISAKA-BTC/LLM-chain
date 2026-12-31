@@ -930,7 +930,7 @@ impl Exchange {
                     &format!("resident-group-member-{action}.borsh"),
                     prepared,
                     &fees.payer,
-                    &all_unspent,
+                    all_unspent,
                 )?
             };
             if *class == SourceClass::NativeOriginalReservation {
@@ -1671,36 +1671,36 @@ impl Exchange {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e),
         };
-        if let Err(error) = owner {
-            if error.kind() != io::ErrorKind::WouldBlock
-                && self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30))
-            {
-                kaspa_core::warn!("[palw-tb1-holder] separate duty owner: {error}");
-                self.last_warning = Some(std::time::Instant::now());
-            }
+        if let Err(error) = owner
+            && error.kind() != io::ErrorKind::WouldBlock
+            && self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30))
+        {
+            kaspa_core::warn!("[palw-tb1-holder] separate duty owner: {error}");
+            self.last_warning = Some(std::time::Instant::now());
         }
         handover_votes::current(native, tip, status.epoch)?;
-        if self.duty_keys.is_none() && self.new_payload_admission {
-            if let Some(pending) = &mut self.deferred_duty {
-                let activated = match pending.activate(native, config, tip, status.epoch, &spent) {
-                    Ok(result) => result,
-                    Err(error) => {
-                        if self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
-                            kaspa_core::warn!("[palw-tb1-holder] pending selected successor: {error}");
-                            self.last_warning = Some(std::time::Instant::now());
-                        }
-                        false
+        if self.duty_keys.is_none()
+            && self.new_payload_admission
+            && let Some(pending) = &mut self.deferred_duty
+        {
+            let activated = match pending.activate(native, config, tip, status.epoch, &spent) {
+                Ok(result) => result,
+                Err(error) => {
+                    if self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
+                        kaspa_core::warn!("[palw-tb1-holder] pending selected successor: {error}");
+                        self.last_warning = Some(std::time::Instant::now());
                     }
-                };
-                if activated {
-                    let worker = super::duty_keys::Worker::open(&self.root, &config.params)?
-                        .ok_or_else(|| invalid("activated holder authority is missing"))?;
-                    let fees = Fees::open(&self.root, config.params.genesis.hash, false, Some(worker.initial_fee_scope()))?
-                        .ok_or_else(|| invalid("activated holder fee authority is missing"))?;
-                    self.fees = Some(fees);
-                    self.duty_keys = Some(worker);
-                    self.deferred_duty = None;
+                    false
                 }
+            };
+            if activated {
+                let worker = super::duty_keys::Worker::open(&self.root, &config.params)?
+                    .ok_or_else(|| invalid("activated holder authority is missing"))?;
+                let fees = Fees::open(&self.root, config.params.genesis.hash, false, Some(worker.initial_fee_scope()))?
+                    .ok_or_else(|| invalid("activated holder fee authority is missing"))?;
+                self.fees = Some(fees);
+                self.duty_keys = Some(worker);
+                self.deferred_duty = None;
             }
         }
         // A signed close has only one eligible parent. Give its payer a
@@ -1888,7 +1888,7 @@ impl Exchange {
             if booking.is_some()
                 && (blocked != Some(*assignment)
                     || edge.is_some()
-                    || !read_error.as_ref().is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+                    || read_error.as_ref().is_none_or(|e| e.kind() != io::ErrorKind::WouldBlock)
                     || point.is_none()
                     || fees.income_rows.contains(&index)
                     || fees.policy.is_none())

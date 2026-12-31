@@ -89,7 +89,7 @@ impl LeaseSource {
                 .map_err(io::Error::other)?
                 .ok_or_else(|| bad("lease source has no funded native role duty"))?;
             let mut owners = [[0u8; 2592]; 4];
-            for i in 0..4 {
+            for (i, output) in owners.iter_mut().enumerate() {
                 let binding =
                     state.tb1_common_duty_keys(assignment, i as u8)?.ok_or_else(|| bad("lease owner key binding missing"))?;
                 let (operator, bond) = duty.seats[i];
@@ -101,7 +101,7 @@ impl LeaseSource {
                 {
                     return Err(bad("lease source owner or role binding differs"));
                 }
-                owners[i] = backing.pubkey.as_slice().try_into().map_err(|_| bad("lease Bond owner is not ML-DSA-87"))?;
+                *output = backing.pubkey.as_slice().try_into().map_err(|_| bad("lease Bond owner is not ML-DSA-87"))?;
             }
             if key_id(&owners[seat]) != self.terms.owner {
                 return Err(bad("lease policy cannot use another owner's Bond"));

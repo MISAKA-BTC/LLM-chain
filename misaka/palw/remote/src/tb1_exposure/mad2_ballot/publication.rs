@@ -69,7 +69,7 @@ impl AdmissionRoster<'_> {
         mad2_quorum::verify_ordered_signatures(
             self.keys.len(),
             |slot| self.keys.get(slot)?.as_slice().try_into().ok(),
-            rows.iter().map(|row| (row.slot, &row.signature.as_slice()[..])),
+            rows.iter().map(|row| (row.slot, row.signature.as_slice())),
             terms.message(self.network(), successor_keys),
             mad2_rotation::DOMAIN,
             mad2_rotation::QUORUM_DOMAIN,

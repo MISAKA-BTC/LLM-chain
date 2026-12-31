@@ -264,14 +264,14 @@ fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, options: PlanOptions<
     let can_retry = projection_tile.is_some() || misaka_palw_tir_exec::fused::metal::metal_enabled();
     let retained = retained_original_capacity_with_retry(&space, prompt, limit, working_with_staging, can_retry)?;
     let tir_leaves = space.leaf_count_capped(&ctx, u64::MAX)?;
-    if let Some(cap) = options.max_leaves {
-        if tir_leaves.max(retained.trace_leaves) > cap.get() {
-            return Err(format!(
-                "QF1 plan requires {tir_leaves} TIR and {} TRACE leaves at generation limit {limit}; supplied max-leaves {cap}",
-                retained.trace_leaves
-            )
-            .into());
-        }
+    if let Some(cap) = options.max_leaves
+        && tir_leaves.max(retained.trace_leaves) > cap.get()
+    {
+        return Err(format!(
+            "QF1 plan requires {tir_leaves} TIR and {} TRACE leaves at generation limit {limit}; supplied max-leaves {cap}",
+            retained.trace_leaves
+        )
+        .into());
     }
     let root_host = retained
         .unretained_execution_host_bytes

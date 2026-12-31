@@ -133,7 +133,7 @@ fn match_mixed_court_phases(
     }
     let mut options = Vec::with_capacity(calendars.len());
     for (&(period, own_width), &mask) in calendars.iter().zip(eligible) {
-        if !(2..=16).contains(&period) || own_width != width || grid % period != 0 {
+        if !(2..=16).contains(&period) || own_width != width || !grid.is_multiple_of(period) {
             return Err("incompatible bounded Court grid");
         }
         let mut choices = Vec::new();
@@ -182,7 +182,7 @@ fn match_mixed_court_phases(
     let mut remaining = 65_536usize;
     let mut phases = vec![0; calendars.len()];
     if protect_dealers {
-        if grid % 2 != 0 {
+        if !grid.is_multiple_of(2) {
             return Err("shared Court grid cannot protect an opposite dealer pair");
         }
         for phase in 0..grid / 2 {
@@ -774,6 +774,7 @@ impl PalwChainStateV2 {
         .map(|_| ())
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     fn admit_shared_winner_service_at(
         &self,
         now: u64,
@@ -1349,10 +1350,10 @@ impl PalwChainStateV2 {
             }
             // Only a newly signed ms contract transfers service ownership.
             // Actual stock/funding keep their original native ownership.
-            if let Some(claim) = owner {
-                if self.fast_final_contract_exists(claim).map_err(|_| "invalid native ms Court contract")? {
-                    continue;
-                }
+            if let Some(claim) = owner
+                && self.fast_final_contract_exists(claim).map_err(|_| "invalid native ms Court contract")?
+            {
+                continue;
             }
             // Same duty as the marker turn: open material, split filing, or
             // opening exhaustion keeps the Mass after the hard DAA.
@@ -1443,6 +1444,7 @@ pub(in crate::palw_state_v2) fn reserve_winner_service_vector(
         false,
     )
 }
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 pub(in crate::palw_state_v2) fn reserve_winner_service_vector_with_calendar(
     builder: &mut TransitionBuilder<'_>,
     point: &PalwBlockContextV2,

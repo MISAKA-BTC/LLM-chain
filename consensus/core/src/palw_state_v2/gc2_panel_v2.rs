@@ -30,7 +30,7 @@ mod freeze;
 pub use freeze::{Gc2PanelFreeze, prepare_gc2_panel_freeze};
 mod release;
 mod rows;
-pub(super) use super::bmr1::panel_v2::{balance, selected_g14_lot_v2, transfer_g14_v2};
+pub(super) use super::bmr1::panel_v2::{balance, selected_g14_lot_v2};
 pub(crate) use booking::prepare_exec_reservation_v2;
 pub(super) use booking::{MemberBookingV2, PoolBookingV2, fold_exec_reservation_v2};
 pub use booking::{
@@ -125,7 +125,7 @@ fn digest<T: BorshSerialize + ?Sized>(domain: &[u8], value: &T) -> io::Result<Ha
     value.serialize(&mut writer)?;
     Ok(Hash64::from_bytes(writer.0.finalize().into()))
 }
-fn selected<'a>(params: &'a Params, daa: u64) -> io::Result<(Gc2Profile, &'a PalwStateParamsV2)> {
+fn selected(params: &Params, daa: u64) -> io::Result<(Gc2Profile, &PalwStateParamsV2)> {
     let profile = params
         .isolated_gc2_profile_at(daa)
         .filter(|p| p.manifest().version == 2)

@@ -721,7 +721,7 @@ fn fund_impl(
         service: p.physical_service,
         lease_root: lease.root(),
         lease: lease.clone(),
-        proof_envelope: maximum.carriage().record().proof_envelope.clone(),
+        proof_envelope: maximum.carriage().record().proof_envelope,
     };
     builder.write_kernel_row(table, bytes(&(29u8, id, 22u8)), Some(bytes(&(lease_journal.root(), lease_journal))))?;
     let slots = crate::palw_flat_execution_capacity_v22::NativePhysicalSlotsV22::empty(id, consent.id);

@@ -519,6 +519,7 @@ impl RegistrationIntent {
         self.quote_preloaded(edge::fixed(), params, state, preparation, rounds, parent, blue, daa, snapshot, opening, None)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub fn quote_preloaded(
         self,
         admission: edge::Admission,
@@ -592,6 +593,7 @@ impl RegistrationIntent {
 
     /// Invoked only after unsigned admission, immediately before the first signature.
     /// A retained result must still pass the caller's normal packet validation.
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub fn sign_reserved(
         self,
         params: &Params,
@@ -624,6 +626,7 @@ impl RegistrationIntent {
     /// The single-miner worker can check already supplied PANEL directions
     /// together with its local signers before reserving the first signature.
     /// The payloads are the exact in-memory inputs used to fund the packet.
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub fn sign_reserved_with_directions(
         self,
         params: &Params,
@@ -656,6 +659,7 @@ impl RegistrationIntent {
 
     /// Let the miner recheck the exact unsigned Original context before any signing intent.
     /// No placeholder signature or proposed packet is exported.
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub fn sign_admitted(
         self,
         admission: edge::Admission,
@@ -919,6 +923,7 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 fn prepare_reserved<P: Into<Option<Hash64>>>(
     params: &Params,
     state: &PalwChainStateV2,
@@ -1377,7 +1382,7 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         #[cfg(feature = "private-paid-fixture")]
         {
             use misaka_palw_remote::tb1_exposure::qf1::Qf1Prompt;
-            let instance = misaka_palw_sdk::qf1_local::bind(&artifact)?;
+            let instance = misaka_palw_sdk::qf1_local::bind(artifact)?;
             let id = instance.identity();
             if (id.class, id.inventory, id.descriptor, id.tokenizer) != (class, inventory, descriptor, tokenizer) {
                 return Err("held real model differs from the isolated paid profile".into());
@@ -1542,7 +1547,7 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
             let prospective = shared_court.is_some()
                 && params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.original_window && Some(p.id()) == original_capacity_id);
             let close_bound =
-                if prospective { params.palw_prospective_court_close_bound(&state, close_blue, close_daa)? } else { None };
+                if prospective { params.palw_prospective_court_close_bound(state, close_blue, close_daa)? } else { None };
             let partition = if close_bound.is_some() { None } else { params.palw_shared_winner_mass_at(close_daa) };
             let capacity = state.winner_service_room_at(close_blue, close_daa, capacity, partition)?;
             if let Some(shared) = shared_court {

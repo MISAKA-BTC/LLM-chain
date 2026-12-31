@@ -292,12 +292,12 @@ impl Statement {
         packet.extend_from_slice(TAG);
         borsh::to_writer(&mut packet, opening)?;
         for (seat, vote) in votes.into_iter().enumerate() {
-            if let Some(vote) = vote {
-                if self.verify_vote(keys, seat, vote).is_ok() {
-                    packet.extend_from_slice(vote);
-                    if packet.len() == CERTIFICATE_BYTES {
-                        return Ok(Some(packet));
-                    }
+            if let Some(vote) = vote
+                && self.verify_vote(keys, seat, vote).is_ok()
+            {
+                packet.extend_from_slice(vote);
+                if packet.len() == CERTIFICATE_BYTES {
+                    return Ok(Some(packet));
                 }
             }
         }

@@ -229,15 +229,14 @@ pub(super) fn parse<'a>(
     if !witness.is_empty() || priority_fee > max_fee {
         return None;
     }
-    if let Some(ctx) = ctx {
-        if ctx.policy.require_both_for_spend
+    if let Some(ctx) = ctx
+        && (ctx.policy.require_both_for_spend
             || ctx.policy.owner != owner
             || ctx.policy.generation != account
             || ctx.sender != sender
-            || ctx.falcon_key != Some(Binding { generation, key_digest: key_digest(pk) })
-        {
-            return None;
-        }
+            || ctx.falcon_key != Some(Binding { generation, key_digest: key_digest(pk) }))
+    {
+        return None;
     }
     let digest = blake2b_512_keyed(SPEND, &raw[..raw.len() - sig.len()]);
     crate::market_cache::cached(
@@ -337,8 +336,7 @@ mod tests {
         slh_dsa_shake_256s as slh,
         traits::{KeyGen, SerDes, Signer},
     };
-    use pqcrypto_falcon::falconpadded512 as external;
-    use pqcrypto_traits::sign::{DetachedSignature as _, PublicKey as _};
+    use fn_dsa_vrfy::{DOMAIN_NONE, HASH_ID_ORIGINAL_FALCON, VerifyingKey, VerifyingKeyStandard};
     use rand_core::SeedableRng;
 
     #[test]
@@ -422,9 +420,10 @@ mod tests {
         ctx.daa = 10;
         let body = raw.len() - 666;
         let digest = blake2b_512_keyed(SPEND, &raw[..body]);
-        let sig = external::DetachedSignature::from_bytes(&raw[body..]).unwrap();
-        let pk = external::PublicKey::from_bytes(key.public()).unwrap();
-        external::verify_detached_signature(&sig, digest.as_byte_slice(), &pk).unwrap();
+        let vk = VerifyingKeyStandard::decode(key.public()).unwrap();
+        let sig = &raw[body..];
+        assert!(vk.verify(sig, &DOMAIN_NONE, &HASH_ID_ORIGINAL_FALCON, digest.as_byte_slice()));
+        assert!(!vk.verify(&sig[..sig.len() - 1], &DOMAIN_NONE, &HASH_ID_ORIGINAL_FALCON, digest.as_byte_slice()));
         for i in [8, 72, 80, 88, 92, 156, 164, 172, 192, body - 898, body - 1, body, raw.len() - 1] {
             let mut bad = raw.clone();
             bad[i] ^= 1;

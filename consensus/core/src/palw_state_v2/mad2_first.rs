@@ -207,10 +207,10 @@ pub(super) fn replay(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, child: 
         return Ok(());
     }
     let s = cut.or(state.mad2_first_boundary().map_err(|_| bad())?).ok_or_else(bad)?;
-    if let Some((id, _, daa)) = registration {
-        if s.id().map_err(|_| bad())? != id || !s.accepts(daa) {
-            return Err(bad());
-        }
+    if let Some((id, _, daa)) = registration
+        && (s.id().map_err(|_| bad())? != id || !s.accepts(daa))
+    {
+        return Err(bad());
     }
     if child {
         if state.last_point() != Some(&delta.point) || state.first_raw(REGISTERED).is_some() != registration.is_some() {

@@ -368,10 +368,10 @@ pub fn retained_local_original(
 // signing call. The existing per-authority writer lock covers both files.
 fn signing_status(root: &Path, scope: Hash64, binding: Hash64, completed: bool) -> io::Result<String> {
     let name = format!("minimal-original-{scope}.signing");
-    if let Some(bytes) = optional_file(&root.join(&name), 64)? {
-        if !completed || bytes.as_slice() != binding.as_byte_slice() {
-            return Err(invalid("SigningStateUncertain: reconcile Original signing intent with the retained outcome"));
-        }
+    if let Some(bytes) = optional_file(&root.join(&name), 64)?
+        && (!completed || bytes.as_slice() != binding.as_byte_slice())
+    {
+        return Err(invalid("SigningStateUncertain: reconcile Original signing intent with the retained outcome"));
     }
     // Complete pre-marker outcomes still use the original binding checks.
     Ok(name)

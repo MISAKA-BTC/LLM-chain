@@ -177,9 +177,8 @@ fn visit_prices(
     let invalid = || DeltaMismatch("invalid market depth index");
     let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
     let prefix = [PREFIX, b"p", model.as_byte_slice()].concat();
-    let mut count = 0;
     let mut total = 0u64;
-    for ((table, k), raw) in route.aux.range((TABLE, prefix.clone())..) {
+    for (count, ((table, k), raw)) in route.aux.range((TABLE, prefix.clone())..).enumerate() {
         if *table != TABLE || !k.starts_with(&prefix) {
             break;
         }
@@ -190,7 +189,6 @@ fn visit_prices(
         }
         total = total.checked_add(b).and_then(|n| n.checked_add(s)).filter(|&n| n <= rules.max_lots).ok_or_else(invalid)?;
         visit(tick, b, s)?;
-        count += 1;
     }
     let (registered, genesis, reserved): Row = state.position_value(&market(model))?;
     if registered.min(genesis) != 0 || registered.max(genesis) != total || reserved != 0 {

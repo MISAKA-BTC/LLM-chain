@@ -1187,13 +1187,12 @@ impl PalwHeartbeatMinerService {
         template.block.header.nonce = nonce;
         template.block.header.finalize();
         crate::palw_producer::generation::record(&template.block.header, "heartbeat", None);
-        if local_packet {
-            if session.async_get_sink().await != template.selected_parent_hash
+        if local_packet
+            && (session.async_get_sink().await != template.selected_parent_hash
                 || session.get_virtual_parents()
-                    != template.block.header.direct_parents().iter().copied().collect::<kaspa_consensus_core::BlockHashSet>()
-            {
-                return Ok(PassOutcomeV1::Superseded);
-            }
+                    != template.block.header.direct_parents().iter().copied().collect::<kaspa_consensus_core::BlockHashSet>())
+        {
+            return Ok(PassOutcomeV1::Superseded);
         }
         let role = HeartbeatRoleV1::of(
             template.block.header.daa_score,

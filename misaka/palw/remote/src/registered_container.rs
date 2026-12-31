@@ -229,10 +229,10 @@ pub fn fetch(providers: &[ProviderSpecV1], into: &Path, network: Hash64, class: 
                 return Err("provider container differs from its verified binding".into());
             }
             stage.as_file().sync_all()?;
-            if let Err(e) = stage.persist_noclobber(&target) {
-                if e.error.kind() != io::ErrorKind::AlreadyExists || verify(&target, network, class, root, limit)? != binding {
-                    return Err(e.error.into());
-                }
+            if let Err(e) = stage.persist_noclobber(&target)
+                && (e.error.kind() != io::ErrorKind::AlreadyExists || verify(&target, network, class, root, limit)? != binding)
+            {
+                return Err(e.error.into());
             }
             File::open(into)?.sync_all()?;
             Ok(())

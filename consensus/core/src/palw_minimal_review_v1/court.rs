@@ -483,7 +483,6 @@ impl crate::palw_native_resource_v1::NativeWireScanV1 for WorkFactsEvidenceV1 {
     fn scan_native_wire_v1<R: io::Read>(
         r: &mut crate::palw_native_resource_v1::NativeWireReaderV1<R>,
     ) -> io::Result<crate::palw_native_resource_v1::NativeWireShapeV1> {
-        use crate::palw_native_resource_v1::NativeWireScanV1;
         r.step()?;
         match r.byte()? {
             0 | 1 => Vec::<u8>::scan_native_wire_v1(r),

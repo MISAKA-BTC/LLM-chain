@@ -1753,7 +1753,7 @@ fn apply_object_batch_03_v1(
                         return Ok(());
                     }
                     builder.slash_dissenting_seats(&claim_id, &claim, &seat_verdicts, true)?;
-                    palw_tir_public_fold_v1::require_protected_seats_valid_v1(builder, claim_id, &slice, &part.receipts)?;
+                    palw_tir_public_fold_v1::require_protected_seats_valid_v1(builder, claim_id, slice, &part.receipts)?;
                     // ADR-0124 Decision 2: a shard's `Valid` seats are credited as the part lands.
                     builder.credit_seat_receipts(claim_id, &part.receipts, ctx.daa_score)?;
                     if builder.extras.audit_2026_09_23_active {

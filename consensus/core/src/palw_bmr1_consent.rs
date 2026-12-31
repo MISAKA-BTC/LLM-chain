@@ -79,10 +79,10 @@ pub fn verify(
     let mut found = None;
     for tx in transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
         let payload = crate::palw_tb1::fast_court_consent::legacy_payload(&tx.payload)?;
-        if let Some(body) = payload.strip_prefix(TAG) {
-            if found.replace((&tx.payload, body)).is_some() {
-                return Err("duplicate G14 responsibility");
-            }
+        if let Some(body) = payload.strip_prefix(TAG)
+            && found.replace((&tx.payload, body)).is_some()
+        {
+            return Err("duplicate G14 responsibility");
         }
     }
     let (outer, mut bytes) = found.ok_or("missing G14 responsibility")?;

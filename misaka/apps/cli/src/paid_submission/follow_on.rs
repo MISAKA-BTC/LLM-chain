@@ -56,10 +56,10 @@ pub(super) struct Goal {
 
 impl Goal {
     pub(super) fn funding_total(&self, jobs: usize) -> Result<Option<u64>, CliError> {
-        if let Some(version) = self.pipeline_version {
-            if version != 1 || self.funding_limits_sompi.is_none() {
-                return Err(error("independent job pipeline requires version 1 and explicit funding limits per job"));
-            }
+        if let Some(version) = self.pipeline_version
+            && (version != 1 || self.funding_limits_sompi.is_none())
+        {
+            return Err(error("independent job pipeline requires version 1 and explicit funding limits per job"));
         }
         limits::total(self.funding_limits_sompi.as_deref(), jobs).map_err(error)
     }
@@ -263,10 +263,10 @@ impl SeriesFunding {
             }
             let group = stage.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
             let job = Moe2AwardReference::from_transactions(&group).map_err(|why| error(why.reason()))?;
-            if let Some(custody) = state.moe3_deferred_custody_view(job.claim).map_err(error)? {
-                if spent.contains(&custody.original_funding) || custody.remainder.is_some_and(|(point, _)| spent.contains(&point)) {
-                    return Err(error("series funding overlaps an earlier job's deferred award custody"));
-                }
+            if let Some(custody) = state.moe3_deferred_custody_view(job.claim).map_err(error)?
+                && (spent.contains(&custody.original_funding) || custody.remainder.is_some_and(|(point, _)| spent.contains(&point)))
+            {
+                return Err(error("series funding overlaps an earlier job's deferred award custody"));
             }
             let resolved = state.moe3_follow_on_resolved(job.claim).map_err(error)?;
             let selected = state.qf1_original_receipt(job.claim);
@@ -1076,12 +1076,11 @@ impl JobGuard {
                         return Err(error("selected PLAN6 contract differs from the finite job's signed original plan"));
                     }
                     let funded = view.state.gc2_dealer_freeze_authorization(plan.terms.reservation).map_err(error)?;
-                    if let Some(funded) = funded {
-                        if (funded.protocol_profile, funded.reservation, funded.grant)
+                    if let Some(funded) = funded
+                        && (funded.protocol_profile, funded.reservation, funded.grant)
                             != (profile, plan.terms.reservation, plan.terms.grant)
-                        {
-                            return Err(error("selected DEAL2 changes the authorized PLAN6 contract"));
-                        }
+                    {
+                        return Err(error("selected DEAL2 changes the authorized PLAN6 contract"));
                     }
                     complete &= funded.is_some() && native["failedAt"].is_null() && native["funded"] == true;
                     if native["claimUse"]["claim"] != json!(Hash64::default()) {

@@ -150,15 +150,14 @@ impl PreparedKernelPaidReplaceV4 {
         } else {
             None
         };
-        if let Some(saved) = &intent {
-            if saved.version != 4
+        if let Some(saved) = &intent
+            && (saved.version != 4
                 || saved.root != self.root
                 || saved.context_request != context.request
                 || saved.providers != self.providers
-                || saved.valid_until_daa != self.valid_until_daa
-            {
-                return Err("saved replacement intent differs from the explicit work/spec; retained without rebinding".into());
-            }
+                || saved.valid_until_daa != self.valid_until_daa)
+        {
+            return Err("saved replacement intent differs from the explicit work/spec; retained without rebinding".into());
         }
         // Publish the exact grant identity before any provider exchange can
         // queue it. A restart must not infer our acceptance from sequence alone.

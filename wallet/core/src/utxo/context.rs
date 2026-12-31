@@ -372,16 +372,17 @@ impl UtxoContext {
                         context.mature.iter().filter(|entry| self.spendable_with_locks(&context, entry, locks.as_deref()));
                     read(&mut entries)
                 };
-                if let Some(snapshot) = locks {
-                    if !processor.palw_locks()?.is_some_and(|current| Arc::ptr_eq(&current, &snapshot)) {
-                        return Ok(T::default());
-                    }
+                if let Some(snapshot) = locks
+                    && !processor.palw_locks()?.is_some_and(|current| Arc::ptr_eq(&current, &snapshot))
+                {
+                    return Ok(T::default());
                 }
                 Ok(result)
             })
             .unwrap_or_default()
     }
 
+    #[cfg(any(test, feature = "wasm32-sdk", feature = "wasm32-core"))]
     pub(crate) fn spendable_range(&self, from: usize, to: usize) -> Vec<UtxoEntryReference> {
         if from >= to {
             return Vec::new();
@@ -573,10 +574,8 @@ impl UtxoContext {
         });
         if let Err(error) = applied {
             log_warn!("Skipping local wallet update for transaction {id}: {error}");
-        } else {
-            if let Err(error) = self.update_balance_for_generation(generation).await {
-                log_warn!("Wallet balance update after transaction {id}: {error}");
-            }
+        } else if let Err(error) = self.update_balance_for_generation(generation).await {
+            log_warn!("Wallet balance update after transaction {id}: {error}");
         }
         result
     }

@@ -381,10 +381,10 @@ impl Worker {
             .ok_or_else(|| invalid("successor has no native funded service duty"))?;
         let (operator, bond) = duty.seats.get(seat).ok_or_else(|| invalid("invalid successor seat"))?;
         let owner = state.bond(bond).ok_or_else(|| invalid("successor duty owner Bond unavailable"))?;
-        if let Some(cut) = &self.activation {
-            if cut.assignment != assignment || usize::from(cut.seat) != seat || cut.bond != bond.0 {
-                return Err(invalid("selected duty differs from the retained activation"));
-            }
+        if let Some(cut) = &self.activation
+            && (cut.assignment != assignment || usize::from(cut.seat) != seat || cut.bond != bond.0)
+        {
+            return Err(invalid("selected duty differs from the retained activation"));
         }
         if owner.operator_id != *operator
             || owner.pubkey.as_slice() != self.keys[0]

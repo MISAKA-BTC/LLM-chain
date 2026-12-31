@@ -582,10 +582,10 @@ impl AsyncService for HolderService {
                         )
                     }))
                     .await;
-                if let Some(delivery) = delivery {
-                    if let Err(e) = delivery.send(&self.manager).await {
-                        warn!("[palw-tb1-holder] gateway delivery: {e}");
-                    }
+                if let Some(delivery) = delivery
+                    && let Err(e) = delivery.send(&self.manager).await
+                {
+                    warn!("[palw-tb1-holder] gateway delivery: {e}");
                 }
                 if let Ok(at) = received.try_recv() {
                     material_warning = Some(at);
@@ -599,13 +599,13 @@ impl AsyncService for HolderService {
                             if service.shutdown.listener.is_triggered() {
                                 break;
                             }
-                            if let Err(e) = service.publish_material(task).await {
-                                if last.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(30)) {
-                                    warn!("[palw-tb1-holder] PANEL material: {e}");
-                                    let now = Instant::now();
-                                    last = Some(now);
-                                    let _ = warnings.try_send(now);
-                                }
+                            if let Err(e) = service.publish_material(task).await
+                                && last.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(30))
+                            {
+                                warn!("[palw-tb1-holder] PANEL material: {e}");
+                                let now = Instant::now();
+                                last = Some(now);
+                                let _ = warnings.try_send(now);
                             }
                         }
                     });

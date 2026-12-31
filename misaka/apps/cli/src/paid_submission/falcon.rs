@@ -115,7 +115,7 @@ struct Call {
 
 fn decode(s: &str) -> Result<Vec<u8>, CliError> {
     let s = s.strip_prefix("0x").unwrap_or(s);
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Err(error("odd hex length"));
     }
     let mut v = vec![0; s.len() / 2];

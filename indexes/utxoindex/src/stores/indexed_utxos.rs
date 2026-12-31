@@ -517,7 +517,7 @@ mod bounded_query_tests {
         let store = DbUtxoSetByScriptPublicKeyStore::new(db.clone(), CachePolicy::Empty);
         let a = script(1);
         add_rows(&db, &a, 0, CAP);
-        let result = store.get_utxos_from_script_public_keys_bounded(scripts(&[a.clone()]), CAP).unwrap();
+        let result = store.get_utxos_from_script_public_keys_bounded(scripts(std::slice::from_ref(&a)), CAP).unwrap();
         assert_eq!(result[&a].len(), CAP);
         drop(result);
         add_rows(&db, &a, CAP as u64, 1);
@@ -533,7 +533,7 @@ mod bounded_query_tests {
         let store = DbUtxoSetByScriptPublicKeyStore::new(db.clone(), CachePolicy::Empty);
         let a = script(1);
         add_rows(&db, &a, 0, 8);
-        let expected = normalized(&store.get_utxos_from_script_public_keys(scripts(&[a.clone()])).unwrap());
+        let expected = normalized(&store.get_utxos_from_script_public_keys(scripts(std::slice::from_ref(&a))).unwrap());
         for size in [1, 2, 3, 8, 9] {
             let mut seen = HashMap::new();
             let mut cursor = None;
@@ -577,7 +577,7 @@ mod bounded_query_tests {
             TransactionOutpointKey(cursor.as_slice().try_into().unwrap()),
         );
         db.delete([DatabaseStorePrefixes::UtxoIndex.as_ref(), key.as_ref()].concat()).unwrap();
-        let expected = normalized(&store.get_utxos_from_script_public_keys(scripts(&[a.clone()])).unwrap())
+        let expected = normalized(&store.get_utxos_from_script_public_keys(scripts(std::slice::from_ref(&a))).unwrap())
             .into_iter()
             .filter(|((_, key), _)| TransactionOutpointKey::from(key).as_ref() > cursor.as_slice())
             .collect::<HashMap<_, _>>();
@@ -586,12 +586,11 @@ mod bounded_query_tests {
         // Corrupt storage must return an error, never an empty success/panic.
         let badkey = UtxoEntryFullAccessKey::new(ScriptPublicKeyBucket::from(&a), TransactionOutpointKey::from(&outpoint(99)));
         db.put([DatabaseStorePrefixes::UtxoIndex.as_ref(), badkey.as_ref()].concat(), [0xff]).unwrap();
-        assert!(store.get_utxos_from_script_public_keys_bounded(scripts(&[a.clone()]), 100).is_err());
+        assert!(store.get_utxos_from_script_public_keys_bounded(scripts(std::slice::from_ref(&a)), 100).is_err());
         assert!(store.get_utxos_from_script_public_key_chunk(&a, None, 100).is_err());
         let read_error =
             rocksdb::DB::open_for_read_only(&rocksdb::Options::default(), db.path().join("missing-read-only-database"), false)
-                .err()
-                .expect("missing read-only DB supplies a real RocksDB error");
+                .expect_err("missing read-only DB supplies a real RocksDB error");
         assert!(matches!(indexed_utxo_read_error(Box::new(read_error)), StoreError::DbError(_)));
     }
 }

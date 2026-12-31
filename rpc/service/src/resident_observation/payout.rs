@@ -88,10 +88,10 @@ fn inspect(api: &dyn ConsensusApi, params: &Params, daa: u64, q: Query) -> io::R
         }
         Ok((Prefix { block: confirmed, root: s.state_root() }, cut, row, clear))
     })?;
-    if let Some(old) = q.previous {
-        if !api.palw_gc2_checked_ancestor_v1(old.block, confirmed)? || read(api, tip, old.block, |s| Ok(s.state_root()))? != old.root {
-            return Err(bad("payout protected history diverged"));
-        }
+    if let Some(old) = q.previous
+        && (!api.palw_gc2_checked_ancestor_v1(old.block, confirmed)? || read(api, tip, old.block, |s| Ok(s.state_root()))? != old.root)
+    {
+        return Err(bad("payout protected history diverged"));
     }
     if !api.palw_gc2_checked_ancestor_v1(confirmed, tip)? {
         return Err(bad("payout prefix detached"));
@@ -125,10 +125,10 @@ fn inspect(api: &dyn ConsensusApi, params: &Params, daa: u64, q: Query) -> io::R
         if r.request != q.request || !included(api, limits, r.block, r.intent_tx)? {
             return Err(bad("missing payout lock acceptance"));
         }
-        if let Some(p) = r.paid {
-            if !included(api, limits, p.block, p.tx)? {
-                return Err(bad("missing payout acceptance"));
-            }
+        if let Some(p) = r.paid
+            && !included(api, limits, p.block, p.tx)?
+        {
+            return Err(bad("missing payout acceptance"));
         }
     }
     if let Some(original) = protected {

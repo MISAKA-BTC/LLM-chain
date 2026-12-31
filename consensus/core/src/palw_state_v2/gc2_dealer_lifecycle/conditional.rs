@@ -320,6 +320,7 @@ impl PalwChainStateV2 {
     }
     /// Independently evaluate the two arrival orders on one immutable selected state.
     /// A quote has no fee lock, authenticated stage publication, or state effect.
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub fn preview_shared_dealer_and_court(
         &self,
         params: &Params,

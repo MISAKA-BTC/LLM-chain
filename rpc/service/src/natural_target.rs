@@ -87,39 +87,6 @@ pub(crate) fn quote_view(
     }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn snapshot_query_rejects_missing_zero_and_ambiguous_keys() {
-        let tip = Hash64::from_u64_word(1).to_string();
-        let snapshot = Hash64::from_u64_word(2).to_string();
-        assert_eq!(parse_status(&tip).unwrap(), (Hash64::from_u64_word(1), None));
-        assert_eq!(parse_status(&format!("{tip}/{snapshot}")).unwrap().1, Some(Hash64::from_u64_word(2)));
-        for value in ["".to_string(), "0".repeat(128), format!("{tip}/"), format!("{tip}/{snapshot}/extra")] {
-            assert!(parse_status(&value).is_err());
-        }
-    }
-
-    #[test]
-    fn economic_quote_rejects_unbounded_and_noncanonical_inputs_before_decode() {
-        let tip = Hash64::from_u64_word(1).to_string();
-        for value in [
-            format!("{tip}/0/00"),
-            format!("{tip}/-1/00"),
-            format!("{tip}/1e3/00"),
-            format!("{tip}/340282366920938463463374607431768211456/00"),
-            format!("{tip}/1/{}", "00".repeat(MAX_BODY_BYTES + 1)),
-            format!("{tip}/1/0"),
-            format!("{tip}/1/gg"),
-            format!("{tip}/1/00/extra"),
-        ] {
-            assert!(parse_quote(&value).is_err());
-        }
-    }
-}
-
 pub(crate) fn parse_review_snapshot(key: &str) -> io::Result<(Hash64, kaspa_consensus_core::palw_fast_final600::offer::JobOfferV1)> {
     use kaspa_consensus_core::{
         palw_fast_final600::offer::JobOfferV1,
@@ -193,4 +160,37 @@ pub(crate) fn review_snapshot_view(
         "canonicalSnapshotHex": faster_hex::hex_string(&borsh::to_vec(snapshot)?),
         "admissionProven": false, "fundsReserved": false, "signed": false
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_query_rejects_missing_zero_and_ambiguous_keys() {
+        let tip = Hash64::from_u64_word(1).to_string();
+        let snapshot = Hash64::from_u64_word(2).to_string();
+        assert_eq!(parse_status(&tip).unwrap(), (Hash64::from_u64_word(1), None));
+        assert_eq!(parse_status(&format!("{tip}/{snapshot}")).unwrap().1, Some(Hash64::from_u64_word(2)));
+        for value in ["".to_string(), "0".repeat(128), format!("{tip}/"), format!("{tip}/{snapshot}/extra")] {
+            assert!(parse_status(&value).is_err());
+        }
+    }
+
+    #[test]
+    fn economic_quote_rejects_unbounded_and_noncanonical_inputs_before_decode() {
+        let tip = Hash64::from_u64_word(1).to_string();
+        for value in [
+            format!("{tip}/0/00"),
+            format!("{tip}/-1/00"),
+            format!("{tip}/1e3/00"),
+            format!("{tip}/340282366920938463463374607431768211456/00"),
+            format!("{tip}/1/{}", "00".repeat(MAX_BODY_BYTES + 1)),
+            format!("{tip}/1/0"),
+            format!("{tip}/1/gg"),
+            format!("{tip}/1/00/extra"),
+        ] {
+            assert!(parse_quote(&value).is_err());
+        }
+    }
 }

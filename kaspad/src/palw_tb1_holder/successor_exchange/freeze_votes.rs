@@ -123,7 +123,7 @@ impl Exchange {
         let peer = super::role_route::peer(route, epoch_number, 1);
         let directory = ballot.directory(root);
         let current = || check(ballot.statement.purpose);
-        let quorum = ballot.collect(&directory, keys, &current);
+        let quorum = ballot.collect(&directory, keys, current);
         let ready = current();
         let held = prior.is_some_and(|(_, _, held)| held);
         let (cursor, held) = super::role_route::after_check(route, routes, held, &ready);

@@ -2821,6 +2821,7 @@ impl PalwProducerService {
         Ok(())
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     async fn produce_one(
         &self,
         session: &kaspa_consensusmanager::ConsensusProxy,
@@ -2865,6 +2866,7 @@ impl PalwProducerService {
         Err("producer full projection requires fresh signed work after its bounded retry allowance".into())
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     async fn produce_one_projected_v1(
         &self,
         session: &kaspa_consensusmanager::ConsensusProxy,

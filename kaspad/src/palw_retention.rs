@@ -273,14 +273,12 @@ pub(crate) fn ensure_retained_replay<T>(
         Ok(meta) if meta.is_file() && meta.len() == bytes.len() as u64 => {
             let snapshot = RetainedFileV1::new(path.to_path_buf(), &meta);
             let mut file = std::fs::File::open(path)?;
-            if snapshot.matches(&file.metadata()?) {
-                if exact_retained_bytes(&mut file, bytes)? && snapshot.matches(&file.metadata()?) {
-                    file.sync_all()?;
-                    let dir = path.parent().ok_or_else(|| std::io::Error::other("replay directory absent"))?;
-                    sync_retained_directory(dir)?;
-                    if std::fs::symlink_metadata(path).is_ok_and(|meta| snapshot.matches(&meta)) {
-                        return Ok(false);
-                    }
+            if snapshot.matches(&file.metadata()?) && exact_retained_bytes(&mut file, bytes)? && snapshot.matches(&file.metadata()?) {
+                file.sync_all()?;
+                let dir = path.parent().ok_or_else(|| std::io::Error::other("replay directory absent"))?;
+                sync_retained_directory(dir)?;
+                if std::fs::symlink_metadata(path).is_ok_and(|meta| snapshot.matches(&meta)) {
+                    return Ok(false);
                 }
             }
         }

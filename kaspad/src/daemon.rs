@@ -1295,13 +1295,12 @@ Do you confirm? (y/n)";
     // Native history is cold-validated now; no processor or resident worker
     // has started. A private clock and an adoption marker share this one owner.
     #[cfg(feature = "private-integration-config")]
-    if private_native_startup {
-        if let Err(why) =
+    if private_native_startup
+        && let Err(why) =
             crate::private_integration::native_startup_v1::finish_private_native_startup_v1(args, &config, &consensus_manager)
-        {
-            kaspa_core::error!("private native startup refused before workers: {why}");
-            exit(1);
-        }
+    {
+        kaspa_core::error!("private native startup refused before workers: {why}");
+        exit(1);
     }
     // Node-side IBD checkpoints, the startup self-check: a checkpoint this node's OWN selected chain
     // covers but does not pass through is a wrong entry (a merged or round block, a reorged-out block,

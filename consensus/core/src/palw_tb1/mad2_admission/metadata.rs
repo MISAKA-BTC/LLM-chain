@@ -131,7 +131,7 @@ impl Scope {
 
     fn keys(&self) -> io::Result<Vec<[u8; PANEL_REPLY_KEY_BYTES]>> {
         let n = self.keys_hex.len();
-        if n < 4 || (n - 1) % 3 != 0 || n > MAX_BUNDLE_BYTES / (2 * PANEL_REPLY_KEY_BYTES) {
+        if n < 4 || !(n - 1).is_multiple_of(3) || n > MAX_BUNDLE_BYTES / (2 * PANEL_REPLY_KEY_BYTES) {
             return Err(invalid("invalid metadata roster size"));
         }
         let keys: Vec<[u8; PANEL_REPLY_KEY_BYTES]> = self.keys_hex.iter().map(|key| parse_hex(key)).collect::<io::Result<_>>()?;
@@ -199,7 +199,7 @@ pub struct Draft {
 impl Draft {
     fn decode_image_hex(&self) -> io::Result<Vec<u8>> {
         let value = &self.image_png_hex;
-        if value.len() > 2 * MAX_PNG_BYTES || value.len() % 2 != 0 || value.bytes().any(|v| v.is_ascii_uppercase()) {
+        if value.len() > 2 * MAX_PNG_BYTES || !value.len().is_multiple_of(2) || value.bytes().any(|v| v.is_ascii_uppercase()) {
             return Err(invalid("invalid metadata image length or encoding"));
         }
         let mut bytes = vec![0; value.len() / 2];

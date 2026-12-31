@@ -975,8 +975,8 @@ impl PositiveCarrierPhaseTwoV2 {
             let output = if let Some(physical) = relay_cap {
                 let Ok(body) = FundingRelayRegistrationBodyV2::decode(&tx.payload[3..], physical.max_frame_bytes) else { continue };
                 let case_relay = body.terms.funding_purpose == RelayFundingPurposeV2::CaseC;
-                if !matches!(body.terms.target, RelayTargetV2::InitialAssignment { .. } | RelayTargetV2::InitialCase { .. })
-                    && !(case_relay && matches!(body.terms.target, RelayTargetV2::Continuation { .. }))
+                if !(matches!(body.terms.target, RelayTargetV2::InitialAssignment { .. } | RelayTargetV2::InitialCase { .. })
+                    || case_relay && matches!(body.terms.target, RelayTargetV2::Continuation { .. }))
                 {
                     continue;
                 }

@@ -14,7 +14,6 @@ use kaspa_consensus_core::{
     },
     palw_state_v2::PalwChainStateV2,
     palw_tb1::{
-        exec_close_carrier::ExecCloseCarrier,
         exec_registration::{ExecRegistration, ExecRegistrationProfile},
         qf1_original_carrier::Qf1OriginalCarrier,
         verify_accepted_body,

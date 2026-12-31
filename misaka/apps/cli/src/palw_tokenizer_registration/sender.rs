@@ -156,7 +156,7 @@ pub(super) async fn run(ctx: &Ctx, payload: &Path, saved_quote: &Path, keys: Key
         .get_palw_producer_facts(lookup.clone(), bond.transaction_id.to_string(), bond.index, true)
         .await
         .map_err(|e| CliError::connection(e.to_string()))?;
-    crate::bond::bond_facts_answered(facts.available, &lookup, &format!("{}:{}", bond.transaction_id, bond.index))?;
+    crate::bond::bond_facts_answered(facts.available, &lookup, format!("{}:{}", bond.transaction_id, bond.index))?;
     if !facts.bond_known || facts.bond_registered_pubkey.len() != 2 * kaspa_consensus_core::mldsa87_primitives::MLDSA87_PUBKEY_LEN {
         return Err(input_error("accepted opener public key is unavailable"));
     }

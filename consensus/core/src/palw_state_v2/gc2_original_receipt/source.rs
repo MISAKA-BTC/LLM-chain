@@ -406,7 +406,7 @@ impl PalwChainStateV2 {
 
 /// Called only by the new Original accepting branch, after R and intake rows
 /// are written, before any G14 or locked award. Old contracts cannot gain a row.
-pub(crate) fn retain_source(
+pub(in crate::palw_state_v2) fn retain_source(
     builder: &mut TransitionBuilder<'_>,
     point: &PalwBlockContextV2,
     accepted: &VerifiedOriginalInput,

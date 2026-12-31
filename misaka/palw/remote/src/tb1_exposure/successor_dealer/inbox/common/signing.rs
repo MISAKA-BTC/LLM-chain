@@ -108,10 +108,10 @@ impl<'a> Group<'a> {
                     .and_then(|m| packet.strip_prefix(m.as_slice()))
                     .filter(|s| s.len() == WIDTH)
                     .ok_or_else(|| invalid("different retained common VSS packet"))?;
-                if let Some(all) = &signatures {
-                    if &all[i * WIDTH..(i + 1) * WIDTH] != bytes {
-                        return Err(invalid("different staged and published VSS signatures"));
-                    }
+                if let Some(all) = &signatures
+                    && &all[i * WIDTH..(i + 1) * WIDTH] != bytes
+                {
+                    return Err(invalid("different staged and published VSS signatures"));
                 }
                 saved.extend_from_slice(bytes);
             }

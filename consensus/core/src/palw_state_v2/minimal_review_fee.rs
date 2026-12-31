@@ -375,7 +375,7 @@ impl PalwChainStateV2 {
             for role in [ReviewRoleV1::G14, ReviewRoleV1::GateC] {
                 let Some(signed) = self.minimal_review_signed_approval(claim, role)? else { continue };
                 let (approval, _) = crate::palw_minimal_review_v1::decode_approval(&signed)?;
-                if !after.is_some_and(|id| approval.allocation <= id)
+                if after.is_none_or(|id| approval.allocation > id)
                     && !a.paid.contains_key(&approval.allocation)
                     && earned(self, offer, approval.allocation)?.is_some()
                 {

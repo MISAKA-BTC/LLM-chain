@@ -31,7 +31,7 @@ enum Observation {
     /// Divergent history, SafetyFault or inconsistent authenticated state.
     Fault,
     /// The previous high-water mark is a protected ancestor in this publication.
-    Protected(ProtectedLock),
+    Protected(Box<ProtectedLock>),
 }
 
 /// Implementations hold a single publication guard across the operation.
@@ -173,7 +173,7 @@ mod tests {
             if self.fault || previous.is_some_and(|p| p != self.lock.prefix) {
                 return Ok(Observation::Fault);
             }
-            Ok(Observation::Protected(self.lock))
+            Ok(Observation::Protected(Box::new(self.lock)))
         }
         fn lookup(&mut self, _: Hash64) -> io::Result<Option<Receipt>> {
             Ok(self.receipt)

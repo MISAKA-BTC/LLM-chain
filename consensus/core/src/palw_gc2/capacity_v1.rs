@@ -78,7 +78,7 @@ impl IsolatedCapacityV1 {
         // A multiple of the existing period permits exact refinement of every
         // old phase; it does not move an old phase or change its service clock.
         if !(super::shared_court_schedule::PERIOD * 2..=16).contains(&self.period)
-            || self.period % super::shared_court_schedule::PERIOD != 0
+            || !self.period.is_multiple_of(super::shared_court_schedule::PERIOD)
             || self.width != super::shared_court_schedule::UNIT_WIDTH
             || u64::from(self.period).checked_mul(self.width).and_then(|n| n.checked_add(1)) != Some(r.court.daa_per_service_unit)
             || self.width.checked_mul(u64::from(self.period)).is_none_or(|span| r.court.inclusion < span)

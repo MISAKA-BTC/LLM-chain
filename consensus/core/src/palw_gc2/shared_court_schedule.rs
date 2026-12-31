@@ -161,13 +161,13 @@ pub fn funding_policy_id_for_manifest(manifest: &super::profile::IsolatedGc2Mani
 /// Resolve an unsigned PLAN from its original cohort as well as its source
 /// clock. Activation alone does not replace a predecessor cohort's policy.
 pub fn funding_policy_id_for_cohort(profile: Gc2Profile, open: u64, generation: u64, assignment: Hash64) -> io::Result<Hash64> {
-    if let Some(capacity) = profile.capacity_at(open) {
-        if generation > capacity.rules.predecessor_generation {
-            if generation == capacity.rules.predecessor_generation + 1 && assignment != capacity.rules.first_assignment {
-                return Err(invalid("capacity funding names a different first successor"));
-            }
-            return Ok(capacity.funding_policy_id);
+    if let Some(capacity) = profile.capacity_at(open)
+        && generation > capacity.rules.predecessor_generation
+    {
+        if generation == capacity.rules.predecessor_generation + 1 && assignment != capacity.rules.first_assignment {
+            return Err(invalid("capacity funding names a different first successor"));
         }
+        return Ok(capacity.funding_policy_id);
     }
     funding_policy_id_for_manifest(profile.manifest(), open)
 }
@@ -244,18 +244,18 @@ pub(crate) fn check_plan_source(
     if !selected(params, anchor.daa_score) {
         return if id == desc.capacity_policy { Ok(()) } else { Err(invalid("early signed original cannot change dealer policy")) };
     }
-    if let Some(capacity) = params.isolated_gc2_profile().and_then(|profile| profile.capacity_at(anchor.daa_score)) {
-        if id == capacity.funding_policy_id {
-            if !on_held_history(params, native, signed_parent)?
-                || !native.palw_gc2_checked_ancestor_v1(capacity.adoption_anchor.block, signed_parent)?
-            {
-                return Err(invalid("new capacity PLAN6 lacks its authenticated adoption ancestor"));
-            }
-            return Ok(());
+    if let Some(capacity) = params.isolated_gc2_profile().and_then(|profile| profile.capacity_at(anchor.daa_score))
+        && id == capacity.funding_policy_id
+    {
+        if !on_held_history(params, native, signed_parent)?
+            || !native.palw_gc2_checked_ancestor_v1(capacity.adoption_anchor.block, signed_parent)?
+        {
+            return Err(invalid("new capacity PLAN6 lacks its authenticated adoption ancestor"));
         }
-        // Old signed cohorts may finish under their exact R12 shared policy.
-        // The PLAN6 cohort-consent check below still rejects cross-generation use.
+        return Ok(());
     }
+    // Old signed cohorts may finish under their exact R12 shared policy.
+    // The PLAN6 cohort-consent check below still rejects cross-generation use.
     if let Some(activation) = params.isolated_gc2_profile().and_then(Gc2Profile::public_activation) {
         if id != activation.manifest.dealer.capacity_policy || !on_held_history(params, native, signed_parent)? {
             return Err(invalid("public PLAN6 differs from its adopted policy or bootstrap history"));

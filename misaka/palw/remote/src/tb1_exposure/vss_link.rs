@@ -161,7 +161,7 @@ impl BootstrapVssLink {
         aad: &[u8],
         size: usize,
     ) -> io::Result<Zeroizing<Vec<u8>>> {
-        let mut file = options().open(&path)?;
+        let mut file = options().open(path)?;
         let held = file.metadata()?;
         if !held.is_file() || held.len() != (32 + size + 16) as u64 {
             return Err(invalid("incomplete VSS sequence reservation"));
@@ -223,7 +223,7 @@ impl BootstrapVssLink {
         file.write_all(&salt)?;
         file.write_all(&sealed)?;
         file.sync_all()?;
-        std::fs::hard_link(&pending, &path)?;
+        std::fs::hard_link(&pending, path)?;
         if Self::read_record(journal, storage_key, path, aad, body.len())?.as_slice() != body {
             return Err(invalid("VSS sequence readback differs"));
         }

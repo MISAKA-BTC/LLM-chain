@@ -362,7 +362,7 @@ fn group(state: &PalwChainStateV2, profile: Profile, now: u64) -> Result<BTreeMa
         let row = decode(v)?;
         let ((model, _, period, _), _, (_, registered)) = row;
         let creator = if registered { Creator::LegacyRegistered } else { Creator::Genesis };
-        if registered && state.kernel_route.as_ref().is_some_and(|r| burn_only_book(r)) {
+        if registered && state.kernel_route.as_ref().is_some_and(burn_only_book) {
             return Err(DeltaMismatch("legacy fee on burn-only book"));
         }
         let (book, old) = books

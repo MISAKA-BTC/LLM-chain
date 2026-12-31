@@ -339,7 +339,7 @@ impl<'a> OpenProposal<'a> {
         kaspa_consensus_core::palw_tb1::mad2_quorum::verify_ordered_signatures(
             self.roster.keys.len(),
             |slot| self.roster.keys.get(slot)?.as_slice().try_into().ok(),
-            rows.iter().map(|row| (row.slot, &row.signature.as_slice()[..])),
+            rows.iter().map(|row| (row.slot, row.signature.as_slice())),
             self.ballot(vote),
             self.sign_domain(),
             quorum_domain,

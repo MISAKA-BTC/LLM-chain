@@ -1,7 +1,7 @@
 //! Every transport or scoring read reauthenticates the original paid freeze and
 //! signatures. No current carrier, wall-clock window or stored frame confers credit.
 use super::*;
-use crate::{consensus::reader_store_io_error, model::stores::relations::RelationsStoreReader};
+use crate::consensus::reader_store_io_error;
 use kaspa_consensus_core::palw_gc2::{
     certificate::{CertificateEnvelope, CertificateError, VerifiedObservedEnvelope},
     credit::observed::ObservedCreditIndex,
@@ -116,15 +116,15 @@ impl VirtualStateProcessor {
             // An own candidate's service payment is a fact of its accepting child. A
             // durable native poststate from any such branch can reopen the same freeze.
             // Try the current selected tip as well, including delayed payment.
-            if let Some(row) = self.lkg_virtual_state.load().gc2_sidecar() {
-                if self.gc2_is_chain_ancestor_inner_checked_v1(cert, row.ledger_tip)? {
-                    let owner = self.palw_historical_state_checked_v1(row.ledger_tip)?;
-                    let paid = owner.state().gc2_retained_gate_c_release(cert)?;
-                    if paid.is_some() {
-                        let result = self.gc2_observed_from_state_v1(owner.state(), profile, original, &frame);
-                        self.check_palw_historical_state_v1(&owner)?;
-                        return result.map(|frame| (frame, owner.block()));
-                    }
+            if let Some(row) = self.lkg_virtual_state.load().gc2_sidecar()
+                && self.gc2_is_chain_ancestor_inner_checked_v1(cert, row.ledger_tip)?
+            {
+                let owner = self.palw_historical_state_checked_v1(row.ledger_tip)?;
+                let paid = owner.state().gc2_retained_gate_c_release(cert)?;
+                if paid.is_some() {
+                    let result = self.gc2_observed_from_state_v1(owner.state(), profile, original, &frame);
+                    self.check_palw_historical_state_v1(&owner)?;
+                    return result.map(|frame| (frame, owner.block()));
                 }
             }
             // Read the canonical level-zero native bucket as fixed keys. The generic

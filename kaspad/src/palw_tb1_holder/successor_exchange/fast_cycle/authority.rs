@@ -13,7 +13,6 @@ use misaka_palw_remote::tb1_exposure::resident_authority::ReviewRandomnessTermsV
 use misaka_palw_remote::tb1_exposure::resident_authority::{
     CycleWorkerPolicyTermsV1 as Terms, SignedCycleWorkerPolicyV1 as Signed, SignedReviewRandomnessV2 as ReviewPermitV2,
 };
-use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,

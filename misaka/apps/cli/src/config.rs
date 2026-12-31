@@ -14,7 +14,7 @@ use std::str::FromStr;
 /// Review exactly the local settings the paid CLI will use, without an RPC connection.
 pub fn review_paid_profile(ctx: &crate::node::Ctx, daa: u64) -> Result<serde_json::Value, CliError> {
     let network: NetworkId = ctx.network.parse().map_err(|e| CliError::new(exit::CONFIG, format!("invalid network: {e}")))?;
-    if network.network_type() == kaspa_consensus_core::network::NetworkType::Testnet && !matches!(network.suffix, Some(10 | 11 | 12)) {
+    if network.network_type() == kaspa_consensus_core::network::NetworkType::Testnet && !matches!(network.suffix, Some(10..=12)) {
         return Err(CliError::new(exit::CONFIG, "unsupported testnet suffix"));
     }
     let (params, _) = crate::wallet::chain_params(ctx, network)?;

@@ -13,10 +13,7 @@ use crate::{
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use sha3::{Digest, Sha3_512};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io,
-};
+use std::{collections::BTreeSet, io};
 
 mod release;
 mod review;
@@ -30,7 +27,7 @@ pub(super) use release::{bind_publication, bind_round_freeze};
 pub(super) use transition::{advance, bind_packet, independent_stock_floor, prepared_stock};
 pub use validation::retained_bytes;
 pub(crate) use validation::scan_row;
-pub(super) use validation::{check_delta, finish_delta, validate_restored_state, validate_state};
+pub(super) use validation::{check_delta, finish_delta, validate_restored_state};
 
 pub const PREFIX: &[u8] = b"FastVss/v1/";
 const CYCLE: &[u8] = b"FastVss/v1/cycle/";
@@ -197,7 +194,7 @@ fn derive_plan(state: &PalwChainStateV2, lease: Hash64, sequence: u64) -> io::Re
 pub fn role_keys(state: &PalwChainStateV2, lease: Hash64) -> io::Result<[[u8; 2592]; 4]> {
     let row = state.fast_cycle_lease(lease)?.ok_or_else(|| invalid("cycle key scope lacks accepted lease"))?;
     let mut keys = [[0; 2592]; 4];
-    for seat in 0..4 {
+    for (seat, output) in keys.iter_mut().enumerate() {
         let binding = state
             .tb1_common_duty_keys(row.lease.role_assignment, seat as u8)?
             .ok_or_else(|| invalid("cycle lost original ROLE operational key"))?;
@@ -206,7 +203,7 @@ pub fn role_keys(state: &PalwChainStateV2, lease: Hash64) -> io::Result<[[u8; 25
         {
             return Err(invalid("cycle key differs from eight-signature native consent"));
         }
-        keys[seat] = binding.signing_key;
+        *output = binding.signing_key;
     }
     Ok(keys)
 }

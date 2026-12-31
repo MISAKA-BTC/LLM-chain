@@ -63,7 +63,7 @@ impl ActiveWorker {
                         cross: SHORT_ROUTE,
                     };
                     let id = route.id()?;
-                    if !self.private_attempts.get(&id).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                    if self.private_attempts.get(&id).is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
                         self.private_attempts.insert(id, Instant::now());
                         let body = borsh::to_vec(&route)?;
                         self.authority.private_attempt(&self.root, snapshot.point.daa_score, &body)?;
@@ -77,8 +77,8 @@ impl ActiveWorker {
                             view::current(native, snapshot.tip, snapshot.import_epoch)?;
                             retain_vote(&self.root, snapshot, round, peer, &other)
                         })();
-                        if let Err(error) = exchange {
-                            if !matches!(
+                        if let Err(error) = exchange
+                            && !matches!(
                                 error.kind(),
                                 io::ErrorKind::WouldBlock
                                     | io::ErrorKind::TimedOut
@@ -86,9 +86,9 @@ impl ActiveWorker {
                                     | io::ErrorKind::ConnectionReset
                                     | io::ErrorKind::UnexpectedEof
                                     | io::ErrorKind::BrokenPipe
-                            ) {
-                                return Err(error);
-                            }
+                            )
+                        {
+                            return Err(error);
                         }
                     }
                 }

@@ -55,7 +55,7 @@ wire_struct!(Reservation;Hash64,Hash64);
 wire_struct!(VoteContextV2;FrozenSelection,Hash64,Hash64);
 wire_struct!(PanelVoteV2;Hash64,Vec<PositionCommitment>,[u8;4627]);
 wire_struct!(RetainedVote;u16,Hash64,Hash64,u64,Hash64,Hash64,u64,u64,PanelEnrollmentTermsV2,VoteContextV2,PanelVoteV2);
-fn rows<'a>(route: &'a PalwKernelRouteStateV1, prefix: Vec<u8>) -> impl Iterator<Item = (&'a (u8, Vec<u8>), &'a Vec<u8>)> {
+fn rows(route: &PalwKernelRouteStateV1, prefix: Vec<u8>) -> impl Iterator<Item = (&(u8, Vec<u8>), &Vec<u8>)> {
     route.aux.range((TABLE, prefix.clone())..).take_while(move |((t, k), _)| *t == TABLE && k.starts_with(&prefix))
 }
 pub(super) fn scan<R: Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>) -> Option<io::Result<NativeWireShapeV1>> {

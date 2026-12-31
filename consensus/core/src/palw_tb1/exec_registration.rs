@@ -671,10 +671,10 @@ pub fn original_producer(
     let mut found = None;
     for tx in txs.iter().filter(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE) {
         let payload = super::fast_court_consent::legacy_payload(&tx.payload)?;
-        if let Some(wire) = payload.strip_prefix(PRODUCER_TAG) {
-            if found.replace(wire).is_some() {
-                return Err("duplicate FOW1 producer consent");
-            }
+        if let Some(wire) = payload.strip_prefix(PRODUCER_TAG)
+            && found.replace(wire).is_some()
+        {
+            return Err("duplicate FOW1 producer consent");
         }
     }
     let Some(mut wire) = found else { return Ok(None) };

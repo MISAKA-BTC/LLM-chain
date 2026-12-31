@@ -340,10 +340,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
         .ok_or_else(invalid)?;
         match phase {
             RoundPublication::InventoryPending(root) | RoundPublication::InventoryPublished(_, _, _, _, root)
-                if *root == slots.root() =>
-            {
-                ()
-            }
+                if *root == slots.root() => {}
             _ => return Err(invalid()),
         }
         if let RoundPublication::InventoryPublished(seed, root, round_ref, freeze_id, _) = phase {
@@ -369,10 +366,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
         match openings.get(&coords) {
             Some(members)
                 if !legacy.contains(&(*block, freeze.reservation))
-                    && super::credit_set_for(freeze.allocation_policy, members) == freeze.credit_set =>
-            {
-                ()
-            }
+                    && super::credit_set_for(freeze.allocation_policy, members) == freeze.credit_set => {}
             None if matches!(typed, RoundPublication::Legacy) && legacy.contains(&(*block, freeze.reservation)) => (),
             _ => return Err(invalid()),
         }

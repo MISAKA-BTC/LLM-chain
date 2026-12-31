@@ -871,10 +871,8 @@ impl VirtualStateProcessor {
         let mut marker_deferred_ids = std::collections::HashSet::new();
         let minimal_active = self.native_redemption_params_v33.palw_fast_final600_at(marker_daa).is_some();
         let primary_tag = |tx: &kaspa_consensus_core::tx::Transaction| -> Option<[u8; 8]> {
-            if minimal_active {
-                if let Some(tag) = kaspa_consensus_core::palw_tb1::candidate_carriage::minimal_transition_tag(tx) {
-                    return Some(*tag);
-                }
+            if minimal_active && let Some(tag) = kaspa_consensus_core::palw_tb1::candidate_carriage::minimal_transition_tag(tx) {
+                return Some(*tag);
             }
             if !marker_gate {
                 return None;
@@ -1330,10 +1328,8 @@ impl VirtualStateProcessor {
                                 .conflicts(&tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
                             || (primary && primary_kept && !(paid_primary_kept && paid_primary(&tx)))
                             || booked_reply.is_some_and(|pair| pair.conflicts(&tx, primary))
+                            || !batch_slot_due(&tx)
                         {
-                            tx_selector.reject_selection_for_refill(tx.id());
-                            has_rejections = true;
-                        } else if !batch_slot_due(&tx) {
                             tx_selector.reject_selection_for_refill(tx.id());
                             has_rejections = true;
                         } else if !market_room_for(&tx) {
@@ -1529,7 +1525,7 @@ impl VirtualStateProcessor {
             work_packet::retain_complete(
                 &mut txs,
                 &mut calculated_fees,
-                &primary_tag,
+                primary_tag,
                 legacy_award,
                 |claim| state.qf1_has_post_final_contract(claim) || state.qf1_panel_approval_block(claim).is_some(),
                 |kind, source, wire| {
@@ -1546,7 +1542,7 @@ impl VirtualStateProcessor {
             g14_packet::retain_complete(
                 &mut txs,
                 &mut calculated_fees,
-                &primary_tag,
+                primary_tag,
                 |claim| !legacy_award && state.qf1_panel_draw(claim).is_some() && state.qf1_panel_approval_block(claim).is_none(),
                 |claim| state.qf1_bmr1_requires_consent(claim),
                 |reference, has_consent, body| {

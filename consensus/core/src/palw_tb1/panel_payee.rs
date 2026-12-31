@@ -152,7 +152,7 @@ pub(crate) fn payments(bonds: Vec<PalwBondKeyV2>, panel_now: u64) -> Result<Vec<
         return Ok(Vec::new());
     }
     let seats = bonds.len() as u64;
-    if seats == 0 || panel_now % seats != 0 {
+    if seats == 0 || !panel_now.is_multiple_of(seats) {
         return Err("PANEL release differs from equal credited seat shares");
     }
     Ok(bonds.into_iter().map(|bond| (bond, panel_now / seats)).collect())

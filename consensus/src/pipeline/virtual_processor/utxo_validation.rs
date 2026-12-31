@@ -2065,10 +2065,10 @@ impl VirtualStateProcessor {
                         ctx.review_fee_debits.push(debit.clone());
                     }
                 }
-                if let Some(spend) = case_spends.get(&validated_tx.tx.id()) {
-                    if let Some(continued) = spend.continuation_v2() {
-                        new_provisional_escrows.push(continued);
-                    }
+                if let Some(spend) = case_spends.get(&validated_tx.tx.id())
+                    && let Some(continued) = spend.continuation_v2()
+                {
+                    new_provisional_escrows.push(continued);
                 }
                 if let Some(plan) = worker_spends.get(&validated_tx.tx.id()) {
                     if let Some(point) = plan.new.current_outpoint {
@@ -2849,7 +2849,7 @@ impl VirtualStateProcessor {
             let governance = self.native_redemption_params_v33.public_model_profile_at(header.daa_score).is_some();
             let has_tb1_carrier = if governance || self.palw_tb1_panel_policy_at(header.daa_score).is_some() {
                 transition_tag_with_split(
-                    &txs,
+                    txs,
                     self.palw_mad2_plan_at(header.daa_score).is_some(),
                     self.palw_common_admission_active_at(header.daa_score),
                     self.palw_qf1_public_material_active_at(header.daa_score),
@@ -2877,70 +2877,68 @@ impl VirtualStateProcessor {
                     return Err(ConflictingPrivateTb1Transitions);
                 }
             }
-            if has_award_tag {
-                if private_moe2_award_marker(extra).map_err(PrivateMoe2AwardMalformed)?.is_some() {
-                    if has_tb1_carrier {
-                        return Err(ConflictingPrivateTb1Transitions);
-                    }
-                    let source =
-                        Moe2AwardSource::from_transactions(txs.iter()).map_err(|error| PrivateMoe2AwardMalformed(error.reason()))?;
-                    let reference = &source.reference;
-                    let parent = parent_state
-                        .filter(|state| state.last_point().is_some_and(|point| point.block == ctx.selected_parent()))
-                        .ok_or(LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
-                    reference.check_parent_reservation(parent, header.daa_score).map_err(PrivateMoe2AwardMalformed)?;
-                    reference.check_parent_unspent(parent).map_err(PrivateMoe2AwardMalformed)?;
-                    let certified = if parent.tb1_exec_close_receipt(reference.close).is_some() {
-                        let wire = kaspa_consensus_core::palw_tb1::qf1_work_carrier::work_disclosure(&txs)
-                            .map_err(PrivateMoe2AwardMalformed)?;
-                        let (close, original) = self.private_qf1_award_sources(parent, source)?;
-                        let work = self.decode_private_moe2_award_work(parent, source, wire, &close, &original)?;
-                        if parent.private_moe2_work_claim(&work.key()).is_some() || parent.moe3_work_consumed(work.key()) {
-                            return Err(PrivateMoe2AwardMalformed("private MOE2 numerical work is already consumed"));
-                        }
-                        let payment = self
-                            .palw_state_params_v2
-                            .as_ref()
-                            .and_then(|params| work.certification_subject().certified_payment(parent, params, header.daa_score))
-                            .ok_or(PrivateMoe2AwardUnresolved)?;
-                        Some((work, close, payment))
-                    } else {
-                        None
-                    };
-                    let (slot, price) = self.read_private_moe2_reserved_terms(ctx.selected_parent(), source)?;
-                    if slot.quote.plan == kaspa_consensus_core::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms {
-                        return Err(PrivateMoe2AwardMalformed("atom plan cannot settle a legacy MOE2 award"));
-                    }
-                    if certified.as_ref().is_some_and(|(_, _, payment)| payment.minimum_liability_until() > slot.quote.deadline) {
-                        return Err(PrivateMoe2AwardMalformed("FOW1 liability exceeds original MOE2 deadline"));
-                    }
-                    if certified.is_none() {
-                        // A standalone archived registration or a bare candidate marker
-                        // cannot authenticate a winner or authorize worker payment.
-                        return Err(PrivateMoe2AwardUnresolved);
-                    }
-                    if let Some((mut work, close, _)) = certified
-                        && slot.quote.plan == kaspa_consensus_core::palw_model_market_v1::moe2::Moe2WorkerPlan::MinerAndPanel20
-                        && parent.model_market(&slot.quote.model).is_some()
-                    {
-                        use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
-                        use kaspa_consensus_core::palw_tb1::panel_payee::PayeeError;
-                        let supplied = work.bind_panel_payees(parent, &close).map_err(|e| match e {
-                            NativeDecodeErrorV1::Resource(why) => LocalNativeCapacityUnavailable(why),
-                            NativeDecodeErrorV1::Decode(PayeeError::History) => {
-                                LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::StoreUnreadable)
-                            }
-                            NativeDecodeErrorV1::Decode(PayeeError::Encoding(why)) => PrivateMoe2AwardMalformed(why),
-                        })?;
-                        if supplied {
-                            work.panel_reward_bonds(parent).map_err(PrivateMoe2AwardMalformed)?;
-                        }
-                    }
-                    self.restore_private_moe2_price_state(parent, price)?;
-                    // Legacy EXEC consent fixes a maximum, not the worker price.
-                    // Its FOW1 certification holds slash exposure, not issuance.
-                    return Err(crate::errors::RuleError::PrivateMoe2WorkerReleaseUnavailable(reference.claim, reference.reservation));
+            if has_award_tag && private_moe2_award_marker(extra).map_err(PrivateMoe2AwardMalformed)?.is_some() {
+                if has_tb1_carrier {
+                    return Err(ConflictingPrivateTb1Transitions);
                 }
+                let source =
+                    Moe2AwardSource::from_transactions(txs.iter()).map_err(|error| PrivateMoe2AwardMalformed(error.reason()))?;
+                let reference = &source.reference;
+                let parent = parent_state
+                    .filter(|state| state.last_point().is_some_and(|point| point.block == ctx.selected_parent()))
+                    .ok_or(LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+                reference.check_parent_reservation(parent, header.daa_score).map_err(PrivateMoe2AwardMalformed)?;
+                reference.check_parent_unspent(parent).map_err(PrivateMoe2AwardMalformed)?;
+                let certified = if parent.tb1_exec_close_receipt(reference.close).is_some() {
+                    let wire =
+                        kaspa_consensus_core::palw_tb1::qf1_work_carrier::work_disclosure(txs).map_err(PrivateMoe2AwardMalformed)?;
+                    let (close, original) = self.private_qf1_award_sources(parent, source)?;
+                    let work = self.decode_private_moe2_award_work(parent, source, wire, &close, &original)?;
+                    if parent.private_moe2_work_claim(&work.key()).is_some() || parent.moe3_work_consumed(work.key()) {
+                        return Err(PrivateMoe2AwardMalformed("private MOE2 numerical work is already consumed"));
+                    }
+                    let payment = self
+                        .palw_state_params_v2
+                        .as_ref()
+                        .and_then(|params| work.certification_subject().certified_payment(parent, params, header.daa_score))
+                        .ok_or(PrivateMoe2AwardUnresolved)?;
+                    Some((work, close, payment))
+                } else {
+                    None
+                };
+                let (slot, price) = self.read_private_moe2_reserved_terms(ctx.selected_parent(), source)?;
+                if slot.quote.plan == kaspa_consensus_core::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms {
+                    return Err(PrivateMoe2AwardMalformed("atom plan cannot settle a legacy MOE2 award"));
+                }
+                if certified.as_ref().is_some_and(|(_, _, payment)| payment.minimum_liability_until() > slot.quote.deadline) {
+                    return Err(PrivateMoe2AwardMalformed("FOW1 liability exceeds original MOE2 deadline"));
+                }
+                if certified.is_none() {
+                    // A standalone archived registration or a bare candidate marker
+                    // cannot authenticate a winner or authorize worker payment.
+                    return Err(PrivateMoe2AwardUnresolved);
+                }
+                if let Some((mut work, close, _)) = certified
+                    && slot.quote.plan == kaspa_consensus_core::palw_model_market_v1::moe2::Moe2WorkerPlan::MinerAndPanel20
+                    && parent.model_market(&slot.quote.model).is_some()
+                {
+                    use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+                    use kaspa_consensus_core::palw_tb1::panel_payee::PayeeError;
+                    let supplied = work.bind_panel_payees(parent, &close).map_err(|e| match e {
+                        NativeDecodeErrorV1::Resource(why) => LocalNativeCapacityUnavailable(why),
+                        NativeDecodeErrorV1::Decode(PayeeError::History) => {
+                            LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::StoreUnreadable)
+                        }
+                        NativeDecodeErrorV1::Decode(PayeeError::Encoding(why)) => PrivateMoe2AwardMalformed(why),
+                    })?;
+                    if supplied {
+                        work.panel_reward_bonds(parent).map_err(PrivateMoe2AwardMalformed)?;
+                    }
+                }
+                self.restore_private_moe2_price_state(parent, price)?;
+                // Legacy EXEC consent fixes a maximum, not the worker price.
+                // Its FOW1 certification holds slash exposure, not issuance.
+                return Err(crate::errors::RuleError::PrivateMoe2WorkerReleaseUnavailable(reference.claim, reference.reservation));
             }
         }
 
@@ -2949,17 +2947,17 @@ impl VirtualStateProcessor {
         // check so the fan-out below can assume every included attestation is
         // eligible (its bond resolves to Active with a valid signature).
         // Inert below activation.
-        self.check_attestation_reward_eligibility(&txs, selected_parent_bond_view, header.daa_score)?;
+        self.check_attestation_reward_eligibility(txs, selected_parent_bond_view, header.daa_score)?;
 
         // kaspa-pq Phase 10/11 (ADR-0009 §"SlashingEvidencePayload"): reject a
         // block whose slashing evidence is not genuine, so a forged evidence
         // can never mutate a bond to `Slashed`. Inert below activation.
-        self.check_slashing_evidence_genuine(&txs, selected_parent_bond_view, header.daa_score)?;
+        self.check_slashing_evidence_genuine(txs, selected_parent_bond_view, header.daa_score)?;
 
         // MISAKA §5 round 2: the same rule for the same reason, one round later. The stateless
         // layer only checks that the two precommits *would* contradict each other — which anyone
         // can author — so without this a well-formed forgery would burn any validator's bond.
-        self.check_precommit_evidence_genuine(&txs, selected_parent_bond_view, header.daa_score)?;
+        self.check_precommit_evidence_genuine(txs, selected_parent_bond_view, header.daa_score)?;
 
         // ADR-0038 Decision A: the PALW block admission predicate, whole and in one call
         // (`check_palw_block_admission_v1`). Placed here because this is the first point that
@@ -3013,13 +3011,13 @@ impl VirtualStateProcessor {
         // StakeUnbondRequest is not owner-authorized (unknown/ineligible bond, or a
         // bad owner key / signature), so an attacker cannot force honest bonds into
         // Unbonding to grief them out of the active set. Genesis-active.
-        self.check_unbond_request_authorized(&txs, selected_parent_bond_view, header.daa_score)?;
+        self.check_unbond_request_authorized(txs, selected_parent_bond_view, header.daa_score)?;
 
         // ADR-0134: past the compute overlay's retirement none of its five subnetworks enters a
         // block. Below it they are accepted and do nothing — the machinery that once read them (the
         // committee beacon, the credit walk, the audit fee, the challenge slash) is gone, and no
         // shipped chain carried one of these transactions (ADR-0134 §2).
-        self.check_compute_overlay_retired(&txs, header.daa_score)?;
+        self.check_compute_overlay_retired(txs, header.daa_score)?;
         if self.dns_voting_retired_at(header.daa_score)
             && let Some(tx) =
                 txs.iter().find(|tx| kaspa_consensus_core::palw_native_settlement_v1::creates_dns_participation(&tx.subnetwork_id))
@@ -3040,10 +3038,10 @@ impl VirtualStateProcessor {
         // The validation walk still holds the selected parent until this candidate commits.
         // Reuse it for inclusion pricing even when the block carries no Manifest request.
         let CandidateCoinbaseInputsV3 { validator_reward_outputs, carve, inclusion, own_subsidy, minimal_sources } =
-            self.coinbase_inputs_for_candidate_v3(ctx, selected_parent_bond_view, header, &txs, &mergeset_non_daa, parent_state)?;
+            self.coinbase_inputs_for_candidate_v3(ctx, selected_parent_bond_view, header, txs, mergeset_non_daa, parent_state)?;
         if let Some(state) = parent_state {
             ctx.palw_v2_escrow_withheld = self
-                .moe3_award_withheld_checked_v1(state, ctx.selected_parent(), header.daa_score, &txs, ctx.palw_v2_escrow_withheld)
+                .moe3_award_withheld_checked_v1(state, ctx.selected_parent(), header.daa_score, txs, ctx.palw_v2_escrow_withheld)
                 .map_err(Self::minimal_reward_error_v1)?;
         }
         let fee_view = ctx.annex_fee_view();
@@ -3054,7 +3052,7 @@ impl VirtualStateProcessor {
             own_subsidy,
             fee_view,
             &ctx.mergeset_rewards,
-            &mergeset_non_daa,
+            mergeset_non_daa,
             validator_reward_outputs.iter().chain(ctx.palw_v2_payout_outputs.iter()),
             carve.as_ref(),
             inclusion,
@@ -3075,7 +3073,7 @@ impl VirtualStateProcessor {
         let registry =
             self.native_registry(header.daa_score, parent_state).map_err(crate::errors::RuleError::LocalNativeCapacityUnavailable)?;
         let validated_transactions =
-            self.validate_transactions_in_parallel(&txs, &current_utxo_view, header.daa_score, registry, TxValidationFlags::Full);
+            self.validate_transactions_in_parallel(txs, &current_utxo_view, header.daa_score, registry, TxValidationFlags::Full);
         if validated_transactions.len() < txs.len() - 1 {
             // Some non-coinbase transactions are invalid
             return Err(InvalidTransactionsInUtxoContext(txs.len() - 1 - validated_transactions.len(), txs.len() - 1));
@@ -3122,7 +3120,7 @@ impl VirtualStateProcessor {
             return Ok(None);
         }
         if profile_transition_tag(
-            &txs,
+            txs,
             true,
             true,
             self.native_redemption_params_v33.palw_final_material_validation_at(header.daa_score),
@@ -3188,7 +3186,7 @@ impl VirtualStateProcessor {
         reference.check_parent_unspent(parent).map_err(PrivateMoe2AwardMalformed)?;
         reference.check_parent_reservation(parent, header.daa_score).map_err(PrivateMoe2AwardMalformed)?;
         let (slot, price) = self.read_private_moe2_reserved_terms(parent_hash, source)?;
-        let wire = qf1_work_carrier::work_disclosure(&txs).map_err(PrivateMoe2AwardMalformed)?;
+        let wire = qf1_work_carrier::work_disclosure(txs).map_err(PrivateMoe2AwardMalformed)?;
         let (close, original) = self.private_qf1_award_sources(parent, source)?;
         let mut work = qf1_work_carrier::resolve_moe3_award_work(
             &self.palw_network_domain_v2().as_bytes(),
@@ -3286,7 +3284,7 @@ impl VirtualStateProcessor {
                 .iter()
                 .any(|tx| kaspa_consensus_core::palw_tb1::candidate_carriage::minimal_transition_tag(tx).is_some())
         {
-            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point));
+            return self.resolve_initial_tb1_recovery(candidate, selected_parent, state, |point| funding_view.get(point));
         }
         // A common joint Ready is also PREPARED. Its coinbase commits to both
         // authenticated cuts, so dispatch the tagged carrier before marker-only paths.
@@ -3294,15 +3292,15 @@ impl VirtualStateProcessor {
             && candidate.transactions.iter().any(|tx| tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
                 && (tx.payload.starts_with(kaspa_consensus_core::palw_tb1::vss_public::successor_ready::COMMON_JOINT_TAG)
                     || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::observed_joint::TAG))) {
-            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point));
+            return self.resolve_initial_tb1_recovery(candidate, selected_parent, state, |point| funding_view.get(point));
         }
-        if let Some(preparation) = self.resolve_private_tb1_preparation(&candidate, selected_parent)? {
+        if let Some(preparation) = self.resolve_private_tb1_preparation(candidate, selected_parent)? {
             return Ok(Some(preparation));
         }
-        if let Some(close) = self.resolve_private_tb1_panel_close(&candidate, selected_parent, state)? {
+        if let Some(close) = self.resolve_private_tb1_panel_close(candidate, selected_parent, state)? {
             return Ok(Some(close));
         }
-        if let Some(certificate) = self.resolve_private_tb1_certificate(&candidate, selected_parent, state)? {
+        if let Some(certificate) = self.resolve_private_tb1_certificate(candidate, selected_parent, state)? {
             return Ok(Some(certificate));
         }
         let Some(marker) = candidate
@@ -3312,7 +3310,7 @@ impl VirtualStateProcessor {
             .and_then(|tx| coinbase_payload_extra_data(&tx.payload))
             .and_then(palw_coinbase_marker)
         else {
-            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point));
+            return self.resolve_initial_tb1_recovery(candidate, selected_parent, state, |point| funding_view.get(point));
         };
         if let Some(profile) = self.native_redemption_params_v33.model_rotation_profile_at(header.daa_score)
             && let Some(rotation) = kaspa_consensus_core::palw_tb1::mad2_rotation::verify(
@@ -3330,7 +3328,7 @@ impl VirtualStateProcessor {
         if let Some(plan_id) = self.palw_mad2_plan_at(header.daa_score)
             && state.mad2_admission_authority().is_none()
             && let Some(receipt) = kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt::from_candidate(
-                &candidate,
+                candidate,
                 plan_id,
                 self.palw_network_domain_v2().as_bytes(),
                 marker,
@@ -3441,7 +3439,7 @@ impl VirtualStateProcessor {
         let Ok(source) = Moe2AwardSource::from_transactions(candidate.transactions.iter()) else {
             return Ok(None);
         };
-        if let Some((expected, update)) = self.prepare_fow1_success_final(state, selected_parent, &candidate)? {
+        if let Some((expected, update)) = self.prepare_fow1_success_final(state, selected_parent, candidate)? {
             return Ok((marker == expected).then_some(update));
         }
         let chain = self.palw_network_domain_v2().as_bytes();
@@ -3451,7 +3449,7 @@ impl VirtualStateProcessor {
         let panel_enabled = self.private_tb1_panel_policy.is_some() || public_draw;
         if panel_enabled
             && self.native_redemption_params_v33.palw_split_filing_policy_at(header.daa_score).is_some()
-            && kaspa_consensus_core::palw_tb1::split_filing::transaction(&candidate).is_some()
+            && kaspa_consensus_core::palw_tb1::split_filing::transaction(candidate).is_some()
         {
             use kaspa_consensus_core::palw_tb1::split_filing;
             let Some((origin, _)) = state.qf1_original_receipt(source.reference.claim) else { return Ok(None) };
@@ -3462,7 +3460,7 @@ impl VirtualStateProcessor {
                 chain,
                 state,
                 selected_parent,
-                &candidate,
+                candidate,
                 &fetch(origin)?,
                 &fetch(source.reference.close)?,
                 |point| funding_view.get(point),
@@ -3477,7 +3475,7 @@ impl VirtualStateProcessor {
         }
         if panel_enabled
             && self.native_redemption_params_v33.palw_final_material_validation_at(header.daa_score)
-            && kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::ParameterPiece::transaction(&candidate).is_some()
+            && kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::ParameterPiece::transaction(candidate).is_some()
         {
             let Some((origin, _)) = state.qf1_original_receipt(source.reference.claim) else { return Ok(None) };
             let fetch = |hash| self.qf1_source_block_at(state, hash).map_err(missing);
@@ -3487,7 +3485,7 @@ impl VirtualStateProcessor {
                 chain,
                 state,
                 selected_parent,
-                &candidate,
+                candidate,
                 &fetch(origin)?,
                 &fetch(source.reference.close)?,
                 |point| funding_view.get(point),
@@ -3502,9 +3500,9 @@ impl VirtualStateProcessor {
             let original = source.reference.claim;
             use kaspa_consensus_core::palw_tb1::panel_material::{PUBLIC_END_REQUEST_TAG, REPLY_TAG, REQUEST_TAG, material_payment};
             let timed = state.qf1_deadlines(original).is_some();
-            if let Some(mut answer) = state.qf1_material_reply_for_candidate(original, selected_parent, &candidate) {
+            if let Some(mut answer) = state.qf1_material_reply_for_candidate(original, selected_parent, candidate) {
                 if timed {
-                    let Some(payment) = material_payment(&self.native_redemption_params_v33, state, &candidate, REPLY_TAG, |point| {
+                    let Some(payment) = material_payment(&self.native_redemption_params_v33, state, candidate, REPLY_TAG, |point| {
                         funding_view.get(point)
                     }) else {
                         return Ok(None);
@@ -3515,12 +3513,12 @@ impl VirtualStateProcessor {
                 return Ok(Some(Qf1TerminalUpdate::MaterialAnswered(answer)));
             }
             if let Some((mut request, _)) =
-                self.prepare_qf1_material_request(state, selected_parent, &candidate, source.reference, Some(marker))?
+                self.prepare_qf1_material_request(state, selected_parent, candidate, source.reference, Some(marker))?
             {
                 if timed {
                     let tag = if request.request_charge().is_some() { PUBLIC_END_REQUEST_TAG } else { REQUEST_TAG };
                     let Some(payment) =
-                        material_payment(&self.native_redemption_params_v33, state, &candidate, tag, |point| funding_view.get(point))
+                        material_payment(&self.native_redemption_params_v33, state, candidate, tag, |point| funding_view.get(point))
                     else {
                         return Ok(None);
                     };
@@ -3529,18 +3527,18 @@ impl VirtualStateProcessor {
                         return Ok(None);
                     }
                     request = bound;
-                } else if !request.funding_valid(&candidate, |point| funding_view.get(point)) {
+                } else if !request.funding_valid(candidate, |point| funding_view.get(point)) {
                     return Ok(None);
                 }
                 return Ok(Some(Qf1TerminalUpdate::MaterialOpened(request)));
             }
         }
         if panel_enabled
-            && let Some(notice) = state.qf1_panel_mismatch_for_candidate(chain, source.reference.claim, selected_parent, &candidate)
+            && let Some(notice) = state.qf1_panel_mismatch_for_candidate(chain, source.reference.claim, selected_parent, candidate)
         {
             return Ok(Some(Qf1TerminalUpdate::PanelMismatch(notice)));
         }
-        if let Some(approval) = state.qf1_panel_reply_for_candidate(chain, source.reference.claim, selected_parent, &candidate) {
+        if let Some(approval) = state.qf1_panel_reply_for_candidate(chain, source.reference.claim, selected_parent, candidate) {
             if !self
                 .paid_follow_due(
                     state,
@@ -3556,7 +3554,7 @@ impl VirtualStateProcessor {
             }
             return Ok(Some(Qf1TerminalUpdate::PanelApproval(approval)));
         }
-        let case = Qf1TerminalCarrier::filing_from_block(&candidate);
+        let case = Qf1TerminalCarrier::filing_from_block(candidate);
         let admitting_original = case.is_err() && marker == source.reference.claim.as_bytes();
         if case.is_err() && !admitting_original {
             return Ok(None);
@@ -3595,26 +3593,25 @@ impl VirtualStateProcessor {
                 let body = self.qf1_source_transactions(source.reference.close).map_err(missing)?;
                 let close = Block::from_arcs(close, body);
                 let registration = state.execution_registration(&close, economic_reference.slot);
-                if let Ok((_, row, _)) = &registration {
-                    if let (Some(quote), Some(funding)) =
+                if let Ok((_, row, _)) = &registration
+                    && let (Some(quote), Some(funding)) =
                         (row.quote, state.bond_budget().and_then(|book| book.claim_row(&economic_reference.reservation)))
-                    {
-                        let bound = kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot {
-                            registration: row.key,
-                            slot: economic_reference.slot,
-                            close: close.hash(),
-                            close_daa,
-                            quote,
-                        };
-                        budget_acceptance = bound.matches_budget_origin(funding.origin).unwrap_or(false)
-                            && bound.matches_budget_acceptance(funding).unwrap_or(false);
-                    }
+                {
+                    let bound = kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot {
+                        registration: row.key,
+                        slot: economic_reference.slot,
+                        close: close.hash(),
+                        close_daa,
+                        quote,
+                    };
+                    budget_acceptance = bound.matches_budget_origin(funding.origin).unwrap_or(false)
+                        && bound.matches_budget_acceptance(funding).unwrap_or(false);
                 }
                 if registration.as_ref().is_ok_and(|(_, row, _)| row.gc2_terms.is_some()) {
                     use super::processor::gc2_original_input_v1::Gc2OriginalInputFaultV1;
-                    match self.gc2_original_admission_input_v1(state, selected_parent, &close, economic_reference, &candidate) {
+                    match self.gc2_original_admission_input_v1(state, selected_parent, &close, economic_reference, candidate) {
                         Ok(input) => match Qf1OriginalAdmission::prepare_certified_gc2_native_v1(
-                            &chain, state, source, &close, &candidate, &input,
+                            &chain, state, source, &close, candidate, &input,
                         ) {
                             Ok(receipt) => Ok(receipt),
                             Err(kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(why)) => Err(why),
@@ -3637,7 +3634,7 @@ impl VirtualStateProcessor {
                                 native,
                                 source,
                                 &close,
-                                &candidate,
+                                candidate,
                             )
                         })
                         .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?
@@ -3650,7 +3647,7 @@ impl VirtualStateProcessor {
                     }
                 }
             } else {
-                Qf1OriginalAdmission::prepare(&chain, state, source, close_daa, &candidate)
+                Qf1OriginalAdmission::prepare(&chain, state, source, close_daa, candidate)
             };
             let policy = self.native_redemption_params_v33.palw_bmr1_policy;
             let economic = policy.is_some_and(|p| close_daa >= p.from_daa);
@@ -3706,7 +3703,7 @@ impl VirtualStateProcessor {
                 source,
                 &close,
                 &original,
-                &candidate,
+                candidate,
             ) {
                 Ok(ruling) => Ok(ruling),
                 Err(NativeDecodeErrorV1::Decode(why)) => Err(why),
@@ -3717,7 +3714,7 @@ impl VirtualStateProcessor {
             if !source.open_registration(close.daa_score).is_ok_and(|preimage| preimage.is_some()) {
                 return Ok(None);
             }
-            Qf1TerminalRuling::prepare(chain, state, source, close.daa_score, &original, &candidate)
+            Qf1TerminalRuling::prepare(chain, state, source, close.daa_score, &original, candidate)
         };
         let timed = state.qf1_deadlines(source.reference.claim).is_some();
         let funding = kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1FilingSource::from_transaction(filing_tx, |point| {
@@ -4188,7 +4185,7 @@ impl VirtualStateProcessor {
             self.coinbase_manager.coinbase_validator_pool_with_minimal_sources_v1(
                 &ctx.ghostdag_data,
                 &ctx.mergeset_rewards,
-                &mergeset_non_daa,
+                mergeset_non_daa,
                 fs,
                 &ctx.palw_v2_unentitled_blues,
                 &self.palw_round_blocks_of(&ctx.ghostdag_data),
@@ -4196,7 +4193,7 @@ impl VirtualStateProcessor {
             )
         });
         let (validator_reward_outputs, rewarded_keys, newly_included_stake, expected_stake) = self.validator_reward_outputs_for_block(
-            &txs,
+            txs,
             selected_parent_bond_view,
             header.daa_score,
             ctx.selected_parent(),
@@ -4208,7 +4205,7 @@ impl VirtualStateProcessor {
             } else {
                 self.native_inclusion_ratio(
                     &ctx.ghostdag_data,
-                    &mergeset_non_daa,
+                    mergeset_non_daa,
                     &kaspa_consensus_core::palw_state_v2::PalwBlockContextV2 {
                         block: header.hash,
                         daa_score: header.daa_score,
@@ -4272,10 +4269,8 @@ impl VirtualStateProcessor {
             source.nominal_sompi
         } else if self.native_redemption_params_v33.palw_tx_profile_at(header.daa_score).is_some()
             && kaspa_consensus_core::palw_tx_profile::is_base(header.pow_algo_id)
-        {
-            0
-        } else if header.pow_algo_id == kaspa_consensus_core::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID
-            && self.palw_heartbeat_lane.is_some_and(|fence| fence.is_active(header.daa_score))
+            || header.pow_algo_id == kaspa_consensus_core::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID
+                && self.palw_heartbeat_lane.is_some_and(|fence| fence.is_active(header.daa_score))
         {
             0
         } else {
@@ -4904,7 +4899,7 @@ impl VirtualStateProcessor {
         daa: u64,
         state: Option<&'a kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
     ) -> Result<Option<&'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>, NativeCoverageV1> {
-        if !self.native_redemption_params_v33.native_pq_launch().is_some_and(|rules| daa >= rules.activation_daa) {
+        if self.native_redemption_params_v33.native_pq_launch().is_none_or(|rules| daa < rules.activation_daa) {
             return Ok(None);
         }
         state

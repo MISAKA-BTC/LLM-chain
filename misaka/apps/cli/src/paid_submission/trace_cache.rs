@@ -448,10 +448,10 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
             if current.chain != scope.chain || current.provider_key != scope.provider_key {
                 return Err(error("selected TRACE provider changed"));
             }
-            if let Some(first) = initial {
-                if release(&node, &current).await? != first {
-                    return Err(error("certification changed during provider fetch"));
-                }
+            if let Some(first) = initial
+                && release(&node, &current).await? != first
+            {
+                return Err(error("certification changed during provider fetch"));
             }
             let origin = scope.work.original_block;
             let path = cache.active.clone();

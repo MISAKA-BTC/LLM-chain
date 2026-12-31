@@ -140,13 +140,11 @@ pub fn standalone_memory_limits_with_admission(
     if !metal && heap.is_some() {
         return Err("Metal buffer budget requires the metal backend".into());
     }
-    if metal {
-        if let Some(bytes) = heap.or_else(|| host.map(|cap| cap.get().min(1 << 20))) {
-            if host.is_some_and(|cap| bytes > cap.get()) {
-                return Err("shared Metal heap exceeds the process host budget".into());
-            }
-            set_metal_buffer_budget(bytes)?;
+    if metal && let Some(bytes) = heap.or_else(|| host.map(|cap| cap.get().min(1 << 20))) {
+        if host.is_some_and(|cap| bytes > cap.get()) {
+            return Err("shared Metal heap exceeds the process host budget".into());
         }
+        set_metal_buffer_budget(bytes)?;
     }
     use misaka_palw_tir_exec::node::memory::ProcessMemoryBudget;
     host.map(|cap| match directory {

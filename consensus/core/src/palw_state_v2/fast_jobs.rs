@@ -567,12 +567,11 @@ fn project_offer(
         if at.block != body.source_anchor || at.blue_score > parent.blue_score || at.daa_score > parent.daa_score {
             return Err(invalid("Job source differs from its signed selected ancestor"));
         }
-        if let Some(descriptor) = public {
-            if at.daa_score < descriptor.activation_daa
-                || source.gc2_minimal_contract()? != Some(super::gc2_protocol_profile::MinimalContract::Public(descriptor))
-            {
-                return Err(invalid("signed public Job source does not carry its exact adopted Minimal contract"));
-            }
+        if let Some(descriptor) = public
+            && (at.daa_score < descriptor.activation_daa
+                || source.gc2_minimal_contract()? != Some(super::gc2_protocol_profile::MinimalContract::Public(descriptor)))
+        {
+            return Err(invalid("signed public Job source does not carry its exact adopted Minimal contract"));
         }
         if profile.economics.is_some() {
             // Quote validity is evaluated at actual inclusion, just as in

@@ -450,6 +450,7 @@ pub async fn submit_objects_with_funding(
 
 /// A journal explicitly prepares one signed carrier before preview and retains
 /// those same bytes for transport. Existing multi-object callers keep their API.
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 pub async fn submit_objects_with_funding_and_journal(
     ctx: &Ctx,
     ks: &crate::keys::KeySource,
@@ -643,10 +644,10 @@ pub async fn submit_objects_with_funding_and_journal(
 
     let total_fee_sompi = check_carrier_batch_fees_v1(carriers.iter().map(|(_, _, _, _, fee)| *fee), maximum_total_fee_sompi)?;
 
-    if let Some(expected) = expected_carrier_txid {
-        if carriers.len() != 1 || carriers[0].2.id() != expected {
-            return Err(CliError::generic(format!("rebuilt carrier does not match the single reserved transaction {expected}")));
-        }
+    if let Some(expected) = expected_carrier_txid
+        && (carriers.len() != 1 || carriers[0].2.id() != expected)
+    {
+        return Err(CliError::generic(format!("rebuilt carrier does not match the single reserved transaction {expected}")));
     }
 
     if !yes {

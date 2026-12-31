@@ -614,7 +614,6 @@ impl PruningProcessor {
     }
 
     fn release_court_evm_pins(&self, pins: &BlockHashSet, stats: &mut CourtPinReleaseStats) -> Result<(), String> {
-        use crate::model::stores::block_transactions::BlockTransactionsStoreReader;
         let prefix = [kaspa_database::registry::DatabaseStorePrefixes::Qf1RetainedEvmPayload as u8];
         for row in self.db.iterator(rocksdb::IteratorMode::From(&prefix, rocksdb::Direction::Forward)) {
             let (key, _) = row.map_err(|e| e.to_string())?;

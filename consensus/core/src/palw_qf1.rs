@@ -490,7 +490,7 @@ impl<const N: usize> TreeBuilder<N> {
         }
         check()?;
         while self.next < self.padded {
-            if self.next % 1024 == 0 {
+            if self.next.is_multiple_of(1024) {
                 check()?;
             }
             self.append_hash(*self.root.hash(1).update(&self.next.to_le_bytes()).finalize().as_array(), &mut observe);

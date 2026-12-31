@@ -118,7 +118,7 @@ impl LocalReplayPolicy {
             input.read_exact(&mut signature)?;
             rows.push((MLDSA87VerificationKey::new(key), MLDSA87Signature::new(signature)));
         }
-        if input.bytes().next().transpose()?.is_some() {
+        if input.read(&mut [0; 1])? != 0 {
             return Err(invalid("extra local PANEL reply evidence"));
         }
         Ok(rows)

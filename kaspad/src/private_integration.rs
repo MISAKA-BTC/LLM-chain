@@ -665,20 +665,18 @@ fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
             return Err("private complete-check Config differs from its exact salted factory policy".into());
         }
         validate_private_complete_relations(&config.params)?;
-    } else {
-        if config.params.palw_dns_retirement.is_some() {
-            let base = match population {
-                Some(population) => population.params,
-                None => kaspa_consensus_core::config::drill::palw_chain_params_v1(palw_drill_network_v1(), Some(salt))?,
-            };
-            let expected = private_expected_retirement_v1(private_native_settlement_params_v1(base)?, config)?;
-            if config.params.consensus_params_id() != expected.consensus_params_id() {
-                return Err("private native settlement Config differs from its exact salted factory policy".into());
-            }
-        } else {
-            config.params.validate_palw_v1().map_err(|error| error.to_string())?;
-            config.params.validate_palw_v2().map_err(|error| error.to_string())?;
+    } else if config.params.palw_dns_retirement.is_some() {
+        let base = match population {
+            Some(population) => population.params,
+            None => kaspa_consensus_core::config::drill::palw_chain_params_v1(palw_drill_network_v1(), Some(salt))?,
+        };
+        let expected = private_expected_retirement_v1(private_native_settlement_params_v1(base)?, config)?;
+        if config.params.consensus_params_id() != expected.consensus_params_id() {
+            return Err("private native settlement Config differs from its exact salted factory policy".into());
         }
+    } else {
+        config.params.validate_palw_v1().map_err(|error| error.to_string())?;
+        config.params.validate_palw_v2().map_err(|error| error.to_string())?;
     }
     validate_private_process_options(args, config)
 }

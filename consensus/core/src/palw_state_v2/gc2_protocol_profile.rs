@@ -319,10 +319,10 @@ pub(super) fn validate_snapshot(route: &crate::palw_kernel_route_v1::PalwKernelR
     let public = read_public_activation(route)?;
     read_capacity(route)?;
     read_minimal_contract(route)?;
-    if let Some(stage) = public_court::read_stage(route)? {
-        if profile.is_some() {
-            public.ok_or_else(invalid)?.validate_court_stage(&stage).map_err(|_| invalid())?;
-        }
+    if let Some(stage) = public_court::read_stage(route)?
+        && profile.is_some()
+    {
+        public.ok_or_else(invalid)?.validate_court_stage(&stage).map_err(|_| invalid())?;
     }
     if profile.is_some_and(|row| row.manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash) && public.is_none() {
         return Err(invalid());

@@ -38,7 +38,7 @@ impl<'a> DealerCustody<'a> {
         let holder_key = plan.roster_keys.get(seat).ok_or_else(|| invalid("invalid GC2 dealer seat"))?;
         let roster = Tb1Roster { coordinates: &Tb1BootstrapPlan::coordinates(), holder_keys: plan.roster_keys, f: 1 };
         if roster.root().map_err(|_| invalid("invalid GC2 holder roster"))? != plan.round.roster_root.as_bytes()
-            || plan.channel_keys.iter().any(|key| *key == [0; 2592])
+            || plan.channel_keys.contains(&[0; 2592])
             || plan.channel_keys.iter().collect::<std::collections::BTreeSet<_>>().len() != plan.channel_keys.len()
             || plan.exchange_until_blue == 0
             || plan.exchange_until_blue >= plan.round.close_blue_score

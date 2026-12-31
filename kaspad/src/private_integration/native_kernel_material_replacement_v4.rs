@@ -330,9 +330,9 @@ pub(super) fn handle_replacement_v4(stream: &mut TcpStream, service: &LoopbackNa
         .map_err(|e| e.to_string())
         .and_then(|body| provider_transport_response_v1(&request.header, now_unix_ms(), body, responders))
         .and_then(|r| borsh::to_vec(&r).map_err(|e| e.to_string()));
-    if let Ok(bytes) = response {
-        if bytes.len() as u64 <= RESPONSE_CAP {
-            let _ = write_frame_v3(stream, &bytes);
-        }
+    if let Ok(bytes) = response
+        && bytes.len() as u64 <= RESPONSE_CAP
+    {
+        let _ = write_frame_v3(stream, &bytes);
     }
 }

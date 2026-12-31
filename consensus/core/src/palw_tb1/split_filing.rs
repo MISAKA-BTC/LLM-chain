@@ -125,10 +125,10 @@ fn position(state: &PalwChainStateV2, chain: &[u8; 64], m: Manifest, p: SplitFil
     {
         return None;
     }
-    if let Some(w) = state.fast_court_window(m.claim).ok()? {
-        if !w.filing_open() {
-            return None;
-        }
+    if let Some(w) = state.fast_court_window(m.claim).ok()?
+        && !w.filing_open()
+    {
+        return None;
     }
     match state.qf1_split_next(m.claim, m.case(chain)).ok()? {
         Some((prev, owner, next)) if prev == m && owner == m.payer && next < m.parts => Some(next),
@@ -340,6 +340,7 @@ fn pair_fits(reserved: super::winner_capacity::ServiceVector, block_limit: u64, 
     reserved.includes_transport(compute, transient) && compute.max(transient).max(storage) <= block_limit
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 fn check_pair_native_v1(
     params: &Params,
     chain: [u8; 64],

@@ -13,6 +13,7 @@ pub(super) enum ForfeitureOutcome {
     Closed(Option<super::maturity::DeferredSourceDebit>),
 }
 
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 pub(super) fn advance(
     builder: &mut TransitionBuilder<'_>,
     parent: &PalwChainStateV2,

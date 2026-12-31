@@ -328,7 +328,7 @@ fn anchor_state(native: &dyn ConsensusApi, anchor: Hash64) -> Result<(AnchorStat
     let snapshot = native
         .get_native_settlement_snapshot()
         .map_err(Tb1CustodyError::NativeRead)?
-        .ok_or_else(|| Tb1CustodyError::NativeUnavailable("native settlement unavailable"))?;
+        .ok_or(Tb1CustodyError::NativeUnavailable("native settlement unavailable"))?;
     let sink = snapshot.generation;
     if native.get_sink() != sink {
         return Err(Tb1CustodyError::ViewChanged { tip: sink });
@@ -351,7 +351,7 @@ fn anchor_state(native: &dyn ConsensusApi, anchor: Hash64) -> Result<(AnchorStat
             .map_err(Tb1CustodyError::NativeRead)?
             .filter(|r| r.generation == sink && r.stop == snapshot.stop)
             .and_then(|r| r.finalized.withdrawn_from)
-            .ok_or_else(|| Tb1CustodyError::NativeUnavailable("native finalized head unavailable"))?;
+            .ok_or(Tb1CustodyError::NativeUnavailable("native finalized head unavailable"))?;
         if !native.is_chain_ancestor_of(anchor, prior).map_err(Tb1CustodyError::NativeRead)? {
             return Err(Tb1CustodyError::NativeUnavailable("native withdrawal does not identify this freeze"));
         }

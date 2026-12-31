@@ -122,7 +122,7 @@ pub(super) fn check(
     // prepare/retained_filing each evaluate one lane. A coordinate or a split
     // parameter receipt can resume both passes plus a final control check.
     let local_units = (openings + pieces + cases) * 3 * (u128::from(eval.max_elements) + u128::from(eval.max_terms));
-    if !full.and_then(|n| n.checked_add(local_units)).is_some_and(|n| n <= budget) {
+    if full.and_then(|n| n.checked_add(local_units)).is_none_or(|n| n > budget) {
         return Err("local Court replay exceeds the adopted service clock");
     }
     Ok(())

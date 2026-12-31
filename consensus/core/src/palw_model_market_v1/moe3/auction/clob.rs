@@ -168,7 +168,7 @@ impl Clob {
         r
     }
     pub fn cancel(&mut self, id: Hash64, owner: Hash64) -> Result<Resting, Refusal> {
-        if !self.live.get(&id).is_some_and(|r| r.order.owner == owner) {
+        if self.live.get(&id).is_none_or(|r| r.order.owner != owner) {
             return Err(OutsideQuote);
         }
         Ok(self.remove(id))

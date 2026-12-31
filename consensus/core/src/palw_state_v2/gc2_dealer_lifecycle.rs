@@ -327,15 +327,14 @@ pub(super) fn fold_dealer_plan(
             return Err(err);
         }
     }
-    if let Some(authorization) = &plan.authorization {
-        if authorization.accepted_block != point.block
+    if let Some(authorization) = &plan.authorization
+        && (authorization.accepted_block != point.block
             || authorization.accepted_daa != point.daa_score
             || authorization.reservation != reservation
             || authorization.grant != pending.grant.round.authorization
-            || route.aux.contains_key(&(TABLE, key(plan2::AUTHORIZATION_KEY, reservation)))
-        {
-            return Err(err.clone());
-        }
+            || route.aux.contains_key(&(TABLE, key(plan2::AUTHORIZATION_KEY, reservation))))
+    {
+        return Err(err.clone());
     }
     if let Some(units) = &plan.shared_units {
         let b = plan.conditional.as_ref().ok_or_else(|| err.clone())?;

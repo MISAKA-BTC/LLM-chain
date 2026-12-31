@@ -92,10 +92,9 @@ fn observation(
                 | PaidClaimObjectV2::RoundReceipt { receipt }
                 | PaidClaimObjectV2::ReceiptApprovedBootstrapV6 { receipt },
         } = &**decoded
+            && (receipt.enrollment != enrollment || receipt.round != round || receipt.signer != palw_kernel_bond_id_v1(&actor))
         {
-            if receipt.enrollment != enrollment || receipt.round != round || receipt.signer != palw_kernel_bond_id_v1(&actor) {
-                return Err("checker receipt outbox enrollment/round/actor differs".into());
-            }
+            return Err("checker receipt outbox enrollment/round/actor differs".into());
         }
         if let KernelRouteObjectV1::FileDemand { claim, demander, .. } = &**decoded {
             if *claim != base || *demander != palw_kernel_bond_id_v1(&actor) {
@@ -254,11 +253,11 @@ pub(super) fn scan_outbox(
             result.exhausted = false;
         }
     }
-    if result.object.is_none() {
-        if let Some(slot) = first_gap {
-            result.slot = slot;
-            result.exhausted = false;
-        }
+    if result.object.is_none()
+        && let Some(slot) = first_gap
+    {
+        result.slot = slot;
+        result.exhausted = false;
     }
     Ok(result)
 }

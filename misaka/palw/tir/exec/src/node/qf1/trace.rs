@@ -492,7 +492,7 @@ impl Trace {
         progress.record(super::RunPhase::TraceRecords);
         let start = std::time::Instant::now();
         self.spool_read = records.replay(self.next, |record| {
-            if index.records_indexed % 1024 == 0 {
+            if index.records_indexed.is_multiple_of(1024) {
                 self.control.check()?;
             }
             match &mut self.archive {
@@ -529,7 +529,7 @@ impl Trace {
     }
 
     fn push(&mut self) -> Result<(), &'static str> {
-        if self.next % 1024 == 0 {
+        if self.next.is_multiple_of(1024) {
             self.control.check()?;
         }
         let len = u32::try_from(self.record.len() - 5).map_err(|_| "QF1 record length")?;

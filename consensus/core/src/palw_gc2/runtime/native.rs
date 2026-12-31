@@ -47,6 +47,6 @@ pub fn reserve_input_workspace(
     q.vec_v1::<Option<Hash64>>(64)?; // numerical Input merkle frontier
     // Fixed alphabet duplicate check and largest fixed GC2 commitment writer.
     q.add_v1(256u64.checked_mul(btree_node_envelope_bytes_v1::<u32, ()>() as u64).ok_or_else(|| bad("alphabet request overflow"))?)?;
-    q.vec_v1::<u8>((20 * 64 + 8 + 33).max(1024))?;
+    q.vec_v1::<u8>(20 * 64 + 8 + 33)?;
     reserve_native_pending_requests_v1(q.bytes_v1())
 }

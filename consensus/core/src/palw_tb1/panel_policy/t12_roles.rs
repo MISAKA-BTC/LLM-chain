@@ -26,7 +26,7 @@ pub(super) fn policy() -> io::Result<Tb1PanelPolicy> {
     // participate in the ordinary producer-excluding, one-seat G14 draw.
     const KEYS: &[u8; 2592 * 4] = include_bytes!("testnet12-g14-v2.keys");
     let keys: &[[u8; 2592]] = KEYS.as_chunks::<2592>().0;
-    if keys.iter().any(|key| *key == [0; 2592]) {
+    if keys.contains(&[0; 2592]) {
         return Err(invalid("missing T12 G14 verification key"));
     }
     let mut candidates = [1, 2, 3].map(|i| (actor_id(&MLDSA87VerificationKey::new(keys[i])), 1));

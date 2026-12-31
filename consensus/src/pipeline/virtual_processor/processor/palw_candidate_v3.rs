@@ -662,7 +662,7 @@ impl VirtualStateProcessor {
         // The class of this block's own attempt, read off its header, for the
         // rehearsal's reservation (2026-09-24 DoS audit review of #11). An
         // undecodable commitment reserves nothing — admission refuses it below.
-        let own_attempt_class = Self::palw_own_attempt_class_of_header_v1(&header);
+        let own_attempt_class = Self::palw_own_attempt_class_of_header_v1(header);
         //
         // **Except that a dropped market move's carrier stays accepted with
         // its MSK in the sink** (the 2026-09-23 Position route matrix,
@@ -808,7 +808,7 @@ impl VirtualStateProcessor {
         // block. See ADR-0064's correction.
         let bootstrap = self.palw_bootstrap_activation.filter(|fence| fence.is_active(point.daa_score)).map(|_| &*folded);
         use native_original_input_v19::PalwOwnAttemptAdmissionV2;
-        let own_attempt_admission = self.palw_resolve_own_attempt_v2(&header, state, state_params, &point, bootstrap)?;
+        let own_attempt_admission = self.palw_resolve_own_attempt_v2(header, state, state_params, &point, bootstrap)?;
         let attempt = match &own_attempt_admission {
             PalwOwnAttemptAdmissionV2::Attempt(envelope) => Some(envelope),
             PalwOwnAttemptAdmissionV2::NoAttempt => None,
@@ -842,7 +842,7 @@ impl VirtualStateProcessor {
         // full-prefix replay allocates another working state.
         drop(folded);
         let receipt_spend = match native_original_receipt_v19.take().unwrap_or_else(|| {
-            self.palw_v2_check_receipt_spend_with_parent_v3(&header, state, state_params, &point, || Ok(ctx.selected_parent()))
+            self.palw_v2_check_receipt_spend_with_parent_v3(header, state, state_params, &point, || Ok(ctx.selected_parent()))
         }) {
             Ok(spend) => spend,
             Err(fp_error) => {
@@ -1895,7 +1895,7 @@ impl VirtualStateProcessor {
                     }
                 })?;
             let replay_bootstrap = self.palw_bootstrap_activation.filter(|fence| fence.is_active(point.daa_score)).map(|_| &*replayed);
-            let replay_admission = self.palw_resolve_own_attempt_v2(&header, state, state_params, &point, replay_bootstrap)?;
+            let replay_admission = self.palw_resolve_own_attempt_v2(header, state, state_params, &point, replay_bootstrap)?;
             if replay_admission != own_attempt_admission {
                 return Err(unavailable("own work changed under the complete accepted prefix; reselection required").into());
             }
@@ -2361,36 +2361,30 @@ impl VirtualStateProcessor {
                         }
                     }
                 }
-                if !projecting {
-                    if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(point.daa_score) {
-                        let capacity = |why| NativeCoverageV1::unsupported::<Self>("minimal confirmed credit archive", why);
-                        for entry in &delta.entries {
-                            let Some(confirmed) = next
-                                .minimal_confirmed_credit_change(entry, delta.point)
-                                .map_err(|_| capacity("native confirmation changed after successful fold"))?
-                            else {
-                                continue;
-                            };
-                            let bytes = confirmed.frame_bytes().map_err(|_| capacity("confirmed envelope encoding failed"))?;
-                            let frame = kaspa_consensus_core::palw_gc2::certificate::minimal::MinimalCertificateEnvelopeV1::read(
-                                profile, &bytes,
-                            )
-                            .map_err(|_| capacity("confirmed envelope exceeds signed transport profile"))?;
-                            let verified = frame
-                                .authenticate(confirmed)
-                                .map_err(|_| capacity("confirmed locator differs from its native source"))?;
-                            let prepared = crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame::from_verified(
-                                profile,
-                                confirmed.original_block(),
-                                current,
-                                &verified,
-                            )
-                            .map_err(|_| capacity("confirmed frame reservation unavailable"))?;
-                            ctx.gc2_observed_frames
-                                .try_reserve(1)
-                                .map_err(|_| capacity("confirmed archive allocation unavailable"))?;
-                            ctx.gc2_observed_frames.push(prepared);
-                        }
+                if !projecting && let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(point.daa_score) {
+                    let capacity = |why| NativeCoverageV1::unsupported::<Self>("minimal confirmed credit archive", why);
+                    for entry in &delta.entries {
+                        let Some(confirmed) = next
+                            .minimal_confirmed_credit_change(entry, delta.point)
+                            .map_err(|_| capacity("native confirmation changed after successful fold"))?
+                        else {
+                            continue;
+                        };
+                        let bytes = confirmed.frame_bytes().map_err(|_| capacity("confirmed envelope encoding failed"))?;
+                        let frame =
+                            kaspa_consensus_core::palw_gc2::certificate::minimal::MinimalCertificateEnvelopeV1::read(profile, &bytes)
+                                .map_err(|_| capacity("confirmed envelope exceeds signed transport profile"))?;
+                        let verified =
+                            frame.authenticate(confirmed).map_err(|_| capacity("confirmed locator differs from its native source"))?;
+                        let prepared = crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame::from_verified(
+                            profile,
+                            confirmed.original_block(),
+                            current,
+                            &verified,
+                        )
+                        .map_err(|_| capacity("confirmed frame reservation unavailable"))?;
+                        ctx.gc2_observed_frames.try_reserve(1).map_err(|_| capacity("confirmed archive allocation unavailable"))?;
+                        ctx.gc2_observed_frames.push(prepared);
                     }
                 }
                 let observation = court_observation_guard.finish().map(|outcomes| {
@@ -2463,11 +2457,9 @@ impl VirtualStateProcessor {
                     },
                 }))
             }
-            Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeResource(why)) => {
-                return Err(why.into());
-            }
+            Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeResource(why)) => Err(why.into()),
             Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeContextUnavailable(why)) => {
-                return Err(PalwLocalTransitionFaultV1::Context(why));
+                Err(PalwLocalTransitionFaultV1::Context(why))
             }
             Err(palw_error) => {
                 // An own class refusal ends the fold instead of producing a skip.

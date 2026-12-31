@@ -404,7 +404,7 @@ pub(super) fn schedule_phase_transcripts(
                 if phase != 0 && !transcript.has_complaints() {
                     continue;
                 }
-                if let Some(frame) = decode_frame(public, &tx.payload, round, dealer, phase as u8, cuts[phase]) {
+                if let Some(frame) = decode_frame(public, tx.payload, round, dealer, phase as u8, cuts[phase]) {
                     let _ = transcript.apply(phase as u8, dealer, public, frame);
                     break;
                 }

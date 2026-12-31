@@ -183,7 +183,7 @@ pub fn prepare_candidate_gc2_stage(
     candidate: &Block,
     require_marker: bool,
 ) -> io::Result<Option<VerifiedGc2DealerStageV1>> {
-    if !params.isolated_gc2_profile_at(point.daa_score).is_some_and(|p| p.manifest().version == 2) {
+    if params.isolated_gc2_profile_at(point.daa_score).is_none_or(|p| p.manifest().version != 2) {
         return Ok(None);
     }
     if point.block != candidate.hash()

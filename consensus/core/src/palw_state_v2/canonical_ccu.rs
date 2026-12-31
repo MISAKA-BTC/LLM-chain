@@ -8,7 +8,7 @@ use crate::{
         VerifiedCanonicalJobWorkV1, VerifiedModelWorkV1, WorkAccountingBindingV1, admission::VerifiedModelWorkOpeningV1,
     },
     palw_fast_final600::{FastFinalProfileV1, offer::StaticJobV1},
-    palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1, NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1},
+    palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1},
     palw_qf1::decoder_spec::{DecoderSpec, RegisteredDecoder},
     palw_tb1::mad2_admission::AdmissionProposal,
 };

@@ -449,13 +449,12 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
         if active != end.is_none().then_some(true) {
             return Err(invalid());
         }
-        if let Some(End::Unused { block }) = end {
-            if block == Hash64::default()
+        if let Some(End::Unused { block }) = end
+            && (block == Hash64::default()
                 || offer.original_fee_paid.is_some()
-                || !(matches!(offer.phase, JobPhaseV1::Unexecuted { .. }) || offer.original_fee_released)
-            {
-                return Err(invalid());
-            }
+                || !(matches!(offer.phase, JobPhaseV1::Unexecuted { .. }) || offer.original_fee_released))
+        {
+            return Err(invalid());
         }
         if let Some(End::Rebound { claim, block }) = end {
             let c = checked_contract(route, claim)?.ok_or_else(invalid)?;

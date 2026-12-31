@@ -1046,12 +1046,11 @@ fn checked_services<'a>(
     paid: Option<super::Paid<'a>>,
 ) -> io::Result<(Option<super::Paid<'a>>, bool)> {
     role.matches_opening(RecoveryPurpose::Role, &rounds[2], ids[2])?;
-    if let Some(p) = &paid {
-        if p.exec.matches_opening(RecoveryPurpose::Exec, &rounds[0], ids[0]).is_err()
-            || p.panel.matches_opening(RecoveryPurpose::Panel, &rounds[1], ids[1]).is_err()
-        {
-            return Ok((None, true));
-        }
+    if let Some(p) = &paid
+        && (p.exec.matches_opening(RecoveryPurpose::Exec, &rounds[0], ids[0]).is_err()
+            || p.panel.matches_opening(RecoveryPurpose::Panel, &rounds[1], ids[1]).is_err())
+    {
+        return Ok((None, true));
     }
     Ok((paid, false))
 }
@@ -1210,7 +1209,7 @@ fn from_selected_inner(
         || projection.receipt.selected.rules_id != fields[5]
         || projection.receipt.selected.reservation != fields[6]
         || projection.round(RecoveryPurpose::Role)? != fields[7]
-        || matches!(projection.progress.paid, Err(_))
+        || projection.progress.paid.is_err()
     {
         return Err(invalid());
     }

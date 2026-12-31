@@ -1,5 +1,4 @@
 use crate::RpcError;
-use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{
     BlockHash, // PR-9.5e: block ids (hash, parents, pruning point) are Hash64
     BlueWorkType,

@@ -32,9 +32,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use kaspa_consensus_core::config::Config;
-use kaspa_consensus_core::constants::{MAX_TX_IN_SEQUENCE_NUM, TX_VERSION};
-use kaspa_consensus_core::hashing::sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash};
-use kaspa_consensus_core::hashing::sighash_type::SIG_HASH_ALL;
 use kaspa_consensus_core::mass::{MassCalculator, UtxoCell, calc_storage_mass, utxo_plurality};
 use kaspa_consensus_core::palw_backend::{PalwClaimRootsV1, PalwMaterialVerdictV1};
 use kaspa_consensus_core::palw_bisect::{
@@ -51,7 +48,12 @@ use kaspa_consensus_core::palw_panel_v2::{
 };
 use kaspa_consensus_core::palw_state_v2::{PalwBondKeyV2, PalwBondStatusV2, PalwConsensusObjectV2};
 use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
-use kaspa_consensus_core::tx::{MutableTransaction, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry};
+use kaspa_consensus_core::tx::{Transaction, TransactionOutpoint, TransactionOutput, UtxoEntry};
+#[cfg(test)]
+use kaspa_consensus_core::{
+    constants::TX_VERSION,
+    tx::{MutableTransaction, TransactionInput},
+};
 use kaspa_consensusmanager::ConsensusManager;
 use kaspa_core::task::service::{AsyncService, AsyncServiceFuture};
 use kaspa_core::{debug, info, trace, warn};
@@ -61,7 +63,6 @@ use kaspa_mining::mempool::tx::Orphan;
 use kaspa_p2p_flows::flow_context::FlowContext;
 use kaspa_p2p_flows::palw_gossip::PalwGossipEvent;
 use kaspa_pq_validator_core::relay_fee_for_compute_mass;
-use kaspa_txscript::MLDSA87_TX_CONTEXT;
 use kaspa_utils::triggers::SingleTrigger;
 
 #[cfg(test)]
@@ -15721,14 +15722,14 @@ impl PalwPanelService {
             Err(why) if self.config.evidence_provider_http.is_empty() => return Err(why),
             Err(_) => {
                 let (deadline, mut task) = self.spawn_provider_http_fetch(claim, roots, |result| result)?;
-                let material = match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), &mut task).await {
+
+                match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), &mut task).await {
                     Ok(result) => result.map_err(|error| error.to_string())??,
                     Err(_) => {
                         task.abort();
                         return Err("evidence HTTP fetch deadline reached".into());
                     }
-                };
-                material
+                }
             }
         };
         // Both directory and HTTP reads may have started on an earlier branch.

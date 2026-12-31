@@ -120,7 +120,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     };
     let plan: Plan = serde_json::from_slice(&fs::read(plan_path)?)?;
-    if plan.trials.len() < 2 || (method.is_empty() && plan.trials.len() % 2 != 0) || (predict && plan.decode_limit < 2) {
+    if plan.trials.len() < 2 || (method.is_empty() && !plan.trials.len().is_multiple_of(2)) || (predict && plan.decode_limit < 2) {
         return Err("insufficient trials or decode budget for the selected comparison".into());
     }
     let trials: Vec<_> = plan.trials.into_iter().map(Record::original).collect::<Result<_, _>>()?;

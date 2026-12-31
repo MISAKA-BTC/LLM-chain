@@ -134,16 +134,15 @@ fn save_observation(dir: &Path, name: &str, receipt: &GcReceipt) -> io::Result<(
         return Err(invalid("oversized GC observation"));
     }
     let dest = dir.join(name);
-    if let Some(old) = read_json::<GcReceipt>(&dest)? {
-        if old.claim != receipt.claim
+    if let Some(old) = read_json::<GcReceipt>(&dest)?
+        && (old.claim != receipt.claim
             || old.genesis != receipt.genesis
             || old.release_id != receipt.release_id
             || old.rollback_floor != receipt.rollback_floor
             || old.inventory_digest != receipt.inventory_digest
-            || old.physical_gc_done && !receipt.physical_gc_done
-        {
-            return Err(invalid("GC observation changes its immutable authority"));
-        }
+            || old.physical_gc_done && !receipt.physical_gc_done)
+    {
+        return Err(invalid("GC observation changes its immutable authority"));
     }
     let mut file = NamedTempFile::new_in(dir)?;
     file.write_all(&bytes)?;
@@ -184,7 +183,7 @@ fn marker(a: &Archive) -> String {
 fn done_marker(a: &Archive) -> String {
     format!("gc-done-{}", inventory_name(a.genesis, a.claim))
 }
-fn location<'a>(a: &'a Archive, where_: Location) -> &'a Path {
+fn location(a: &Archive, where_: Location) -> &Path {
     match where_ {
         Location::Hot => &a.dir,
         Location::Cold => &a.cold,
@@ -206,7 +205,7 @@ fn read_json<T: for<'a> Deserialize<'a>>(path: &Path) -> io::Result<Option<T>> {
 fn persist<T: Serialize>(dir: &Path, name: &str, value: &T) -> io::Result<()> {
     let bytes = serde_json::to_vec(value)?;
     let dest = dir.join(name);
-    if let Ok(mut existing) = regular(&dest) {
+    if let Ok(existing) = regular(&dest) {
         let mut raw = Vec::new();
         existing.take(65_537).read_to_end(&mut raw)?;
         return if raw == bytes { Ok(()) } else { Err(invalid("conflicting managed GC journal")) };
@@ -226,7 +225,10 @@ fn free_bytes(dir: &Path) -> io::Result<u64> {
         return Err(io::Error::last_os_error());
     }
     let stat = unsafe { stat.assume_init() };
-    (stat.f_bavail as u64).checked_mul(stat.f_frsize as u64).ok_or_else(|| invalid("storage free-space overflow"))
+    fn widen(value: impl Into<u64>) -> u64 {
+        value.into()
+    }
+    widen(stat.f_bavail).checked_mul(widen(stat.f_frsize)).ok_or_else(|| invalid("storage free-space overflow"))
 }
 
 /// A local tombstone is a restore fence, never a consensus Court verdict.

@@ -130,6 +130,7 @@ fn names(epoch: &CommonVssEpoch, seat: usize, ballot: Option<Hash64>) -> Vec<Str
 }
 
 impl Exchange {
+    #[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
     fn role_packet(
         &mut self,
         config: &Config,
@@ -898,6 +899,7 @@ impl Exchange {
         Ok(None)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
     fn fund_role_packet(
         &mut self,
         fees: &mut Fees,

@@ -325,7 +325,7 @@ impl Gc2DealerContext {
             sponsor: plan.sponsor(),
             input,
             maximum_fee: self.policy().fees_per_service_unit,
-            envelope: self.policy().stage[stage].envelope.clone(),
+            envelope: self.policy().stage[stage].envelope,
         }))
     }
 }
@@ -343,7 +343,7 @@ pub fn relay_funded_stage(
     carrier: &impl VerifiableTransaction,
 ) -> io::Result<bool> {
     let tx = carrier.tx();
-    if !params.isolated_gc2_profile_at(candidate_daa).is_some_and(|p| p.manifest().version == 2)
+    if params.isolated_gc2_profile_at(candidate_daa).is_none_or(|p| p.manifest().version != 2)
         || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
         || !tx.id_is_current()
         || !super::may_contain_gc2_stage(&tx.payload)

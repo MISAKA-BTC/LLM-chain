@@ -333,7 +333,7 @@ pub(super) fn reserve_batch_with_stock(
     requests: &[Request],
     stock_by_request: &[u64],
 ) -> Result<Vec<Allocation>, &'static str> {
-    if stock_by_request.len() != requests.len() || stock_by_request.iter().any(|&stock| stock == 0) {
+    if stock_by_request.len() != requests.len() || stock_by_request.contains(&0) {
         return Err("invalid Court retention stock");
     }
     let total =

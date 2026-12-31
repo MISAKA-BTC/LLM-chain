@@ -17206,10 +17206,10 @@ fn apply_palw_transition_v7_inner(
                 })
                 .collect();
             for ((_, holder), units) in parent.model_positions.iter().chain(builder.state.model_positions.iter()) {
-                if *units != 0 {
-                    if let Some(address) = holders.get(holder) {
-                        vacant.remove(address);
-                    }
+                if *units != 0
+                    && let Some(address) = holders.get(holder)
+                {
+                    vacant.remove(address);
                 }
             }
             for settlement in parent.evm_settlements.values() {

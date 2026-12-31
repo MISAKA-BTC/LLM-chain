@@ -83,10 +83,10 @@ pub(in crate::palw_state_v2) fn open_producer(
         .and_then(|(a, c)| (reserve != 0 && accused != challenger && independent_registration(a, c)).then_some(c.payout_payload));
     let payment = Payment { claim, accused, challenger, collected, reserve, payload, closed: reserve == 0 };
     payment.check(&b.state, id)?;
-    if let Some(debit) = b.state.bmr1_court_collection(id) {
-        if !same_source(payment, &debit) {
-            return Err(INVALID);
-        }
+    if let Some(debit) = b.state.bmr1_court_collection(id)
+        && !same_source(payment, &debit)
+    {
+        return Err(INVALID);
     }
     b.write_kernel_row_encoded_v1(TABLE, &key(id), Some(&payment))?;
     update_totals(b, |s| {

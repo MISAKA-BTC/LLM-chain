@@ -332,10 +332,10 @@ pub(super) fn position(
 ) -> Option<u64> {
     // Opening order is not re-derived from the current vote after a change
     // of authority. Match the immutable terms hash, including its old rank.
-    if let Some(row) = book.models.get(&Plan::model_key(model)).filter(|r| r.epoch == FIRST) {
-        if let Some(rank) = (0..7).find(|&r| card.plan(model, r, FIRST).is_ok_and(|p| p.row(row.capital) == *row)) {
-            return Some(rank);
-        }
+    if let Some(row) = book.models.get(&Plan::model_key(model)).filter(|r| r.epoch == FIRST)
+        && let Some(rank) = (0..7).find(|&r| card.plan(model, r, FIRST).is_ok_and(|p| p.row(row.capital) == *row))
+    {
+        return Some(rank);
     }
     pending.or_else(|| state.first_lead_market_position(model)?.checked_add(7))
 }

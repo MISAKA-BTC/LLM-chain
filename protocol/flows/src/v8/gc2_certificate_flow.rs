@@ -149,14 +149,13 @@ impl Flow for Gc2CertificateFlow {
                                 let _permit=permit;
                                 c.gc2_submit_certificate_v1(frame.original_block(),frame.bytes())
                             }).await;
-                            if let Ok(result)=result {
-                                if frame_wait.is_some_and(|(expected,_)|expected==result.certificate_id) {
+                            if let Ok(result)=result
+                                && frame_wait.is_some_and(|(expected,_)|expected==result.certificate_id) {
                                     frame_wait=None;next+=1;
                                     next_request_at=Instant::now()+PACE;
                                 }
                                 // Durable new observations appear in the next inventory.
                                 // No unbounded per-peer frame fanout or raw-frame credit cache.
-                            }
                         }
                         Some(Payload::Gc2CertificateInventoryRequest(raw))=>{
                             if served.elapsed()<PACE || self.router.queued_outgoing_messages_v1()>=2

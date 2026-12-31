@@ -232,7 +232,7 @@ impl PalwChainStateV2 {
         daa: u64,
         cut: Option<u64>,
     ) -> bool {
-        if !cut.is_some_and(|at| daa >= at)
+        if cut.is_none_or(|at| daa < at)
             || !self.class(&model).is_some_and(|row| row.artifact_root == artifact && matches!(row.status, PalwClassStatusV2::Active))
             || self.bmr1_retirement(model).is_some()
             || self.retired_artifact(artifact)
@@ -616,10 +616,10 @@ impl PalwChainStateV2 {
         let parent = self.last_point()?.block;
         let profile =
             if params.public_model_profile_at(daa).is_some() { Some(self.model_governance_profile_at(params, daa)?) } else { None };
-        if profile.is_some() {
-            if let Some(update) = self.model_evidence_update(txs, network, daa) {
-                return Some(update);
-            }
+        if profile.is_some()
+            && let Some(update) = self.model_evidence_update(txs, network, daa)
+        {
+            return Some(update);
         }
         if profile.is_some_and(|p| daa >= p.service_until_exclusive)
             && mad2_admission::carrier(txs, mad2_admission::QUORUM_TAG).is_none()
@@ -859,7 +859,7 @@ pub(super) fn finish_listings(builder: &mut TransitionBuilder<'_>, point: &PalwB
         return Ok(());
     };
     let head: Option<(Hash64, u64)> = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, OPENING_HEAD));
-    if !head.is_some_and(|(block, _)| block == point.block) && builder.state.tb1_common_preparation_assignment(point.block).is_none() {
+    if head.is_none_or(|(block, _)| block != point.block) && builder.state.tb1_common_preparation_assignment(point.block).is_none() {
         return Ok(());
     }
     let params = builder.params;

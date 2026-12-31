@@ -103,7 +103,7 @@ impl VirtualStateProcessor {
                 } else {
                     walk()?
                 };
-                if !route.distance.is_some_and(|n| n > 0)
+                if route.distance.is_none_or(|n| n == 0)
                     || (header.daa_score, header.blue_score) != (edge.daa_score, edge.blue_score)
                     || self.gc2_palw_inner_root_checked_v1(edge.block)? != edge.palw_state
                 {
@@ -203,7 +203,7 @@ impl VirtualStateProcessor {
                 self.gc2_route_captured_v1(profile, anchor.block, point.block, false, view)?
             };
             let proof = route.witness.ok_or_else(|| invalid("MinimalGC2 adoption parent is outside accepted selected history"))?;
-            if !route.distance.is_some_and(|distance| distance > 0)
+            if route.distance.is_none_or(|distance| distance == 0)
                 || proof.tip() != point.block
                 || proof.anchor().block() != anchor.block
                 || proof.anchor().profile() != profile.id()

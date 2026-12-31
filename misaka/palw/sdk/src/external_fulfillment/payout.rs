@@ -316,15 +316,14 @@ impl Journal {
     }
     fn reconcile(&self, s: &Snapshot) -> io::Result<()> {
         let r = self.row();
-        if let Some((_, protected, _)) = r.protected {
-            if !s.lock_protected
+        if let Some((_, protected, _)) = r.protected
+            && (!s.lock_protected
                 || s.row.map(|mut v| {
                     v.paid = None;
                     v
-                }) != Some(protected)
-            {
-                return self.stop();
-            }
+                }) != Some(protected))
+        {
+            return self.stop();
         }
         if r.received.is_some_and(|(_, row)| s.row != Some(row)) || (r.settled.is_some() && !s.payment_protected) {
             return self.stop();
@@ -343,8 +342,8 @@ impl Journal {
             {
                 return self.stop();
             }
-            if let Some(p) = row.paid {
-                if !matches(&r.pay, p.tx, p.fee)
+            if let Some(p) = row.paid
+                && (!matches(&r.pay, p.tx, p.fee)
                     || !s.lock_protected
                     || r.protected.map(|v| v.2) != Some(p.prefix)
                     || Point::new(p.fee_tx, p.fee_index) != pay
@@ -355,10 +354,9 @@ impl Journal {
                             || e.block_daa_score != p.daa
                             || u128::from(e.amount) != row.request.amount
                             || e.script_public_key != p2pkh_mldsa87_spk(&row.request.destination.as_bytes())
-                    })
-                {
-                    return self.stop();
-                }
+                    }))
+            {
+                return self.stop();
             }
         }
         Ok(())

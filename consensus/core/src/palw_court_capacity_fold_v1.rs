@@ -21,8 +21,10 @@ mod service_vector;
 mod sweep_workspace;
 pub(in crate::palw_state_v2) use service_vector::gc2_shared_phase;
 
+#[cfg(test)]
+pub(super) use service_vector::reserve_winner_service_vector;
 pub(super) use service_vector::{
-    CLAIM_MARKER_TURN, WINNER_MARKER_TURN, WINNER_SERVICE_VECTOR, requires_service_vector, reserve_winner_service_vector,
+    CLAIM_MARKER_TURN, WINNER_MARKER_TURN, WINNER_SERVICE_VECTOR, requires_service_vector,
     reserve_winner_service_vector_with_calendar, staged_turn_covers, validate_service_vector_snapshot,
 };
 
@@ -1056,10 +1058,8 @@ pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>
             }
         }
     }
-    if released_service {
-        if let Some(route) = builder.state.kernel_route.as_ref() {
-            service_vector::validate_service_vector_snapshot(route).map_err(PalwStateV2Error::DeltaMismatch)?;
-        }
+    if released_service && let Some(route) = builder.state.kernel_route.as_ref() {
+        service_vector::validate_service_vector_snapshot(route).map_err(PalwStateV2Error::DeltaMismatch)?;
     }
     Ok(())
 }

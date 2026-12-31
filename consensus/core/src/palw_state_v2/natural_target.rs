@@ -6,7 +6,7 @@ use crate::{
     config::params::Params,
     palw_fast_final600::{FastFinalProfileV1, offer::StaticJobV1},
     palw_minimal_economics_v1::{FrozenJobEconomicsV1, derive_model_target, job_reward},
-    palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1, NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1},
+    palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1},
     palw_natural_target_v1::{
         NaturalTargetPolicyV1, NaturalTargetUpdateV1, TargetHoldReasonV1, TargetUpdateReasonV1, WindowMeasurementV1, retarget,
     },

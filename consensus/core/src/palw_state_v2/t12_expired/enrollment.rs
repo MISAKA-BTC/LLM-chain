@@ -319,20 +319,19 @@ fn review_at_tip(
     pinned(native, state, || {
         let set = Enrollment::restore(state, Parts::open(params, state, rule, draft, at)?)?;
         let parent = state.last_point().ok_or_else(invalid)?;
-        if let Some(plan) = wallet {
-            if draft.id()? != plan.reference[0]
+        if let Some(plan) = wallet
+            && (draft.id()? != plan.reference[0]
                 || (plan.parent.block != parent.block
                     && !native.is_chain_ancestor_of(plan.parent.block, parent.block).map_err(io::Error::other)?)
-                || set.receipts.iter().enumerate().any(|(i, r)| r.is_some_and(|r| r.payment.tx != plan.ids[i]))
-            {
-                return Err(invalid());
-            }
+                || set.receipts.iter().enumerate().any(|(i, r)| r.is_some_and(|r| r.payment.tx != plan.ids[i])))
+        {
+            return Err(invalid());
         }
         let index = if tx.payload.starts_with(CLOSE) {
-            if let Some(plan) = wallet {
-                if set.parts.reference()? != plan.reference {
-                    return Err(invalid());
-                }
+            if let Some(plan) = wallet
+                && set.parts.reference()? != plan.reference
+            {
+                return Err(invalid());
             }
             if tx.payload.len() != CLOSE.len() + DRAFT + 320 {
                 return Err(invalid());

@@ -8297,7 +8297,7 @@ impl<'a> TransitionBuilder<'a> {
             let next = current.checked_sub(row.seat_exposure).ok_or(PalwStateV2Error::Overflow("seat exposure underflow"))?;
             if self.extras.private_common_admission && row.seat_exposure != 0 {
                 let pointer = super::bmr1::duty_pointer_present(&self.state, super::bmr1::Duty::PanelSeat, *claim_id, *seat);
-                if pointer || super::bmr1::bmr1_reservation_required_v1(&self.extras, bound) {
+                if pointer || super::bmr1::bmr1_reservation_required_v1(self.extras, bound) {
                     let model =
                         self.state.claim(claim_id).ok_or(PalwStateV2Error::DeltaMismatch("BMR1 panel duty claim missing"))?.class_id;
                     super::bmr1::duty_exposure(self, super::bmr1::Duty::PanelSeat, *claim_id, model, *seat, row.seat_exposure, false)?;
@@ -10069,13 +10069,13 @@ impl<'a> TransitionBuilder<'a> {
         }
         // A protected frame stays open through its notice window. Final at or
         // before that end would skip the bound panel's verification time.
-        if let Some(notice_end) = super::protected_frame_notice_floor_v1(&self.state, &id, claim.accepted_daa)? {
-            if final_daa <= notice_end {
-                // The sweep already took this deadline. Put back the deadline
-                // the index itself derives, so Final waits until after notice.
-                self.rearm_claim_deadline_dl1_v1(id, final_daa)?;
-                return Ok(());
-            }
+        if let Some(notice_end) = super::protected_frame_notice_floor_v1(&self.state, &id, claim.accepted_daa)?
+            && final_daa <= notice_end
+        {
+            // The sweep already took this deadline. Put back the deadline
+            // the index itself derives, so Final waits until after notice.
+            self.rearm_claim_deadline_dl1_v1(id, final_daa)?;
+            return Ok(());
         }
         if super::palw_protected_admission_reads_back_v1(&self.state, &id, claim).is_err() {
             // The stored frame does not match this claim yet. Keep the sweeping

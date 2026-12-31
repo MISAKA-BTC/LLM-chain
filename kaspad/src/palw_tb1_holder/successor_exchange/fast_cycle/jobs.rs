@@ -5,7 +5,7 @@ mod template;
 use kaspa_consensus_core::{
     palw_fast_final600::{
         PREPARED_CYCLES_AHEAD,
-        offer::{self, JobOfferV1, OriginalFeeV1, StaticJobV1},
+        offer::{self, JobOfferV1},
     },
     tx::TransactionOutpoint,
 };

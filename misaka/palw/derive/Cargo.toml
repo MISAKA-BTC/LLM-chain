@@ -10,6 +10,11 @@ include.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Building this package still ships the runner. Clients only need its protocol.
+default = ["evm-runner"]
+evm-runner = ["dep:kaspa-evm", "dep:revm"]
+
 [dependencies]
 kaspa-consensus-core.workspace = true
 kaspa-hashes.workspace = true
@@ -19,8 +24,9 @@ borsh.workspace = true
 faster-hex.workspace = true
 # The `code` / `contract` kinds' first named toolchain is the tree's own EVM (ADR-0078 Decision 11):
 # `kaspa-evm` pins the spec id the lane executes under, `revm` is the machine.
-kaspa-evm.workspace = true
-revm = { version = "14", default-features = false, features = ["std"] }
+kaspa-evm = { workspace = true, optional = true }
+alloy-primitives = { version = "0.8", default-features = false, features = ["rlp"] }
+revm = { version = "14", optional = true, default-features = false, features = ["std"] }
 # ADR-0079 Decision 12 / ADR-0078 SA-1: the ONE spelling of the host posture — the confinement
 # backend that proves its own denials, the worker spawn discipline, the resident measurement and
 # the reachable-secret check. Model-written code runs in a child process built by THAT api; a
@@ -50,4 +56,5 @@ path = "src/bin/palw-derive.rs"
 # `contract` artifact; without it the two transformers refuse rather than fall back in-process.
 [[bin]]
 name = "palw-evm-runner"
+required-features = ["evm-runner"]
 path = "src/bin/palw-evm-runner.rs"

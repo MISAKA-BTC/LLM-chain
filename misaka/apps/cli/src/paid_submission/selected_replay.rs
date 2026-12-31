@@ -618,6 +618,7 @@ fn final_in_tip(txs: &[Transaction]) -> Option<Moe2AwardReference> {
     Moe2AwardReference::from_transactions(txs).ok()
 }
 
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 async fn follow_final(
     ctx: &Ctx,
     node: &wallet::NodeView,
@@ -640,11 +641,12 @@ async fn follow_final(
     if timing.as_ref().is_some_and(|(key, _)| Some(*key) != timing_key) {
         *timing = None;
     }
-    if !*attempted && saved.is_none() {
-        if let Some(key) = timing_key {
-            *attempted = true;
-            *timing = WorkerTiming::start().map(|clock| (key, clock));
-        }
+    if !*attempted
+        && saved.is_none()
+        && let Some(key) = timing_key
+    {
+        *attempted = true;
+        *timing = WorkerTiming::start().map(|clock| (key, clock));
     }
     let mut marker = state.qf1_post_final_subject(claim);
     if let Some(stage) = saved.as_ref() {

@@ -101,6 +101,7 @@ impl ExitGate {
         Ok(Self { pending, confirmed, protected_before, _lease: lease })
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub(super) fn filter(
         &self,
         processor: &VirtualStateProcessor,

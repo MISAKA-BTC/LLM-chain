@@ -325,9 +325,7 @@ impl ParameterPiece {
             if tx.payload.len() > PARAMETER_TAG.len() + crate::palw_qf1::hex64_history::PARAM_FRAGMENT_BYTES {
                 return None;
             }
-            if Qf1FilingSource::from_transaction(tx, lookup).funding.is_none() {
-                return None;
-            }
+            Qf1FilingSource::from_transaction(tx, lookup).funding?;
             Some((source, tx))
         })() else {
             return Ok(None);

@@ -124,7 +124,7 @@ async fn assemble_stages(
     if !(2..=MAX_ORIGINALS).contains(&stages.len()) {
         return Err(error("signed EXEC packet count exceeds the supported range"));
     }
-    let (view, head) = selected_carriage(&node, tip).await?;
+    let (view, head) = selected_carriage(node, tip).await?;
     let (fee, mut signers) = match grant {
         Some(grant) => {
             let (fee, signers) = grant.approved()?;
@@ -253,7 +253,7 @@ async fn assemble_stages(
     {
         return Err(error(refusal));
     }
-    let (prepared, preparation) = selected_carriage(&node, close.preparation).await?;
+    let (prepared, preparation) = selected_carriage(node, close.preparation).await?;
     let freeze = close.closure.commitment(tip);
     let verified = close
         .verify_records(tip, freeze, |quote| prepared.state.bond(&quote.funding_bond).map(|row| row.pubkey.as_slice()))
@@ -376,18 +376,9 @@ async fn assemble_stages(
     let mut transactions = vec![transaction];
     transactions.extend(programs.values().map(|tx| kaspa_rpc_core::RpcTransaction::from(*tx)));
     let mut packet = serde_json::json!({"point":view.parent,"transactions":transactions});
-    if let panel_directions::Attachment::SelectedTipChanged(why) = panel_directions::attach_journaled(
-        &node,
-        &view.state,
-        epoch.assignment,
-        tip,
-        blue,
-        daa,
-        &mut packet,
-        signers,
-        journal.as_ref(),
-    )
-    .await?
+    if let panel_directions::Attachment::SelectedTipChanged(why) =
+        panel_directions::attach_journaled(node, &view.state, epoch.assignment, tip, blue, daa, &mut packet, signers, journal.as_ref())
+            .await?
     {
         return Err(why);
     }

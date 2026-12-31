@@ -51,13 +51,13 @@ fn history_key(profile: Gc2Profile, id: Hash64) -> [u8; 130] {
     bytes[1] = b'h';
     bytes
 }
-fn read_row<'a>(profile: Gc2Profile, id: Hash64, raw: &'a [u8]) -> StoreResult<(BlockHash, &'a [u8])> {
+fn read_row(profile: Gc2Profile, id: Hash64, raw: &[u8]) -> StoreResult<(BlockHash, &[u8])> {
     if raw.len() < ROW_HEADER
         || raw.len() - ROW_HEADER > profile.manifest().certification.max_certificate_bytes as usize
         || &raw[..8] != ROW_MAGIC
         || raw[8..10] != 1u16.to_le_bytes()
-        || &raw[10..74] != profile.id().as_bytes()
-        || &raw[74..138] != id.as_bytes()
+        || raw[10..74] != profile.id().as_bytes()
+        || raw[74..138] != id.as_bytes()
         || id == Hash64::default()
     {
         return Err(bad("invalid GC2 archive row header"));

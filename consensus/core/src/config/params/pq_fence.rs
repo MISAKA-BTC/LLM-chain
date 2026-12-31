@@ -205,7 +205,7 @@ pub struct QuorumCost {
 }
 
 pub fn quorum_cost(seats: usize, mass_per_byte: u64) -> Option<QuorumCost> {
-    if !(4..=64).contains(&seats) || (seats - 1) % 3 != 0 || mass_per_byte == 0 {
+    if !(4..=64).contains(&seats) || !(seats - 1).is_multiple_of(3) || mass_per_byte == 0 {
         return None;
     }
     let quorum = 2 * ((seats as u64 - 1) / 3) + 1;

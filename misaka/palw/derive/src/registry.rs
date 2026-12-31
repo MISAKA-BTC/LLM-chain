@@ -47,6 +47,8 @@ pub fn transformer_by_name(name: &str) -> Option<&'static dyn Transformer> {
 /// while that holds — a kind whose output changed is a new name or version (Decision 8), never an
 /// alias here. New derivations always name the CURRENT tree's id (`derive_with` computes it).
 pub const PRIOR_SOURCE_TREES_SHA256_HEX: &[&str] = &[
+    // RC7, before isolating the EVM executor from read-only clients.
+    "f4fff57719e5be81ef4f198a7429f1d78b87d56cdd5c316c0ed0246e2078a950",
     // testnet-11 Relaunch 5f (2026-09-03) through main a5f1bdf7 (2026-09-10) — the tree before
     // ADR-0096's json kind. Every derivation the public chain carries names an id under it; the
     // 2026-09-04 3D job's is cad/stl/v1 83e0f508….

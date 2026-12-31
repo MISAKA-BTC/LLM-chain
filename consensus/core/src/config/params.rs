@@ -537,7 +537,7 @@ impl TryFrom<NetworkId> for TransactionParams {
         // Transaction construction is also available on targets that cannot assemble
         // the native PALW genesis state. Resolve these preset defaults before any such work.
         match (network.network_type, network.suffix) {
-            (NetworkType::Mainnet | NetworkType::Devnet | NetworkType::Simnet, None) | (NetworkType::Testnet, Some(10 | 11 | 12)) => {
+            (NetworkType::Mainnet | NetworkType::Devnet | NetworkType::Simnet, None) | (NetworkType::Testnet, Some(10..=12)) => {
                 Ok(DEFAULT_TRANSACTION_PARAMS)
             }
             (NetworkType::Testnet, None) => Err(NetworkIdError::MissingNetworkSuffix(network.to_string())),
@@ -5991,12 +5991,12 @@ impl Params {
 
     pub(crate) fn validate_gc2_capacity(&self) -> Result<(), String> {
         #[cfg(feature = "private-integration-config")]
-        if let Some(profile) = self.isolated_gc2 {
-            if let Some(capacity) = profile.capacity() {
-                let mut prior = self.without_isolated_minimal_activation();
-                prior.isolated_gc2 = Some(profile.without_minimal_activation().without_capacity());
-                capacity.validate_against_params(&prior)?;
-            }
+        if let Some(profile) = self.isolated_gc2
+            && let Some(capacity) = profile.capacity()
+        {
+            let mut prior = self.without_isolated_minimal_activation();
+            prior.isolated_gc2 = Some(profile.without_minimal_activation().without_capacity());
+            capacity.validate_against_params(&prior)?;
         }
         Ok(())
     }

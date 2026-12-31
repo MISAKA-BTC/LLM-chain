@@ -621,7 +621,7 @@ impl UtxoProcessor {
     }
 
     async fn handle_outgoing(&self, current_daa_score: u64, generation: u64) -> Result<()> {
-        let mut released: HashSet<UtxoContext> = HashSet::default();
+        let mut released = HashMap::new();
         self.with_utxo_observation_generation(generation, || {
             let longevity = self.network_params()?.user_transaction_maturity_period_daa();
             self.inner.outgoing.retain(|_, outgoing| {
@@ -634,7 +634,7 @@ impl UtxoProcessor {
                     if context.remove_outgoing_transaction(&outgoing.id()).is_some() {
                         let state = context.context();
                         if outgoing.utxo_entries().keys().any(|id| state.map.contains_key(id)) {
-                            released.insert(context.clone());
+                            released.entry(context.id()).or_insert_with(|| context.clone());
                         }
                     }
                     false
@@ -646,7 +646,7 @@ impl UtxoProcessor {
         })?;
         // Re-added inputs can become selectable on expiry alone. Publish
         // after releasing the outgoing map and the generation guard.
-        for context in released {
+        for context in released.into_values() {
             context.update_balance_for_generation(generation).await?;
         }
         Ok(())

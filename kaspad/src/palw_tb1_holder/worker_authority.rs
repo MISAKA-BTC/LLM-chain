@@ -6,7 +6,6 @@ use super::successor_exchange::{
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, config::params::Params};
-use kaspa_hashes::Hash;
 use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::gc2_panel_vote::{
     SignedPanelVoteV2, WorkerVoteScopeV1, poll_local_vote_with_authority, worker_configuration_id,
@@ -16,7 +15,7 @@ use std::{collections::BTreeMap, io, path::Path};
 const DOMAIN: &[u8] = b"MISAKA/autonomous-worker-policy/v1";
 const MINIMAL_DOMAIN: &[u8] = b"MISAKA/autonomous-minimal-review-worker-policy/v2";
 const MINER_DOMAIN: &[u8] = b"MISAKA/autonomous-minimal-owner-worker-policy/v2";
-const MAX_DUTIES: usize = 4096;
+#[cfg(test)]
 const WIRE_BYTES: u64 = (4 + 2 * 64 + SignedPanelVoteV2::BYTES) as u64;
 
 use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{SignedWorkerPolicyV1 as Signed, WorkerPolicyTermsV1 as Terms};

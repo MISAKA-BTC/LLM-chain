@@ -107,7 +107,7 @@ pub fn export_private_paid_program_work_v3(config: &Config, request_file: &Path,
     let producer = kaspa_consensus_core::palw_kernel_route_v1::palw_kernel_bond_id_v1(&bond);
     let key = kaspa_pq_validator_core::ValidatorKey::from_seed(card.bond.seed);
     let paid_class: misaka_palw_kernel::claim_paid_v2::PaidClaimClassV2 = route
-        .aux_row(kaspa_consensus_core::palw_claim_challenge_v2::PAID_CLAIM_CLASSES_V2, &request.paid_class.to_vec())
+        .aux_row(kaspa_consensus_core::palw_claim_challenge_v2::PAID_CLAIM_CLASSES_V2, request.paid_class.as_ref())
         .ok_or("requested paid class is not in the pinned native snapshot")?;
     if paid_class.interactive_plan.as_ref().is_some_and(|p| p.version == 4) {
         return Err(kaspa_consensus_core::palw_claim_compact_v1::PALW_COMPACT_CONTRACT_RETIRED_REASON_V1.into());

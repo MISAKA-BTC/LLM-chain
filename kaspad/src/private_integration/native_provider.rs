@@ -391,13 +391,13 @@ impl LoopbackNativeProviderV3 {
         for key in keys {
             let file = dir.join(format!("{}-{}.store", key.bond.0.transaction_id, key.bond.0.index));
             let authorities = AuthorityIndexV3::open(&file.with_extension("authorities"))?;
-            let store = if params.palw_material_release_recovery_v2.is_some() && metadata_limits.is_some() {
+            let store = if let (Some(_), Some(limits)) = (&params.palw_material_release_recovery_v2, metadata_limits) {
                 DurableMonetaryMaterialProviderV1::open_with_kernel_contexts_v4(
                     &file,
                     policy.max_bytes_per_contract,
                     policy.max_bytes_per_provider,
                     |claim| authorities.get(&claim),
-                    metadata_limits.unwrap(),
+                    limits,
                 )?
             } else {
                 DurableMonetaryMaterialProviderV1::open(
@@ -1501,7 +1501,6 @@ impl kaspa_consensus_core::palw_native_resource_v1::NativeWireScanV1 for Authori
     fn scan_native_wire_v1<R: Read>(
         r: &mut kaspa_consensus_core::palw_native_resource_v1::NativeWireReaderV1<R>,
     ) -> std::io::Result<kaspa_consensus_core::palw_native_resource_v1::NativeWireShapeV1> {
-        use kaspa_consensus_core::palw_native_resource_v1::NativeWireScanV1;
         r.step()?;
         let shape = Hash64::scan_native_wire_v1(r)?
             .merge(Hash64::scan_native_wire_v1(r)?)?

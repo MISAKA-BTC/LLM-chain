@@ -1,5 +1,12 @@
 # 実装計画と進捗
 
+## main の CI 復旧（2026-12-31）
+
+- 基準は `0752597b9fa5042ee1b696a330cea437931f0cca`。Tests #52637683131 で WASM 履歴テストの直接依存不足が Linux・Windows と 4 分割のテストを遮断。Rust 1.93.0 による整形だけの差分を分け、Clippy の残件、テスト専用の import、初期化、RPC 網羅を修正する。
+- Security は既定 CLI から EVM 実行部を分離し、専用 runner に残す。derive のソース変更に伴う 9 個の旧 ID を従来の互換テストに保存し、新旧両方の manifest と corpus を検査する。Falcon の互換試験では独立検証器を交換し、切断した署名の拒否も確認する。依存監査の例外追加なし。
+- Test WASM32 は runner の終了通知と 143 を観測。原因の断定は保留し、同時リンク数とメモリ使用量を抑え、ツールチェーン導入失敗を隠さない。既存の 3 パッケージを実行する。
+- 手元で commit 埋め込みの Git fixture、Testnet12 配布 feature 検査、`scripts/ci-gates.sh --group fast` の 7 項目に合格。必須ジョブの最終判定は GitHub Actions 上の同一リビジョンの結果による。検査用ビルドと Testnet12 配備を区別する。
+
 **12月20日 文書の役割整理**　整理前の [main a5fb791](https://github.com/MISAKA-BTC/LLM-chain/tree/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f) を基準に旧手順・草案・引き継ぎを削除した。公開参加の入口をTestnet-12に統一し、互換試験の入力・生ログを維持した。[検査記録](docs/maintenance/full-docs-validation.json)。
 
 **12月20日 文書整理**　公開main `0ab3bb21f9eca57f3dec72662baa2879416084bc` を基準に、Markdown 823件をGitの一覧と照合。Testnet-12の参加案内を統一し、過去の証跡リンクを収録コミットに固定した。[厳格検査の結果](docs/maintenance/full-docs-validation.json)・[作業機固有の参照と検査範囲](docs/maintenance/README.md)。

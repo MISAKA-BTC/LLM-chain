@@ -322,7 +322,7 @@ fn json<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<T, CliError> {
     serde_json::from_slice(&bytes(path, limit)?).map_err(error)
 }
 fn unhex(text: &str, limit: usize) -> Result<Vec<u8>, CliError> {
-    if text.len() % 2 != 0 || text.len() > limit * 2 {
+    if !text.len().is_multiple_of(2) || text.len() > limit * 2 {
         return Err(error("GC2 public hex input exceeds its exact bound"));
     }
     let mut raw = vec![0; text.len() / 2];
@@ -422,10 +422,10 @@ fn check_public_schedule(
 }
 
 fn check_capacity_context(params: &Params, spec: &PlanSpec) -> CliResult {
-    if let Some(capacity) = spec.capacity {
-        if params.isolated_gc2_profile().and_then(|p| p.capacity()) != Some(capacity) {
-            return Err(error("draft capacity descriptor differs from the explicit local consensus configuration"));
-        }
+    if let Some(capacity) = spec.capacity
+        && params.isolated_gc2_profile().and_then(|p| p.capacity()) != Some(capacity)
+    {
+        return Err(error("draft capacity descriptor differs from the explicit local consensus configuration"));
     }
     Ok(())
 }
@@ -1157,7 +1157,7 @@ pub(super) mod tests {
             retained_extra_bytes: 4096,
             minimum_admission_fee: 1,
             fees_per_service_unit: 1,
-            admission: envelope.clone(),
+            admission: envelope,
             shared: SharedSupply {
                 positions: 128,
                 total: [1, 1_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000],
@@ -1167,7 +1167,7 @@ pub(super) mod tests {
                 transport_available: 1_000_000,
             },
             stage: std::array::from_fn(|_| StagePolicy {
-                envelope: envelope.clone(),
+                envelope,
                 units: 64,
                 after_previous_daa: 1,
                 verification_units: 64,

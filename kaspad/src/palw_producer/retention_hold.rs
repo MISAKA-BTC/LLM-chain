@@ -49,7 +49,7 @@ impl LocalHold {
                 crate::palw_retention::retention_reserve_bytes_v1(total)
             ));
         }
-        pending.insert(self.volume.clone(), requested);
+        pending.insert(self.volume, requested);
         self.bytes = bytes;
         Ok(())
     }

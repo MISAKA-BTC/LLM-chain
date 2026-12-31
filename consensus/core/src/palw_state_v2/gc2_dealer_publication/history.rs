@@ -21,7 +21,7 @@ use crate::{
             gc2::{GateCPublication, VerifiedGateCRelease, freeze_consent::FreezeConsentStatement},
         },
         qualification::Tb1Qualification,
-        vss_public::gc2::{Gc2VssHistory, Gc2VssLimits, Gc2VssStage},
+        vss_public::gc2::{Gc2VssLimits, Gc2VssStage},
     },
 };
 use std::io;
@@ -241,9 +241,9 @@ fn with_authenticated_publication<T>(
         return Ok(None);
     }
 
-    check_paid_history(native, state, &context, &consent)?;
-    let consent_body = actual_record_body(native, &context, &consent)?;
-    with_frozen(params, native, state, &context, &close, |freeze, qualified| {
+    check_paid_history(native, state, context, &consent)?;
+    let consent_body = actual_record_body(native, context, &consent)?;
+    with_frozen(params, native, state, context, &close, |freeze, qualified| {
         let statement = FreezeConsentStatement::from_frozen(
             context.profile(),
             &context.grant().round,

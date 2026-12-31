@@ -15,7 +15,7 @@ pub struct FreezeContext<'a> {
 }
 
 pub fn valid_roster(keys: &[[u8; slh::PK_LEN]]) -> bool {
-    (4..=64).contains(&keys.len()) && (keys.len() - 1) % 3 == 0 && keys.iter().collect::<BTreeSet<_>>().len() == keys.len()
+    (4..=64).contains(&keys.len()) && (keys.len() - 1).is_multiple_of(3) && keys.iter().collect::<BTreeSet<_>>().len() == keys.len()
 }
 
 impl FreezeContext<'_> {

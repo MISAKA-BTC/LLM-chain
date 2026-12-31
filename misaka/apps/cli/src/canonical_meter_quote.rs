@@ -121,7 +121,7 @@ fn quote_from_state(
     record.check_program_v1().map_err(fail)?;
     let encoded = &candidate.program_disclosure_hex;
     if encoded.is_empty()
-        || encoded.len() % 2 != 0
+        || !encoded.len().is_multiple_of(2)
         || encoded.len() / 2 > kaspa_consensus_core::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES
     {
         return Err(fail("invalid bounded registered HEX64 disclosure"));

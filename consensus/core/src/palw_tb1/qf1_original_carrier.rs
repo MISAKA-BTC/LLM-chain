@@ -1,7 +1,6 @@
 //! Body evidence for an isolated QF1 Original. The reader still authenticates
 //! the Original against its EXEC input and the source block's commitment.
 use super::{
-    exec_close_carrier::ExecCloseCarrier,
     exec_registration::{ExecRegistration, ExecRegistrationProfile, registration_key},
     releases::Tb1BeaconSeed,
 };
@@ -196,7 +195,7 @@ impl Qf1OriginalAdmission {
     }
 
     fn bind_original_policy(mut self, winner_only: bool, public_final: bool) -> Option<Self> {
-        if winner_only && !self.panel_intake.as_ref().is_some_and(|receipt| receipt.winner_reservation.is_some()) {
+        if winner_only && self.panel_intake.as_ref().is_none_or(|receipt| receipt.winner_reservation.is_none()) {
             return None;
         }
         self.public_final = self.panel_intake.is_some() && public_final;

@@ -19,7 +19,7 @@ impl Packet {
 
     fn transaction(&self, quote: &Quote, params: &Params) -> Result<Transaction, CliError> {
         let encoded = self.native_transaction_hex.as_bytes();
-        if encoded.len() > LIMIT || encoded.len() % 2 != 0 {
+        if encoded.len() > LIMIT || !encoded.len().is_multiple_of(2) {
             return Err(error("invalid signed native transaction length"));
         }
         let mut bytes = vec![0; encoded.len() / 2];

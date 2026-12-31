@@ -47,13 +47,13 @@ fn adopted_version(
     accepting_daa: u64,
 ) -> io::Result<Option<u16>> {
     let version = super::plan2::SELECTED_VERSION;
-    if let Some((from, checkpoint)) = activation(profile, accepting_daa, version) {
-        if source_daa >= from {
-            if !native.palw_gc2_checked_ancestor_v1(checkpoint, signed)? {
-                return Err(invalid("selected calendar source lies outside the adopted branch"));
-            }
-            return Ok(Some(version));
+    if let Some((from, checkpoint)) = activation(profile, accepting_daa, version)
+        && source_daa >= from
+    {
+        if !native.palw_gc2_checked_ancestor_v1(checkpoint, signed)? {
+            return Err(invalid("selected calendar source lies outside the adopted branch"));
         }
+        return Ok(Some(version));
     }
     Ok(None)
 }
@@ -316,22 +316,22 @@ fn verify_capacity_scope(
     let Some(profile) = params.isolated_gc2_profile() else {
         return Err(invalid("selected capacity source has no protocol profile"));
     };
-    if let Some(activation) = profile.public_activation() {
-        if let Some(adoption) = activation.adoption_v2 {
-            let Some(RoleSource::Common(epoch)) = RoleSource::selected(state)? else {
-                return Err(invalid("public PLAN6 source has no authenticated successor"));
-            };
-            let rules = activation.rules;
-            if version != super::plan2::EVENT_VERSION
-                || source.daa_score < activation.manifest.activation_daa
-                || epoch.epoch_number <= rules.predecessor_generation
-                || (epoch.epoch_number == rules.predecessor_generation + 1 && epoch.assignment != rules.first_assignment)
-                || policy.id()? != activation.manifest.dealer.capacity_policy
-                || state.gc2_public_activation()? != Some(activation)
-                || !native.palw_gc2_checked_ancestor_v1(adoption.adoption_parent.block, source.block)?
-            {
-                return Err(invalid("public PLAN6 does not bind its adopted calendar, funding or successor source"));
-            }
+    if let Some(activation) = profile.public_activation()
+        && let Some(adoption) = activation.adoption_v2
+    {
+        let Some(RoleSource::Common(epoch)) = RoleSource::selected(state)? else {
+            return Err(invalid("public PLAN6 source has no authenticated successor"));
+        };
+        let rules = activation.rules;
+        if version != super::plan2::EVENT_VERSION
+            || source.daa_score < activation.manifest.activation_daa
+            || epoch.epoch_number <= rules.predecessor_generation
+            || (epoch.epoch_number == rules.predecessor_generation + 1 && epoch.assignment != rules.first_assignment)
+            || policy.id()? != activation.manifest.dealer.capacity_policy
+            || state.gc2_public_activation()? != Some(activation)
+            || !native.palw_gc2_checked_ancestor_v1(adoption.adoption_parent.block, source.block)?
+        {
+            return Err(invalid("public PLAN6 does not bind its adopted calendar, funding or successor source"));
         }
     }
     if profile.capacity().is_none() {
@@ -342,12 +342,10 @@ fn verify_capacity_scope(
     };
     if let Some(capacity) =
         capacity_policy_at_source(profile, source.daa_score, epoch.epoch_number, epoch.assignment, policy.id()?, version)?
+        && (state.gc2_capacity()? != Some(capacity)
+            || !native.palw_gc2_checked_ancestor_v1(capacity.adoption_anchor.block, source.block)?)
     {
-        if state.gc2_capacity()? != Some(capacity)
-            || !native.palw_gc2_checked_ancestor_v1(capacity.adoption_anchor.block, source.block)?
-        {
-            return Err(invalid("selected capacity quote lacks its authenticated adoption ancestor"));
-        }
+        return Err(invalid("selected capacity quote lacks its authenticated adoption ancestor"));
     }
     Ok(())
 }

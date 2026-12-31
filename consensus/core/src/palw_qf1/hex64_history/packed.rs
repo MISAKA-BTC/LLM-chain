@@ -104,7 +104,7 @@ struct Words<'a> {
 impl<'a> Words<'a> {
     fn read_tail(&mut self, wire: &mut &'a [u8], prefix: &[u8], head: &[u8]) -> Result<Vec<u8>, String> {
         let encoded = u16::from_le_bytes(take(wire, 2)?.try_into().expect("two bytes"));
-        if (encoded & TILE != 0) != !prefix.is_empty() {
+        if (encoded & TILE != 0) == prefix.is_empty() {
             return Err("unexpected packed operand kind".into());
         }
         let len = usize::from(encoded & !TILE);

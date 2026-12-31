@@ -706,7 +706,7 @@ fn legacy_capture_inventory(
         needs_capture("execRoot", *id)?;
         needs_capture("execPrefix", v.prefix_claim)?;
     }
-    for (_, v) in &state.exec_v2_state_v1().slices {
+    for v in state.exec_v2_state_v1().slices.values() {
         needs_capture("execSlice", v.evidence_root)?;
     }
     Ok(count)

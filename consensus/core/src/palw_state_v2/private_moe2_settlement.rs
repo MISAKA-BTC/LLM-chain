@@ -277,11 +277,10 @@ pub(super) fn fold_exec_close_v1(
             super::gc2_panel_v2::fold_exec_reservation_v2(builder, parent, point, slot, booking)?;
         }
     }
-    if !close.winner_marker_calendars.is_empty() {
-        if let Some(route) = builder.state.kernel_route.as_ref() {
-            super::palw_court_capacity_fold_v1::validate_service_vector_snapshot(route)
-                .map_err(|why| PalwStateV2Error::DeltaMismatch(why.into()))?;
-        }
+    if !close.winner_marker_calendars.is_empty()
+        && let Some(route) = builder.state.kernel_route.as_ref()
+    {
+        super::palw_court_capacity_fold_v1::validate_service_vector_snapshot(route).map_err(PalwStateV2Error::DeltaMismatch)?;
     }
     Ok(())
 }
@@ -525,12 +524,10 @@ pub(super) fn check_award_court(
         Some(Qf1CourtOutcome::Pending)
             if current.qf1_original_verification_at(claim, daa) == Some(Qf1OriginalVerification::ReplayApproved) =>
         {
-            return Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no successful Final"));
+            Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no successful Final"))
         }
-        Some(_) => {
-            return Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no authenticated replay"));
-        }
-        None if subject.is_some() => return Err(mismatch("MOE2 award has no admitted QF1 Original")),
+        Some(_) => Err(PalwStateV2Error::DeltaMismatch("native QF1 Original has no authenticated replay")),
+        None if subject.is_some() => Err(mismatch("MOE2 award has no admitted QF1 Original")),
         None => Ok(None),
     }
 }
@@ -790,10 +787,10 @@ pub(super) fn check_exec_settlement_debit_v1(
         }
         market => (prefix, market.map(|quote| quote.after)),
     };
-    if let Some((market, quote)) = before_market.zip(allocation.market) {
-        if !quote.reproduced_by(&market, total) || record.permanent_liquidity.is_some_and(|lp| lp.before != market) {
-            return Err(mismatch());
-        }
+    if let Some((market, quote)) = before_market.zip(allocation.market)
+        && (!quote.reproduced_by(&market, total) || record.permanent_liquidity.is_some_and(|lp| lp.before != market))
+    {
+        return Err(mismatch());
     }
     let Some((debit, before_debit)) = through_debit.split_last() else { return Err(mismatch()) };
     let PalwDeltaEntryV2::BondBudgetRow { table: PALW_BUDGET_TABLE_CLAIMS_V1, key, old: Some(old), new: Some(new) } = debit else {
@@ -944,6 +941,7 @@ impl PalwChainStateV2 {
 
     /// Legacy private settlement for a claim without a canonical work identity.
     #[cfg(any(test, feature = "private-integration-config"))]
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub fn settle_private_moe2_exec_slot(
         &mut self,
         config: &Params,
@@ -966,6 +964,7 @@ impl PalwChainStateV2 {
     /// It also validates the other coinbase outputs, the worker plan and its
     /// placement before entering this accounting fold.
     #[cfg(any(test, feature = "private-integration-config"))]
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub fn settle_private_moe2_exec_work(
         &mut self,
         config: &Params,
@@ -1021,6 +1020,7 @@ impl PalwChainStateV2 {
     /// state, signed slot, claim/work binding and worker allocation. The
     /// candidate header and ordinary delta must both name the supplied parent.
     #[cfg(any(test, feature = "private-integration-config"))]
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     pub fn settle_private_moe2_exec_award(
         &mut self,
         config: &Params,
@@ -1058,6 +1058,7 @@ impl PalwChainStateV2 {
         result
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     fn admit_private_moe2_exec_award(
         &self,
         config: &Params,
@@ -1130,6 +1131,7 @@ impl PalwChainStateV2 {
     }
 
     #[cfg(any(test, feature = "private-integration-config"))]
+    #[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
     fn settle_private_moe2_exec(
         &mut self,
         config: &Params,
@@ -1397,11 +1399,11 @@ impl PalwChainStateV2 {
     ) {
         let claim = undo.claim();
         let model = undo.model();
-        if let Some(q) = reward.allocation.market {
-            if before != Some(q.after) {
-                self.model_markets.insert(model, q.after);
-                entries.push(PalwDeltaEntryV2::ModelMarket { key: model, old: before, new: Some(q.after) });
-            }
+        if let Some(q) = reward.allocation.market
+            && before != Some(q.after)
+        {
+            self.model_markets.insert(model, q.after);
+            entries.push(PalwDeltaEntryV2::ModelMarket { key: model, old: before, new: Some(q.after) });
         }
         if let Some(slot) = slot {
             let record = Moe2NativeExecSettlement::from_settlement(slot, book, undo, reward);

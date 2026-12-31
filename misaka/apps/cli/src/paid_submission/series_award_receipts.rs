@@ -143,10 +143,10 @@ fn missing_status(miss: bool, expired: bool, archive_pending: bool) -> Result<&'
 }
 
 async fn check_reward_peer(node: &wallet::NodeView, expected: Option<&str>) -> CliResult {
-    if let Some(peer) = expected {
-        if peer.is_empty() || node.client.get_info().await.map_err(error)?.p2p_id != peer {
-            return Err(error("paid reward endpoint differs from the reviewed observer"));
-        }
+    if let Some(peer) = expected
+        && (peer.is_empty() || node.client.get_info().await.map_err(error)?.p2p_id != peer)
+    {
+        return Err(error("paid reward endpoint differs from the reviewed observer"));
     }
     Ok(())
 }

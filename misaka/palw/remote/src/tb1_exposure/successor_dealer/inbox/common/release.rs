@@ -34,6 +34,7 @@ pub fn provision_schedule_vote(root: &Path, round: &ScheduleRound) -> io::Result
     short_vote::provision(root, schedule_vote_lock(round))
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 pub fn record_schedule_vote(
     root: &Path,
     native: &dyn ConsensusApi,
@@ -106,6 +107,7 @@ fn schedule_exposure_lock(round: &ScheduleRound) -> Hash64 {
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 pub fn sign_schedule_release(
     root: &Path,
     native: &dyn ConsensusApi,
@@ -160,6 +162,7 @@ pub fn sign_schedule_release(
     Ok(packet)
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 pub fn collect_schedule_releases(
     native: &dyn ConsensusApi,
     tip: Hash64,
@@ -412,6 +415,7 @@ impl CommonRoleJournals {
         Some((*id, journals[0].1.slot as usize, [journals[0].0, journals[1].0]))
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
     pub fn release(
         &mut self,
         native: &dyn ConsensusApi,

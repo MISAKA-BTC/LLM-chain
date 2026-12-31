@@ -40,14 +40,13 @@ impl DeferredSourceDebit {
         if base.compose(&*diff).get(&self.input).as_ref() != Some(&self.entry) {
             return Err(bad("maturity input changed after source accounting"));
         }
-        if let Some((outpoint, _)) = &self.remainder {
-            if *outpoint == self.input
+        if let Some((outpoint, _)) = &self.remainder
+            && (*outpoint == self.input
                 || base.get(outpoint).is_some()
                 || diff.add.contains_key(outpoint)
-                || diff.remove.contains_key(outpoint)
-            {
-                return Err(bad("maturity remainder collides with an existing candidate outpoint"));
-            }
+                || diff.remove.contains_key(outpoint))
+        {
+            return Err(bad("maturity remainder collides with an existing candidate outpoint"));
         }
         let mut step = UtxoDiff::default();
         step.remove_utxo(&self.input, &self.entry).map_err(|_| bad("invalid maturity input diff"))?;

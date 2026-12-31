@@ -166,7 +166,7 @@ pub(super) fn validate_private_source_bootstrap_relations_v1(
         // the baseline fingerprint alone omits these runtime-only mirrors.
         params.validate_palw_paid_bootstrap_source_v6().map_err(|e| e.to_string())?;
     }
-    if bundle.state.selected_source_bootstrap_v1_mirror_matches(fence.at.daa_score(), &fence.policy) == false {
+    if !bundle.state.selected_source_bootstrap_v1_mirror_matches(fence.at.daa_score(), &fence.policy) {
         return Err("private source native mirror differs from explicit policy".into());
     }
     Ok(())

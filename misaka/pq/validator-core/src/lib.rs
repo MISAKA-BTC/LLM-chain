@@ -25,9 +25,9 @@ pub use palw_fp_answer_accounting::{
 use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus_core::constants::{MAX_TX_IN_SEQUENCE_NUM, TX_VERSION};
 use kaspa_consensus_core::dns_finality::{
-    ATTESTATION_MLDSA87_CONTEXT, DNS_PAYLOAD_VERSION_V1, PRECOMMIT_MLDSA87_CONTEXT, PalwAttemptSignRecordV1, PrecommitEvidencePayload,
-    SignedEpochCheckOutcome, SignedEpochRecord, SlashingEvidencePayload, StakeAttestation, StakeAttestationShardPayload,
-    StakeBondPayload, StakePrecommitPayload, StakeUnbondRequestPayload, UNBOND_REQUEST_CONTEXT, check_palw_attempt_sign_record_v1,
+    ATTESTATION_MLDSA87_CONTEXT, DNS_PAYLOAD_VERSION_V1, PalwAttemptSignRecordV1, PrecommitEvidencePayload, SignedEpochCheckOutcome,
+    SignedEpochRecord, SlashingEvidencePayload, StakeAttestation, StakeAttestationShardPayload, StakeBondPayload,
+    StakePrecommitPayload, StakeUnbondRequestPayload, UNBOND_REQUEST_CONTEXT, check_palw_attempt_sign_record_v1,
     check_signed_epoch_record, precommit_fault, single_attestation_shard, unbond_request_message, validator_id_from_pubkey,
 };
 use kaspa_consensus_core::hashing::sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash};
@@ -965,7 +965,7 @@ impl ValidatorKey {
     ///    and the attempt it was mined under; `PalwBlockCommitmentV1::message` recomputes what is
     ///    signed. There is no input to this method that can express "an attestation".
     /// 2. **The context is [`PALW_BLOCK_COMMITMENT_MLDSA87_CONTEXT`]**, disjoint from
-    ///    [`ATTESTATION_MLDSA87_CONTEXT`], [`PRECOMMIT_MLDSA87_CONTEXT`] and the transaction
+    ///    [`ATTESTATION_MLDSA87_CONTEXT`], [`kaspa_consensus_core::dns_finality::PRECOMMIT_MLDSA87_CONTEXT`] and the transaction
     ///    context. ML-DSA binds the context into the signature, so even a digest that collided
     ///    with an attestation message would produce a signature no attestation verifier accepts.
     ///
@@ -2738,7 +2738,7 @@ mod tests {
             .unwrap(),
             "the commitment signature must verify under its own context"
         );
-        for foreign in [ATTESTATION_MLDSA87_CONTEXT, PRECOMMIT_MLDSA87_CONTEXT] {
+        for foreign in [ATTESTATION_MLDSA87_CONTEXT, kaspa_consensus_core::dns_finality::PRECOMMIT_MLDSA87_CONTEXT] {
             assert!(
                 !kaspa_txscript::verify_mldsa87_with_context(key.public_key(), message.as_bytes().as_slice(), &sig, foreign).unwrap(),
                 "a commitment signature verified under a foreign context — the domains are not disjoint"

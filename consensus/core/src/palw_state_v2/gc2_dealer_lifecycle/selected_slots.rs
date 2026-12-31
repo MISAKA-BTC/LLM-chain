@@ -22,7 +22,7 @@ mod claims;
 mod events;
 pub(in crate::palw_state_v2) use claims::{completed_claim, conditional_claim_available, record as record_claim};
 pub(in crate::palw_state_v2) use events::{
-    conditional_active, conditional_claim_within_phase, event_service_status, event_state, finish_conditional, observe_payment,
+    conditional_claim_within_phase, event_service_status, event_state, finish_conditional, observe_payment,
 };
 pub(super) const CLAIM_RETENTION: u64 = events::RETENTION;
 pub(in crate::palw_state_v2) const PREFIX: &[u8] = b"gc2/selected-slots/v4/";
@@ -522,7 +522,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(r: &PalwKernelRouteStateV1) ->
     }
     for (k, _) in rows(r, PROGRESS) {
         let id = fixed_hash(&k[PROGRESS.len()..])?;
-        if !fetch::<SelectedBooking>(r, &key(PREFIX, id))?.is_some_and(|row| !row.conditional()) {
+        if fetch::<SelectedBooking>(r, &key(PREFIX, id))?.is_none_or(|row| row.conditional()) {
             return Err(invalid("orphan selected GC2 cursor"));
         }
     }

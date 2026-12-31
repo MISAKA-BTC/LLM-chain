@@ -535,7 +535,6 @@ crate::palw_native_resource_v1::native_struct!(FastCertificateReceiptV1;cycle,pu
 crate::palw_native_resource_v1::native_struct!(VerifiedPublicationV1;parent,mutation);
 impl crate::palw_native_resource_v1::NativeHeapV1 for PublicationMutationV1 {
     fn native_heap_v1(&self, c: &str) -> crate::palw_native_resource_v1::NativeCoverageV1 {
-        use crate::palw_native_resource_v1::NativeHeapV1;
         match self {
             Self::Short(r) | Self::Share(r, _) => r.native_heap_v1(c),
             Self::Certificate(r) => r.native_heap_v1(c),

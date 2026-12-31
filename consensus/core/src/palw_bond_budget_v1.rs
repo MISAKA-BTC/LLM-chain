@@ -3639,13 +3639,12 @@ impl PalwBondBudgetStateV1 {
                 return Err("a claim consumed beyond its reservation");
             }
             let expires_at = claim.origin.moe2_exec_expiry();
-            if let Some(expires_at) = expires_at {
-                if expires_at <= claim.accepted_daa
+            if let Some(expires_at) = expires_at
+                && (expires_at <= claim.accepted_daa
                     || (claim.live || (claim.in_window && expires_at == claim.reuse_not_before))
-                        != self.releases.contains(&(expires_at, *id))
-                {
-                    return Err("MOE2 EXEC reservation disagrees with its original expiry entry");
-                }
+                        != self.releases.contains(&(expires_at, *id)))
+            {
+                return Err("MOE2 EXEC reservation disagrees with its original expiry entry");
             }
             if (claim.in_window || (claim.live && expires_at == Some(claim.reuse_not_before)))
                 != self.releases.contains(&(claim.reuse_not_before, *id))

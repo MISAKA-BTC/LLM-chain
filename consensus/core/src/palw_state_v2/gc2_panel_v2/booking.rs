@@ -78,7 +78,7 @@ fn visit<'a>(
     state: &'a PalwChainStateV2,
     scope: Hash64,
     maximum: u32,
-    mut apply: impl FnMut(Hash64, PanelEnrollmentOpeningV2<'a>, usize) -> io::Result<()>,
+    apply: impl FnMut(Hash64, PanelEnrollmentOpeningV2<'a>, usize) -> io::Result<()>,
 ) -> io::Result<(u32, Hash64)> {
     let route = state.kernel_route.as_ref().ok_or_else(|| pending("P2 native route missing"))?;
     visit_route(route, scope, maximum, apply)
@@ -234,6 +234,7 @@ pub fn minimum_exec_reservation_v2(
 /// Uses the ordinary booking validator with an unobservable scratch namespace.
 /// The returned projection cannot be installed as a reservation. Missing or
 /// incomplete accepted enrollments are pending, never a one-replay success.
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 pub fn preview_exec_reservation_v2(
     params: &Params,
     state: &PalwChainStateV2,
@@ -287,6 +288,7 @@ pub fn preview_exec_reservation_v2(
     })
 }
 
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 pub(crate) fn prepare_exec_reservation_v2(
     params: &Params,
     state: &PalwChainStateV2,
@@ -316,6 +318,7 @@ pub(crate) fn prepare_exec_reservation_v2(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 fn prepare_exec_reservation_inner_v2(
     params: &Params,
     state: &PalwChainStateV2,
@@ -661,7 +664,7 @@ impl PalwChainStateV2 {
                 .map_err(|_| "invalid prior minimal material reservation");
         }
         let manifest = self.gc2_protocol_manifest().map_err(|_| "invalid GC2 stock profile")?;
-        if !manifest.is_some_and(|manifest| manifest.version == 2) {
+        if manifest.is_none_or(|manifest| manifest.version != 2) {
             return Ok(self.winner_work_material_bytes(reference.reservation) == Some(original_bytes));
         }
         let terms = registration.gc2_terms.ok_or("P2 stock requires signed GC2 terms")?;

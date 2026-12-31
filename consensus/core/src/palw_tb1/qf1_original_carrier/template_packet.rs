@@ -221,8 +221,8 @@ pub fn select_funded_original_packet<'a>(
     state: &PalwChainStateV2,
     blue: u64,
     daa: u64,
-    mut read_close: impl FnMut(Hash64) -> Option<Block>,
-    mut lookup_utxo: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+    read_close: impl FnMut(Hash64) -> Option<Block>,
+    lookup_utxo: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
 ) -> Option<FundedOriginalTemplatePacket> {
     select_funded_original_packet_with_gc2(transactions, params, state, blue, daa, read_close, lookup_utxo, |_, _, _| None)
 }

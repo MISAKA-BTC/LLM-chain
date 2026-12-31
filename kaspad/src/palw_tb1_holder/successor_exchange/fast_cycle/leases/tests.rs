@@ -1,4 +1,5 @@
 use super::*;
+use kaspa_consensus_core::{palw_fast_final600::cycle::PreparationPhasesV1, palw_tb1::stage_capacity::Resources};
 fn terms() -> Terms {
     let h = Hash64::from_u64_word;
     Terms {

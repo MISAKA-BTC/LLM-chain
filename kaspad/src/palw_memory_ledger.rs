@@ -621,17 +621,18 @@ pub fn arm_host_share_v1(share: Option<u64>) {
 pub fn arm_host_ledger_v1(dir: Option<&std::path::Path>) -> bool {
     let host = crate::palw_host_ledger::arm_shared_host_ledger_v1(dir, crate::palw_host_ledger::PALW_HOST_MEMBER_NODE_V1);
     let mut pools = pools().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(host) = &host {
-        if pools.host.reserved_bytes() == 0 && pools.host.host.is_none() {
-            pools.host = PalwMemoryLedgerV1::new_with_host_v1(
-                PalwMemoryPoolV1::Host,
-                pools.host.share,
-                PALW_READINESS_PROOF_CARVE_BYTES_V1,
-                crate::palw_backends::host_headroom_v1,
-                Arc::clone(host),
-                crate::palw_backends::host_wide_headroom_v1,
-            );
-        }
+    if let Some(host) = &host
+        && pools.host.reserved_bytes() == 0
+        && pools.host.host.is_none()
+    {
+        pools.host = PalwMemoryLedgerV1::new_with_host_v1(
+            PalwMemoryPoolV1::Host,
+            pools.host.share,
+            PALW_READINESS_PROOF_CARVE_BYTES_V1,
+            crate::palw_backends::host_headroom_v1,
+            Arc::clone(host),
+            crate::palw_backends::host_wide_headroom_v1,
+        );
     }
     let armed = pools.host.host_ledger_armed();
     drop(pools);

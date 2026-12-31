@@ -128,7 +128,7 @@ impl Phase<'_> {
 }
 
 fn unhex(value: &str, max: usize) -> Result<Vec<u8>, ErrBox> {
-    if value.is_empty() || value.len() > 2 * max || value.len() % 2 != 0 {
+    if value.is_empty() || value.len() > 2 * max || !value.len().is_multiple_of(2) {
         return Err("invalid P2 opening field extent".into());
     }
     let mut out = vec![0; value.len() / 2];

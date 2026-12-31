@@ -136,9 +136,6 @@ impl Observation {
 fn invalid(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s)
 }
-fn hash(b: &[u8]) -> Hash64 {
-    Hash64::from_bytes(*blake2b_simd::blake2b(b).as_array())
-}
 // Journal entries are append-only. Restore by authenticated action identity,
 // never by a raw file index. Missing anchors wrap to the first retained row.
 fn resume_index(rows: &[Pending], after: Option<Hash64>) -> usize {

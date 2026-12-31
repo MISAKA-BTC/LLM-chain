@@ -7,8 +7,8 @@ pub(crate) mod calendar;
 mod planner;
 use super::*;
 pub(crate) use planner::{
-    PhaseLoad, PhaseStage, UnitWindow, fits, funded_vss_source_stages, gc2_new_court_intersects_dealer, keep_future_court_phase,
-    plan_units, plan_units_in_protected_phases, turn_conflict,
+    PhaseLoad, PhaseStage, UnitWindow, fits, funded_vss_source_stages, keep_future_court_phase, plan_units_in_protected_phases,
+    turn_conflict,
 };
 use std::io;
 
