@@ -1060,7 +1060,7 @@ mod tests {
         }
         arm_native_logical_limits_v1(Some(NativeSnapshotResourceLimitsV1 { memory_bytes: 64 << 20, database_bytes: 0 }));
         let (_, result, mut case, ..) = signed_bundle();
-        let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, ZERO_HASH64, 4, 1000, 100, 1000, 0).unwrap();
+        let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_u64_word(1), 4, 1000, 100, 1000, 0).unwrap();
         let extras = PalwTransitionExtrasV1::default();
         let mut state = PalwChainStateV2::genesis();
         state.kernel_route = Some(empty_route());

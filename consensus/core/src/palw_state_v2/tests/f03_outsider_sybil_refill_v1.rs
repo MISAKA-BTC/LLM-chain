@@ -102,6 +102,7 @@ impl World {
         for open in self.coalition.clone() {
             if let Ok((next, _)) =
                 apply_palw_transition_v2(&self.s, &self.p, &ctx(self.daa, self.daa, self.daa), std::slice::from_ref(&open), None)
+                    .inspect_err(|reason| eprintln!("coalition open at DAA {} refused: {reason:?}", self.daa))
             {
                 next.assert_internal_consistency(&self.p).expect("consistent");
                 self.s = next;

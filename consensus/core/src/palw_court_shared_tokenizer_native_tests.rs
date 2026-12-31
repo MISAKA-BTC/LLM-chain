@@ -22,44 +22,10 @@ fn shared_tokenizer_builder_uses_native_original_eof_and_rechecks_authenticated_
         p.semantic.as_ref().unwrap().stages.iter().any(|s| s.family == crate::palw_staged_bundle_v1::PalwStagedFamilyV1::Tokenizer)
     );
     assert_eq!(fx.record.tokenizer_id, crate::palw_tokenizer_rendering_v1::palw_tokenizer_raw_commitment_v1(&raw));
-    let (mut state, params, mut extras) = world(&fx, frame);
-    state.class_semantics.insert(semantics.class_id, semantics.clone());
-    state.claim_semantics.insert(claim, semantics.clone());
+    let (mut state, params, extras) = semantic_service_world(&fx, &semantics, Some(eof.clone()));
     let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([93; 32]);
     state.bonds.get_mut(&outsider()).unwrap().pubkey = key.verification_key.as_ref().to_vec();
-    let producer = frame.custody_v1().pledge_v1().producer;
-    let producer_key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([94; 32]);
-    state.bonds.get_mut(&producer).unwrap().pubkey = producer_key.verification_key.as_ref().to_vec();
-    let mut pledge = crate::palw_history_custody_v1::PalwHistoryCustodyPledgeV1 {
-        version: 1,
-        claim,
-        producer,
-        execution_root: frame.original_v1().execution_root,
-        job_identity: crate::palw_fp_execution_v3::palw_fp_job_pin_v1(frame.original_v1()),
-        cu_ruleset_id: semantics.cu_ruleset_id,
-        resource_plan_id: p.semantic_resource_plan_id.unwrap(),
-        maximum_records: p.maximum_semantic_history_records,
-        maximum_custodians: p.acquisition.maximum_custodians,
-        accept_until_daa: p.terms.accepted_daa + 1,
-        material_until_daa: p.terms.material_until_daa,
-        signature: vec![],
-    };
-    pledge.signature = libcrux_ml_dsa::ml_dsa_87::sign(
-        &producer_key.signing_key,
-        pledge.pledge_id_v1().as_byte_slice(),
-        crate::palw_history_custody_v1::PALW_HISTORY_PLEDGE_CONTEXT_V1,
-        [95; 32],
-    )
-    .unwrap()
-    .as_ref()
-    .to_vec();
-    extras.staged_public_court = Some(fx.rules.config);
-    extras.history_custody_pledges.insert(claim, pledge);
-    let mut dependency = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
-    dependency.write_staged_row_v1(Key::Inventory(eof.artifact_hash), Some(Row::ArtifactInventory(eof.clone()))).unwrap();
-    let bundle = frame_semantic_bundle_v1(&dependency, frame, p.terms.accepted_daa).unwrap().unwrap();
-    dependency.write_staged_row_v1(Key::Claim(claim), Some(bundle)).unwrap();
-    let state = bind_clock_service(&dependency.state, frame, &params, &extras);
+    let state = bind_clock_service(&state, frame, &params, &extras);
     let source = frame.source_v1(&fx.record, &fx.layout, fx.rules.maximum_leaves).unwrap();
     let profile = shared::shared_native_profile_id_v1(state.court_service_state_v1().unwrap().profile_id);
     let set = crate::palw_court_tir_requests_v1::TirSharedRequestSetV1::new(frame, &source, profile).unwrap();
@@ -79,12 +45,14 @@ fn shared_tokenizer_builder_uses_native_original_eof_and_rechecks_authenticated_
     };
     let mut b = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
     b.write_staged_row_v1(Key::CourtSharedContext(claim), Some(Row::CourtSharedContext(Box::new(c)))).unwrap();
+    let table_bytes = crate::palw_fp_constraint_job_v1::palw_token_table_file_encode_v1(&table);
+    install_consumer_table(&mut b, claim, &table_bytes);
     crate::palw_court_rooted_semantic_v1::install_material_for_consumer_test_v1(
         &mut b.state,
         claim,
         crate::palw_court_family_supplier_v1::FamilySupplierRoleV1::SemanticTable,
         crate::palw_court_family_material_v1::FamilyMaterialTargetV1::SemanticTable,
-        crate::palw_fp_constraint_job_v1::palw_token_table_file_encode_v1(&table),
+        table_bytes,
     );
     crate::palw_court_rooted_semantic_v1::install_material_for_consumer_test_v1(
         &mut b.state,

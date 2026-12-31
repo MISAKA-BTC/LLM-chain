@@ -27,50 +27,9 @@ fn shared_constraint_material_builder_reconstructs_real_native_original_and_rech
         .stages
         .iter()
         .any(|s| s.family == crate::palw_staged_bundle_v1::PalwStagedFamilyV1::Constraint));
-    let (mut state, params, mut extras) = world(&fx, frame);
-    state.claim_semantics.insert(claim, semantics.clone());
-    state.class_semantics.insert(semantics.class_id, semantics.clone());
+    let (mut state, params, extras) = semantic_service_world(&fx, &semantics, None);
     let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([79; 32]);
     state.bonds.get_mut(&outsider()).unwrap().pubkey = key.verification_key.as_ref().to_vec();
-    assert!(
-        crate::palw_court_service_state_v2::require_tir_service_custody_window_v1(&state, frame, p.terms.material_until_daa).is_err()
-    );
-    // Build the SAME signed semantic dependency as native original installation;
-    // a service binding must never bypass its real custody-window check.
-    let producer = frame.custody_v1().pledge_v1().producer;
-    let producer_key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([81; 32]);
-    state.bonds.get_mut(&producer).unwrap().pubkey = producer_key.verification_key.as_ref().to_vec();
-    let mut pledge = crate::palw_history_custody_v1::PalwHistoryCustodyPledgeV1 {
-        version: 1,
-        claim,
-        producer,
-        execution_root: frame.original_v1().execution_root,
-        job_identity: crate::palw_fp_execution_v3::palw_fp_job_pin_v1(frame.original_v1()),
-        cu_ruleset_id: semantics.cu_ruleset_id,
-        resource_plan_id: p.semantic_resource_plan_id.unwrap(),
-        maximum_records: p.maximum_semantic_history_records,
-        maximum_custodians: p.acquisition.maximum_custodians,
-        accept_until_daa: p.terms.accepted_daa + 1,
-        material_until_daa: p.terms.material_until_daa,
-        signature: vec![],
-    };
-    pledge.signature = libcrux_ml_dsa::ml_dsa_87::sign(
-        &producer_key.signing_key,
-        pledge.pledge_id_v1().as_byte_slice(),
-        crate::palw_history_custody_v1::PALW_HISTORY_PLEDGE_CONTEXT_V1,
-        [82; 32],
-    )
-    .unwrap()
-    .as_ref()
-    .to_vec();
-    extras.staged_public_court = Some(fx.rules.config);
-    extras.history_custody_pledges.insert(claim, pledge);
-    let mut dependency = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
-    let bundle = frame_semantic_bundle_v1(&dependency, frame, p.terms.accepted_daa).unwrap().unwrap();
-    dependency.write_staged_row_v1(Key::Claim(claim), Some(bundle)).unwrap();
-    let state = dependency.state.clone();
-    crate::palw_court_service_state_v2::require_tir_service_custody_window_v1(&state, frame, p.terms.material_until_daa).unwrap();
-
     let state = bind_clock_service(&state, frame, &params, &extras);
     let source=crate::palw_tir_public_source_v1::PalwTirPublicSourceV1::new_native_v1(&fx.record,&fx.layout,frame.header_v1(),frame.original_v1().execution_root,frame.original_v1().trace_root,fx.rules.maximum_leaves).unwrap();
     let profile = shared::shared_native_profile_id_v1(state.court_service_state_v1().unwrap().profile_id);
@@ -110,10 +69,12 @@ fn shared_constraint_material_builder_reconstructs_real_native_original_and_rech
                 .unwrap(),
         );
     }
+    let table_bytes = crate::palw_fp_constraint_job_v1::palw_token_table_file_encode_v1(&table);
+    install_consumer_table(&mut b, claim, &table_bytes);
     crate::palw_court_rooted_semantic_v1::install_material_for_consumer_test_v1(&mut b.state,claim,
         crate::palw_court_family_supplier_v1::FamilySupplierRoleV1::SemanticTable,
         crate::palw_court_family_material_v1::FamilyMaterialTargetV1::SemanticTable,
-        crate::palw_fp_constraint_job_v1::palw_token_table_file_encode_v1(&table));
+        table_bytes);
     let store = Store::new(&b.state, claim, scope, &units, &[], Some(&ids)).unwrap();
     let rules = crate::palw_court_close_receipt_v1::NativeCourtRulesV1 {
         network_domain: extras.tir_public_network_domain_v1.unwrap(),

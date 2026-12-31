@@ -6207,6 +6207,80 @@ pub(crate) mod conviction_e2e_tests {
         }
     }
 
+    // Establish the signed semantic dependency before binding the service clock.
+    // These tests start with an admitted original and exercise the later consumer.
+    fn semantic_service_world(
+        fx: &PalwTirPublicFrameFixtureV1,
+        semantics: &crate::palw_class_semantics_v1::PalwClassSemanticsV1,
+        eof: Option<crate::palw_tokenizer_artifact_inventory_v1::PalwTokenizerArtifactInventoryCertificateV1>,
+    ) -> (PalwChainStateV2, PalwStateParamsV2, PalwTransitionExtrasV1) {
+        let frame = &fx.frame;
+        let p = frame.plan_v1();
+        let claim = p.original_claim;
+        let (mut state, params, mut extras) = world(fx, frame);
+        state.class_semantics.insert(semantics.class_id, semantics.clone());
+        state.claim_semantics.insert(claim, semantics.clone());
+        assert!(
+            crate::palw_court_service_state_v2::require_tir_service_custody_window_v1(&state, frame, p.terms.material_until_daa)
+                .is_err()
+        );
+        let producer = frame.custody_v1().pledge_v1().producer;
+        let producer_key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([94; 32]);
+        state.bonds.get_mut(&producer).unwrap().pubkey = producer_key.verification_key.as_ref().to_vec();
+        let mut pledge = crate::palw_history_custody_v1::PalwHistoryCustodyPledgeV1 {
+            version: 1,
+            claim,
+            producer,
+            execution_root: frame.original_v1().execution_root,
+            job_identity: crate::palw_fp_execution_v3::palw_fp_job_pin_v1(frame.original_v1()),
+            cu_ruleset_id: semantics.cu_ruleset_id,
+            resource_plan_id: p.semantic_resource_plan_id.unwrap(),
+            maximum_records: p.maximum_semantic_history_records,
+            maximum_custodians: p.acquisition.maximum_custodians,
+            accept_until_daa: p.terms.accepted_daa + 1,
+            material_until_daa: p.terms.material_until_daa,
+            signature: vec![],
+        };
+        pledge.signature = libcrux_ml_dsa::ml_dsa_87::sign(
+            &producer_key.signing_key,
+            pledge.pledge_id_v1().as_byte_slice(),
+            crate::palw_history_custody_v1::PALW_HISTORY_PLEDGE_CONTEXT_V1,
+            [95; 32],
+        )
+        .unwrap()
+        .as_ref()
+        .to_vec();
+        extras.staged_public_court = Some(fx.rules.config);
+        extras.history_custody_pledges.insert(claim, pledge);
+        let mut dependency = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+        if let Some(eof) = eof {
+            dependency.write_staged_row_v1(Key::Inventory(eof.artifact_hash), Some(Row::ArtifactInventory(eof))).unwrap();
+        }
+        let bundle = frame_semantic_bundle_v1(&dependency, frame, p.terms.accepted_daa).unwrap().unwrap();
+        dependency.write_staged_row_v1(Key::Claim(claim), Some(bundle)).unwrap();
+
+        let state = dependency.state.clone();
+        crate::palw_court_service_state_v2::require_tir_service_custody_window_v1(&state, frame, p.terms.material_until_daa).unwrap();
+        (state, params, extras)
+    }
+
+    fn install_consumer_table(b: &mut TransitionBuilder<'_>, claim: Hash64, bytes: &[u8]) {
+        assert!(b.state.kernel_route.is_none());
+        b.state.kernel_route = Some(crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new_typed(
+            crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(0x4E7), h(0x42)),
+            None,
+            None,
+            misaka_palw_kernel::rows::LedgerScalarsV1 { daa: 100, burned: 0 },
+        ));
+        super::super::palw_court_family_material_fold_v1::install_family_table_inventory_v1(
+            b,
+            claim,
+            bytes,
+            crate::tx::TransactionOutpoint::new(h(0xF42), 0),
+        )
+        .unwrap();
+    }
+
     fn bind_clock_service(
         state: &PalwChainStateV2,
         frame: &Frame,
@@ -8351,7 +8425,7 @@ pub(crate) mod conviction_e2e_tests {
         let frame = &fx.frame;
         let plan = frame.plan_v1();
         let claim = plan.original_claim;
-        let (state, params, extras) = world(&fx, frame);
+        let (state, params, extras) = semantic_service_world(&fx, &semantics, None);
         let point = at(frame, 6);
         let intent = SignedConstraintStopIntentV1 {
             version: 1,

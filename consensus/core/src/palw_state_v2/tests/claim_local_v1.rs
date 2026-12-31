@@ -710,6 +710,8 @@ fn rfc23s2_native_transient_journal_keeps_intermediate_values_and_refuses_discon
     let extras = extra();
     let point = ctx(2, 100, 2);
     let mut builder = TransitionBuilder::new(&before, &p, false, false, false, false, &extras);
+    // Match the fold's block context before writing any native journal entries.
+    builder.claim_local_lock_point_v6 = Some(point);
     palw_kernel_route_fold_v1::ensure_route_header(&mut builder, &point).unwrap();
     // Real journal writer seam; the row is absent in both boundary carriages.
     for value in [Some(vec![1]), Some(vec![2]), None] {
@@ -858,7 +860,12 @@ fn rfc23s2_cohort_v15_postblock_red_peers_cold_material_and_native_inverse() {
     use super::super::palw_claim_local_execution_cohort_archive_v15 as cohorts;
     use crate::palw_native_resource_v1::{native_value_requests_v1, reserve_native_requests_v1};
     let p = rules();
-    let before = parent(&p);
+    // Three concurrent 40-PWU attempts require 3 * 40 * 5 of exposure.
+    // Fund the producer at the unchanged 500-per-mille ceiling before admission.
+    let mut registration = register_class_and_bond();
+    let PalwConsensusObjectV2::BondRegistered { collateral, .. } = &mut registration[1] else { unreachable!() };
+    *collateral = 1_200;
+    let before = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 99, 1), &registration, None).0;
     let point = ctx(2, 100, 2);
     let mut extras = extra();
     assert!(
